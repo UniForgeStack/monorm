@@ -134,7 +134,7 @@ def _native_schema(schema: Schema) -> _native.Schema:
         return schema
     if isinstance(schema, Registry):
         return schema.prepare()
-    return _native.Schema(_native.compile_schema_file(os.fspath(schema), resolve_apps(schema), resolve_extensions()))
+    return _native.Schema.from_file(os.fspath(schema), resolve_apps(schema), resolve_extensions())
 
 
 class Migrations:
@@ -191,9 +191,10 @@ class Migrations:
             return None
         return Migration(made, self.directory / f"{made}.json", schema)
 
-    def sqlmigrate(self, name: str, *, down: bool = False) -> str:
-        """The numbered operations of a migration with their SQL, in one direction."""
-        return str(self.schema.sqlmigrate(str(self.directory), name, down))
+    def sqlmigrate(self, name: str, *, down: bool = False, dialect: str | None = None) -> str:
+        """The numbered operations of a migration with their SQL, in one direction.
+        ``dialect`` (``"postgres"`` or ``"sqlite"``) lowers for that dialect instead of the project's."""
+        return str(self.schema.sqlmigrate(str(self.directory), name, down, dialect))
 
     def squash(self, *, to: str, name: str | None = None) -> Migration:
         """Fold the migrations 1..``to`` (a number or a name) into one file.
@@ -397,7 +398,7 @@ class Migrator:
         return await self._run(await self._load_up(target, allow_destructive, ops), allow_destructive)
 
     async def _load_up(self, target: str | None, allow_destructive: bool, ops: str | None) -> list[_Loaded]:
-        plans = await self.db._engine.migration_plan_up(self._dir, target, allow_destructive, ops)
+        plans = await self.db._engine.migration_plan_up(self._dir, target, allow_destructive, ops, resolve_extensions())
         return _load_plans(self.migrations.directory, plans)
 
     async def _run(self, loaded: list[_Loaded], allow_destructive: bool = False) -> list[Migration]:
@@ -450,7 +451,7 @@ class Migrator:
         """Compares the database with the schema the migrations reach. That schema is
         created in a shadow (a Postgres schema in a transaction that is rolled back, or an
         in-memory SQLite database) and read back, so both sides use the database's text."""
-        migration, steps, gaps = await self.db._engine.migration_drift(self._dir)
+        migration, steps, gaps = await self.db._engine.migration_drift(self._dir, resolve_extensions())
         return Drift(migration, [Step(*step) for step in steps], gaps)
 
     async def baseline(self) -> Migration:
@@ -482,7 +483,7 @@ class Migrator:
         ``migration`` with ``ops="2-4"`` reverts only those operations of that one migration."""
         slice_ = None if migration is None and ops is None else (migration or "", ops or "")
         plans = await self.db._engine.migration_plan_down(
-            self._dir, max(steps, 0), target, force, allow_destructive, slice_
+            self._dir, max(steps, 0), target, force, allow_destructive, slice_, resolve_extensions()
         )
         loaded = _load_plans(self.migrations.directory, plans)
         return await self._run(loaded, allow_destructive)

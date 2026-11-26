@@ -18,9 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use monorm_core::dialect::Dialect;
-use monorm_core::migrate::diff::Op;
 use monorm_core::migrate::files::{self, MigrationEntry};
-use monorm_core::migrate::ops::{MigrationFile, OpKind};
+use monorm_core::migrate::logical::Lowering;
+use monorm_core::migrate::ops::MigrationFile;
 use monorm_core::migrate::pg::ident;
 use monorm_core::migrate::render::{self, Body, CodeCall, Direction, Group, Item, Rendered};
 
@@ -538,25 +538,23 @@ fn slice_range(slice: Slice, limit: usize) -> Result<(usize, usize)> {
     Ok((a, b))
 }
 
-fn render_plan(m: &Migration, dialect: Dialect, direction: Direction, range: (usize, usize), what: String) -> Result<Plan> {
+/// The plan of one migration. The lowering of every run happens here, so a migration that does not lower fails before any change.
+fn render_plan(lowering: &Lowering, m: &Migration, direction: Direction, range: (usize, usize), what: String) -> Result<Plan> {
     let dir = m.dir().to_path_buf();
     let file = m.file()?;
     let total = file.operations.len();
-    let start = files::state_before(&dir, &m.name, dialect).map_err(Error::Migration)?;
-    let rendered = render::render(&m.name, &dir, &file, &start, direction, Some(range)).map_err(Error::Migration)?;
+    let start = files::state_before(&dir, &m.name).map_err(Error::Migration)?;
+    let rendered = render::render(lowering, &m.name, &dir, &file, &start, direction, Some(range)).map_err(Error::Migration)?;
     Ok(Plan { migration: m.clone(), direction, range, total, rendered, checksum: m.checksum()?, what })
 }
 
-/// The refusals that hold before anything runs: a step outside a transaction needs PostgreSQL and a
-/// direct connection, and code needs a host with an entry for its language.
+/// The refusals that hold before anything runs: a step outside a transaction needs a direct connection
+/// on PostgreSQL (SQLite runs it in its own transaction), and code needs a host with an entry for its language.
 fn check_plan(conn: &dyn Executor, plan: &Plan, host: Option<Host>) -> Result<()> {
     let name = &plan.migration.name;
     for g in plan.rendered.groups.iter().filter(|g| !g.atomic) {
         let first = g.items.first().map_or(0, |i| i.first);
-        if conn.dialect() != Dialect::Postgres {
-            return Err(Error::Migration(format!("{name}: operation {first} runs outside a transaction; {} has no such mode", conn.dialect().name())));
-        }
-        if conn.pooler_transactions() {
+        if conn.dialect() == Dialect::Postgres && conn.pooler_transactions() {
             return Err(Error::Migration(format!(
                 "{name}: operation {first} runs outside a transaction and needs a session lock, which needs {}",
                 crate::db::POOLER_LOCK_REFUSAL
@@ -602,7 +600,8 @@ async fn wait_for_running(conn: &dyn Executor) -> Result<()> {
 /// the same checks. With `slice` (`--ops A-B`), `target` names one migration and the plan is the slice of
 /// its operations that follows the ones done. Unless `allow_destructive`, a destructive operation on a table
 /// with rows is refused. This check holds no lock: [`begin_group`] checks again in its transaction.
-pub async fn plan_up(conn: &dyn Executor, dir: &Path, target: Option<&str>, slice: Option<Slice>, host: Option<Host>, allow_destructive: bool) -> Result<Vec<Plan>> {
+pub async fn plan_up(conn: &dyn Executor, lowering: &Lowering, dir: &Path, target: Option<&str>, slice: Option<Slice>, host: Option<Host>, allow_destructive: bool) -> Result<Vec<Plan>> {
+    let lowering = lowering.with_dialect(conn.dialect());
     adopt_if_ready(conn, dir).await?;
     ensure_table(conn).await?;
     wait_for_running(conn).await?;
@@ -630,7 +629,7 @@ pub async fn plan_up(conn: &dyn Executor, dir: &Path, target: Option<&str>, slic
         if a != done + 1 {
             return Err(Error::Migration(format!("{} has {done} of {total} operations applied; the next slice starts at {} (--ops {}-)", m.name, done + 1, done + 1)));
         }
-        plans.push(render_plan(&m, conn.dialect(), Direction::Up, (a, b), m.name.clone())?);
+        plans.push(render_plan(&lowering, &m, Direction::Up, (a, b), m.name.clone())?);
     } else {
         let stop = target.map(|t| find(dir, t).and_then(|m| position(&statuses, &m.name))).transpose()?;
         for s in statuses.iter().enumerate().filter(|(i, s)| !s.applied && stop.is_none_or(|stop| *i <= stop)).map(|(_, s)| s) {
@@ -643,7 +642,7 @@ pub async fn plan_up(conn: &dyn Executor, dir: &Path, target: Option<&str>, slic
                 )));
             }
             let total = m.file()?.operations.len();
-            plans.push(render_plan(m, conn.dialect(), Direction::Up, (1, total.max(1)), m.name.clone())?);
+            plans.push(render_plan(&lowering, m, Direction::Up, (1, total.max(1)), m.name.clone())?);
         }
     }
     for p in &plans {
@@ -660,7 +659,9 @@ pub async fn plan_up(conn: &dyn Executor, dir: &Path, target: Option<&str>, slic
 /// The plans [`downgrade`] runs, newest migration first, after the checks. With `slice`, `down` is
 /// `Down::To` no migration: `name` is the one newest migration, and the plan is the operations of
 /// the slice, which must end at the operations done.
-pub async fn plan_down(conn: &dyn Executor, dir: &Path, down: Down, slice: Option<(&str, Slice)>, host: Option<Host>, force: bool, allow_destructive: bool) -> Result<Vec<Plan>> {
+#[allow(clippy::too_many_arguments)]
+pub async fn plan_down(conn: &dyn Executor, lowering: &Lowering, dir: &Path, down: Down, slice: Option<(&str, Slice)>, host: Option<Host>, force: bool, allow_destructive: bool) -> Result<Vec<Plan>> {
+    let lowering = lowering.with_dialect(conn.dialect());
     adopt_if_ready(conn, dir).await?;
     ensure_table(conn).await?;
     wait_for_running(conn).await?;
@@ -722,7 +723,7 @@ pub async fn plan_down(conn: &dyn Executor, dir: &Path, down: Down, slice: Optio
             }
             None => (1, done.max(1)),
         };
-        plans.push(render_plan(m, conn.dialect(), Direction::Down, range, format!("rolling back {}", m.name))?);
+        plans.push(render_plan(&lowering, m, Direction::Down, range, format!("rolling back {}", m.name))?);
     }
     for p in &plans {
         check_plan(conn, p, host)?;
@@ -839,18 +840,25 @@ pub async fn record_empty(conn: &dyn Executor, plan: &Plan) -> Result<()> {
     Ok(())
 }
 
-/// The refusal text of an index that a failed build left behind: nothing here, the build drops it.
-fn index_ref(name: &str) -> String {
-    if name.starts_with('"') { name.to_owned() } else { ident(name) }
-}
-
-/// The index that operation `number` of `file` builds, when it is a build outside a transaction.
-fn building_index(file: &MigrationFile, number: usize) -> Option<String> {
-    let op = file.operations.get(number.checked_sub(1)?)?;
-    match &op.kind {
-        OpKind::Schema(Op::CreateIndex { index, .. }) if !op.atomic => Some(index_ref(&index.name)),
-        _ => None,
-    }
+/// The index that `group` builds outside a transaction, as the SQL names it (quoted when it needs it).
+fn building_index(group: &Group) -> Option<String> {
+    const HEAD: [&str; 2] = ["CREATE INDEX CONCURRENTLY", "CREATE UNIQUE INDEX CONCURRENTLY"];
+    const IF_NOT_EXISTS: &str = "IF NOT EXISTS";
+    group.items.iter().filter_map(|i| match &i.body { Body::Sql(steps) => Some(steps), Body::Code(_) => None }).flatten().find_map(|step| {
+        let sql = step.sql.trim_start();
+        let rest = HEAD.iter().find(|h| sql.len() >= h.len() && sql[..h.len()].eq_ignore_ascii_case(h)).map(|h| sql[h.len()..].trim_start())?;
+        let rest = if rest.len() >= IF_NOT_EXISTS.len() && rest[..IF_NOT_EXISTS.len()].eq_ignore_ascii_case(IF_NOT_EXISTS) { rest[IF_NOT_EXISTS.len()..].trim_start() } else { rest };
+        let end = if rest.starts_with('"') {
+            let mut at = 1;
+            loop {
+                at += rest[at..].find('"')? + 1;
+                if rest[at..].starts_with('"') { at += 1 } else { break at }
+            }
+        } else {
+            rest.find(char::is_whitespace)?
+        };
+        Some(rest[..end].to_owned())
+    })
 }
 
 /// Takes the transaction lock of the migration lock by polling, never by a blocked
@@ -880,12 +888,22 @@ async fn take_migration_lock(driver: &dyn Driver) -> Result<Arc<dyn SessionLock>
 /// Runs group `k` of `plan`, one operation outside a transaction, on PostgreSQL: under a session lock,
 /// marks the operation started, runs it, then records the progress. A failed `CREATE INDEX CONCURRENTLY`
 /// leaves an INVALID index, and a rerun drops it before the build. `false` when another migrator ran
-/// the group meanwhile.
+/// the group meanwhile. SQLite has no such mode: the group runs in a transaction of its own.
 pub async fn run_outside(driver: &dyn Driver, plan: &Plan, k: usize, allow_destructive: bool) -> Result<bool> {
     let group = &plan.rendered.groups[k];
+    if driver.dialect() != Dialect::Postgres {
+        let Some(tx) = begin_group(driver, plan, k, allow_destructive).await? else { return Ok(false) };
+        for item in &group.items {
+            if let Err(e) = run_item(&*tx, item).await {
+                let _ = Transaction::rollback(&*tx).await;
+                return Err(e);
+            }
+        }
+        finish_group(&*tx, plan, k).await?;
+        return Ok(true);
+    }
     let (before, after) = plan.bounds()[k];
     let number = group.items.first().map_or(0, |i| i.first);
-    let file = plan.migration.file()?;
     ensure_table(driver).await?;
     let lock = take_migration_lock(driver).await?;
     let run = async {
@@ -903,7 +921,7 @@ pub async fn run_outside(driver: &dyn Driver, plan: &Plan, k: usize, allow_destr
             _ => format!("UPDATE {TABLE} SET started = {number} WHERE name = {}", lit(&plan.migration.name)),
         }).await?;
         if plan.direction == Direction::Up {
-            if let Some(target) = building_index(&file, number) {
+            if let Some(target) = building_index(group) {
                 let valid = driver.query_text(format!("SELECT CAST(indisvalid AS integer) FROM pg_index WHERE indexrelid = to_regclass({})", lit(&target))).await?;
                 if valid.into_iter().next().and_then(|r| r.into_iter().next().flatten()).is_some_and(|v| v == "0") {
                     driver.batch(format!("DROP INDEX CONCURRENTLY {target}")).await?;
@@ -961,8 +979,8 @@ pub async fn apply(conn: &dyn Driver, plan: &Plan, allow_destructive: bool) -> R
 /// Applies pending migrations up to and including `target` (default: all); gives the ones it applied. With
 /// `slice`, applies those operations of the one migration `target`. A migration with code (`run_code`)
 /// is refused before anything runs: the Python or TypeScript migrator applies it.
-pub async fn upgrade(conn: &dyn Driver, dir: &Path, target: Option<&str>, slice: Option<Slice>, allow_destructive: bool) -> Result<Vec<Migration>> {
-    let plans = plan_up(conn, dir, target, slice, None, allow_destructive).await?;
+pub async fn upgrade(conn: &dyn Driver, lowering: &Lowering, dir: &Path, target: Option<&str>, slice: Option<Slice>, allow_destructive: bool) -> Result<Vec<Migration>> {
+    let plans = plan_up(conn, lowering, dir, target, slice, None, allow_destructive).await?;
     let mut done = vec![];
     for plan in plans {
         if apply(conn, &plan, allow_destructive).await? {
@@ -1008,8 +1026,8 @@ pub async fn baseline(conn: &dyn Executor, dir: &Path) -> Result<Migration> {
 /// migration was never run here, so its reverse would drop live tables: refused
 /// unless `force`, before anything is reverted. A reverse that is missing is refused
 /// before anything is reverted, and so is a destructive one unless `allow_destructive`.
-pub async fn downgrade(conn: &dyn Driver, dir: &Path, down: Down, slice: Option<(&str, Slice)>, force: bool, allow_destructive: bool) -> Result<Vec<Migration>> {
-    let plans = plan_down(conn, dir, down, slice, None, force, allow_destructive).await?;
+pub async fn downgrade(conn: &dyn Driver, lowering: &Lowering, dir: &Path, down: Down, slice: Option<(&str, Slice)>, force: bool, allow_destructive: bool) -> Result<Vec<Migration>> {
+    let plans = plan_down(conn, lowering, dir, down, slice, None, force, allow_destructive).await?;
     let mut done = vec![];
     for plan in plans {
         if apply(conn, &plan, allow_destructive).await? {

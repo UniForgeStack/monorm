@@ -105,7 +105,7 @@ function nativeSchema(schema: SchemaSource): NativeSchema {
     return schema.native();
   }
   if (typeof schema === "string") {
-    return call(() => new (native().Schema)(native().compileSchemaFile(schema, resolveApps(schema), resolveExtensions(schema))));
+    return call(() => native().Schema.fromFile(schema, resolveApps(schema), resolveExtensions(schema)));
   }
   return schema;
 }
@@ -158,8 +158,8 @@ export class Migrations {
   }
 
   /** The numbered operations of a migration with their SQL, in one direction. */
-  sqlmigrate(name: string, options: { readonly down?: boolean } = {}): string {
-    return call(() => this.schema.sqlmigrate(this.directory, name, options.down ?? false));
+  sqlmigrate(name: string, options: { readonly down?: boolean; readonly dialect?: "postgres" | "sqlite" } = {}): string {
+    return call(() => this.schema.sqlmigrate(this.directory, name, options.down ?? false, options.dialect ?? null));
   }
 
   /** Folds the migrations 1..`to` (a number or a name) into one file.
@@ -379,7 +379,7 @@ export class Migrator {
 
   /** @internal The plans of the pending migrations with their loaded code; refuses before anything runs. */
   async loadUp(target: string | null, allowDestructive: boolean, ops: string | null): Promise<Loaded[]> {
-    const plans = await wait(() => this.db.engine.migrationPlanUp(this.dir, target, allowDestructive, ops));
+    const plans = await wait(() => this.db.engine.migrationPlanUp(this.dir, target, allowDestructive, ops, resolveExtensions()));
     return loadPlans(this.dir, plans);
   }
 
@@ -430,7 +430,7 @@ export class Migrator {
    * shadow (a Postgres schema in a transaction that is rolled back, or an in-memory SQLite
    * database) and read back, so both sides use the database's text. */
   async drift(): Promise<Drift> {
-    return JSON.parse(await wait(() => this.db.engine.migrationDrift(this.dir))) as Drift;
+    return JSON.parse(await wait(() => this.db.engine.migrationDrift(this.dir, resolveExtensions()))) as Drift;
   }
 
   /** Marks the first migration as applied and does not run it, for a database that
@@ -466,7 +466,7 @@ export class Migrator {
     const allow = options.allowDestructive ?? false;
     const slice = options.migration !== undefined || options.ops !== undefined;
     const plans = await wait(() =>
-      this.db.engine.migrationPlanDown(this.dir, steps, options.target ?? null, options.force ?? false, allow, slice ? (options.migration ?? "") : null, slice ? (options.ops ?? "") : null),
+      this.db.engine.migrationPlanDown(this.dir, steps, options.target ?? null, options.force ?? false, allow, slice ? (options.migration ?? "") : null, slice ? (options.ops ?? "") : null, resolveExtensions()),
     );
     return this.run(await loadPlans(this.dir, plans), allow);
   }

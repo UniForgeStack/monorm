@@ -534,6 +534,52 @@ fn inspect_updates(env: &Env, schema: &schema::Schema, target: Target, model: &s
 #[napi(js_name = "Schema")]
 pub struct JsSchema {
     inner: Arc<schema::Schema>,
+    migrations: Arc<Migratable>,
+}
+
+/// What the migration commands lower from. A schema file compiles to it for each dialect. The
+/// schema of a registry carries one stage only, so its project is built on first use.
+struct Migratable {
+    project: std::sync::OnceLock<Result<Arc<migrate::logical::Project>, String>>,
+    source: Option<ir::SchemaIr>,
+}
+
+impl Migratable {
+    fn ready(project: migrate::logical::Project) -> Self {
+        Migratable { project: std::sync::OnceLock::from(Ok(Arc::new(project))), source: None }
+    }
+
+    fn of_ir(ir: ir::SchemaIr) -> Self {
+        Migratable { project: std::sync::OnceLock::new(), source: Some(ir) }
+    }
+
+    fn project(&self) -> napi::Result<Arc<migrate::logical::Project>> {
+        let built = self.project.get_or_init(|| match &self.source {
+            Some(ir) => migrate::logical::Project::of_lowered(ir).map(Arc::new),
+            None => Err("this schema carries no logical stage".into()),
+        });
+        built.clone().map_err(schema_err)
+    }
+}
+
+impl JsSchema {
+    fn build(mut ir: ir::SchemaIr, packages: Option<std::collections::BTreeMap<String, String>>, project: Option<migrate::logical::Project>) -> napi::Result<Self> {
+        monorm_core::behavior::prepare(&mut ir, Some("typescript")).map_err(schema_err)?;
+        let migrations = match project {
+            Some(project) => Migratable::ready(project),
+            None => Migratable::of_ir(ir.clone()),
+        };
+        let inner = match packages {
+            Some(packages) => {
+                let packages = packages.into_iter().map(|(id, dir)| (id, std::path::PathBuf::from(dir))).collect();
+                schema::Schema::from_ir_with_packages(ir, &packages)
+            }
+            None => schema::Schema::from_ir_unbound(ir),
+        }
+        .map_err(schema_err)?;
+        db::require_dialect(inner.dialect).map_err(|e| schema_err(e.to_string()))?;
+        Ok(JsSchema { inner: Arc::new(inner), migrations: Arc::new(migrations) })
+    }
 }
 
 #[napi]
@@ -626,19 +672,23 @@ impl JsSchema {
 
     #[napi(constructor)]
     pub fn new(schema_json: String, packages: Option<std::collections::BTreeMap<String, String>>) -> napi::Result<Self> {
-        let mut ir: ir::SchemaIr =
+        let ir: ir::SchemaIr =
             ir::SchemaIr::from_json(&schema_json).map_err(schema_err)?;
-        monorm_core::behavior::prepare(&mut ir, Some("typescript")).map_err(schema_err)?;
-        let inner = match packages {
-            Some(packages) => {
-                let packages = packages.into_iter().map(|(id, dir)| (id, std::path::PathBuf::from(dir))).collect();
-                schema::Schema::from_ir_with_packages(ir, &packages)
-            }
-            None => schema::Schema::from_ir_unbound(ir),
+        Self::build(ir, packages, None)
+    }
+
+    /// The schema file `path`, compiled for its own dialect and checked on each other one: it carries the
+    /// logical form that migrations lower from.
+    #[napi(factory)]
+    pub fn from_file(env: &Env, path: String, apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<Self> {
+        let installed = installed(apps, extensions)?;
+        let compiled = migrate::dialects::compile(std::path::Path::new(&path), &installed).map_err(schema_err)?;
+        emit_warnings(env, &compiled.compiled)?;
+        for warning in &compiled.warnings {
+            Js(env.raw()).emit_warning(warning, "SchemaWarning")?;
         }
-        .map_err(schema_err)?;
-        db::require_dialect(inner.dialect).map_err(|e| schema_err(e.to_string()))?;
-        Ok(JsSchema { inner: Arc::new(inner) })
+        let (ir, _) = monorm_core::dsl::check(compiled.compiled.ir).map_err(schema_err)?;
+        Self::build(ir, None, Some(compiled.project))
     }
 
     /// SQL for an operation with parameters inlined. For debugging and tests only.
@@ -694,7 +744,7 @@ impl JsSchema {
     pub fn plan_migration(&self, dir: String, template: Option<String>, online: Option<bool>, name: Option<String>) -> napi::Result<String> {
         let template = name_template(template.as_deref())?;
         let opts = migrate::files::MakeOptions { name: name.as_deref(), template: &template, online: online.unwrap_or(false), ..Default::default() };
-        let (name, file) = migrate::files::next(std::path::Path::new(&dir), &self.inner, &opts).map_err(schema_err)?;
+        let (name, file) = migrate::files::next(std::path::Path::new(&dir), &*self.migrations.project()?, &opts).map_err(schema_err)?;
         let ops: Vec<_> = file
             .operations
             .iter()
@@ -708,8 +758,12 @@ impl JsSchema {
     #[napi]
     pub fn make_migration(&self, dir: String, name: Option<String>, empty: Option<bool>, online: Option<bool>, baseline: Option<bool>, template: Option<String>) -> napi::Result<Option<String>> {
         let template = name_template(template.as_deref())?;
-        let opts = migrate::files::MakeOptions { name: name.as_deref(), template: &template, empty: empty.unwrap_or(false), online: online.unwrap_or(false), baseline: baseline.unwrap_or(false) };
-        let made = migrate::files::make(std::path::Path::new(&dir), &self.inner, &opts).map_err(schema_err)?;
+        let opts = migrate::files::MakeOptions { name: name.as_deref(), template: &template, empty: empty.unwrap_or(false), online: online.unwrap_or(false) };
+        let project = self.migrations.project()?;
+        let made = migrate::files::make(std::path::Path::new(&dir), &project, &opts).map_err(schema_err)?;
+        if baseline.unwrap_or(false) {
+            migrate::files::make_baseline_rules(std::path::Path::new(&dir), &project, &template).map_err(schema_err)?;
+        }
         Ok(made.map(|(entry, _)| entry.name))
     }
 
@@ -717,16 +771,18 @@ impl JsSchema {
     #[napi]
     pub fn squash_migration(&self, dir: String, to: String, name: Option<String>, template: Option<String>) -> napi::Result<Vec<String>> {
         let template = name_template(template.as_deref())?;
-        let (entry, _) = migrate::files::squash(std::path::Path::new(&dir), self.inner.dialect, &to, name.as_deref(), &template).map_err(|m| tagged("MigrationError", m))?;
+        let (entry, _) = migrate::files::squash(std::path::Path::new(&dir), &to, name.as_deref(), &template).map_err(|m| tagged("MigrationError", m))?;
         Ok(vec![entry.name, entry.path.to_string_lossy().into_owned()])
     }
 
     /// The numbered operations of the migration `name` of `dir` with their SQL for this schema's dialect
     /// (what `sqlmigrate` prints).
     #[napi]
-    pub fn sqlmigrate(&self, dir: String, name: String, down: Option<bool>) -> napi::Result<String> {
+    pub fn sqlmigrate(&self, dir: String, name: String, down: Option<bool>, dialect: Option<String>) -> napi::Result<String> {
         let direction = if down.unwrap_or(false) { migrate::render::Direction::Down } else { migrate::render::Direction::Up };
-        migrate::render_migration(std::path::Path::new(&dir), &name, self.inner.dialect, direction).map_err(schema_err)
+        let project = self.migrations.project()?;
+        let lowering = project.lowering.for_dialect_name(dialect.as_deref()).map_err(schema_err)?;
+        migrate::render_migration(&lowering, std::path::Path::new(&dir), &name, direction).map_err(schema_err)
     }
 }
 
@@ -1090,11 +1146,17 @@ pub struct Engine {
     driver: Arc<dyn Driver>,
     target: Target,
     schema: Arc<schema::Schema>,
+    migrations: Arc<Migratable>,
     /// The settings of a `with_settings` engine, in force for each statement in a transaction.
     settings: Option<Vec<(String, String)>>,
 }
 
 impl Engine {
+    /// The lowering of the schema's project, for the migration commands.
+    fn lowering(&self) -> napi::Result<migrate::logical::Lowering> {
+        Ok(self.migrations.project()?.lowering.clone())
+    }
+
     fn conn(&self, tx: Option<&Transaction>) -> Arc<dyn Executor> {
         match (tx, &self.settings) {
             (Some(tx), Some(settings)) => db::SettingsTx::wrap(tx.inner.clone(), settings.clone()),
@@ -1400,7 +1462,7 @@ impl Engine {
     pub fn with_settings(&self, names: Vec<String>, values: Vec<String>) -> Engine {
         let settings: Vec<(String, String)> = names.into_iter().zip(values).collect();
         let driver: Arc<dyn Driver> = Arc::new(db::WithSettings::new(self.driver.clone(), settings.clone()));
-        Engine { driver, target: self.target, schema: self.schema.clone(), settings: Some(settings) }
+        Engine { driver, target: self.target, schema: self.schema.clone(), migrations: self.migrations.clone(), settings: Some(settings) }
     }
 
     /// True when a hook reads the scope: `scope()` then accepts any key.
@@ -1644,9 +1706,10 @@ impl Engine {
         ops: Option<String>,
     ) -> napi::Result<PromiseRaw<'env, Vec<String>>> {
         let driver = self.driver.clone();
+        let lowering = self.lowering()?;
         let slice = ops.as_deref().map(engine_migrate::parse_slice).transpose().map_err(engine_err)?;
         env.spawn_future(async move {
-            let done = engine_migrate::upgrade(&*driver, Path::new(&dir), target.as_deref(), slice, allow_destructive).await.map_err(engine_err)?;
+            let done = engine_migrate::upgrade(&*driver, &lowering, Path::new(&dir), target.as_deref(), slice, allow_destructive).await.map_err(engine_err)?;
             Ok(done.into_iter().map(|m| m.name).collect())
         })
     }
@@ -1666,10 +1729,13 @@ impl Engine {
     /// The live database against the newest snapshot of `dir`: JSON
     /// `{migration, steps: [{summary, sql}], gaps}`.
     #[napi]
-    pub fn migration_drift<'env>(&self, env: &'env Env, dir: String) -> napi::Result<PromiseRaw<'env, String>> {
+    pub fn migration_drift<'env>(&self, env: &'env Env, dir: String, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<PromiseRaw<'env, String>> {
         let driver = self.driver.clone();
+        let mut lowering = self.lowering()?;
+        // The snapshot may hold declarations that only an installed extension lowers.
+        lowering.extensions = installed(None, extensions)?.extensions;
         env.spawn_future(async move {
-            let d = monorm_engine::introspect::drift(&*driver, Path::new(&dir)).await.map_err(engine_err)?;
+            let d = monorm_engine::introspect::drift(&*driver, &lowering, Path::new(&dir)).await.map_err(engine_err)?;
             Ok(serde_json::json!({"migration": d.migration, "steps": d.steps, "gaps": d.gaps}).to_string())
         })
     }
@@ -1690,11 +1756,14 @@ impl Engine {
         target: Option<String>,
         allow_destructive: bool,
         ops: Option<String>,
+        extensions: Option<std::collections::HashMap<String, String>>,
     ) -> napi::Result<PromiseRaw<'env, Vec<MigrationPlan>>> {
         let driver = self.driver.clone();
+        let mut lowering = self.lowering()?;
+        lowering.extensions = installed(None, extensions)?.extensions;
         let slice = ops.as_deref().map(engine_migrate::parse_slice).transpose().map_err(engine_err)?;
         env.spawn_future(async move {
-            let plans = engine_migrate::plan_up(&*driver, Path::new(&dir), target.as_deref(), slice, Some(engine_migrate::Host::TypeScript), allow_destructive).await.map_err(engine_err)?;
+            let plans = engine_migrate::plan_up(&*driver, &lowering, Path::new(&dir), target.as_deref(), slice, Some(engine_migrate::Host::TypeScript), allow_destructive).await.map_err(engine_err)?;
             Ok(plans.into_iter().map(|p| MigrationPlan { inner: Arc::new(p) }).collect())
         })
     }
@@ -1712,11 +1781,14 @@ impl Engine {
         allow_destructive: bool,
         ops_migration: Option<String>,
         ops: Option<String>,
+        extensions: Option<std::collections::HashMap<String, String>>,
     ) -> napi::Result<PromiseRaw<'env, Vec<MigrationPlan>>> {
         let driver = self.driver.clone();
         let (down, slice) = down_args(steps, target, ops_migration, ops)?;
+        let mut lowering = self.lowering()?;
+        lowering.extensions = installed(None, extensions)?.extensions;
         env.spawn_future(async move {
-            let plans = engine_migrate::plan_down(&*driver, Path::new(&dir), down, slice.as_ref().map(|(n, s)| (n.as_str(), *s)), Some(engine_migrate::Host::TypeScript), force, allow_destructive).await.map_err(engine_err)?;
+            let plans = engine_migrate::plan_down(&*driver, &lowering, Path::new(&dir), down, slice.as_ref().map(|(n, s)| (n.as_str(), *s)), Some(engine_migrate::Host::TypeScript), force, allow_destructive).await.map_err(engine_err)?;
             Ok(plans.into_iter().map(|p| MigrationPlan { inner: Arc::new(p) }).collect())
         })
     }
@@ -1783,8 +1855,9 @@ impl Engine {
     ) -> napi::Result<PromiseRaw<'env, Vec<String>>> {
         let driver = self.driver.clone();
         let (down, slice) = down_args(steps, target, ops_migration, ops)?;
+        let lowering = self.lowering()?;
         env.spawn_future(async move {
-            let done = engine_migrate::downgrade(&*driver, Path::new(&dir), down, slice.as_ref().map(|(n, s)| (n.as_str(), *s)), force, allow_destructive).await.map_err(engine_err)?;
+            let done = engine_migrate::downgrade(&*driver, &lowering, Path::new(&dir), down, slice.as_ref().map(|(n, s)| (n.as_str(), *s)), force, allow_destructive).await.map_err(engine_err)?;
             Ok(done.into_iter().map(|m| m.name).collect())
         })
     }
@@ -1810,6 +1883,7 @@ pub fn connect<'env>(
     max_connections: u32,
     disable: Vec<String>,
 ) -> napi::Result<PromiseRaw<'env, Engine>> {
+    let migrations = schema.migrations.clone();
     let schema = schema.inner.clone();
     env.spawn_future(async move {
         let driver = db::connect_with_types(&url, max_connections as usize, schema.declared_types()).await.map_err(db_tagged)?;
@@ -1818,7 +1892,7 @@ pub fn connect<'env>(
             return Err(schema_err(format!("schema targets {}, connection uses {}", schema.dialect.name(), driver.dialect().name())));
         }
         let target = Target::new(driver.dialect()).without(&disable).map_err(query_err)?;
-        Ok(Engine { driver, target, schema, settings: None })
+        Ok(Engine { driver, target, schema, migrations, settings: None })
     })
 }
 

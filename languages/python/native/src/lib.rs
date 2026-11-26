@@ -206,19 +206,41 @@ fn many_extras(many: &ManyArg<'_>) -> PyResult<exec::ManyExtras> {
 struct PySchema {
     inner: Arc<schema::Schema>,
     classes: Arc<Classes>,
+    migrations: Arc<Migratable>,
 }
 
-#[pymethods]
+/// What the migration commands lower from. A schema file compiles to it for each dialect. The
+/// schema of a registry carries one stage only, so its project is built on first use.
+struct Migratable {
+    project: std::sync::OnceLock<Result<Arc<migrate::logical::Project>, String>>,
+    source: Option<ir::SchemaIr>,
+}
+
+impl Migratable {
+    fn ready(project: migrate::logical::Project) -> Self {
+        Migratable { project: std::sync::OnceLock::from(Ok(Arc::new(project))), source: None }
+    }
+
+    fn of_ir(ir: ir::SchemaIr) -> Self {
+        Migratable { project: std::sync::OnceLock::new(), source: Some(ir) }
+    }
+
+    fn project(&self) -> PyResult<Arc<migrate::logical::Project>> {
+        let built = self.project.get_or_init(|| match &self.source {
+            Some(ir) => migrate::logical::Project::of_lowered(ir).map(Arc::new),
+            None => Err("this schema carries no logical stage".into()),
+        });
+        built.clone().map_err(schema_err)
+    }
+}
+
 impl PySchema {
-    /// `classes` maps model names to the classes queries build instances of.
-    #[new]
-    /// `packages` maps an extension id to its package directory, for the libraries that the hook bindings name.
-    /// Without `packages` the hook bindings stay unresolved: migrations and code generation need no library.
-    #[pyo3(signature = (schema_json, classes = None, packages = None))]
-    fn new(py: Python<'_>, schema_json: &str, classes: Option<&Bound<'_, PyDict>>, packages: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<Self> {
-        let mut ir: ir::SchemaIr =
-            ir::SchemaIr::from_json(schema_json).map_err(schema_err)?;
+    fn build(py: Python<'_>, mut ir: ir::SchemaIr, classes: Option<&Bound<'_, PyDict>>, packages: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, project: Option<migrate::logical::Project>) -> PyResult<Self> {
         monorm_core::behavior::prepare(&mut ir, Some("python")).map_err(schema_err)?;
+        let migrations = match project {
+            Some(project) => Migratable::ready(project),
+            None => Migratable::of_ir(ir.clone()),
+        };
         let inner = match &packages {
             Some(packages) => schema::Schema::from_ir_with_packages(ir, packages),
             None => schema::Schema::from_ir_unbound(ir),
@@ -229,7 +251,38 @@ impl PySchema {
             Some(c) => Classes::new(py, &inner, c)?,
             None => Classes::empty(),
         };
-        Ok(PySchema { inner: Arc::new(inner), classes: Arc::new(classes) })
+        Ok(PySchema { inner: Arc::new(inner), classes: Arc::new(classes), migrations: Arc::new(migrations) })
+    }
+}
+
+#[pymethods]
+impl PySchema {
+    /// `classes` maps model names to the classes queries build instances of.
+    #[new]
+    /// `packages` maps an extension id to its package directory, for the libraries that the hook bindings name.
+    /// Without `packages` the hook bindings stay unresolved: migrations and code generation need no library.
+    #[pyo3(signature = (schema_json, classes = None, packages = None))]
+    fn new(py: Python<'_>, schema_json: &str, classes: Option<&Bound<'_, PyDict>>, packages: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<Self> {
+        let ir: ir::SchemaIr =
+            ir::SchemaIr::from_json(schema_json).map_err(schema_err)?;
+        Self::build(py, ir, classes, packages, None)
+    }
+
+    /// The schema file `path`, compiled for its own dialect and checked on each other one: it carries the
+    /// logical form that migrations lower from.
+    #[staticmethod]
+    #[pyo3(signature = (path, apps = None, extensions = None))]
+    fn from_file(py: Python<'_>, path: &str, apps: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<Self> {
+        let installed = installed(apps, extensions)?;
+        let compiled = migrate::dialects::compile(std::path::Path::new(path), &installed).map_err(schema_err)?;
+        emit_warnings(py, &compiled.compiled)?;
+        let category = py.get_type::<errors::SchemaWarning>();
+        for warning in &compiled.warnings {
+            let message = std::ffi::CString::new(warning.replace('\0', "")).unwrap_or_default();
+            PyErr::warn(py, &category, &message, 1)?;
+        }
+        let (ir, _) = monorm_core::dsl::check(compiled.compiled.ir).map_err(schema_err)?;
+        Self::build(py, ir, None, None, Some(compiled.project))
     }
 
     /// `Engine.prepare_read` without a connection: `sql()` and `inspect()` only.
@@ -359,18 +412,22 @@ impl PySchema {
     fn plan_migration(&self, dir: &str, template: Option<&str>, online: bool, name: Option<&str>) -> PyResult<(String, Vec<(String, Option<String>, bool, bool)>)> {
         let template = name_template(template)?;
         let opts = migrate::files::MakeOptions { name, template: &template, online, ..Default::default() };
-        let (name, file) = migrate::files::next(std::path::Path::new(dir), &self.inner, &opts).map_err(schema_err)?;
+        let (name, file) = migrate::files::next(std::path::Path::new(dir), &*self.migrations.project()?, &opts).map_err(schema_err)?;
         Ok((name, file.operations.iter().map(|o| (o.summary(), o.warning(), o.destructive(), o.atomic)).collect()))
     }
 
     /// Writes the next migration into `dir`; returns its name, or `None` when nothing changed
-    /// (and not `empty`). With `baseline` the state is the baseline form: a trigger that replaces a
-    /// database rule is left out, and the rule is recorded.
+    /// (and not `empty`). With `baseline` a second migration follows when the database holds a rule
+    /// that a trigger replaces: it drops the rule and creates the trigger.
     #[pyo3(signature = (dir, name = None, empty = false, online = false, baseline = false, template = None))]
     fn make_migration(&self, dir: &str, name: Option<&str>, empty: bool, online: bool, baseline: bool, template: Option<&str>) -> PyResult<Option<String>> {
         let template = name_template(template)?;
-        let opts = migrate::files::MakeOptions { name, template: &template, empty, online, baseline };
-        let made = migrate::files::make(std::path::Path::new(dir), &self.inner, &opts).map_err(schema_err)?;
+        let opts = migrate::files::MakeOptions { name, template: &template, empty, online };
+        let project = self.migrations.project()?;
+        let made = migrate::files::make(std::path::Path::new(dir), &project, &opts).map_err(schema_err)?;
+        if baseline {
+            migrate::files::make_baseline_rules(std::path::Path::new(dir), &project, &template).map_err(schema_err)?;
+        }
         Ok(made.map(|(entry, _)| entry.name))
     }
 
@@ -378,16 +435,18 @@ impl PySchema {
     #[pyo3(signature = (dir, to, name = None, template = None))]
     fn squash_migration(&self, dir: &str, to: &str, name: Option<&str>, template: Option<&str>) -> PyResult<(String, std::path::PathBuf)> {
         let template = name_template(template)?;
-        let (entry, _) = migrate::files::squash(std::path::Path::new(dir), self.inner.dialect, to, name, &template).map_err(errors::MigrationError::new_err)?;
+        let (entry, _) = migrate::files::squash(std::path::Path::new(dir), to, name, &template).map_err(errors::MigrationError::new_err)?;
         Ok((entry.name, entry.path))
     }
 
     /// The numbered operations of the migration `name` of `dir` with their SQL for this schema's dialect
     /// (what `sqlmigrate` prints).
-    #[pyo3(signature = (dir, name, down = false))]
-    fn sqlmigrate(&self, dir: &str, name: &str, down: bool) -> PyResult<String> {
+    #[pyo3(signature = (dir, name, down = false, dialect = None))]
+    fn sqlmigrate(&self, dir: &str, name: &str, down: bool, dialect: Option<&str>) -> PyResult<String> {
         let direction = if down { migrate::render::Direction::Down } else { migrate::render::Direction::Up };
-        migrate::render_migration(std::path::Path::new(dir), name, self.inner.dialect, direction).map_err(schema_err)
+        let project = self.migrations.project()?;
+        let lowering = project.lowering.for_dialect_name(dialect).map_err(schema_err)?;
+        migrate::render_migration(&lowering, std::path::Path::new(dir), name, direction).map_err(schema_err)
     }
 }
 
@@ -738,12 +797,18 @@ struct Engine {
     target: Target,
     schema: Arc<schema::Schema>,
     classes: Arc<Classes>,
+    migrations: Arc<Migratable>,
     /// The settings of a `with_settings` engine: a statement in a transaction runs with them
     /// in force, and a transaction that changed them puts the old ones back first.
     settings: Option<Vec<(String, String)>>,
 }
 
 impl Engine {
+    /// The lowering of the schema's project, for the migration commands.
+    fn lowering(&self) -> PyResult<migrate::logical::Lowering> {
+        Ok(self.migrations.project()?.lowering.clone())
+    }
+
     fn conn(&self, tx: Option<&Bound<'_, Transaction>>) -> Arc<dyn Executor> {
         match (tx, &self.settings) {
             (Some(tx), Some(settings)) => db::SettingsTx::wrap(tx.get().inner.clone(), settings.clone()),
@@ -1095,7 +1160,7 @@ impl Engine {
     fn with_settings(&self, names: Vec<String>, values: Vec<String>) -> Engine {
         let settings: Vec<(String, String)> = names.into_iter().zip(values).collect();
         let driver: Arc<dyn Driver> = Arc::new(db::WithSettings::new(self.driver.clone(), settings.clone()));
-        Engine { driver, target: self.target, schema: self.schema.clone(), classes: self.classes.clone(), settings: Some(settings) }
+        Engine { driver, target: self.target, schema: self.schema.clone(), classes: self.classes.clone(), migrations: self.migrations.clone(), settings: Some(settings) }
     }
 
     /// True when a hook reads the scope: `scope()` then accepts any key.
@@ -1332,9 +1397,10 @@ impl Engine {
     #[pyo3(signature = (dir, target = None, allow_destructive = false, ops = None))]
     fn migrate_up<'py>(&self, py: Python<'py>, dir: PathBuf, target: Option<String>, allow_destructive: bool, ops: Option<String>) -> PyResult<Bound<'py, PyAny>> {
         let driver = self.driver.clone();
+        let lowering = self.lowering()?;
         let slice = ops.as_deref().map(engine_migrate::parse_slice).transpose().map_err(engine_err)?;
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let done = engine_migrate::upgrade(&*driver, &dir, target.as_deref(), slice, allow_destructive).await.map_err(engine_err)?;
+            let done = engine_migrate::upgrade(&*driver, &lowering, &dir, target.as_deref(), slice, allow_destructive).await.map_err(engine_err)?;
             Ok(done.into_iter().map(|m| m.name).collect::<Vec<_>>())
         })
     }
@@ -1354,10 +1420,14 @@ impl Engine {
 
     /// The live database against the newest snapshot of `dir`:
     /// `(migration, [(summary, sql, warning)], gaps)`.
-    fn migration_drift<'py>(&self, py: Python<'py>, dir: PathBuf) -> PyResult<Bound<'py, PyAny>> {
+    #[pyo3(signature = (dir, extensions = None))]
+    fn migration_drift<'py>(&self, py: Python<'py>, dir: PathBuf, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<Bound<'py, PyAny>> {
         let driver = self.driver.clone();
+        let mut lowering = self.lowering()?;
+        // The snapshot may hold declarations that only an installed extension lowers.
+        lowering.extensions = installed(None, extensions)?.extensions;
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let d = monorm_engine::introspect::drift(&*driver, &dir).await.map_err(engine_err)?;
+            let d = monorm_engine::introspect::drift(&*driver, &lowering, &dir).await.map_err(engine_err)?;
             Ok((d.migration, d.steps.into_iter().map(|s| (s.summary, s.sql, s.warning)).collect::<Vec<_>>(), d.gaps))
         })
     }
@@ -1372,19 +1442,21 @@ impl Engine {
 
     /// The work `migrate_up` would do for the Python host: one plan for each migration (see
     /// [`MigrationPlan`]). The caller runs the groups of each plan.
-    #[pyo3(signature = (dir, target = None, allow_destructive = false, ops = None))]
-    fn migration_plan_up<'py>(&self, py: Python<'py>, dir: PathBuf, target: Option<String>, allow_destructive: bool, ops: Option<String>) -> PyResult<Bound<'py, PyAny>> {
+    #[pyo3(signature = (dir, target = None, allow_destructive = false, ops = None, extensions = None))]
+    fn migration_plan_up<'py>(&self, py: Python<'py>, dir: PathBuf, target: Option<String>, allow_destructive: bool, ops: Option<String>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<Bound<'py, PyAny>> {
         let driver = self.driver.clone();
+        let mut lowering = self.lowering()?;
+        lowering.extensions = installed(None, extensions)?.extensions;
         let slice = ops.as_deref().map(engine_migrate::parse_slice).transpose().map_err(engine_err)?;
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let plans = engine_migrate::plan_up(&*driver, &dir, target.as_deref(), slice, Some(engine_migrate::Host::Python), allow_destructive).await.map_err(engine_err)?;
+            let plans = engine_migrate::plan_up(&*driver, &lowering, &dir, target.as_deref(), slice, Some(engine_migrate::Host::Python), allow_destructive).await.map_err(engine_err)?;
             Ok(plans.into_iter().map(|p| MigrationPlan { inner: Arc::new(p) }).collect::<Vec<_>>())
         })
     }
 
     /// The work `migrate_down` would do for the Python host (see `migration_plan_up`). `ops` is
     /// `(migration, "A-B")`.
-    #[pyo3(signature = (dir, steps = 1, target = None, force = false, allow_destructive = false, ops = None))]
+    #[pyo3(signature = (dir, steps = 1, target = None, force = false, allow_destructive = false, ops = None, extensions = None))]
     #[allow(clippy::too_many_arguments)]
     fn migration_plan_down<'py>(
         &self,
@@ -1395,11 +1467,14 @@ impl Engine {
         force: bool,
         allow_destructive: bool,
         ops: Option<(String, String)>,
+        extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let driver = self.driver.clone();
         let (down, slice) = down_args(steps, target, ops)?;
+        let mut lowering = self.lowering()?;
+        lowering.extensions = installed(None, extensions)?.extensions;
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let plans = engine_migrate::plan_down(&*driver, &dir, down, slice.as_ref().map(|(n, s)| (n.as_str(), *s)), Some(engine_migrate::Host::Python), force, allow_destructive).await.map_err(engine_err)?;
+            let plans = engine_migrate::plan_down(&*driver, &lowering, &dir, down, slice.as_ref().map(|(n, s)| (n.as_str(), *s)), Some(engine_migrate::Host::Python), force, allow_destructive).await.map_err(engine_err)?;
             Ok(plans.into_iter().map(|p| MigrationPlan { inner: Arc::new(p) }).collect::<Vec<_>>())
         })
     }
@@ -1471,8 +1546,9 @@ impl Engine {
     ) -> PyResult<Bound<'py, PyAny>> {
         let driver = self.driver.clone();
         let (down, slice) = down_args(steps, target, ops)?;
+        let lowering = self.lowering()?;
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let done = engine_migrate::downgrade(&*driver, &dir, down, slice.as_ref().map(|(n, s)| (n.as_str(), *s)), force, allow_destructive).await.map_err(engine_err)?;
+            let done = engine_migrate::downgrade(&*driver, &lowering, &dir, down, slice.as_ref().map(|(n, s)| (n.as_str(), *s)), force, allow_destructive).await.map_err(engine_err)?;
             Ok(done.into_iter().map(|m| m.name).collect::<Vec<_>>())
         })
     }
@@ -1692,6 +1768,7 @@ fn connect<'py>(
     disable: Vec<String>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let classes = schema.get().classes.clone();
+    let migrations = schema.get().migrations.clone();
     let schema = schema.get().inner.clone();
     pyo3_async_runtimes::tokio::future_into_py(py, async move {
         let driver = db::connect_with_types(&url, max_connections as usize, schema.declared_types()).await.map_err(db_err)?;
@@ -1700,7 +1777,7 @@ fn connect<'py>(
             return Err(schema_err(format!("schema targets {}, connection uses {}", schema.dialect.name(), driver.dialect().name())));
         }
         let target = Target::new(driver.dialect()).without(&disable).map_err(query_err)?;
-        Ok(Engine { driver, target, schema, classes, settings: None })
+        Ok(Engine { driver, target, schema, classes, migrations, settings: None })
     })
 }
 

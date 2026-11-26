@@ -80,6 +80,8 @@ class PreparedRead:
 
 @final
 class Schema:
+    @staticmethod
+    def from_file(path: str, apps: dict[str, str] | None = None, extensions: dict[str, str] | None = None) -> Schema: ...
     def prepare_read(self, op_json: str, n: int, declared: Sequence[str | None]) -> PreparedRead: ...
     def inspect(self, op_json: str, params: list[Any]) -> str: ...
     def inspect_insert(
@@ -137,7 +139,7 @@ class Schema:
         baseline: bool = False,
         template: str | None = None,
     ) -> str | None: ...
-    def sqlmigrate(self, dir: str, name: str, down: bool = False) -> str: ...
+    def sqlmigrate(self, dir: str, name: str, down: bool = False, dialect: str | None = None) -> str: ...
     def squash_migration(self, dir: str, to: str, name: str | None = None, template: str | None = None) -> tuple[str, Path]: ...
 
 @final
@@ -430,7 +432,7 @@ class Engine:
         self, extensions: dict[str, str] | None = None
     ) -> Awaitable[tuple[str, list[str], list[tuple[str, str, str | None]], list[tuple[str, str]], str]]: ...
     def migration_drift(
-        self, dir: str
+        self, dir: str, extensions: dict[str, str] | None = None
     ) -> Awaitable[tuple[str | None, list[tuple[str, str, str | None]], list[str]]]: ...
     def migrate_baseline(self, dir: str) -> Awaitable[str]: ...
     def migration_plan_up(
@@ -439,6 +441,7 @@ class Engine:
         target: str | None = None,
         allow_destructive: bool = False,
         ops: str | None = None,
+        extensions: dict[str, str] | None = None,
     ) -> Awaitable[list[MigrationPlan]]: ...
     def migration_plan_down(
         self,
@@ -448,6 +451,7 @@ class Engine:
         force: bool = False,
         allow_destructive: bool = False,
         ops: tuple[str, str] | None = None,
+        extensions: dict[str, str] | None = None,
     ) -> Awaitable[list[MigrationPlan]]: ...
     def migration_begin_group(
         self, plan: MigrationPlan, k: int, allow_destructive: bool = False

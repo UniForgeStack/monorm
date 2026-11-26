@@ -12,7 +12,7 @@
 //!   generate [python|typescript|rust] [-o FILE] [--import MODULE] [--query-set Model=TARGET]... [--model-methods Model=TARGET]...
 //!   makemigrations [name] [--empty] [--check]
 //!   squashmigrations --to <migration> [--name NAME]
-//!   sqlmigrate <migration> [--down]
+//!   sqlmigrate <migration> [--down] [--dialect postgres|sqlite]
 //!   migrate [target] [--allow-destructive]
 //!   rollback [--steps N | --to <migration>|zero] [--allow-destructive]
 //!   showmigrations
@@ -91,7 +91,8 @@ const COMMANDS: &str = "  init [dir] [--lang python|typescript] [--tool uv|pip|n
                                            write the next migration from schema changes
   squashmigrations --to <migration> [--name NAME]
                                            fold the first migrations, up to --to, into one folder and delete them
-  sqlmigrate <migration> [--down]          print a migration's SQL
+  sqlmigrate <migration> [--down] [--dialect postgres|sqlite]
+                                           print a migration's SQL, for the dialect of the project or another one
   migrate [target] [--allow-destructive]   apply pending migrations; a drop on a table with rows needs the flag
   rollback [--steps N | --to <migration>|zero] [--allow-destructive]
                                            revert applied migrations (default: the last one)
@@ -149,7 +150,7 @@ struct Args {
 }
 
 const FLAGS: [&str; 11] = ["--native", "--empty", "--check", "--down", "--force", "--unmanaged", "--strict", "--allow-destructive", "--yes", "-h", "--help"];
-const VALUED: [&str; 22] = ["--models", "--lang", "--tool", "--db", "--ext", "--schema", "--dir", "--url", "-o", "--out", "--import", "--name", "--steps", "--to", "--rename", "--restore", "--query-set", "--model-methods", "--ext-dir", "--app", "--extension", "--extension-module"];
+const VALUED: [&str; 23] = ["--dialect", "--models", "--lang", "--tool", "--db", "--ext", "--schema", "--dir", "--url", "-o", "--out", "--import", "--name", "--steps", "--to", "--rename", "--restore", "--query-set", "--model-methods", "--ext-dir", "--app", "--extension", "--extension-module"];
 
 impl Args {
     fn parse(raw: &[String]) -> Result<Self> {
@@ -322,6 +323,17 @@ fn load(path: &Path, args: &Args) -> Result<(monorm_core::ir::SchemaIr, monorm_c
     dsl::check(project.ir).map_err(Failure::Failed)
 }
 
+/// `load`, and the logical form of the project for each dialect: what the migration commands lower from.
+fn load_project(path: &Path, args: &Args) -> Result<(monorm_core::ir::SchemaIr, monorm_core::schema::Schema, files::logical::Project)> {
+    let compiled = files::dialects::compile(path, &args.installed()?).map_err(Failure::Failed)?;
+    print_warnings(&compiled.compiled);
+    for warning in &compiled.warnings {
+        eprintln!("{warning}");
+    }
+    let (ir, schema) = dsl::check(compiled.compiled.ir).map_err(Failure::Failed)?;
+    Ok((ir, schema, compiled.project))
+}
+
 fn print_warnings(project: &dsl::CompiledProject) {
     for warning in &project.warnings {
         eprintln!("{warning}");
@@ -476,8 +488,13 @@ async fn command(argv: &[String], host: Host) -> Result<i32> {
             args.allow(command, &["--native"], 0)?;
             if !args.flag("--native") { return Err(Failure::Usage("fmt requires --native".into())); }
             let dir = migrations_dir(&args, &settings)?;
-            let (_, compiled) = load(&schema, &args)?;
-            let previous = if files::files::list(&dir).map_err(Failure::Failed)?.is_empty() { Default::default() } else { files::files::latest_state(&dir, compiled.dialect).map_err(Failure::Failed)? };
+            let (_, _, project) = load_project(&schema, &args)?;
+            let previous = if files::files::list(&dir).map_err(Failure::Failed)?.is_empty() {
+                Default::default()
+            } else {
+                let state = files::files::latest_state(&dir).map_err(Failure::Failed)?;
+                files::snapshot(&project.lowering.schema(&state).map_err(Failure::Failed)?).map_err(Failure::Failed)?
+            };
             let conversion = dsl::native::prepare(&schema, &args.installed()?, &previous).map_err(Failure::Failed)?;
             for report in conversion.reports { eprintln!("{report}"); }
             for (path, source) in conversion.files {
@@ -507,14 +524,18 @@ async fn command(argv: &[String], host: Host) -> Result<i32> {
         "makemigrations" => {
             args.allow(command, &["--name", "--empty", "--check"], 1)?;
             let dir = migrations_dir(&args, &settings)?;
-            let (_, compiled) = load(&schema, &args)?;
+            let (_, _, project) = load_project(&schema, &args)?;
             let template = migrations_name(&args, &settings)?;
             let name = args.arg(0).or(args.opt(&["--name"]));
-            let opts = files::files::MakeOptions { name, template: &template, empty: false, online: migrations_online(&args, &settings)?, baseline: false };
+            let opts = files::files::MakeOptions { name, template: &template, empty: false, online: migrations_online(&args, &settings)? };
             if args.flag("--check") {
-                let (_, file) = files::files::next(&dir, &compiled, &opts).map_err(Failure::Failed)?;
-                let changes = file.operations.iter().filter(|o| matches!(o.kind, files::ops::OpKind::Schema(_) | files::ops::OpKind::Separate { .. })).count();
+                let (name, file) = files::files::next(&dir, &project, &opts).map_err(Failure::Failed)?;
+                let changes = file.operations.iter().filter(|o| matches!(o.kind, files::ops::OpKind::Logical(_) | files::ops::OpKind::Separate { .. })).count();
                 print_operations(&file.operations);
+                if changes > 0 {
+                    let start = files::files::latest_state(&dir).map_err(Failure::Failed)?;
+                    for warning in files::dialects::lowering_warnings(&project.lowering, &dir, &name, &file, &start) { eprintln!("{warning}"); }
+                }
                 if changes > 0 {
                     eprintln!("the schema has changes without a migration");
                     return Ok(1);
@@ -522,11 +543,13 @@ async fn command(argv: &[String], host: Host) -> Result<i32> {
                 return Ok(0);
             }
             let opts = files::files::MakeOptions { empty: args.flag("--empty"), ..opts };
-            match files::files::make(&dir, &compiled, &opts).map_err(Failure::Failed)? {
+            let start = files::files::latest_state(&dir).map_err(Failure::Failed)?;
+            match files::files::make(&dir, &project, &opts).map_err(Failure::Failed)? {
                 None => println!("No changes."),
                 Some((entry, file)) => {
                     println!("Created {}", entry.path.display());
                     print_operations(&file.operations);
+                    for warning in files::dialects::lowering_warnings(&project.lowering, &dir, &entry.name, &file, &start) { eprintln!("{warning}"); }
                 }
             }
         }
@@ -534,19 +557,19 @@ async fn command(argv: &[String], host: Host) -> Result<i32> {
             args.allow(command, &["--to", "--name"], 0)?;
             let to = args.opt(&["--to"]).ok_or_else(|| Failure::Usage("squashmigrations needs --to <migration>".into()))?;
             let dir = migrations_dir(&args, &settings)?;
-            let (_, compiled) = load(&schema, &args)?;
             let template = migrations_name(&args, &settings)?;
-            let (entry, file) = files::files::squash(&dir, compiled.dialect, to, args.opt(&["--name"]), &template).map_err(Failure::Failed)?;
+            let (entry, file) = files::files::squash(&dir, to, args.opt(&["--name"]), &template).map_err(Failure::Failed)?;
             println!("Created {} (replaces {} migrations)", entry.path.display(), file.replaces.len());
             println!("Keep the replaced files until every database has passed them.");
         }
         "sqlmigrate" => {
-            args.allow(command, &["--down"], 1)?;
+            args.allow(command, &["--down", "--dialect"], 1)?;
             let name = args.arg(0).ok_or_else(|| Failure::Usage("sqlmigrate needs a migration".into()))?;
             let dir = migrations_dir(&args, &settings)?;
-            let (_, compiled) = load(&schema, &args)?;
+            let (_, _, project) = load_project(&schema, &args)?;
+            let lowering = project.lowering.for_dialect_name(args.opt(&["--dialect"])).map_err(Failure::Usage)?;
             let direction = if args.flag("--down") { files::render::Direction::Down } else { files::render::Direction::Up };
-            print!("{}", files::render_migration(&dir, name, compiled.dialect, direction).map_err(Failure::Failed)?);
+            print!("{}", files::render_migration(&lowering, &dir, name, direction).map_err(Failure::Failed)?);
         }
         "migrate" | "rollback" | "showmigrations" | "pull" | "baseline" | "drift" | "audit" => {
             match command {
@@ -865,7 +888,8 @@ async fn database(command: &str, args: &Args, settings: &Settings, dir: &Path, s
                 if slice.is_some() && args.arg(0).is_none() {
                     return Err(Failure::Usage("--ops needs one named migration: migrate <migration> --ops A-B".into()));
                 }
-                let done = migrate::upgrade(&*driver, dir, args.arg(0), slice, args.flag("--allow-destructive")).await?;
+                let (_, _, project) = load_project(schema, args)?;
+                let done = migrate::upgrade(&*driver, &project.lowering, dir, args.arg(0), slice, args.flag("--allow-destructive")).await?;
                 for m in &done {
                     println!("Applied {}", m.name);
                 }
@@ -887,7 +911,8 @@ async fn database(command: &str, args: &Args, settings: &Settings, dir: &Path, s
                     (None, Some(_)) => return Err(Failure::Usage("rollback names a migration only with --ops; use --to or --steps to pick migrations".into())),
                     (None, None) => None,
                 };
-                let done = migrate::downgrade(&*driver, dir, down, slice, args.flag("--force"), args.flag("--allow-destructive")).await?;
+                let (_, _, project) = load_project(schema, args)?;
+                let done = migrate::downgrade(&*driver, &project.lowering, dir, down, slice, args.flag("--force"), args.flag("--allow-destructive")).await?;
                 for m in &done {
                     println!("Reverted {}", m.name);
                 }
@@ -923,22 +948,25 @@ async fn database(command: &str, args: &Args, settings: &Settings, dir: &Path, s
                 }
             }
             "baseline" => {
-                let (_, compiled) = load(schema, args)?;
+                let (_, _, project) = load_project(schema, args)?;
                 let applied = migrate::applied_names(&*driver).await?;
                 if !applied.is_empty() {
                     return Err(failed(format!("the database already has applied migrations ({}); baseline only marks the first", applied.join(", "))));
                 }
                 if files::files::list(dir).map_err(failed)?.is_empty() {
                     let template = migrations_name(args, settings)?;
-                    let opts = files::files::MakeOptions { template: &template, baseline: true, ..Default::default() };
-                    if let Some((entry, _)) = files::files::make(dir, &compiled, &opts).map_err(failed)? {
+                    let opts = files::files::MakeOptions { template: &template, ..Default::default() };
+                    if let Some((entry, _)) = files::files::make(dir, &project, &opts).map_err(failed)? {
                         println!("Created {}", entry.path.display());
+                    }
+                    if let Some((entry, _)) = files::files::make_baseline_rules(dir, &project, &template).map_err(failed)? {
+                        println!("Created {}: it creates the triggers that replace the rules of the database; run `migrate` to apply it", entry.path.display());
                     }
                 }
                 let m = migrate::baseline(&*driver, dir).await?;
                 println!("Marked {} as applied", m.name);
                 // the mark is done: a failed check is a warning, not a failed baseline
-                match introspect::drift(&*driver, dir).await {
+                match introspect::drift(&*driver, &project.lowering, dir).await {
                     Ok(found) if !found.steps.is_empty() => {
                         println!("warning: the database differs from {}; a migration to it would:", m.name);
                         print_steps(&found.steps);
@@ -999,7 +1027,8 @@ async fn database(command: &str, args: &Args, settings: &Settings, dir: &Path, s
                 return Ok(i32::from(args.flag("--strict") && !found.is_empty()));
             }
             "drift" => {
-                let found = introspect::drift(&*driver, dir).await?;
+                let (_, _, project) = load_project(schema, args)?;
+                let found = introspect::drift(&*driver, &project.lowering, dir).await?;
                 let against = found.migration.as_deref().unwrap_or("an empty migrations directory");
                 if found.steps.is_empty() {
                     println!("No drift from {against}.");

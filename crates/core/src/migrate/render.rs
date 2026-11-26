@@ -1,16 +1,17 @@
 //! The SQL and the code calls of a migration file, in transaction groups.
 //!
 //! The state before each operation is the replay of the operations before it
-//! ([`super::replay`]). A run of schema operations that needs no group of its own renders as one
-//! unit: PostgreSQL renders each operation, SQLite rebuilds the tables once for the run. The
-//! reverse of a run is the diff from its state after to its state before.
+//! ([`super::logical::apply`]). A run of schema operations that needs no group of its own renders as one
+//! unit. Lowering turns the state before and the state after the run into physical states for the
+//! dialect, and the physical differ gives the SQL: PostgreSQL renders each operation, SQLite rebuilds
+//! the tables once for the run. The reverse of a run is the diff from its state after to its state before.
 
 use std::path::Path;
 
-use super::diff::{self, Op};
-use super::model::{DbSchema, Renames};
+use super::diff::Op;
+use super::logical::{self, LOp, Lowering, State};
 use super::ops::{CodeReverse, MigrationFile, OpKind, Operation, Reverse, RunCode, RunSql};
-use super::{pg, replay, sqlite, steps_with, Step};
+use super::{pg, sqlite, steps_with, Step};
 use crate::dialect::Dialect;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,20 +105,20 @@ impl Rendered {
 #[allow(clippy::large_enum_variant)]
 enum Unit {
     /// Schema operations that run as one unit; `atomic` is false for one operation of its own.
-    Schema { ops: Vec<Op>, before: DbSchema, after: DbSchema, first: usize, last: usize, atomic: bool },
+    Schema { ops: Vec<LOp>, before: State, after: State, first: usize, last: usize, atomic: bool },
     Sql { sql: RunSql, number: usize, atomic: bool },
     Code { code: RunCode, number: usize, atomic: bool },
     Commit,
 }
 
 struct Pending {
-    ops: Vec<Op>,
-    before: DbSchema,
+    ops: Vec<LOp>,
+    before: State,
     first: usize,
     last: usize,
 }
 
-fn flush(units: &mut Vec<Unit>, pending: &mut Option<Pending>, state: &DbSchema) {
+fn flush(units: &mut Vec<Unit>, pending: &mut Option<Pending>, state: &State) {
     if let Some(p) = pending.take() {
         units.push(Unit::Schema { ops: p.ops, before: p.before, after: state.clone(), first: p.first, last: p.last, atomic: true });
     }
@@ -125,24 +126,24 @@ fn flush(units: &mut Vec<Unit>, pending: &mut Option<Pending>, state: &DbSchema)
 
 /// The units of `ops`, and `state` moved to the state after them. `number` maps the position of an
 /// operation to its number in the file.
-fn build(ops: &[Operation], number: &dyn Fn(usize) -> usize, state: &mut DbSchema, name: &str) -> Result<Vec<Unit>, String> {
+fn build(ops: &[Operation], number: &dyn Fn(usize) -> usize, state: &mut State, name: &str) -> Result<Vec<Unit>, String> {
     let mut units = vec![];
     let mut pending: Option<Pending> = None;
     for (i, op) in ops.iter().enumerate() {
         let n = number(i);
         let at = |e: String| format!("{name}: operation {n}: {e}");
         match &op.kind {
-            OpKind::Schema(s) if !op.atomic => {
+            OpKind::Logical(s) if !op.atomic => {
                 flush(&mut units, &mut pending, state);
                 let before = state.clone();
-                replay::apply(state, s).map_err(at)?;
+                logical::apply(state, s);
                 units.push(Unit::Schema { ops: vec![s.clone()], before, after: state.clone(), first: n, last: n, atomic: false });
             }
-            OpKind::Schema(s) => {
+            OpKind::Logical(s) => {
                 let p = pending.get_or_insert_with(|| Pending { ops: vec![], before: state.clone(), first: n, last: n });
                 p.ops.push(s.clone());
                 p.last = n;
-                replay::apply_operation(state, op).map_err(at)?;
+                logical::apply(state, s);
             }
             OpKind::RunSql(r) => {
                 flush(&mut units, &mut pending, state);
@@ -166,9 +167,7 @@ fn build(ops: &[Operation], number: &dyn Fn(usize) -> usize, state: &mut DbSchem
                     let mut inner = state.clone();
                     units.extend(build(database, &|_| n, &mut inner, name)?);
                 }
-                for c in changes {
-                    replay::apply_operation(state, c).map_err(at)?;
-                }
+                for c in changes { logical::apply_operation(state, c); }
             }
         }
     }
@@ -176,64 +175,27 @@ fn build(ops: &[Operation], number: &dyn Fn(usize) -> usize, state: &mut DbSchem
     Ok(units)
 }
 
-/// The renames of a run: new table to the table of the state before, and new column to its old one.
-fn run_renames(ops: &[Op]) -> Renames {
-    let mut r = Renames::default();
-    for op in ops {
-        match op {
-            Op::RenameTable { from, to } => {
-                let origin = r.tables.remove(from).unwrap_or_else(|| from.clone());
-                r.tables.insert(to.clone(), origin);
-                let moved: Vec<_> = r.columns.keys().filter(|(t, _)| t == from).cloned().collect();
-                for key in moved {
-                    if let Some(v) = r.columns.remove(&key) { r.columns.insert((to.clone(), key.1), v); }
-                }
-            }
-            Op::RenameColumn { table, from, to } => {
-                let origin = r.columns.remove(&(table.clone(), from.clone())).unwrap_or_else(|| from.clone());
-                r.columns.insert((table.clone(), to.clone()), origin);
-            }
-            _ => {}
-        }
-    }
-    r
-}
-
-/// The key renames of the run seen from the state after it, as they run on the state before.
-fn reverse_fills(ops: &[Op], renames: &Renames) -> Vec<Op> {
-    ops.iter().rev().filter_map(|op| match op {
-        Op::RenameJsonKey { table, column, holder, lists, from, to } => {
-            let old_table = renames.tables.get(table).cloned().unwrap_or_else(|| table.clone());
-            let old_column = renames.columns.get(&(table.clone(), column.clone())).cloned().unwrap_or_else(|| column.clone());
-            Some(Op::RenameJsonKey { table: old_table, column: old_column, holder: holder.clone(), lists: lists.clone(), from: to.clone(), to: from.clone() })
-        }
-        _ => None,
-    }).collect()
-}
-
-fn schema_steps(ops: &[Op], before: &DbSchema, after: &DbSchema, direction: Direction, atomic: bool, name: &str, number: usize) -> Result<Vec<Step>, String> {
+/// The SQL of one run of logical operations, from the physical states of the project before and after it.
+/// The two states go through every pass for the dialect of `lowering`, so what a pass adds (a trigger, a column) is part of the run.
+fn schema_steps(lowering: &Lowering, ops: &[LOp], before: &State, after: &State, direction: Direction, atomic: bool, (name, number): (&str, usize)) -> Result<Vec<Step>, String> {
     let at = |e: String| format!("{name}: operation {number}: {e}");
-    let sqlite_run = after.dialect == Dialect::Sqlite;
-    if !atomic && sqlite_run {
-        return Err(at("\"atomic\": false is not supported on SQLite; it has no statement that cannot run in a transaction".into()));
-    }
-    let renames = run_renames(ops);
+    if ops.is_empty() { return Ok(vec![]); }
+    let previous = super::snapshot(&lowering.schema(before).map_err(at)?).map_err(at)?;
+    let renames = logical::run_renames(before, ops);
+    let after_schema = lowering.schema(after).map_err(at)?;
+    let p = super::prepare_with(&after_schema, &previous, false, Some(&renames)).map_err(at)?;
     let online = move |_: &Op| pg::Online { concurrently: !atomic };
-    let has_schema = !ops.is_empty();
-    match (direction, sqlite_run) {
-        (_, _) if !has_schema => Ok(vec![]),
-        (Direction::Up, false) => Ok(steps_with(ops, after, online)),
-        (Direction::Up, true) => {
-            let fills: Vec<Op> = ops.iter().filter(|o| matches!(o, Op::BackfillJson { .. } | Op::RenameJsonKey { .. })).cloned().collect();
-            sqlite::steps_with(before, after, &renames, &fills).map_err(at)
-        }
-        (Direction::Down, false) => {
-            let mut down = diff::diff(after, before, &renames.reversed()).map_err(at)?;
-            down.extend(reverse_fills(ops, &renames));
-            Ok(steps_with(&down, before, online))
-        }
-        (Direction::Down, true) => sqlite::steps_with(after, before, &renames.reversed(), &reverse_fills(ops, &renames)).map_err(at),
+    if lowering.dialect == Dialect::Sqlite {
+        return match direction {
+            Direction::Up => sqlite::steps_with(&previous, &p.current, &p.renames, &p.fills),
+            Direction::Down => sqlite::steps_with(&p.current, &previous, &p.renames.reversed(), &p.down_fills),
+        }.map_err(at);
     }
+    let (up, down) = super::pg_ops(&previous, &p).map_err(at)?;
+    Ok(match direction {
+        Direction::Up => steps_with(&up, &p.current, online),
+        Direction::Down => steps_with(&down, &previous, online),
+    })
 }
 
 fn read_sql(dir: &Path, file: &str, name: &str, number: usize) -> Result<String, String> {
@@ -245,11 +207,11 @@ fn sql_step(number: usize, text: String) -> Step {
     Step::new(format!("Run SQL (operation {number})"), text, None, vec![])
 }
 
-fn item(unit: &Unit, direction: Direction, dir: &Path, name: &str) -> Result<Option<Item>, String> {
+fn item(lowering: &Lowering, unit: &Unit, direction: Direction, dir: &Path, name: &str) -> Result<Option<Item>, String> {
     Ok(match unit {
         Unit::Commit => None,
         Unit::Schema { ops, before, after, first, last, atomic } => {
-            let steps = schema_steps(ops, before, after, direction, *atomic, name, *first)?;
+            let steps = schema_steps(lowering, ops, before, after, direction, *atomic, (name, *first))?;
             (!steps.is_empty()).then_some(Item { first: *first, last: *last, body: Body::Sql(steps) })
         }
         Unit::Sql { sql, number, .. } => {
@@ -337,9 +299,9 @@ pub fn needs_no_transaction(sql: &str) -> bool {
 }
 
 /// Renders operations `range` (numbers from 1, both ends included; all by default) of `file`. `start`
-/// is the state before the file. A reverse that is missing, a file that is missing and a statement
+/// is the logical state before the file. The SQL is for the dialect of `lowering`. A reverse that is missing, a file that is missing and a statement
 /// that needs `"atomic": false` are errors here, so the caller finds them before it changes anything.
-pub fn render(name: &str, dir: &Path, file: &MigrationFile, start: &DbSchema, direction: Direction, range: Option<(usize, usize)>) -> Result<Rendered, String> {
+pub fn render(lowering: &Lowering, name: &str, dir: &Path, file: &MigrationFile, start: &State, direction: Direction, range: Option<(usize, usize)>) -> Result<Rendered, String> {
     let ops = &file.operations;
     let (a, b) = range.unwrap_or((1, ops.len()));
     if ops.is_empty() {
@@ -355,7 +317,7 @@ pub fn render(name: &str, dir: &Path, file: &MigrationFile, start: &DbSchema, di
     let mut groups = vec![];
     let mut current = Group { atomic: true, items: vec![] };
     for unit in order {
-        let made = item(unit, direction, dir, name)?;
+        let made = item(lowering, unit, direction, dir, name)?;
         if matches!(unit, Unit::Commit) {
             groups.push(std::mem::replace(&mut current, Group { atomic: true, items: vec![] }));
         } else if !atomic_of(unit) {
@@ -384,24 +346,33 @@ pub fn render(name: &str, dir: &Path, file: &MigrationFile, start: &DbSchema, di
 #[cfg(test)]
 mod tests {
     use super::{build, needs_no_transaction, Unit};
-    use crate::migrate::diff::Op;
-    use crate::migrate::model::{DbSchema, Table};
+    use crate::migrate::logical::{LOp, State};
     use crate::migrate::ops::{OpKind, Operation};
 
     fn create(name: &str) -> Operation {
-        Operation::schema(Op::CreateTable { table: Table { name: name.into(), ..Default::default() }, foreign_keys: vec![] })
+        Operation::logical(LOp::CreateModel { model: serde_json::json!({"name": name}) })
     }
 
     #[test]
     fn a_separate_with_no_database_list_keeps_the_group_open() {
         let state_only = Operation::new(OpKind::Separate { database: vec![], state: vec![create("c")] });
         let ops = [create("a"), state_only, create("b")];
-        let mut state = DbSchema::default();
+        let mut state = State::default();
         let units = build(&ops, &|i| i + 1, &mut state, "0001_x").unwrap();
         assert_eq!(units.len(), 1);
         let Unit::Schema { ops, last, .. } = &units[0] else { panic!("one schema unit") };
         assert_eq!((ops.len(), *last), (2, 3));
-        assert_eq!(state.tables.len(), 3);
+        assert_eq!(state.models.len(), 3);
+    }
+
+    #[test]
+    fn an_operation_with_atomic_false_is_a_unit_of_its_own() {
+        let alone = Operation { atomic: false, ..create("b") };
+        let ops = [create("a"), alone, create("c")];
+        let mut state = State::default();
+        let units = build(&ops, &|i| i + 1, &mut state, "0001_x").unwrap();
+        let shape: Vec<(usize, bool)> = units.iter().map(|u| match u { Unit::Schema { ops, atomic, .. } => (ops.len(), *atomic), _ => (0, true) }).collect();
+        assert_eq!(shape, [(1, true), (1, false), (1, true)]);
     }
 
     #[test]

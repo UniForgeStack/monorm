@@ -575,6 +575,7 @@ async fn postgres(conn: &dyn Executor, ignored: &HashSet<&str>) -> Result<Intros
             comment: c.comment,
             generated,
             nested: Default::default(),
+            tag: Default::default(),
         });
     }
     let index_keys: BTreeMap<i64, &PgIndex> = indexes.iter().map(|i| (i.oid, i)).collect();
@@ -1193,6 +1194,7 @@ async fn sqlite(conn: &dyn Executor, ignored: &HashSet<&str>) -> Result<Introspe
                 comment: None,
                 generated,
                 nested: Default::default(),
+                tag: Default::default(),
             });
         }
         pk.sort();
@@ -1319,6 +1321,7 @@ async fn sqlite(conn: &dyn Executor, ignored: &HashSet<&str>) -> Result<Introspe
             comment: None,
             generated: None,
             nested: Default::default(),
+            tag: Default::default(),
         }).collect();
         out.schema.views.push(SqlView { name: v.name, body, columns, ..Default::default() });
     }
@@ -1606,11 +1609,13 @@ pub struct Drift {
     pub gaps: Vec<String>,
 }
 
-/// Compares the live database with the state that the migrations of `dir` replay to.
-pub async fn drift(conn: &dyn Executor, dir: &Path) -> Result<Drift> {
+/// Compares the live database with the state that the migrations of `dir` replay to, lowered for the dialect of `conn`.
+pub async fn drift(conn: &dyn Executor, lowering: &monorm_core::migrate::logical::Lowering, dir: &Path) -> Result<Drift> {
     let list = monorm_core::migrate::files::list(dir).map_err(Error::Migration)?;
-    let state = monorm_core::migrate::files::latest_state(dir, conn.dialect()).map_err(Error::Migration)?;
-    compare(conn, &state).await.map(|(steps, gaps)| Drift { migration: list.last().map(|m| m.name.clone()), steps, gaps })
+    let state = monorm_core::migrate::files::latest_state(dir).map_err(Error::Migration)?;
+    let schema = lowering.with_dialect(conn.dialect()).schema(&state).map_err(Error::Migration)?;
+    let target = monorm_core::migrate::snapshot(&schema).map_err(Error::Migration)?;
+    compare(conn, &target).await.map(|(steps, gaps)| Drift { migration: list.last().map(|m| m.name.clone()), steps, gaps })
 }
 
 /// The live database against `target`: the steps between them and the live gaps.
@@ -1753,7 +1758,7 @@ mod tests {
         let schema = |identity: bool, default: Option<&str>| DbSchema {
             tables: vec![Table {
                 name: "t".into(),
-                columns: vec![Column { name: "id".into(), ty: "bigint".into(), identity, default: default.map(String::from), nullable: false, generated: None, comment: None, nested: Default::default() }],
+                columns: vec![Column { name: "id".into(), ty: "bigint".into(), identity, default: default.map(String::from), nullable: false, generated: None, comment: None, nested: Default::default(), tag: Default::default() }],
                 ..Default::default()
             }],
             ..Default::default()
@@ -1885,7 +1890,7 @@ pub async fn unmanaged_differences(conn: &dyn Executor, target: &DbSchema) -> Re
             .iter()
             .map(|t| Table {
                 name: t.name.clone(),
-                columns: t.columns.iter().map(|c| Column { name: c.name.clone(), ty: c.ty.clone(), nullable: c.nullable, default: None, identity: false, generated: None, comment: None, nested: Default::default() }).collect(),
+                columns: t.columns.iter().map(|c| Column { name: c.name.clone(), ty: c.ty.clone(), nullable: c.nullable, default: None, identity: false, generated: None, comment: None, nested: Default::default(), tag: Default::default() }).collect(),
                 ..Table::default()
             })
             .collect(),

@@ -143,7 +143,7 @@ export interface NativeSchema extends NativeInspector {
   ddl(): string[];
   planMigration(dir: string, template?: string | null, online?: boolean | null, name?: string | null): string;
   makeMigration(dir: string, name?: string | null, empty?: boolean | null, online?: boolean | null, baseline?: boolean | null, template?: string | null): string | null;
-  sqlmigrate(dir: string, name: string, down?: boolean | null): string;
+  sqlmigrate(dir: string, name: string, down?: boolean | null, dialect?: string | null): string;
   squashMigration(dir: string, to: string, name?: string | null, template?: string | null): string[];
 }
 
@@ -301,10 +301,10 @@ export interface NativeEngine extends NativeInspector {
   migrateUp(dir: string, target: string | null, allowDestructive: boolean, ops?: string | null): Promise<string[]>;
   migrateDown(dir: string, steps: number, target: string | null, force: boolean, allowDestructive: boolean, opsMigration?: string | null, ops?: string | null): Promise<string[]>;
   pullSchema(extensions?: Record<string, string> | null): Promise<string>;
-  migrationDrift(dir: string): Promise<string>;
+  migrationDrift(dir: string, extensions?: Record<string, string> | null): Promise<string>;
   migrateBaseline(dir: string): Promise<string>;
-  migrationPlanUp(dir: string, target: string | null, allowDestructive: boolean, ops?: string | null): Promise<NativeMigrationPlan[]>;
-  migrationPlanDown(dir: string, steps: number, target: string | null, force: boolean, allowDestructive: boolean, opsMigration?: string | null, ops?: string | null): Promise<NativeMigrationPlan[]>;
+  migrationPlanUp(dir: string, target: string | null, allowDestructive: boolean, ops?: string | null, extensions?: Record<string, string> | null): Promise<NativeMigrationPlan[]>;
+  migrationPlanDown(dir: string, steps: number, target: string | null, force: boolean, allowDestructive: boolean, opsMigration?: string | null, ops?: string | null, extensions?: Record<string, string> | null): Promise<NativeMigrationPlan[]>;
   migrationBeginGroup(plan: NativeMigrationPlan, k: number, allowDestructive: boolean): Promise<NativeTransaction | null>;
   migrationRunItem(tx: NativeTransaction, plan: NativeMigrationPlan, k: number, i: number): Promise<void>;
   migrationFinishGroup(tx: NativeTransaction, plan: NativeMigrationPlan, k: number): Promise<void>;
@@ -327,7 +327,11 @@ export interface NativeAdminConfigBuilder {
 
 interface Addon {
   /** Without `packages` the hook bindings stay unresolved: migrations and code generation need no library. */
-  Schema: new (schemaJson: string, packages?: Record<string, string>) => NativeSchema;
+  Schema: {
+    new (schemaJson: string, packages?: Record<string, string>): NativeSchema;
+    /** A schema file compiled for its dialect and checked on each other one: it carries the logical form that migrations lower from. */
+    fromFile(path: string, apps?: Record<string, string> | null, extensions?: Record<string, string> | null): NativeSchema;
+  };
   Trace: new () => NativeTrace;
   /** The admin service (feature `admin`): throws the precise text of a wrong config. */
   adminSite(schema: NativeSchema, configJson: string): NativeAdminSite;
