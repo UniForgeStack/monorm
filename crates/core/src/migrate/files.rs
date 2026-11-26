@@ -16,11 +16,11 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use super::model::{DbSchema, SNAPSHOT_VERSION};
-use super::ops::{FORMAT_VERSION, MigrationFile, OpKind, Operation};
-use super::{generate, pg, replay};
+use super::logical::{self, Project, State};
+use super::ops::{FORMAT_VERSION, MigrationFile, OpKind, Operation, RunSql, NOOP};
 use crate::dialect::Dialect;
-use crate::schema::{Result, Schema};
+use super::generate;
+use crate::schema::Result;
 
 #[derive(Debug, Clone)]
 pub struct MigrationEntry {
@@ -46,13 +46,6 @@ pub fn order_key(name: &str) -> Option<u64> {
     if digits.is_empty() { None } else { digits.parse().ok() }
 }
 
-const OLD_FORMAT: &str = "is a migration folder of the old format; delete the migration history and run `baseline`";
-
-/// The start state of a history: no tables.
-pub fn empty_state(dialect: Dialect) -> DbSchema {
-    DbSchema { dialect, version: SNAPSHOT_VERSION, ..Default::default() }
-}
-
 /// The migrations of `dir` in order. A missing directory holds none.
 pub fn list(dir: &Path) -> Result<Vec<MigrationEntry>> {
     let Ok(read) = std::fs::read_dir(dir) else { return Ok(vec![]) };
@@ -63,7 +56,7 @@ pub fn list(dir: &Path) -> Result<Vec<MigrationEntry>> {
         let Some(file) = path.file_name().and_then(|n| n.to_str()) else { continue };
         if order_key(file).is_none() { continue; }
         if path.is_dir() {
-            if path.join("up.sql").exists() { return Err(format!("{} {OLD_FORMAT}", path.display())); }
+            if path.join("up.sql").exists() { return Err(format!("{} is a migration folder of the old format; {}", path.display(), super::ops::OLD_FORMAT_RECOVERY)); }
             continue;
         }
         if let Some(stem) = file.strip_suffix(".json") {
@@ -120,25 +113,25 @@ pub fn effective(dir: &Path) -> Result<Vec<(MigrationEntry, MigrationFile)>> {
 }
 
 /// The state after the migrations of `dir`.
-pub fn latest_state(dir: &Path, dialect: Dialect) -> Result<DbSchema> {
-    let mut state = empty_state(dialect);
-    for (m, f) in effective(dir)? {
-        replay::replay(&mut state, &f.operations).map_err(|e| format!("{}: {e}", m.name))?;
+pub fn latest_state(dir: &Path) -> Result<State> {
+    let mut state = State::default();
+    for (_, f) in effective(dir)? {
+        for op in &f.operations { logical::apply_operation(&mut state, op); }
     }
     Ok(state)
 }
 
 /// The state before the migration `name`: the replay of the migrations that sort before it.
-pub fn state_before(dir: &Path, name: &str, dialect: Dialect) -> Result<DbSchema> {
+pub fn state_before(dir: &Path, name: &str) -> Result<State> {
     let all: Vec<(MigrationEntry, MigrationFile)> = list(dir)?.into_iter().map(|m| read(&m).map(|f| (m, f))).collect::<Result<_>>()?;
     let key = order_key(name).ok_or_else(|| format!("{name} has no order key"))?;
     // the files that replace `name` hold it already
     let skip: HashSet<&String> = all.iter().filter(|(_, f)| !f.replaces.iter().any(|r| r == name)).flat_map(|(_, f)| f.replaces.iter()).collect();
-    let mut state = empty_state(dialect);
+    let mut state = State::default();
     for (m, f) in &all {
         let covers = f.replaces.iter().any(|r| r == name);
         if skip.contains(&m.name) || covers || m.name == name || order_key(&m.name).is_some_and(|k| k >= key) { continue; }
-        replay::replay(&mut state, &f.operations).map_err(|e| format!("{}: {e}", m.name))?;
+        for op in &f.operations { logical::apply_operation(&mut state, op); }
     }
     Ok(state)
 }
@@ -263,33 +256,32 @@ pub struct MakeOptions<'a> {
     /// Write a file with no operations when there is no change.
     pub empty: bool,
     pub online: bool,
-    pub baseline: bool,
 }
 
 impl Default for MakeOptions<'_> {
     fn default() -> Self {
         static DEFAULT: std::sync::OnceLock<NameTemplate> = std::sync::OnceLock::new();
-        MakeOptions { name: None, template: DEFAULT.get_or_init(NameTemplate::default), empty: false, online: false, baseline: false }
+        MakeOptions { name: None, template: DEFAULT.get_or_init(NameTemplate::default), empty: false, online: false }
     }
 }
 
 /// The operations of the next migration for `schema`, with the file name it would get.
-pub fn next(dir: &Path, schema: &Schema, opts: &MakeOptions) -> Result<(String, MigrationFile)> {
+pub fn next(dir: &Path, project: &Project, opts: &MakeOptions) -> Result<(String, MigrationFile)> {
     let existing = list(dir)?;
-    let previous = latest_state(dir, schema.dialect)?;
-    let operations = generate(schema, &previous, opts.baseline, opts.online)?;
+    let previous = latest_state(dir)?;
+    let operations = generate(project, &previous, opts.online);
     let label = match opts.name {
         Some(n) => slug(n),
         None if existing.is_empty() => "initial".into(),
-        None => operations.iter().find_map(|o| match &o.kind { OpKind::Schema(op) => Some(slug(&pg::summary(op))), _ => None }).unwrap_or_else(|| "manual".into()),
+        None => operations.iter().find_map(|o| match &o.kind { OpKind::Logical(op) => Some(slug(&op.summary())), _ => None }).unwrap_or_else(|| "manual".into()),
     };
     let name = opts.template.render(opts.template.next_key(&existing), &label);
     Ok((name, MigrationFile::new(operations)))
 }
 
 /// Writes the next migration. `None` when there is nothing to change and `empty` is off.
-pub fn make(dir: &Path, schema: &Schema, opts: &MakeOptions) -> Result<Option<(MigrationEntry, MigrationFile)>> {
-    let (name, file) = next(dir, schema, opts)?;
+pub fn make(dir: &Path, project: &Project, opts: &MakeOptions) -> Result<Option<(MigrationEntry, MigrationFile)>> {
+    let (name, file) = next(dir, project, opts)?;
     if file.operations.is_empty() && !opts.empty { return Ok(None); }
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     let path = dir.join(format!("{name}.json"));
@@ -297,20 +289,58 @@ pub fn make(dir: &Path, schema: &Schema, opts: &MakeOptions) -> Result<Option<(M
     Ok(Some((MigrationEntry { name, path }, file)))
 }
 
-/// The operations of a barrier-free run from an empty database: the diff to the state the run
-/// reaches, plus one `separate` operation with no `database` list for the state that no schema
-/// operation carries.
-fn fold(dialect: Dialect, run: &[&Operation]) -> Result<Vec<Operation>> {
-    if run.is_empty() { return Ok(vec![]); }
-    let start = empty_state(dialect);
-    let mut target = start.clone();
-    for op in run { replay::apply_operation(&mut target, op)?; }
-    let list = super::diff::diff(&start, &target, &Default::default())?;
-    let mut replayed = start;
-    let mut operations: Vec<Operation> = list.into_iter().map(Operation::schema).collect();
-    replay::replay(&mut replayed, &operations)?;
-    operations.extend(replay::state_operation(&replayed, &target));
-    Ok(operations)
+/// The migration that finishes a baseline on PostgreSQL: a `run_sql` that creates the triggers of the schema and drops the rules that they replace.
+/// A database that `pull` read holds those rules and not the triggers, and the baselined first migration does not run on it. `None` when the schema replaces no rule.
+pub fn make_baseline_rules(dir: &Path, project: &Project, template: &NameTemplate) -> Result<Option<(MigrationEntry, MigrationFile)>> {
+    if project.lowering.dialect != Dialect::Postgres { return Ok(None); }
+    let schema = project.lowering.schema(&project.state)?;
+    let plan = super::plan(&schema, &super::baseline_snapshot(&schema)?)?;
+    let mut sql: Vec<String> = vec![];
+    for step in &plan.up {
+        // The first migration of a new database already creates the triggers, so the move drops each one first.
+        if let Some((name, table)) = trigger_target(&step.sql) { sql.push(format!("DROP TRIGGER IF EXISTS {name} ON {table};")); }
+        sql.push(format!("{};", step.sql.trim_end_matches(';')));
+    }
+    if sql.is_empty() { return Ok(None); }
+    // the down drops what the up creates and warns that it does not bring the rules back
+    let down: Vec<String> = plan.down.iter().map(|s| format!("{};", s.sql.trim_end_matches(';'))).collect();
+    let run = RunSql { sql: Some(sql.join("\n")), reverse_sql: Some(if down.is_empty() { NOOP.to_owned() } else { down.join("\n") }), ..Default::default() };
+    let name = template.render(template.next_key(&list(dir)?), "replace_rules_with_triggers");
+    let file = MigrationFile::new(vec![Operation::new(OpKind::RunSql(run))]);
+    let path = dir.join(format!("{name}.json"));
+    std::fs::write(&path, file.render()).map_err(|e| io(&path, e))?;
+    Ok(Some((MigrationEntry { name, path }, file)))
+}
+
+/// The quoted trigger name and table of a `CREATE TRIGGER "name" ... ON "table"` statement.
+fn trigger_target(sql: &str) -> Option<(&str, &str)> {
+    fn ident(text: &str) -> Option<&str> {
+        let rest = text.strip_prefix('"')?;
+        let mut end = 0;
+        let bytes = rest.as_bytes();
+        while end < bytes.len() {
+            if bytes[end] == b'"' {
+                if bytes.get(end + 1) == Some(&b'"') { end += 2; continue; }
+                return Some(&text[..end + 2]);
+            }
+            end += 1;
+        }
+        None
+    }
+    let rest = sql.strip_prefix("CREATE TRIGGER ")?;
+    let name = ident(rest)?;
+    let after = &rest[name.len()..];
+    let on = after.find(" ON ")? + 4;
+    Some((name, ident(&after[on..])?))
+}
+
+/// The operations of a barrier-free run from an empty database: the diff to the state the run reaches.
+/// A `create_model` then an `add_field` give one `create_model`; an `add_field` then a `remove_field` give nothing.
+fn fold(run: &[&Operation]) -> Vec<Operation> {
+    if run.is_empty() { return vec![]; }
+    let mut target = State::default();
+    for op in run { logical::apply_operation(&mut target, op); }
+    logical::diff(&State::default(), &target, &Default::default()).into_iter().map(Operation::logical).collect()
 }
 
 /// Folds the migrations of `dir` up to `to` (a name or a number) into one file that lists them in
@@ -318,7 +348,7 @@ fn fold(dialect: Dialect, run: &[&Operation]) -> Result<Vec<Operation>> {
 /// empty database, because the squash file only runs on one. A `run_sql` or `run_code` that is
 /// `elidable` is dropped; one that is not stops the squash. `separate`, `commit` and every
 /// operation after a barrier stay as written, so a rename after data was written stays a rename.
-pub fn squash(dir: &Path, dialect: Dialect, to: &str, name: Option<&str>, template: &NameTemplate) -> Result<(MigrationEntry, MigrationFile)> {
+pub fn squash(dir: &Path, to: &str, name: Option<&str>, template: &NameTemplate) -> Result<(MigrationEntry, MigrationFile)> {
     let last = find(dir, to)?;
     let last_key = order_key(&last.name).ok_or_else(|| format!("{} has no order key", last.name))?;
     let folded: Vec<(MigrationEntry, MigrationFile)> = effective(dir)?.into_iter().filter(|(m, _)| order_key(&m.name).is_some_and(|k| k <= last_key)).collect();
@@ -327,7 +357,7 @@ pub fn squash(dir: &Path, dialect: Dialect, to: &str, name: Option<&str>, templa
     let mut run: Vec<&Operation> = vec![];
     let mut first = true;
     let flush = |run: &mut Vec<&Operation>, first: &mut bool, operations: &mut Vec<Operation>| -> Result<()> {
-        if *first { operations.extend(fold(dialect, run)?); } else { operations.extend(run.iter().map(|o| (*o).clone())); }
+        if *first { operations.extend(fold(run)); } else { operations.extend(run.iter().map(|o| (*o).clone())); }
         run.clear();
         *first = false;
         Ok(())
@@ -413,21 +443,21 @@ mod tests {
     }
 
     fn file(ops: &str) -> String {
-        format!(r#"{{"version": 1, "operations": [{ops}]}}"#)
+        format!(r#"{{"version": 2, "operations": [{ops}]}}"#)
     }
 
-    const CREATE: &str = r#"{"create_table": {"table": {"name": "t", "columns": [{"name": "id", "type": "bigint"}]}, "foreign_keys": []}}"#;
-    const ADD: &str = r#"{"add_column": {"table": "t", "column": {"name": "a", "type": "text", "nullable": true}}}"#;
-    const ADD_B: &str = r#"{"add_column": {"table": "t", "column": {"name": "b", "type": "text", "nullable": true}}}"#;
-    const DROP: &str = r#"{"drop_column": {"table": "t", "column": "a", "generated": false}}"#;
-    const RENAME: &str = r#"{"rename_column": {"table": "t", "from": "b", "to": "c"}}"#;
+    const CREATE: &str = r#"{"create_model": {"model": {"name": "T", "fields": [{"name": "id", "type": "BigInt"}]}}}"#;
+    const ADD: &str = r#"{"add_field": {"model": "T", "field": {"name": "a", "type": "Text", "optional": true}}}"#;
+    const ADD_B: &str = r#"{"add_field": {"model": "T", "field": {"name": "b", "type": "Text", "optional": true}}}"#;
+    const DROP: &str = r#"{"remove_field": {"model": "T", "name": "a"}}"#;
+    const RENAME: &str = r#"{"rename_field": {"model": "T", "from": "b", "to": "c"}}"#;
 
     fn entry(name: &str) -> MigrationEntry {
         MigrationEntry { name: name.into(), path: PathBuf::from(format!("{name}.json")) }
     }
 
     fn squash_default(dir: &Path, to: &str) -> Result<(MigrationEntry, MigrationFile)> {
-        squash(dir, Dialect::Postgres, to, None, &NameTemplate::default())
+        squash(dir, to, None, &NameTemplate::default())
     }
 
     fn kinds(file: &MigrationFile) -> Vec<String> {
@@ -506,8 +536,9 @@ mod tests {
     #[test]
     fn a_file_checks_its_version_and_its_operation_names() {
         assert!(MigrationFile::parse(r#"{"operations": []}"#).unwrap_err().contains("missing \"version\""));
-        assert!(MigrationFile::parse(r#"{"version": 2, "operations": []}"#).unwrap_err().contains("version 2 is not supported"));
-        assert!(MigrationFile::parse(r#"{"version": 1, "operations": [{"no_such_op": {}}]}"#).is_err());
+        assert!(MigrationFile::parse(r#"{"version": 1, "operations": []}"#).unwrap_err().contains("version 1 is not supported"));
+        assert!(MigrationFile::parse(r#"{"version": 3, "operations": []}"#).unwrap_err().contains("version 3 is not supported"));
+        assert!(MigrationFile::parse(r#"{"version": 2, "operations": [{"no_such_op": {}}]}"#).is_err());
         assert!(MigrationFile::parse("nope").unwrap_err().contains("not valid JSON"));
         let f = MigrationFile::parse(&file(&format!("{CREATE}, {ADD}"))).unwrap();
         assert_eq!(MigrationFile::parse(&f.render()).unwrap(), f);
@@ -517,7 +548,8 @@ mod tests {
     fn run_code_cannot_be_outside_a_transaction() {
         let dir = temp();
         put(&dir, "0001_a", &file(r#"{"run_code": {"python": "fix.py:run", "reverse": "noop"}, "atomic": false}"#));
-        let e = crate::migrate::render_migration(&dir, "0001_a", Dialect::Postgres, Direction::Up).unwrap_err();
+        let lowering = super::logical::Lowering { dialect: crate::dialect::Dialect::Postgres, extensions: vec![], settings: Default::default(), language: None };
+        let e = crate::migrate::render_migration(&lowering, &dir, "0001_a", Direction::Up).unwrap_err();
         assert!(e.contains("run_code cannot be"), "{e}");
     }
 
@@ -530,15 +562,16 @@ mod tests {
         let (made, squashed) = squash_default(&dir, "0003").unwrap();
         assert_eq!(made.name, "0001_squashed_0003");
         assert_eq!(squashed.replaces, ["0001_a", "0002_b", "0003_c"]);
-        // the dropped column never reaches the squash file
+        // one create_model: the dropped field never reaches the squash file
         assert_eq!(squashed.operations.len(), 1);
         let json = squashed.render();
-        assert!(json.contains("\"b\"") && !json.contains("\"a\""), "{json}");
+        assert!(json.contains("create_model") && json.contains("\"b\"") && !json.contains("\"a\""), "{json}");
         // the squash file stands for the three: the state is the same and the old files are skipped
         let names: Vec<String> = effective(&dir).unwrap().into_iter().map(|(m, _)| m.name).collect();
         assert_eq!(names, ["0001_squashed_0003"]);
-        let after = latest_state(&dir, Dialect::Postgres).unwrap();
-        assert_eq!(after.tables[0].columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["id", "b"]);
+        let after = latest_state(&dir).unwrap();
+        let fields: Vec<&str> = after.models[0]["fields"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
+        assert_eq!(fields, ["id", "b"]);
     }
 
     #[test]
@@ -547,11 +580,11 @@ mod tests {
         put(&dir, "0001_a", &file(&format!("{CREATE}, {ADD_B}")));
         put(&dir, "0002_b", &file(&format!(r#"{{"commit": {{}}}}, {RENAME}"#)));
         let (_, squashed) = squash_default(&dir, "0002").unwrap();
-        // create_table (with b), then the commit, then the rename as a rename
+        // create_model (with b), then the commit, then the rename as a rename
         let k = kinds(&squashed);
         assert_eq!(k.len(), 3, "{k:?}");
         assert_eq!(k[1], "commit");
-        assert!(squashed.render().contains("rename_column"));
+        assert!(squashed.render().contains("rename_field"));
     }
 
     #[test]
@@ -577,7 +610,7 @@ mod tests {
         assert!(squash_default(&dir, "0001").unwrap_err().contains("two or more"));
         put(&dir, "0002_b", &file(ADD));
         put(&dir, "0003_c", &file(ADD_B));
-        let e = squash(&dir, Dialect::Postgres, "0003", Some("a"), &NameTemplate::default()).unwrap_err();
+        let e = squash(&dir, "0003", Some("a"), &NameTemplate::default()).unwrap_err();
         assert!(e.contains("exists"), "{e}");
     }
 
@@ -587,9 +620,9 @@ mod tests {
         put(&dir, "0001_a", &file(CREATE));
         put(&dir, "0002_b", &file(ADD));
         put(&dir, "0003_c", &file(ADD_B));
-        let (first, _) = squash(&dir, Dialect::Postgres, "0002", Some("one"), &NameTemplate::default()).unwrap();
+        let (first, _) = squash(&dir, "0002", Some("one"), &NameTemplate::default()).unwrap();
         assert_eq!(first.name, "0001_one");
-        let (_, second) = squash(&dir, Dialect::Postgres, "0003", Some("two"), &NameTemplate::default()).unwrap();
+        let (_, second) = squash(&dir, "0003", Some("two"), &NameTemplate::default()).unwrap();
         assert_eq!(second.replaces, ["0001_a", "0001_one", "0002_b", "0003_c"]);
     }
 }

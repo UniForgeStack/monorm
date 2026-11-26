@@ -1,23 +1,26 @@
 //! The operation list of a migration file: the JSON form of a migration.
 //!
 //! ```json
-//! { "version": 1, "operations": [ { "add_column": { "table": "post", "column": { … } } },
+//! { "version": 2, "operations": [ { "add_field": { "model": "Post", "field": { … } } },
 //!                                  { "commit": {} },
 //!                                  { "run_sql": { "sql": "…", "reverse_sql": "…" } } ] }
 //! ```
 //!
-//! A schema operation is a [`diff::Op`]. The other kinds are `run_sql`, `run_code`, `separate`,
-//! `commit` and `state`. `atomic` and `source` sit beside the kind key.
+//! A schema operation is a [`LOp`] (a logical operation: `create_model`, `add_field`, …). The other kinds are
+//! `run_sql`, `run_code`, `separate` and `commit`. `atomic` and `source` sit beside the kind key.
 
 use serde::de::Error as _;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
-use super::diff::Op;
+use super::logical::LOp;
 
 /// The format number of a migration file.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
+
+/// What to do with a migration folder of version 1.
+pub(super) const OLD_FORMAT_RECOVERY: &str = "delete the migrations folder, run `makemigrations` for a new first migration, and run `baseline` on each existing database";
 
 /// The reverse that means "nothing to undo".
 pub const NOOP: &str = "noop";
@@ -43,6 +46,7 @@ impl MigrationFile {
         let value: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
         match value.get("version").and_then(Value::as_u64) {
             Some(v) if v == u64::from(FORMAT_VERSION) => {}
+            Some(1) => return Err(format!("migration format version 1 is not supported: {OLD_FORMAT_RECOVERY} (this MonOrm reads version {FORMAT_VERSION})")),
             Some(v) => return Err(format!("migration format version {v} is not supported (this MonOrm reads version {FORMAT_VERSION})")),
             None => return Err("missing \"version\"".to_owned()),
         }
@@ -72,14 +76,14 @@ impl Operation {
         Operation { kind, atomic: true, source: None }
     }
 
-    pub fn schema(op: Op) -> Operation {
-        Operation::new(OpKind::Schema(op))
+    pub fn logical(op: LOp) -> Operation {
+        Operation::new(OpKind::Logical(op))
     }
 
     /// One line that says what the operation does.
     pub fn summary(&self) -> String {
         match &self.kind {
-            OpKind::Schema(op) => super::pg::summary(op),
+            OpKind::Logical(op) => op.summary(),
             OpKind::RunSql(_) => "run SQL".into(),
             OpKind::RunCode(_) => "run code".into(),
             OpKind::Separate { .. } => "separate database and state".into(),
@@ -89,21 +93,21 @@ impl Operation {
 
     pub fn warning(&self) -> Option<String> {
         match &self.kind {
-            OpKind::Schema(op) => op.warning(),
+            OpKind::Logical(op) => op.warning(),
             _ => None,
         }
     }
 
     /// Whether the operation can lose rows.
     pub fn destructive(&self) -> bool {
-        matches!(&self.kind, OpKind::Schema(op) if op.destructive().is_some())
+        matches!(&self.kind, OpKind::Logical(op) if op.destructive())
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)]
 pub enum OpKind {
-    Schema(Op),
+    Logical(LOp),
     RunSql(RunSql),
     RunCode(RunCode),
     /// `database` runs on the database, `state` only changes the replayed state.
@@ -231,9 +235,9 @@ struct SeparateOut<'a> {
 impl Serialize for Operation {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let (key, body): (String, Value) = match &self.kind {
-            OpKind::Schema(op) => {
+            OpKind::Logical(op) => {
                 let Value::Object(m) = serde_json::to_value(op).map_err(serde::ser::Error::custom)? else {
-                    return Err(serde::ser::Error::custom("a schema operation serializes to one key"));
+                    return Err(serde::ser::Error::custom("a logical operation serializes to one key"));
                 };
                 m.into_iter().next().ok_or_else(|| serde::ser::Error::custom("empty operation"))?
             }
@@ -297,11 +301,11 @@ impl<'de> Deserialize<'de> for Operation {
             k => {
                 let known = k.to_owned();
                 let one = Value::Object(Map::from_iter([(key, body)]));
-                let op: Op = serde_json::from_value(one).map_err(|e| {
+                let op: LOp = serde_json::from_value(one).map_err(|e| {
                     let msg = e.to_string();
                     if msg.contains("unknown variant") { D::Error::custom(format!("unknown operation {known:?}")) } else { D::Error::custom(format!("{known}: {msg}")) }
                 })?;
-                OpKind::Schema(op)
+                OpKind::Logical(op)
             }
         };
         Ok(Operation { kind, atomic, source })
@@ -314,8 +318,9 @@ mod tests {
 
     #[test]
     fn the_format_number_is_checked() {
-        assert!(MigrationFile::parse(r#"{"version": 1, "operations": []}"#).is_ok());
-        assert!(MigrationFile::parse(r#"{"version": 2, "operations": []}"#).unwrap_err().contains("version 2 is not supported"));
+        assert!(MigrationFile::parse(r#"{"version": 2, "operations": []}"#).is_ok());
+        assert!(MigrationFile::parse(r#"{"version": 1, "operations": []}"#).unwrap_err().contains("delete the migrations folder"));
+        assert!(MigrationFile::parse(r#"{"version": 3, "operations": []}"#).unwrap_err().contains("version 3 is not supported"));
         assert!(MigrationFile::parse(r#"{"operations": []}"#).unwrap_err().contains("missing \"version\""));
         assert!(MigrationFile::parse("[").unwrap_err().contains("not valid JSON"));
     }

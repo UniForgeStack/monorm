@@ -2,7 +2,6 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::ir::SchemaIr;
-use crate::migrate::model::{Index, SqlView};
 
 fn schema(ir: Value) -> Schema {
     let ir: SchemaIr = serde_json::from_value(ir).unwrap();
@@ -1330,13 +1329,19 @@ fn sqlite_rebuilds_for_a_generated_column_and_copies_only_plain_columns() {
 
 // -- online (concurrent) generation -------------------------------------------------------
 
+use super::logical::{self, LOp, State};
+
+fn state(ir: Value) -> State {
+    logical::normalize(&serde_json::from_value::<SchemaIr>(ir).unwrap()).unwrap()
+}
+
 fn labels(ops: &[ops::Operation]) -> Vec<String> {
     ops.iter()
         .map(|o| {
             let label = match &o.kind {
-                ops::OpKind::Schema(diff::Op::CreateIndex { index, .. }) => format!("create {}", index.name),
-                ops::OpKind::Schema(diff::Op::DropIndex { name }) => format!("drop {name}"),
-                ops::OpKind::Schema(diff::Op::AddConstraint { constraint, .. }) => format!("add {}", constraint.name()),
+                ops::OpKind::Logical(LOp::AddIndex { index, .. }) => format!("create {}", index["name"].as_str().unwrap_or("?")),
+                ops::OpKind::Logical(LOp::RemoveIndex { index, .. }) => format!("drop {}", index["name"].as_str().unwrap_or("?")),
+                ops::OpKind::Logical(LOp::AddConstraint { constraint, .. }) => format!("add {}", constraint["name"].as_str().unwrap_or("?")),
                 _ => "op".to_owned(),
             };
             if o.atomic { label } else { format!("{label} (outside)") }
@@ -1348,146 +1353,124 @@ fn views() -> Value {
     field("views", "int")
 }
 
-fn posts_v1() -> (Schema, DbSchema) {
-    let s = schema(blog(vec![], json!({})));
-    let snap = super::snapshot(&s).unwrap();
-    (s, snap)
+fn title_index(name: &str) -> Value {
+    json!({"name": name, "columns": [{"field": "title"}]})
 }
 
-fn online(s: &Schema, previous: &DbSchema) -> Vec<ops::Operation> {
-    generate(s, previous, false, true).unwrap()
+fn posts_v1() -> State {
+    state(blog(vec![], json!({})))
 }
 
-/// The operations replayed on `previous` reach the state of the schema.
-fn reaches(s: &Schema, previous: &DbSchema, operations: &[ops::Operation]) {
-    let mut state = previous.clone();
-    replay::replay(&mut state, operations).unwrap();
-    assert!(replay::same(&state, &super::snapshot(s).unwrap()), "{state:?}");
+fn plain(previous: &State, next: &State) -> Vec<ops::Operation> {
+    logical::diff(previous, next, &Default::default()).into_iter().map(ops::Operation::logical).collect()
+}
+
+fn online(previous: &State, next: &State) -> Vec<ops::Operation> {
+    online::online_operations(previous, logical::diff(previous, next, &Default::default()))
+}
+
+/// The operations replayed on `previous` reach `next`.
+fn reaches(previous: &State, next: &State, operations: &[ops::Operation]) {
+    let reached = logical::replay_operations(previous.clone(), operations);
+    assert_eq!(logical::canonical(&reached), logical::canonical(next));
 }
 
 #[test]
 fn online_moves_a_new_index_of_an_existing_table_outside_the_transaction() {
-    let (_, v1) = posts_v1();
-    let v2 = schema(blog(vec![views()], json!({"indexes": [{"columns": [{"field": "title"}]}]})));
-    let operations = online(&v2, &v1);
+    let v1 = posts_v1();
+    let v2 = state(blog(vec![views()], json!({"indexes": [title_index("posts_title_idx")]})));
+    let operations = online(&v1, &v2);
     assert_eq!(labels(&operations), ["op", "create posts_title_idx (outside)"]);
-    reaches(&v2, &v1, &operations);
+    reaches(&v1, &v2, &operations);
 }
 
 #[test]
 fn online_moves_a_dropped_index_before_the_main_operations() {
-    let with_index = schema(blog(vec![], json!({"indexes": [{"columns": [{"field": "title"}]}]})));
-    let v1 = super::snapshot(&with_index).unwrap();
-    let v2 = schema(blog(vec![views()], json!({})));
-    let operations = online(&v2, &v1);
+    let v1 = state(blog(vec![], json!({"indexes": [title_index("posts_title_idx")]})));
+    let v2 = state(blog(vec![views()], json!({})));
+    let operations = online(&v1, &v2);
     assert_eq!(labels(&operations), ["drop posts_title_idx (outside)", "op"]);
-    reaches(&v2, &v1, &operations);
+    reaches(&v1, &v2, &operations);
 }
 
 #[test]
 fn online_changes_an_index_definition_as_drop_then_create() {
-    let before = schema(blog(vec![], json!({"indexes": [{"name": "p_title", "columns": [{"field": "title"}]}]})));
-    let v1 = super::snapshot(&before).unwrap();
-    let after = schema(blog(vec![], json!({"indexes": [{"name": "p_title", "columns": [{"field": "title"}, {"field": "id"}]}]})));
-    let operations = online(&after, &v1);
+    let v1 = state(blog(vec![], json!({"indexes": [title_index("p_title")]})));
+    let v2 = state(blog(vec![], json!({"indexes": [{"name": "p_title", "columns": [{"field": "title"}, {"field": "id"}]}]})));
+    let operations = online(&v1, &v2);
     assert_eq!(labels(&operations), ["drop p_title (outside)", "create p_title (outside)"]);
-    reaches(&after, &v1, &operations);
+    reaches(&v1, &v2, &operations);
 }
 
 #[test]
-fn online_adds_a_foreign_key_and_a_check_in_the_main_group() {
-    let users_only = json!({"models": [
-        {"name": "User", "table": "users", "fields": [id()]},
-        {"name": "Post", "table": "posts", "fields": [id(), field("author_id", "big_int"), views()]},
-    ]});
-    let v1 = super::snapshot(&schema(users_only)).unwrap();
-    let v2 = schema(blog(vec![views()], json!({"constraints": [{"kind": "check", "name": "views_positive", "expr": "views >= 0"}]})));
-    let operations = online(&v2, &v1);
-    assert_eq!(operations, generate(&v2, &v1, false, false).unwrap());
+fn online_adds_a_check_constraint_in_the_main_group() {
+    let v1 = state(blog(vec![views()], json!({})));
+    let v2 = state(blog(vec![views()], json!({"constraints": [{"kind": "check", "name": "views_positive", "expr": "views >= 0"}]})));
+    let operations = online(&v1, &v2);
+    assert_eq!(operations, plain(&v1, &v2));
     assert!(operations.iter().all(|o| o.atomic), "{:?}", labels(&operations));
-    let sql = ops::MigrationFile::new(operations.clone()).render();
-    assert!(!sql.contains("NOT VALID") && !sql.contains("VALIDATE"), "{sql}");
-    reaches(&v2, &v1, &operations);
+    reaches(&v1, &v2, &operations);
 }
 
 #[test]
-fn online_leaves_a_new_table_and_a_unique_index_alone() {
-    let new_table = schema(blog(vec![], json!({"indexes": [{"columns": [{"field": "title"}]}]})));
-    let plain = generate(&new_table, &DbSchema::default(), false, false).unwrap();
-    assert_eq!(online(&new_table, &DbSchema::default()), plain);
+fn online_leaves_a_new_model_and_a_unique_index_alone() {
+    let new_model = state(blog(vec![], json!({"indexes": [title_index("posts_title_idx")]})));
+    assert_eq!(online(&State::default(), &new_model), plain(&State::default(), &new_model));
 
-    let (_, v1) = posts_v1();
-    let unique = schema(blog(vec![], json!({"indexes": [{"columns": [{"field": "title"}], "unique": true}]})));
-    assert_eq!(online(&unique, &v1), generate(&unique, &v1, false, false).unwrap());
+    let v1 = posts_v1();
+    let unique = state(blog(vec![], json!({"indexes": [{"name": "posts_title_key", "columns": [{"field": "title"}], "unique": true}]})));
+    assert_eq!(online(&v1, &unique), plain(&v1, &unique));
 }
 
-fn partitioned_posts(post: Value) -> Schema {
+fn partitioned_posts(post: Value) -> State {
     let mut ir = blog(vec![], post);
-    partition_posts(&mut ir);
-    schema(ir)
-}
-
-fn partition_posts(ir: &mut Value) {
     ir["models"][1]["partition"] = json!({"strategy": "range", "keys": [{"field": "id"}]});
-    ir["partitions"] = json!([{"of": "Post", "bound": "FOR VALUES FROM (1) TO (1000)", "objects": {"name": "PostFirst", "table": "posts_first", "fields": ir["models"][1]["fields"].clone()}}]);
+    state(ir)
 }
 
 #[test]
-fn online_keeps_an_index_and_a_foreign_key_of_a_partitioned_table_in_the_transaction() {
-    let v1 = super::snapshot(&partitioned_posts(json!({}))).unwrap();
-    assert!(v1.tables.iter().any(|t| t.name == "posts" && t.partition_by.is_some()));
-    let indexed = partitioned_posts(json!({"indexes": [{"columns": [{"field": "title"}]}]}));
+fn online_keeps_an_index_of_a_partitioned_model_in_the_transaction() {
+    let v1 = partitioned_posts(json!({}));
+    let indexed = partitioned_posts(json!({"indexes": [title_index("posts_title_idx")]}));
+    let operations = online(&v1, &indexed);
+    assert_eq!(labels(&operations), ["create posts_title_idx"]);
     let operations = online(&indexed, &v1);
-    assert!(operations.iter().all(|o| o.atomic), "{:?}", labels(&operations));
+    assert_eq!(labels(&operations), ["drop posts_title_idx"]);
+}
 
-    let users_only = {
-        let mut ir = json!({"models": [
-            {"name": "User", "table": "users", "fields": [id()]},
-            {"name": "Post", "table": "posts", "fields": [id(), field("author_id", "big_int"), field("title", "text")]},
-        ]});
-        partition_posts(&mut ir);
-        schema(ir)
-    };
-    let v1 = super::snapshot(&users_only).unwrap();
-    let operations = online(&partitioned_posts(json!({})), &v1);
-    assert!(operations.iter().all(|o| o.atomic), "{:?}", labels(&operations));
+#[test]
+fn online_follows_a_renamed_model_to_the_model_it_was() {
+    let v1 = partitioned_posts(json!({}));
+    let operations = online::online_operations(
+        &v1,
+        vec![LOp::RenameModel { from: "Post".into(), to: "Entry".into() }, LOp::AddIndex { model: "Entry".into(), index: title_index("posts_title_idx") }],
+    );
+    assert!(operations.iter().all(|o| o.atomic), "a partitioned model keeps its index in the transaction");
 }
 
 #[test]
 fn online_gives_the_plain_operations_when_nothing_moves() {
-    let (_, v1) = posts_v1();
-    let v2 = schema(blog(vec![views()], json!({})));
-    assert_eq!(online(&v2, &v1), generate(&v2, &v1, false, false).unwrap());
-    assert!(online(&v2, &super::snapshot(&v2).unwrap()).is_empty(), "no change, no operation");
+    let v1 = posts_v1();
+    let v2 = state(blog(vec![views()], json!({})));
+    assert_eq!(online(&v1, &v2), plain(&v1, &v2));
+    assert!(online(&v2, &v2).is_empty(), "no change, no operation");
 }
 
 #[test]
 fn online_orders_the_drops_the_main_operations_and_the_builds() {
-    let before = schema(blog(vec![], json!({"indexes": [{"name": "old_idx", "columns": [{"field": "title"}]}]})));
-    let v1 = super::snapshot(&before).unwrap();
-    let after = schema(blog(
+    let v1 = state(blog(vec![], json!({"indexes": [title_index("old_idx")]})));
+    let v2 = state(blog(
         vec![views()],
         json!({"indexes": [{"name": "a_idx", "columns": [{"field": "views"}]}, {"name": "b_idx", "columns": [{"field": "title"}, {"field": "views"}]}],
                "constraints": [{"kind": "check", "name": "views_positive", "expr": "views >= 0"}]}),
     ));
-    let operations = online(&after, &v1);
+    let operations = online(&v1, &v2);
     assert_eq!(
         labels(&operations),
         ["drop old_idx (outside)", "op", "add views_positive", "create a_idx (outside)", "create b_idx (outside)"]
     );
-    reaches(&after, &v1, &operations);
+    reaches(&v1, &v2, &operations);
 }
-
-#[test]
-fn online_does_nothing_on_sqlite() {
-    let mut ir = blog(vec![], json!({"indexes": [{"columns": [{"field": "title"}]}]}));
-    ir["dialect"] = json!("sqlite");
-    let s = schema(ir);
-    let operations = generate(&s, &DbSchema::default(), false, true).unwrap();
-    assert_eq!(operations, generate(&s, &DbSchema::default(), false, false).unwrap());
-    assert!(operations.iter().all(|o| o.atomic));
-}
-
 
 fn view(name: &str, body: &str, extra: Value) -> Value {
     let mut v = json!({"name": name, "table": name.to_lowercase(), "fields": [id(), field("title", "text")],
@@ -1725,6 +1708,36 @@ fn the_first_migration_after_the_baseline_drops_the_rule_before_the_trigger() {
     let down = plan.down.iter().find(|s| s.sql.contains("posts_soft_delete")).expect("a down step names the rule");
     assert!(down.sql.contains("RAISE WARNING") && down.warning.is_some());
     settled(&s, &plan);
+}
+
+fn project_of(ir: Value) -> logical::Project {
+    let ir: SchemaIr = serde_json::from_value(ir).unwrap();
+    logical::Project::of(&ir, &ir, &[]).unwrap()
+}
+
+#[test]
+fn baseline_writes_a_run_sql_that_drops_the_rule_and_creates_the_trigger() {
+    let dir = std::env::temp_dir().join(format!("monorm-baseline-rules-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let rule = project_of(blog(vec![], json!({
+        "triggers": [{"name": "soft_delete", "timing": "before", "events": ["delete"], "body": "BEGIN RETURN OLD; END;", "replaces_rule": "posts_soft_delete"}],
+    })));
+    let template = files::NameTemplate::default();
+    let (entry, file) = files::make_baseline_rules(&dir, &rule, &template).unwrap().expect("a rule is replaced");
+    assert!(entry.name.ends_with("replace_rules_with_triggers"), "{}", entry.name);
+    let [ops::Operation { kind: ops::OpKind::RunSql(run), .. }] = &file.operations[..] else { panic!("one run_sql: {:?}", file.operations) };
+    let text = run.sql.as_deref().unwrap();
+    let (drop, create) = (text.find("DROP RULE IF EXISTS \"posts_soft_delete\" ON \"posts\"").expect("the rule is dropped"), text.find("CREATE TRIGGER \"soft_delete\"").expect("the trigger is created"));
+    assert!(drop < create, "{text}");
+    assert!(text.contains("DROP TRIGGER IF EXISTS \"soft_delete\" ON \"posts\";\nCREATE TRIGGER \"soft_delete\""), "{text}");
+    let down = run.reverse_sql.as_deref().unwrap();
+    assert!(down.contains("DROP TRIGGER") && down.contains("RAISE WARNING"), "{down}");
+    assert_eq!(files::list(&dir).unwrap().len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let plain = project_of(blog(vec![], json!({})));
+    assert!(files::make_baseline_rules(&dir, &plain, &template).unwrap().is_none());
 }
 
 #[test]
@@ -2314,12 +2327,166 @@ fn database_write_rules_on_unmanaged_models_name_the_extension_and_model() {
     Schema::from_ir(serde_json::from_value(ir).unwrap()).unwrap();
 }
 
+// -- the logical differ and the renames of a run ---------------------------------------------
+
+fn summaries(ops: &[LOp]) -> Vec<String> {
+    ops.iter().map(LOp::summary).collect()
+}
+
+fn renamed_post(field_hint: Option<&str>, table: &str) -> Value {
+    let mut headline = field("headline", "text");
+    if let Some(old) = field_hint { headline["renamed_from"] = json!(old); }
+    json!({"models": [
+        {"name": "Post", "table": table, "fields": [id(), headline]},
+    ]})
+}
+
+fn post_with(fields: Vec<Value>, extra: Value) -> Value {
+    let mut model = json!({"name": "Post", "table": "posts", "fields": fields});
+    model.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    json!({"models": [model]})
+}
+
+fn hints_of(ir: Value) -> logical::Hints {
+    logical::Hints::of(&serde_json::from_value::<SchemaIr>(ir).unwrap())
+}
+
 #[test]
-fn replay_keeps_one_copy_of_a_materialized_view_index() {
-    let index: Index = serde_json::from_value(json!({"name": "v_id", "unique": true, "keys": [{"column": "id"}]})).unwrap();
-    let view = SqlView { name: "v".into(), body: "SELECT 1 AS id".into(), materialized: true, indexes: vec![index.clone()], ..Default::default() };
-    let operations: Vec<_> = [Op::CreateView(view.clone()), Op::CreateIndex { table: "v".into(), index }].into_iter().map(ops::Operation::schema).collect();
-    let mut state = DbSchema::default();
-    replay::replay(&mut state, &operations).unwrap();
-    assert_eq!(state.views[0].indexes.len(), 1);
+fn the_differ_follows_a_field_rename_hint_and_a_model_rename_hint() {
+    let old = state(post_with(vec![id(), field("title", "text")], json!({})));
+    let new_ir = renamed_post(Some("title"), "posts");
+    let ops = logical::diff(&old, &state(new_ir.clone()), &hints_of(new_ir.clone()));
+    assert_eq!(summaries(&ops)[0], "rename field Post.title to headline");
+    assert!(ops.iter().all(|o| !matches!(o, LOp::RemoveField { .. } | LOp::AddField { .. })), "{:?}", summaries(&ops));
+    reaches(&old, &state(new_ir.clone()), &ops.into_iter().map(ops::Operation::logical).collect::<Vec<_>>());
+
+    let without = logical::diff(&old, &state(new_ir), &Default::default());
+    assert!(without.iter().any(|o| matches!(o, LOp::RemoveField { .. })) && without.iter().any(|o| matches!(o, LOp::AddField { .. })), "{:?}", summaries(&without));
+
+    let mut renamed = post_with(vec![id(), field("title", "text")], json!({}));
+    renamed["models"][0]["name"] = json!("Article");
+    renamed["models"][0]["renamed_from"] = json!("Post");
+    let ops = logical::diff(&old, &state(renamed.clone()), &hints_of(renamed));
+    assert_eq!(summaries(&ops), ["rename model Post to Article"]);
+}
+
+#[test]
+fn the_differ_writes_a_one_column_index_as_add_index_and_remove_index() {
+    let plain = state(post_with(vec![id(), field("title", "text")], json!({})));
+    let indexed = state(post_with(vec![id(), field("title", "text")], json!({"indexes": [title_index("posts_title_idx")]})));
+    let added = logical::diff(&plain, &indexed, &Default::default());
+    assert_eq!(summaries(&added), ["add index on Post"]);
+    let removed = logical::diff(&indexed, &plain, &Default::default());
+    assert_eq!(summaries(&removed), ["remove index on Post"]);
+    for (from, to, ops) in [(&plain, &indexed, added), (&indexed, &plain, removed)] {
+        reaches(from, to, &ops.into_iter().map(ops::Operation::logical).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn the_differ_changes_a_type_with_alter_field_and_flags_it_as_destructive() {
+    let old = state(post_with(vec![id(), field("views", "int")], json!({})));
+    let new = state(post_with(vec![id(), field("views", "text")], json!({})));
+    let ops = logical::diff(&old, &new, &Default::default());
+    assert_eq!(ops.len(), 1, "{:?}", summaries(&ops));
+    assert!(matches!(&ops[0], LOp::AlterField { name, .. } if name == "views"));
+    assert!(ops[0].destructive() && ops[0].warning().is_some_and(|w| w.contains("changes its type")));
+    assert!(logical::diff(&new, &new, &Default::default()).is_empty());
+
+    let dropped = logical::diff(&old, &state(post_with(vec![id()], json!({}))), &Default::default());
+    assert!(dropped.iter().all(LOp::destructive) && !dropped.is_empty());
+}
+
+#[test]
+fn a_run_names_the_table_and_column_that_a_rename_started_from_even_when_a_later_operation_alters_them() {
+    let old = state(post_with(vec![id(), field("title", "text")], json!({})));
+    let ops = vec![
+        LOp::RenameModel { from: "Post".into(), to: "Article".into() },
+        LOp::AlterModel { name: "Article".into(), set: serde_json::from_value(json!({"table": "articles"})).unwrap() },
+        LOp::RenameField { model: "Article".into(), from: "title".into(), to: "headline".into() },
+        LOp::AlterField { model: "Article".into(), name: "headline".into(), set: serde_json::from_value(json!({"column": "headline"})).unwrap() },
+    ];
+    let renames = logical::run_renames(&old, &ops);
+    assert_eq!(renames.tables.get("articles").map(String::as_str), Some("posts"));
+    assert_eq!(renames.columns.get(&("articles".to_owned(), "headline".to_owned())).map(String::as_str), Some("title"));
+    assert!(logical::run_renames(&old, &[]).tables.is_empty());
+}
+
+/// The physical change from `before` to `after` for PostgreSQL, with no operation hints: only the tags can name a rename.
+fn tagged_change(before: Value, after: Value) -> (model::Renames, Vec<String>) {
+    let lowering = logical::Lowering::of(&serde_json::from_value::<SchemaIr>(before.clone()).unwrap(), &[]).unwrap();
+    let (before, after) = (state(before), state(after));
+    let previous = snapshot(&lowering.schema(&before).unwrap()).unwrap();
+    let prepared = prepare_with(&lowering.schema(&after).unwrap(), &previous, false, Some(&model::Renames::default())).unwrap();
+    let (up, _) = pg_ops(&previous, &prepared).unwrap();
+    let steps = up.iter().map(|op| format!("{op:?}")).collect();
+    (prepared.renames, steps)
+}
+
+#[test]
+fn a_new_table_name_of_a_model_is_a_table_rename_by_its_tag() {
+    let old = post_with(vec![id(), field("title", "text")], json!({}));
+    let new = post_with(vec![id(), field("title", "text")], json!({"table": "articles"}));
+    let (renames, ops) = tagged_change(old, new);
+    assert_eq!(renames.tables.get("articles").map(String::as_str), Some("posts"));
+    assert!(ops.iter().all(|o| !o.contains("DropTable") && !o.contains("CreateTable")), "{ops:?}");
+}
+
+#[test]
+fn a_new_column_name_of_a_field_is_a_column_rename_by_its_tag() {
+    let old = post_with(vec![id(), field("title", "text")], json!({}));
+    let new = post_with(vec![id(), json!({"name": "title", "column": "heading", "type": "text"})], json!({}));
+    let (renames, ops) = tagged_change(old, new);
+    assert_eq!(renames.columns.get(&("posts".to_owned(), "heading".to_owned())).map(String::as_str), Some("title"));
+    assert!(ops.iter().all(|o| !o.contains("DropColumn") && !o.contains("AddColumn")), "{ops:?}");
+}
+
+#[test]
+fn a_table_that_two_tags_would_claim_is_not_matched_twice() {
+    let old = json!({"models": [
+        {"name": "Post", "table": "a", "fields": [id()]},
+        {"name": "Page", "table": "b", "fields": [id()]},
+    ]});
+    let new = json!({"models": [
+        {"name": "Post", "table": "c", "fields": [id()]},
+        {"name": "Page", "table": "d", "fields": [id()]},
+    ]});
+    let (renames, _) = tagged_change(old, new);
+    assert_eq!(renames.tables.get("c").map(String::as_str), Some("a"));
+    assert_eq!(renames.tables.get("d").map(String::as_str), Some("b"));
+}
+
+#[test]
+fn a_hint_of_the_run_wins_over_a_tag() {
+    let old = post_with(vec![id(), field("title", "text")], json!({}));
+    let new = post_with(vec![id(), field("title", "text")], json!({"table": "articles"}));
+    let lowering = logical::Lowering::of(&serde_json::from_value::<SchemaIr>(old.clone()).unwrap(), &[]).unwrap();
+    let previous = snapshot(&lowering.schema(&state(old)).unwrap()).unwrap();
+    let mut hints = model::Renames::default();
+    hints.tables.insert("articles".into(), "elsewhere".into());
+    let prepared = prepare_with(&lowering.schema(&state(new)).unwrap(), &previous, false, Some(&hints)).unwrap();
+    assert_eq!(prepared.renames.tables.get("articles").map(String::as_str), Some("elsewhere"));
+}
+
+#[test]
+fn move_model_keeps_the_table_and_gives_no_sql() {
+    let old = state(post_with(vec![id(), field("title", "text")], json!({"table": "posts"})));
+    let mut moved = old.clone();
+    logical::apply(&mut moved, &LOp::MoveModel { from: "Post".into(), to: "blog.Post".into() });
+    let model = &moved.models[0];
+    assert_eq!(model["name"], "blog.Post");
+    assert_eq!(model["table"], "posts");
+    let lowering = logical::Lowering::of(&serde_json::from_value::<SchemaIr>(post_with(vec![id()], json!({}))).unwrap(), &[]).unwrap();
+    let previous = snapshot(&lowering.schema(&old).unwrap()).unwrap();
+    let prepared = prepare_with(&lowering.schema(&moved).unwrap(), &previous, false, Some(&logical::run_renames(&old, &[LOp::MoveModel { from: "Post".into(), to: "blog.Post".into() }]))).unwrap();
+    assert!(pg_ops(&previous, &prepared).unwrap().0.is_empty());
+}
+
+#[test]
+fn an_explicit_map_equal_to_the_default_table_stays_in_the_state() {
+    let plain = state(json!({"models": [{"name": "Book", "table": "book", "fields": [id()]}]}));
+    assert!(plain.models[0].get("table").is_none());
+    let mapped = state(json!({"models": [{"name": "Book", "table": "book", "mapped": true, "fields": [id()]}]}));
+    assert_eq!(mapped.models[0]["table"], "book");
+    assert_eq!(logical::denormalize(&mapped)["models"][0]["table"], "book");
 }

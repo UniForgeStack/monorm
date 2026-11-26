@@ -35,11 +35,25 @@ pub fn prepare_with(ir: &mut crate::ir::SchemaIr, language: Option<&str>, plan: 
 
 /// [`prepare_with`] that also collects the warnings of the expression arguments.
 pub fn prepare_collecting(ir: &mut crate::ir::SchemaIr, language: Option<&str>, plan: Option<&crate::loader::Plan>, warnings: &mut Vec<crate::dsl::expr::Warning>) -> Result<(), String> {
+    prepare_staged(ir, language, plan, warnings, None)
+}
+
+/// Runs the passes after the `logical` phase on a schema that [`prepare_staged`] stored (or a replay of it).
+pub fn resume_staged(ir: &mut crate::ir::SchemaIr, language: Option<&str>, plan: Option<&crate::loader::Plan>, warnings: &mut Vec<crate::dsl::expr::Warning>) -> Result<(), String> {
+    if let Some(plan) = plan { plan.lower_resume(ir, language, &run_static_pass, warnings)?; }
+    validate_requirements(ir, plan.map_or(manifests(), |p| &p.manifests), language)?;
+    check_requirements(ir, artifact())
+}
+
+/// [`prepare_collecting`] that also stores in `logical` the schema after the passes of the `logical` phase
+/// (the schema before any pass when there is no plan).
+pub fn prepare_staged(ir: &mut crate::ir::SchemaIr, language: Option<&str>, plan: Option<&crate::loader::Plan>, warnings: &mut Vec<crate::dsl::expr::Warning>, logical: Option<&mut Option<crate::ir::SchemaIr>>) -> Result<(), String> {
     if ir.behavior.storage.is_none() && (!ir.behavior.field_storage.is_empty() || !ir.behavior.owner_links.is_empty()) { return Err("storage ownership contributions require an explicit physical schema".into()); }
     if let Some(plan) = plan {
-        plan.lower_collecting(ir, language, &run_static_pass, warnings)?;
+        plan.lower_staged(ir, language, &run_static_pass, warnings, logical)?;
     } else {
         validate_declarations(ir, &[], language)?;
+        if let Some(out) = logical { *out = Some(ir.clone()); }
     }
     validate_requirements(ir, manifests(), language)?;
     check_requirements(ir, artifact())

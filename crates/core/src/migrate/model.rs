@@ -165,6 +165,9 @@ pub struct Table {
     /// that re-adds such a column can fill it; they do not take part in a snapshot comparison.
     #[serde(default, skip_serializing_if = "Backfills::is_empty")]
     pub backfills: Backfills,
+    /// The `label.Model` that the table comes from. Only a lowered logical state sets it.
+    #[serde(skip)]
+    pub tag: Tag,
 }
 
 // Written by hand because a derived `Default` would make `managed` false, and the snapshot stores only a table that is not managed.
@@ -175,8 +178,19 @@ impl Default for Table {
             comment: None, columns: vec![], primary_key: None, uniques: vec![],
             checks: vec![], exclusions: vec![], foreign_keys: vec![], indexes: vec![],
             triggers: vec![], rules: vec![], rls: Default::default(), policies: vec![],
-            backfills: Default::default(),
+            backfills: Default::default(), tag: Default::default(),
         }
+    }
+}
+
+/// What a table or a column comes from in the logical state: `label.Model` for a table, the field name for a column.
+/// The differ reads it to match a table or a column that changed its name. It is not a database fact, so it is not stored and never compared.
+#[derive(Clone, Debug, Default)]
+pub struct Tag(pub Option<String>);
+
+impl PartialEq for Tag {
+    fn eq(&self, _: &Self) -> bool {
+        true
     }
 }
 
@@ -244,6 +258,9 @@ pub struct Column {
     /// part in a snapshot comparison: only the differ reads it, to backfill a new subfield.
     #[serde(default, skip_serializing_if = "NestedLink::is_none")]
     pub nested: NestedLink,
+    /// The field that the column comes from; see [`Tag`].
+    #[serde(skip)]
+    pub tag: Tag,
 }
 
 impl Column {
@@ -532,6 +549,28 @@ impl Renames {
     /// column and `new` no longer does.
     pub fn renamed_column(&self, new: &Table, old: &Table, column: &str) -> Option<&String> {
         self.columns.get(&(new.name.clone(), column.to_owned())).filter(|h| old.column(h).is_some() && new.column(h).is_none())
+    }
+
+    /// Adds the renames that the tags give: a table or a column of `new` whose tag an `old` table or column holds under another name.
+    /// A hint wins, and a name that exists on both sides is no rename.
+    pub fn add_tagged(&mut self, old: &DbSchema, new: &DbSchema) {
+        let new_names: BTreeSet<&str> = new.tables.iter().map(|t| t.name.as_str()).collect();
+        for n in &new.tables {
+            let Some(tag) = &n.tag.0 else { continue };
+            if !self.tables.contains_key(&n.name) && !old.tables.iter().any(|o| o.name == n.name) {
+                let twin = old.tables.iter().find(|o| o.tag.0.as_ref() == Some(tag) && !new_names.contains(o.name.as_str()) && !self.tables.values().any(|h| *h == o.name));
+                if let Some(o) = twin { self.tables.insert(n.name.clone(), o.name.clone()); }
+            }
+            let previous = self.tables.get(&n.name).unwrap_or(&n.name);
+            let Some(o) = old.tables.iter().find(|o| &o.name == previous) else { continue };
+            for c in &n.columns {
+                let Some(tag) = &c.tag.0 else { continue };
+                if o.column(&c.name).is_some() || self.columns.contains_key(&(n.name.clone(), c.name.clone())) { continue; }
+                let twin = o.columns.iter().find(|x| x.tag.0.as_ref() == Some(tag) && n.column(&x.name).is_none()
+                    && !self.columns.iter().any(|((t, _), h)| *t == n.name && *h == x.name));
+                if let Some(x) = twin { self.columns.insert((n.name.clone(), c.name.clone()), x.name.clone()); }
+            }
+        }
     }
 
     /// The same renames seen from the other side, for down migrations.
@@ -937,7 +976,7 @@ impl Builder<'_> {
     fn table(&mut self, m: &Model) -> Result<Table> {
         let schema = self.schema;
         let t = m.table().to_owned();
-        let mut table = Table { name: t.clone(), managed: m.ir.managed, comment: m.ir.comment.clone(), ..Default::default() };
+        let mut table = Table { name: t.clone(), managed: m.ir.managed, comment: m.ir.comment.clone(), tag: Tag(Some(m.ir.name.clone())), ..Default::default() };
         if let Some(p) = &m.ir.partition {
             let keys = p.keys.iter().map(|k| match (&k.field, &k.expr) {
                 (Some(f), _) => self.column_of(m, f).map(|c| super::pg::ident(&c)),
@@ -992,6 +1031,7 @@ impl Builder<'_> {
                 identity: f.auto_increment,
                 generated: f.generated.clone(),
                 comment: f.comment.clone(),
+                tag: Tag(Some(f.name.clone())),
                 nested: NestedLink(f.nested.as_ref().map(|n| match n.storage {
                     crate::ir::NestedStorage::Json => {
                         let mut shape = vec![];

@@ -1259,7 +1259,7 @@ mod tests {
     use crate::migrate::model::{Column, PrimaryKey};
 
     fn col(name: &str, ty: &str) -> Column {
-        Column { name: name.into(), ty: ty.into(), nullable: false, default: None, identity: false, comment: None, generated: None, nested: Default::default() }
+        Column { name: name.into(), ty: ty.into(), nullable: false, default: None, identity: false, comment: None, generated: None, nested: Default::default(), tag: Default::default() }
     }
 
     const SHAPE: &str = "CREATE RULE {rule} AS ON DELETE TO public.{table} DO INSTEAD UPDATE {table} SET {column} = now() WHERE ({table}.{key} = old.{key});";

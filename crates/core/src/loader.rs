@@ -96,6 +96,13 @@ pub struct Dynamic {
     path: PathBuf,
 }
 
+/// What one run of the passes keeps between its setup and its end.
+struct Run<'a> {
+    natives: BTreeMap<&'a str, Arc<Native>>,
+    owner_of: BTreeMap<String, String>,
+    previous: Vec<crate::behavior::Declaration>,
+}
+
 /// The selected libraries and the one run order of all passes.
 pub struct Plan {
     /// The manifests of the artifact and of the selected libraries.
@@ -229,34 +236,74 @@ impl Plan {
     /// [`Plan::lower`] that also collects the warnings of the expression arguments.
     /// Each argument is checked before the first behavior pass, once the earlier passes have settled the model shape.
     pub fn lower_collecting(&self, ir: &mut SchemaIr, language: Option<&str>, run_static: &dyn Fn(&mut SchemaIr, &str) -> Result<bool, String>, warnings: &mut Vec<crate::dsl::expr::Warning>) -> Result<(), String> {
+        self.lower_staged(ir, language, run_static, warnings, None)
+    }
+
+    /// [`Plan::lower_collecting`] that also stores in `logical` the schema after the passes of the `logical` phase.
+    /// That schema holds no table-dependent or database-dependent object: [`Plan::lower_resume`] runs the later passes on it.
+    pub fn lower_staged(&self, ir: &mut SchemaIr, language: Option<&str>, run_static: &dyn Fn(&mut SchemaIr, &str) -> Result<bool, String>, warnings: &mut Vec<crate::dsl::expr::Warning>, logical: Option<&mut Option<SchemaIr>>) -> Result<(), String> {
+        let run = self.begin(ir, language, false)?;
+        let mut resolved = false;
+        self.passes(&run, ir, run_static, warnings, &mut resolved, |phase| phase <= Phase::Logical)?;
+        if let Some(out) = logical { *out = Some(ir.clone()); }
+        self.passes(&run, ir, run_static, warnings, &mut resolved, |phase| phase > Phase::Logical)?;
+        self.finish(run, ir, language, warnings, resolved)
+    }
+
+    /// Runs the passes after the `logical` phase on `ir`, a schema that [`Plan::lower_staged`] stopped at (or a replay of it).
+    pub fn lower_resume(&self, ir: &mut SchemaIr, language: Option<&str>, run_static: &dyn Fn(&mut SchemaIr, &str) -> Result<bool, String>, warnings: &mut Vec<crate::dsl::expr::Warning>) -> Result<(), String> {
+        let run = self.begin(ir, language, true)?;
+        let mut resolved = false;
+        self.passes(&run, ir, run_static, warnings, &mut resolved, |phase| phase > Phase::Logical)?;
+        self.finish(run, ir, language, warnings, resolved)
+    }
+
+    /// The setup of a run: the checks, the loaded libraries, the storage capture and the package stamps.
+    fn begin(&self, ir: &mut SchemaIr, language: Option<&str>, resume: bool) -> Result<Run<'_>, String> {
         if ir.behavior.schema_contract != 0 && ir.behavior.schema_contract != SCHEMA_CONTRACT {
             return Err(format!("schema contract {} unavailable (artifact {}); rebuild native artifact", ir.behavior.schema_contract, SCHEMA_CONTRACT));
         }
         validate_declarations(ir, &self.manifests, language)?;
         let natives = self.load()?;
-        let owner_of: BTreeMap<&str, &str> = self.dynamic.iter()
-            .flat_map(|d| d.manifest.passes.iter().map(move |p| (p.id.as_str(), d.manifest.id.as_str()))).collect();
+        let owner_of: BTreeMap<String, String> = self.dynamic.iter()
+            .flat_map(|d| d.manifest.passes.iter().map(move |p| (p.id.clone(), d.manifest.id.clone()))).collect();
         capture_storage(ir)?;
-        let previous: Vec<_> = ir.behavior.declarations.iter().filter(|d| d.lowered).cloned().collect();
-        ir.behavior.declarations.retain(|d| !d.lowered);
+        // A resumed run keeps the declarations where they stand: the earlier passes marked their own, as in one run.
+        let previous: Vec<_> = if resume { vec![] } else { ir.behavior.declarations.iter().filter(|d| d.lowered).cloned().collect() };
+        if !resume { ir.behavior.declarations.retain(|d| !d.lowered); }
         for d in &self.dynamic {
             let attributes = d.manifest.attributes.iter().map(|a| a.name.clone()).collect();
-            ir.behavior.packages.insert(d.manifest.id.clone(), PackageStamp { version: d.manifest.version.clone(), manifest_hash: d.manifest_hash.clone(), passes: vec![], attributes,
+            let passes = ir.behavior.packages.get(&d.manifest.id).map(|p| p.passes.clone()).unwrap_or_default();
+            ir.behavior.packages.insert(d.manifest.id.clone(), PackageStamp { version: d.manifest.version.clone(), manifest_hash: d.manifest_hash.clone(), passes, attributes,
                 dependencies: d.manifest.dependencies.clone(), languages: d.manifest.languages.clone(), databases: d.manifest.databases.clone(),
                 language_members: d.manifest.language_sections().map(|(l, s)| (l.to_owned(), s.clone())).collect(),
             });
         }
-        let mut resolved = false;
-        for pass in &self.order {
-            if !resolved && pass.phase >= Phase::Behavior {
-                crate::dsl::expr_arg::resolve(ir, &self.manifests, warnings)?;
-                resolved = true;
+        if resume {
+            // The passes of the earlier phases ran in the run that made the logical state; the stamp lists them first, as in one run.
+            for pass in self.order.iter().filter(|p| p.phase <= Phase::Logical) {
+                if let Some(owner) = owner_of.get(pass.id.as_str()) {
+                    let stamp = ir.behavior.packages.get_mut(owner).expect("stamped above");
+                    if !stamp.passes.contains(&pass.id) { stamp.passes.push(pass.id.clone()); }
+                }
             }
-            match owner_of.get(pass.id.as_str()) {
+        }
+        Ok(Run { natives, owner_of, previous })
+    }
+
+    /// Runs the passes of the phases that `phases` accepts, in the resolved order.
+    fn passes(&self, run: &Run<'_>, ir: &mut SchemaIr, run_static: &dyn Fn(&mut SchemaIr, &str) -> Result<bool, String>, warnings: &mut Vec<crate::dsl::expr::Warning>, resolved: &mut bool, phases: impl Fn(Phase) -> bool) -> Result<(), String> {
+        for pass in self.order.iter().filter(|p| phases(p.phase)) {
+            if !*resolved && pass.phase >= Phase::Behavior {
+                crate::dsl::expr_arg::resolve(ir, &self.manifests, warnings)?;
+                *resolved = true;
+            }
+            match run.owner_of.get(pass.id.as_str()) {
                 Some(owner) => {
+                    let owner = owner.as_str();
                     let generated = generated_fields(ir);
                     let relations = conditioned_relations(ir);
-                    let mut lowered = natives[owner].call(owner, &pass.id, ir)?;
+                    let mut lowered = run.natives[owner].call(owner, &pass.id, ir)?;
                     guard_unmanaged_models(ir, &mut lowered, owner)?;
                     *ir = lowered;
                     // A library built before contract 5.1 parses and writes its own `FieldIr`, which has no `generated`.
@@ -268,17 +315,22 @@ impl Plan {
                     if let Some((model, relation)) = relations.into_iter().find(|(key, fields)| kept.get(key).is_some_and(|kept| fields.0 && !kept.0 || fields.1 && !kept.1)).map(|(key, _)| key) {
                         return Err(format!("pass {} of {owner} removed fixed conditions or union members from {model}.{relation}; rebuild the library for schema contract 5.9", pass.id));
                     }
-                    ir.behavior.packages.get_mut(*owner).expect("stamped above").passes.push(pass.id.clone());
+                    ir.behavior.packages.get_mut(owner).expect("stamped above").passes.push(pass.id.clone());
                 }
                 None => {
                     if !run_static(ir, &pass.id)? { return Err(format!("pass {} is not compiled into this artifact; rebuild with its extension", pass.id)); }
                 }
             }
         }
+        Ok(())
+    }
+
+    /// The end of a run: the expression arguments, the placeholders, the lowered marks and the checks.
+    fn finish(&self, run: Run<'_>, ir: &mut SchemaIr, language: Option<&str>, warnings: &mut Vec<crate::dsl::expr::Warning>, resolved: bool) -> Result<(), String> {
         if !resolved { crate::dsl::expr_arg::resolve(ir, &self.manifests, warnings)?; }
         crate::dsl::expr_arg::reject_placeholders(ir)?;
         for declaration in &mut ir.behavior.declarations { declaration.lowered = true; }
-        ir.behavior.declarations.extend(previous);
+        ir.behavior.declarations.extend(run.previous);
         ir.behavior.lowered_models = ir.models.iter().map(|m| m.name.clone()).collect();
         ir.behavior.schema_contract = SCHEMA_CONTRACT;
         validate_requirements(ir, &self.manifests, language)?;

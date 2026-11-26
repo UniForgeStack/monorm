@@ -31,6 +31,7 @@ pub mod sql_expr;
 pub mod native;
 pub(crate) mod expr_arg;
 mod lower;
+pub(crate) use lower::Hiding;
 mod render;
 mod syntax;
 
@@ -61,6 +62,8 @@ pub struct Installed {
     pub database: Option<crate::settings::DatabaseConfig>,
     /// The `[apps]` table. When it is not empty, a schema file path compiles the apps instead of one file (the CLI sets it; see [`Installed::with_apps`]).
     pub project: Vec<crate::settings::AppEntry>,
+    /// Compiles for this dialect whatever the datasource says.
+    pub dialect: Option<crate::dialect::Dialect>,
 }
 
 impl Installed {
@@ -81,7 +84,7 @@ impl Installed {
 }
 
 impl From<std::collections::BTreeMap<String, PathBuf>> for Installed {
-    fn from(apps: std::collections::BTreeMap<String, PathBuf>) -> Self { Self { apps, extensions: vec![], database: None, project: vec![] } }
+    fn from(apps: std::collections::BTreeMap<String, PathBuf>) -> Self { Self { apps, extensions: vec![], database: None, project: vec![], dialect: None } }
 }
 
 impl<const N: usize> From<[(String, PathBuf); N]> for Installed {
@@ -130,6 +133,8 @@ pub struct CompiledProject {
     pub warnings: Vec<expr::Warning>,
     /// The manifests of the artifact and of the selected libraries.
     pub manifests: Vec<crate::behavior::Manifest>,
+    /// The schema after the passes of the `logical` phase; `None` in update mode, which runs no pass.
+    pub logical: Option<SchemaIr>,
 }
 
 /// What a file is to its app.
@@ -588,18 +593,20 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
         None => msg,
     };
     let owned_types = lower::owned_types(manifests);
-    let (mut ir, diagnostics, mut deferred) = lower::Lowering { load: &load, deferred_identity: &deferred_identity, views: &views, owned_types: &owned_types, database: installed.database.as_ref() }.lower_deferred(items).map_err(|e| loader.located(e))?;
+    let (mut ir, diagnostics, mut deferred) = lower::Lowering { load: &load, deferred_identity: &deferred_identity, views: &views, owned_types: &owned_types, database: installed.database.as_ref(), dialect: installed.dialect }.lower_deferred(items).map_err(|e| loader.located(e))?;
     let mut warnings: Vec<expr::Warning> = diagnostics.into_iter().map(|d| {
         let (file, span) = loader.located_span(d.span);
         expr::Warning { file, span, message: d.message }
     }).collect();
     ir.identities = identities;
+    let mut logical: Option<SchemaIr> = None;
     if !declarations.is_empty() {
         ir.behavior.schema_contract = crate::behavior::SCHEMA_CONTRACT;
         ir.behavior.declarations = declarations;
     }
     if update.is_none() {
-        crate::behavior::prepare_collecting(&mut ir, None, plan.as_ref(), &mut warnings)?;
+        crate::behavior::prepare_staged(&mut ir, None, plan.as_ref(), &mut warnings, Some(&mut logical))?;
+        if let Some(stage) = &mut logical { deferred.portable(stage); }
     }
     // The passes ran, so a native expression may name a field that an extension added.
     // Update mode runs no pass: with declarations it leaves such an expression open, because the identity manifest does not need it.
@@ -643,7 +650,19 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
     inputs.extend(catalog_inputs.into_inner());
     inputs.extend(sidecars);
     if ir.identities.is_some() { inputs.push(path); }
-    Ok(CompiledProject { ir, apps: app_units, units: loader.units, inputs, warnings, manifests: manifests.to_vec() })
+    Ok(CompiledProject { ir, apps: app_units, units: loader.units, inputs, warnings, manifests: manifests.to_vec(), logical })
+}
+
+/// Runs the passes after the `logical` phase on a logical schema for `ir.dialect`, then checks and renders its native expressions.
+/// `plan` is `None` when the artifact alone lowers the schema.
+pub fn resume_logical(ir: &mut SchemaIr, plan: Option<&crate::loader::Plan>, language: Option<&str>) -> Result<(), String> {
+    let mut deferred = lower::Deferred::from_portable(ir).map_err(|e| e.msg)?;
+    let mut warnings = vec![];
+    crate::behavior::resume_staged(ir, language, plan, &mut warnings)?;
+    deferred.resolve(ir, true).map_err(|e| e.msg)?;
+    deferred.finish(ir).map_err(|e| e.msg)?;
+    if ir.models.iter().any(|m| !m.managed) { ir.stamp_schema_contract(); }
+    Ok(())
 }
 
 pub fn compile_project_file(path: &Path) -> Result<CompiledProject, String> {

@@ -1,15 +1,18 @@
 //! Migration generator.
 //!
 //! ```text
-//! ORM schema ──build──▶ DbSchema (snapshot) ──diff(replayed previous state)──▶ [Op] ──render──▶ SQL
+//! ORM schema ──logical phase──▶ State ──diff(replayed previous state)──▶ [LOp] (the migration file)
+//! [LOp] ──lower per run──▶ DbSchema (snapshot) ──diff──▶ [Op] ──render──▶ SQL
 //! ```
 //!
 //! The previous state is what replaying the migration files gives, so generating a
 //! migration needs no database. The down migration is the diff in the other direction.
 
 pub mod diff;
+pub mod dialects;
 pub mod files;
 pub mod json_sql;
+pub mod logical;
 pub mod model;
 pub mod nested_copy;
 pub mod online;
@@ -18,7 +21,6 @@ pub mod pg;
 pub mod pull;
 mod reconcile;
 pub mod render;
-pub mod replay;
 pub mod sqlite;
 
 use serde::Serialize;
@@ -146,17 +148,24 @@ struct Prepared {
 }
 
 fn prepare(schema: &Schema, previous: &DbSchema, baseline: bool) -> Result<Prepared> {
+    prepare_with(schema, previous, baseline, None)
+}
+
+/// [`prepare`] with the renames of a run of logical operations added to the hints of the schema.
+fn prepare_with(schema: &Schema, previous: &DbSchema, baseline: bool, extra: Option<&model::Renames>) -> Result<Prepared> {
     let levels = level_links(schema);
     let auto = auto_fields(schema);
     let schema = schema.physical();
-    let (mut current, renames) = model::build_with(schema, baseline, &levels, &auto)?;
+    let (mut current, mut renames) = model::build_with(schema, baseline, &levels, &auto)?;
+    if let Some(extra) = extra {
+        renames.tables.extend(extra.tables.clone());
+        renames.columns.extend(extra.columns.clone());
+        renames.add_tagged(previous, &current);
+    }
     reconcile::reconcile(schema, previous, &mut current);
     if let Some(old) = &previous.identities {
         let next = current.identities.as_ref().ok_or("identity manifest removed from schema; retain frozen identities and tombstones")?;
         old.validate_successor(next)?;
-    }
-    if previous.version != 0 && previous.dialect != current.dialect {
-        return Err(format!("migration snapshot targets {}, schema targets {}; use a separate migrations directory", previous.dialect.name(), current.dialect.name()));
     }
     let identity_changed = previous.identities != current.identities;
     // Compare the stored representation: Table equality ignores nested JSON metadata.
@@ -259,32 +268,50 @@ fn identity_step(steps: &mut Vec<Step>) {
 }
 
 /// The numbered operations of the migration `name` of `dir` with their SQL, for `sqlmigrate`.
-pub fn render_migration(dir: &std::path::Path, name: &str, dialect: crate::dialect::Dialect, direction: render::Direction) -> std::result::Result<String, String> {
+/// The SQL is for the dialect of `lowering`.
+pub fn render_migration(lowering: &logical::Lowering, dir: &std::path::Path, name: &str, direction: render::Direction) -> std::result::Result<String, String> {
     let entry = files::find(dir, name)?;
     let file = files::read(&entry)?;
-    let start = files::state_before(dir, &entry.name, dialect)?;
-    let rendered = render::render(&entry.name, dir, &file, &start, direction, None)?;
+    let start = files::state_before(dir, &entry.name)?;
+    let rendered = render::render(lowering, &entry.name, dir, &file, &start, direction, None)?;
     let title = format!("{} ({})", entry.name, if direction == render::Direction::Up { "up" } else { "down" });
     Ok(rendered.text(&title))
 }
 
-/// The operations of the migration from `previous` to `schema`. `online` (PostgreSQL) gives the
-/// operations that lock a table for long in a form with `"atomic": false`. A last `separate`
-/// operation with no `database` list carries the part of the new state that no schema operation reaches.
-pub fn generate(schema: &Schema, previous: &DbSchema, baseline: bool, online: bool) -> Result<Vec<ops::Operation>> {
-    let p = prepare(schema, previous, baseline)?;
-    let mut list = diff::diff(previous, &p.current, &p.renames)?;
-    list.extend(p.fills.iter().cloned());
-    let mut operations: Vec<ops::Operation> = if online && p.current.dialect != crate::dialect::Dialect::Sqlite {
-        online::online_operations(previous, &p.renames, list)
+/// The operations of the migration from `previous` to the logical state of the project. `online` (PostgreSQL)
+/// gives the operations that lock a table for long in a form with `"atomic": false`.
+pub fn generate(project: &logical::Project, previous: &logical::State, online: bool) -> Vec<ops::Operation> {
+    let list = drop_equal_sql(project, previous, logical::diff(previous, &project.state, &project.hints));
+    if online && project.lowering.dialect != crate::dialect::Dialect::Sqlite {
+        online::online_operations(previous, list)
     } else {
-        list.into_iter().map(ops::Operation::schema).collect()
+        list.into_iter().map(ops::Operation::logical).collect()
+    }
+}
+
+/// Takes the index and constraint operations of a model out of `list` when the checks, indexes and exclusions of its table
+/// are the same SQL before and after (the old format compared this SQL, not the source form).
+/// A native expression and the raw text that renders to it are two logical values and one SQL text.
+/// Any error keeps `list` as it is.
+fn drop_equal_sql(project: &logical::Project, previous: &logical::State, list: Vec<logical::LOp>) -> Vec<logical::LOp> {
+    use logical::LOp;
+    let objects = |op: &LOp| match op {
+        LOp::AddIndex { model, .. } | LOp::RemoveIndex { model, .. } | LOp::AddConstraint { model, .. } | LOp::RemoveConstraint { model, .. } => Some(model.clone()),
+        _ => None,
     };
-    let mut replayed = previous.clone();
-    replayed.dialect = p.current.dialect;
-    replay::replay(&mut replayed, &operations)?;
-    operations.extend(replay::state_operation(&replayed, &p.current));
-    Ok(operations)
+    if !list.iter().any(|op| objects(op).is_some()) { return list; }
+    let equal = || -> Result<Vec<String>> {
+        let lowering = &project.lowering;
+        let before = snapshot(&lowering.schema(previous)?)?;
+        let after = lowering.schema(&project.state)?;
+        let p = prepare_with(&after, &before, false, Some(&logical::run_renames(previous, &list)))?;
+        Ok(after.models.iter().filter(|m| {
+            before.tables.iter().find(|t| t.name == m.table()).zip(p.current.tables.iter().find(|t| t.name == m.table()))
+                .is_some_and(|(a, b)| a.checks == b.checks && a.indexes == b.indexes && a.exclusions == b.exclusions)
+        }).map(|m| crate::model_ref::identity("", &m.ir.name)).collect())
+    };
+    let Ok(same) = equal() else { return list };
+    list.into_iter().filter(|op| objects(op).is_none_or(|m| !same.contains(&m))).collect()
 }
 
 /// The managed schema as idempotent DDL (`IF NOT EXISTS` / `OR REPLACE`), for

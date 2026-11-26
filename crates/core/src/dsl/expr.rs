@@ -14,7 +14,7 @@ pub use super::lower::KeyOptions;
 pub use super::syntax::BinOp;
 
 /// Where an expression sits in a schema; it decides which names and functions are allowed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Context {
     /// `@check` and `@@check`.
     Check,

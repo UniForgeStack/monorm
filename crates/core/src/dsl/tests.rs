@@ -93,9 +93,6 @@ fn sqlite_targets_and_feature_checks() {
     ] {
         assert!(fails(&format!("{prefix}{body}")).contains(message), "{message}");
     }
-    let (_, postgres) = check(ok("model Item {\n  id BigInt @id\n}\n")).unwrap();
-    let pg_snapshot = crate::migrate::snapshot(&postgres).unwrap();
-    assert!(crate::migrate::plan(&schema, &pg_snapshot).err().unwrap().contains("separate migrations directory"));
     let legacy: crate::ir::SchemaIr = serde_json::from_str(r#"{"models":[]}"#).unwrap();
     assert_eq!(legacy.dialect, crate::dialect::Dialect::Postgres);
 }
@@ -400,7 +397,7 @@ fn a_through_name_with_the_model_placeholder_lowers_on_a_deferred_model_only() {
     let views = std::collections::HashSet::new();
     let lower_with = |deferred: &[&str], source: &str| {
         let deferred = deferred.iter().map(|m| m.to_string()).collect();
-        lower::Lowering { load: &load, deferred_identity: &deferred, views: &views, owned_types: &Default::default(), database: None }.lower(syntax::parse(source).unwrap()).map(|(ir, _)| ir).map_err(|e| e.msg)
+        lower::Lowering { load: &load, deferred_identity: &deferred, views: &views, owned_types: &Default::default(), database: None, dialect: None }.lower(syntax::parse(source).unwrap()).map(|(ir, _)| ir).map_err(|e| e.msg)
     };
     let ir = lower_with(&["A"], source).unwrap();
     let r = &ir.models[0].relations[0];
@@ -806,7 +803,7 @@ fn enum_subsets_lower_only_on_view_model_fields() {
     let views = std::collections::HashSet::from(["V".to_owned()]);
     let lowered = |field: &str| {
         let source = format!("enum E {{\n  a\n  b\n}}\nmodel M {{\n  id Int @id\n  e E\n}}\nmodel V {{\n  {field}\n}}");
-        lower::Lowering { load: &load, deferred_identity: &Default::default(), views: &views, owned_types: &Default::default(), database: None }.lower(syntax::parse(&source).unwrap()).map(|(ir, _)| ir).map_err(|e| e.msg)
+        lower::Lowering { load: &load, deferred_identity: &Default::default(), views: &views, owned_types: &Default::default(), database: None, dialect: None }.lower(syntax::parse(&source).unwrap()).map(|(ir, _)| ir).map_err(|e| e.msg)
     };
     for (field, message) in [("e E(c)", "V.e: E has no value c"), ("e E(a, a)", "V.e: a is listed twice"), ("e E(\"a\")", "V.e: an enum subset lists member names")] {
         let error = lowered(field).unwrap_err();
@@ -889,7 +886,7 @@ fn a_manifest_attribute_owns_a_field_type_or_drops_a_field() {
     assert_eq!(owned.get("Generic").map(String::as_str), Some("generic.relation"));
     let load = |_: &str| Err("no imports".to_owned());
     let (deferred, views) = Default::default();
-    let error = lower::Lowering { load: &load, deferred_identity: &deferred, views: &views, owned_types: &owned, database: None }.lower(items).unwrap_err().msg;
+    let error = lower::Lowering { load: &load, deferred_identity: &deferred, views: &views, owned_types: &owned, database: None, dialect: None }.lower(items).unwrap_err().msg;
     assert!(error.contains("unknown type Generic; a Generic field needs @generic.relation(...) (namespace generic.*)"), "{error}");
     // Without an owner, the type is plain unknown.
     let error = compile("model Tag {\n id Int @id\n target Generic?\n}", None).unwrap_err();
@@ -1491,6 +1488,17 @@ fn deprecated_leaves_the_logical_model_and_stays_in_the_physical_schema() {
 }
 
 #[test]
+fn deprecated_stays_in_the_logical_state_with_its_objects_and_leaves_no_residue() {
+    let hidden = deprecated_source("  legacy String @default(\"none\") @deprecated\n", true);
+    let plain = deprecated_source("  legacy String @default(\"none\")\n", true);
+    let state = crate::migrate::logical::normalize(&check(ok(&hidden)).unwrap().0).unwrap();
+    assert_eq!(state, crate::migrate::logical::normalize(&check(ok(&plain)).unwrap().0).unwrap());
+    let names: Vec<&str> = state.models[0]["fields"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
+    assert_eq!(names, ["id", "title", "legacy"]);
+    assert!(!state.residue.contains_key("behavior.storage"), "{:?}", state.residue.keys().collect::<Vec<_>>());
+}
+
+#[test]
 fn deprecated_attribute_added_or_removed_makes_no_migration_and_the_line_deleted_drops_the_column() {
     let plain = deprecated_source("  legacy String @default(\"none\")\n", true);
     let hidden = deprecated_source("  legacy String @default(\"none\") @deprecated\n", true);
@@ -1993,7 +2001,7 @@ fn lower_deferred(source: &str) -> (crate::ir::SchemaIr, lower::Deferred) {
     let load = |_: &str| Err("no imports".to_owned());
     let views = std::collections::HashSet::new();
     let none = Default::default();
-    let (ir, _, deferred) = lower::Lowering { load: &load, deferred_identity: &none, views: &views, owned_types: &Default::default(), database: None }.lower_deferred(syntax::parse(source).unwrap()).unwrap();
+    let (ir, _, deferred) = lower::Lowering { load: &load, deferred_identity: &none, views: &views, owned_types: &Default::default(), database: None, dialect: None }.lower_deferred(syntax::parse(source).unwrap()).unwrap();
     (ir, deferred)
 }
 

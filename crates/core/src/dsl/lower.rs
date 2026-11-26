@@ -283,7 +283,8 @@ fn native_type(name: &str, ty: ColType) -> Option<(&'static str, bool)> {
 }
 
 /// A native expression of a check, filter or key. It waits until every model is lowered, so it can name any field.
-struct PendingExpr {
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PendingExpr {
     model: String,
     context: Context,
     pos: Pos,
@@ -299,6 +300,9 @@ struct Pendings {
 
 /// The first character of the text that stands in an IR slot for a pending expression.
 const MARK: char = '\u{1}';
+
+/// The first character of a slot text that carries its own expression, so a stored schema holds the expression and not an index of a list.
+const PORTABLE: char = '\u{2}';
 
 impl Pendings {
     /// The text that stands in the IR for the expression until `resolve_pending` replaces it.
@@ -346,6 +350,8 @@ pub struct Lowering<'l> {
     pub owned_types: &'l BTreeMap<String, String>,
     /// The `[database]` table of the settings file. With it, the schema files hold no `datasource` block.
     pub database: Option<&'l crate::settings::DatabaseConfig>,
+    /// Overrides the datasource provider (the logical differ compiles one schema for each dialect).
+    pub dialect: Option<crate::dialect::Dialect>,
 }
 
 struct Ctx<'l> {
@@ -428,6 +434,7 @@ impl Lowering<'_> {
                 Item::Model(_) | Item::Type(_) | Item::Enum(_) | Item::Import { .. } | Item::Partition { .. } | Item::Generator { .. } | Item::AppSettings { .. } => {}
             }
         }
+        if let Some(dialect) = self.dialect { ir.dialect = dialect; }
 
         // fields first (relations need every model's primary key)
         let mut lowered: Vec<ModelIr> = vec![];
@@ -462,7 +469,7 @@ impl Lowering<'_> {
         ir.models = lowered;
         lower_partitions(&items, &mut ir)?;
         let mut deferred = Deferred::new(ctx.pending);
-        let warnings = deferred.resolve(&mut ir, false)?;
+        let warnings = deferred.check(&mut ir, false)?;
         hide_deprecated(&mut ir, &all_hidden)?;
         Ok((ir, warnings, deferred))
     }
@@ -505,23 +512,48 @@ fn hide_deprecated(ir: &mut SchemaIr, hidden: &[(String, Deprecated)]) -> Result
     result?;
     for (name, Deprecated { fields, .. }) in hidden {
         let model = ir.models.iter_mut().find(|m| &m.name == name).expect("lowered model");
-        // The where clause is raw SQL: a word match on a field name or column is the only test that core can make.
-        let words: Vec<String> = model.fields.iter().filter(|f| fields.contains(&f.name)).flat_map(|f| [f.name.clone(), f.column.clone()]).collect();
-        let in_sql = |sql: &Option<String>| sql.as_deref().is_some_and(|sql| words.iter().any(|w| names_word(sql, w)));
+        let hiding = Hiding::of(model, fields);
         model.fields.retain(|f| !fields.contains(&f.name));
-        // These objects stay on the table. The logical model has no field to point them at, and a
-        // unique over a hidden column is no conflict target for an upsert.
-        let uses = |c: &IndexColumnIr| c.field.as_ref().is_some_and(|f| fields.contains(f));
-        let refers = |names: &[String]| names.iter().any(|f| fields.contains(f));
-        model.indexes.retain(|i| !i.columns.iter().any(uses) && !refers(&i.include) && !in_sql(&i.where_));
-        model.constraints.retain(|c| match c {
-            ConstraintIr::Unique { fields: names, .. } => !refers(names),
-            ConstraintIr::Exclude { elements, where_, .. } => !elements.iter().any(|e| uses(&e.column)) && !in_sql(where_),
-            ConstraintIr::Check { .. } => true,
-        });
-        model.triggers.retain(|t| !refers(&t.update_of) && !t.changes.iter().any(|c| refers(&c.fields) || refers(&c.exclude)));
+        model.indexes.retain(|i| !hiding.index(i));
+        model.constraints.retain(|c| !hiding.constraint(c));
+        model.triggers.retain(|t| !hiding.trigger(t));
     }
     Ok(())
+}
+
+/// What `@deprecated` takes out of a logical model besides the fields: the objects that use a hidden field.
+/// These objects stay on the table. The logical model has no field to point them at, and a
+/// unique over a hidden column is no conflict target for an upsert.
+pub(crate) struct Hiding<'a> {
+    fields: &'a BTreeSet<String>,
+    /// The names and columns of the hidden fields: the where clause is raw SQL, so a word match is the only test that core can make.
+    words: Vec<String>,
+}
+
+impl<'a> Hiding<'a> {
+    /// `model` must still hold the hidden fields.
+    pub(crate) fn of(model: &ModelIr, fields: &'a BTreeSet<String>) -> Self {
+        let words = model.fields.iter().filter(|f| fields.contains(&f.name)).flat_map(|f| [f.name.clone(), f.column.clone()]).collect();
+        Hiding { fields, words }
+    }
+    fn in_sql(&self, sql: &Option<String>) -> bool {
+        sql.as_deref().is_some_and(|sql| self.words.iter().any(|w| names_word(sql, w)))
+    }
+    fn uses(&self, c: &IndexColumnIr) -> bool { c.field.as_ref().is_some_and(|f| self.fields.contains(f)) }
+    fn refers(&self, names: &[String]) -> bool { names.iter().any(|f| self.fields.contains(f)) }
+    pub(crate) fn index(&self, i: &IndexIr) -> bool {
+        i.columns.iter().any(|c| self.uses(c)) || self.refers(&i.include) || self.in_sql(&i.where_)
+    }
+    pub(crate) fn constraint(&self, c: &ConstraintIr) -> bool {
+        match c {
+            ConstraintIr::Unique { fields: names, .. } => self.refers(names),
+            ConstraintIr::Exclude { elements, where_, .. } => elements.iter().any(|e| self.uses(&e.column)) || self.in_sql(where_),
+            ConstraintIr::Check { .. } => false,
+        }
+    }
+    pub(crate) fn trigger(&self, t: &TriggerIr) -> bool {
+        self.refers(&t.update_of) || t.changes.iter().any(|c| self.refers(&c.fields) || self.refers(&c.exclude))
+    }
 }
 
 /// Whether `sql` holds `word` as a whole identifier, bare or quoted.
@@ -1907,6 +1939,8 @@ pub struct Deferred {
     warnings: Vec<Diagnostic>,
     /// The indexes in `list` of the expressions that still stand as markers.
     open: Vec<usize>,
+    /// The indexes in `list` of the expressions whose warnings the caller already has.
+    seen: BTreeSet<usize>,
     /// (model, slot kind, SQL text) of every checked expression that lowering put in a model.
     checked: BTreeSet<(String, &'static str, String)>,
 }
@@ -1940,9 +1974,42 @@ fn for_each_slot(models: &mut [ModelIr], mut f: impl FnMut(&str, &'static str, S
 }
 
 impl Deferred {
+    /// Rewrites each marker of `ir` (a schema that no `resolve` has seen) to a text that holds its expression,
+    /// so [`Deferred::from_portable`] can rebuild the list in another process and for another database.
+    pub(crate) fn portable(&self, ir: &mut SchemaIr) {
+        let rewrite = |models: &mut [ModelIr]| for_each_slot(models, |_, _, _, slot| {
+            let Some(i) = slot.strip_prefix(MARK).and_then(|n| n.parse::<usize>().ok()) else { return };
+            if let Ok(json) = serde_json::to_string(&self.list[i]) { *slot = format!("{PORTABLE}{json}"); }
+        });
+        rewrite(&mut ir.models);
+        if let Some(storage) = &mut ir.behavior.storage { rewrite(&mut storage.models); }
+    }
+
+    /// The inverse of [`Deferred::portable`]: the expressions that the slots of `ir` carry, with a marker in each slot.
+    pub(crate) fn from_portable(ir: &mut SchemaIr) -> Result<Self> {
+        let mut list: Vec<PendingExpr> = vec![];
+        let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+        let mut failure = None;
+        let mut take = |models: &mut [ModelIr]| for_each_slot(models, |_, _, _, slot| {
+            let Some(json) = slot.strip_prefix(PORTABLE) else { return };
+            let i = match seen.get(json) {
+                Some(i) => *i,
+                None => match serde_json::from_str::<PendingExpr>(json) {
+                    Ok(e) => { list.push(e); seen.insert(json.to_owned(), list.len() - 1); list.len() - 1 }
+                    Err(e) => { failure = Some(e.to_string()); return }
+                },
+            };
+            *slot = format!("{MARK}{i}");
+        });
+        take(&mut ir.models);
+        if let Some(storage) = &mut ir.behavior.storage { take(&mut storage.models); }
+        if let Some(msg) = failure { return Err(super::syntax::Error { pos: Pos::default(), msg: format!("a stored native expression does not parse: {msg}") }); }
+        Ok(Deferred { open: (0..list.len()).collect(), seen: BTreeSet::new(), warnings: vec![], list, checked: BTreeSet::new() })
+    }
+
     fn new(pending: Pendings) -> Self {
         let list = pending.list.take();
-        Deferred { open: (0..list.len()).collect(), warnings: pending.warnings.take(), list, checked: BTreeSet::new() }
+        Deferred { open: (0..list.len()).collect(), seen: BTreeSet::new(), warnings: pending.warnings.take(), list, checked: BTreeSet::new() }
     }
 
     /// Checks each open expression against the whole schema, lowers it to SQL text and puts the text in every slot that holds its marker:
@@ -1951,6 +2018,16 @@ impl Deferred {
     /// An expression that names an unknown field stays open unless `last`; then the error names the model that wrote the expression.
     /// Returns the warnings, in source order.
     pub fn resolve(&mut self, ir: &mut SchemaIr, last: bool) -> Result<Vec<Diagnostic>> {
+        self.resolve_with(ir, last, true)
+    }
+
+    /// [`Deferred::resolve`] that leaves every marker in the IR: it only checks.
+    /// A schema that keeps its markers through the passes can store each expression and render it for any database.
+    pub fn check(&mut self, ir: &mut SchemaIr, last: bool) -> Result<Vec<Diagnostic>> {
+        self.resolve_with(ir, last, false)
+    }
+
+    fn resolve_with(&mut self, ir: &mut SchemaIr, last: bool, substitute: bool) -> Result<Vec<Diagnostic>> {
         let as_error = |d: Diagnostic| super::syntax::Error { pos: Pos { line: d.span.line, col: d.span.column, len: 0 }, msg: d.message };
         let mut warnings = std::mem::take(&mut self.warnings);
         let mut texts: Vec<Option<(String, bool)>> = vec![None; self.list.len()];
@@ -1962,12 +2039,16 @@ impl Deferred {
                 Ok((sql, fully_checked(&checked.root), checked.warnings))
             });
             match done {
-                Ok((sql, proven, found)) => { warnings.extend(found); texts[i] = Some((sql, proven)); }
+                Ok((sql, proven, found)) => {
+                    if self.seen.insert(i) { warnings.extend(found); }
+                    if substitute { texts[i] = Some((sql, proven)); } else { still_open.push(i); }
+                }
                 Err(d) if !last && super::expr::is_unknown_field(&d) => still_open.push(i),
                 Err(d) => return Err(as_error(d)),
             }
         }
         self.open = still_open;
+        if !substitute { warnings.sort_by_key(|w| (w.span.line, w.span.column)); return Ok(warnings); }
         let checked = &mut self.checked;
         let mut fill = |models: &mut [ModelIr]| for_each_slot(models, |model, kind, _, slot| {
             let Some(i) = slot.strip_prefix(MARK).and_then(|n| n.parse::<usize>().ok()) else { return };
