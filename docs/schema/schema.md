@@ -27,7 +27,7 @@ crate `monorm-cli`) uses the same crate and needs no Python.
 |---|---|
 | `crates/core/src/dsl/` | parser (`syntax.rs`) and lowering to the IR (`lower.rs`) |
 | `crates/core/src/ext.rs`, `crates/core/extensions/postgres/*.toml` | extension files and the catalog built from them |
-| `crates/core/src/migrate/` | snapshot model, diff, replay, PostgreSQL / SQLite renderers, migration files |
+| `crates/core/src/migrate/` | logical state, operations, replay, differ, lowering, PostgreSQL / SQLite renderers, migration files |
 | `crates/core/src/codegen/python.rs`, `typescript.rs` | `models.py` / `models.pyi` and `models.ts` generators |
 | `crates/cli/src/` | the `monorm` CLI |
 | `languages/python/monorm/model.py` | `monorm.load()` / `monorm.loads()` / `monorm.define()`: model classes from the IR |
@@ -977,7 +977,7 @@ TypeScript: see [`typescript-api.md`](../api/typescript-api.md).
 python -m monorm makemigrations [name]          # migrations/NNNN_name.json
 python -m monorm makemigrations --check         # exit 1 if the schema changed without a migration (CI)
 python -m monorm makemigrations --empty data    # an empty migration for hand-written SQL or code
-python -m monorm sqlmigrate 2 [--down]
+python -m monorm sqlmigrate 2 [--down] [--dialect postgres|sqlite]   # the SQL of one migration, for one dialect
 python -m monorm migrate [target] [--allow-destructive] [--ops A-B]   # apply pending migrations
 python -m monorm rollback [--steps N | --to 0002_x | --to zero] [--force] [--allow-destructive]
 python -m monorm rollback 0002_x --ops A-B      # revert some operations of one migration
@@ -1033,16 +1033,19 @@ One migration is one file, `migrations/NNNN_name.json`:
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "operations": [
-    { "create_table": { "table": { "name": "shop", "columns": [] }, "foreign_keys": [] } },
-    { "add_column": { "table": "shop", "column": { "name": "note", "type": "text", "nullable": true } } },
+    { "create_model": { "model": { "name": "Shop", "table": "shop", "fields": [{ "name": "id", "column": "id", "type": "big_int", "primary_key": true }] } } },
+    { "add_field": { "model": "Shop", "field": { "name": "note", "column": "note", "type": "text", "nullable": true } } },
     { "run_sql": { "sql": "UPDATE shop SET note = ''", "reverse_sql": "noop" } }
   ]
 }
 ```
 
-* **`version`** is `1`. A file with another version is refused.
+* **`version`** is `2`. A file with another version is refused.
+  A version 1 file (physical operations such as `create_table`) gets this error: delete the migrations folder, run `makemigrations` for a new first migration, and run `baseline` on each existing database.
+  There is no converter.
+* A schema operation is **logical**: it names a model and a field, not a table and a column. `migrate` lowers it for the dialect of the database, so one file serves PostgreSQL and SQLite.
 * **`replaces`** (optional) lists the migrations that a squash file replaces (see "Squash").
 * **`operations`** is an ordered list. Each entry is an object with one key, the operation, and an optional `"atomic": false`.
 * A folder in the old format (`NNNN_name/up.sql`, `down.sql`, `snapshot.json`) is an error that says to delete the migration history and run `baseline`. There is no converter and no second reader.
@@ -1058,25 +1061,26 @@ the same number is refused, unless a squash file lists the other one in `replace
 
 | Operation | What it does |
 |---|---|
-| `create_table`, `drop_table`, `rename_table`, `add_column`, `drop_column`, `rename_column`, `alter_column_type`, `set_not_null`, `drop_not_null`, `set_default`, `drop_default`, `add_identity`, `drop_identity`, `add_constraint`, `drop_constraint`, `rename_constraint`, `create_index`, `drop_index`, `rename_index`, `create_trigger`, `drop_trigger`, `create_enum`, `drop_enum`, `add_enum_value`, `recreate_enum`, `create_extension`, `drop_extension`, `create_function`, `drop_function`, `create_view`, `drop_view`, `create_policy`, `drop_policy`, `set_row_security`, comments, partitions | The schema operations that `makemigrations` writes. Each one has a rule that changes the replayed state, and SQL for each dialect. |
+| `create_model`, `delete_model`, `rename_model`, `move_model`, `alter_model`, `add_field`, `remove_field`, `rename_field`, `alter_field`, `create_enum`, `alter_enum`, `delete_enum`, `add_index`, `remove_index`, `rename_index`, `add_constraint`, `remove_constraint`, `rename_constraint`, `add_trigger`, `alter_trigger`, `remove_trigger`, `add_policy`, `alter_policy`, `remove_policy`, `create_function`, `alter_function`, `delete_function`, `add_attribute`, `alter_attribute`, `remove_attribute`, `create_extension`, `drop_extension`, `set_identities`, `set_extension_state` | The schema operations that `makemigrations` writes. Each one has a rule that changes the logical state. `move_model` changes the state only and runs no SQL. A model keeps `table` in the state when the schema writes `@@map`, even when the name equals the default. |
 | `run_sql` | `sql` (inline) or `file`, and `reverse_sql` or `reverse_file`. `"elidable": true` lets a squash drop the step. |
 | `run_code` | `python` and/or `typescript` as `file:function`, `reverse`, `elidable`. See "Code operations". |
-| `separate` | `{ "database": [...], "state": [...] }`: the database list runs, the state list only changes the replayed state. An empty `database` list records state with no SQL: an unmanaged model, the shape of a `json` column. `makemigrations` writes it. |
+| `separate` | `{ "database": [...], "state": [...] }`: the database list runs, the state list only changes the logical state. An empty `database` list records state with no SQL. |
 | `commit` | Ends the transaction group (see "Applying"). |
 
 ### What the generator does
 
-The generator **replays** the operations of the existing files to get the state after the
+The generator **replays** the logical operations of the existing files to get the state after the
 last migration, then diffs the schema against that state. It reads no snapshot file and no
 live database, so it works offline and gives the same files everywhere.
 
-* **Tables and columns** are matched by name first, then by `@renamed_from` /
-  `@@renamed_from`. A hint applies only when the current name is not in the replayed state
+* **Models and fields** are matched by name first, then by `@renamed_from` /
+  `@@renamed_from` (a model name, a field name). A hint applies only when the current name is not in the replayed state
   and the hinted name is, on Postgres and on SQLite. Two hints that name the same old
   table, or the same old column of one table, are a schema error when the schema
   loads, not only when a migration is planned. The state stores only the new name,
   so the hint is safe to remove after the migration is generated; a kept hint does
-  nothing in later migrations. New tables are created
+  nothing in later migrations. Without a hint, a table or column that comes from the same
+  model or field is a rename when `@@map`, `@map` or a storage prefix changes its name. New tables are created
   in foreign-key order with their keys and constraints inline; a foreign-key cycle is
   closed with `add_constraint`. Changed columns are altered in place
   (`TYPE ... USING`, `SET / DROP NOT NULL`, `SET / DROP DEFAULT`, identity).
@@ -1089,7 +1093,15 @@ live database, so it works offline and gives the same files everywhere.
   constraints), renames, dropped tables, new tables, column changes, new constraints
   (keys before foreign keys), indexes, triggers, comments, unused functions, and
   unused extensions last.
-* **Down** is the operations in reverse, bottom to top, each one reversed. A `run_sql`
+* **Lowering.** `migrate` and `sqlmigrate` turn the logical operations of a run into SQL for the dialect of the database.
+  A run is the operations between two barriers (`run_sql`, `run_code`, `separate`, `commit`, or an `"atomic": false` operation).
+  The SQL is the diff of the physical schema before the run and after it.
+  `migrate` lowers every pending run first, and it fails before it changes anything when one does not lower.
+  An extension that the history needs and the project does not load is such a failure: the error names the extension and the migration.
+  `makemigrations` lowers the new file for each dialect and warns for a dialect where it does not lower, for example a native enum on SQLite.
+* **One state for every dialect.** The project compiles for each dialect, and the logical states must be equal.
+  A difference is an error that names the model and the part. A dialect where the project does not compile is skipped with a warning.
+* **Down** is the operations in reverse, bottom to top, each one reversed. `rollback` lowers the run in the other direction. A `run_sql`
   needs `reverse_sql` or `reverse_file`, and a `run_code` needs `reverse`. `"noop"` is
   allowed for both and says that the step has no reverse. `rollback` refuses a migration with a step that has
   no reverse.
@@ -1134,12 +1146,12 @@ DDL of the whole schema; drop with `CASCADE`).
 With `online = true` on PostgreSQL, `makemigrations` writes **one file** for a change to an existing table.
 The operations that lock a table with rows for a long time get `"atomic": false` and run alone:
 
-* a `drop_index` of an existing index runs first as `DROP INDEX CONCURRENTLY IF EXISTS`;
+* a `remove_index` of an existing index runs first as `DROP INDEX CONCURRENTLY IF EXISTS`;
 * the main operations follow, in one group;
-* each new non-unique index on an existing table is a `create_index` with `"atomic": false`, built by `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
+* each new non-unique index on an existing table is an `add_index` with `"atomic": false`, built by `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
 
 New tables, unique indexes and constraints stay in the main group. An index of a partitioned table also stays there, because PostgreSQL refuses `CREATE INDEX CONCURRENTLY` on it.
-To add a constraint `NOT VALID`, write a `run_sql` pair by hand: the `ALTER TABLE ... ADD CONSTRAINT ... NOT VALID`, then `VALIDATE CONSTRAINT`, each with its `reverse_sql`. SQLite is unchanged and refuses `"atomic": false`.
+To add a constraint `NOT VALID`, write a `run_sql` pair by hand: the `ALTER TABLE ... ADD CONSTRAINT ... NOT VALID`, then `VALIDATE CONSTRAINT`, each with its `reverse_sql`. On SQLite an `"atomic": false` operation runs in its own transaction.
 The default is `false`; the Python and TypeScript `Migrations` take `online=True` / `{ online: true }`.
 
 **An operation outside a transaction:**
@@ -1312,6 +1324,7 @@ It records that migration in `monorm_migrations` and does not run it. The next
 `makemigrations` then holds only new changes. Baseline fails if the database already has
 an applied migration. It warns when the database differs from the migration, or when it
 cannot compare them.
+When the database holds a rule that a trigger replaces, `baseline` also writes a second migration. It holds a `run_sql` that drops the rule and creates the trigger, and `migrate` applies it.
 
 `baseline` sets `baseline = true` on that row of `monorm_migrations`. `rollback` refuses to
 revert a baselined row, names it, and reverts nothing; `--force` (`downgrade(force=True)`,
@@ -1344,7 +1357,7 @@ The new file lists the replaced migrations (the sorted union) in `replaces`.
 The replaced files stay on disk, and `makemigrations`, `migrate` and `status` ignore them.
 Keep them until every database has passed them, and delete them after that.
 
-The first run of schema operations, before any barrier, becomes one diff from an empty database, extensions included.
+The first run of schema operations, before any barrier, becomes the logical operations of one diff from an empty state, extensions included.
 The barriers are `run_sql`, `run_code`, `separate` and `commit`.
 A `run_sql` or `run_code` with `"elidable": true` is dropped from the squash, and the run goes on.
 One without `elidable` stops the squash with "…which is not elidable…", and nothing is written.
