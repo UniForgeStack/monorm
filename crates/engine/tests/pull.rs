@@ -74,14 +74,20 @@ where
     });
 }
 
-fn pulled_schema(source: &str) -> monorm_core::schema::Schema { dsl::check(dsl::compile(source, None).unwrap()).unwrap().1 }
+fn project(source: &str) -> ddl::logical::Project {
+    let compiled = dsl::compile_project(source, None).unwrap();
+    ddl::logical::Project::of(&compiled.logical.clone().unwrap(), &compiled.ir, &[]).unwrap()
+}
+
+/// The lowering of a PostgreSQL project: the migrations of these tests all target PostgreSQL.
+fn lowering() -> ddl::logical::Lowering { project("").lowering }
 
 /// Writes the pulled schema to a file and makes the first migration from it.
 fn make(dir: &Dir, schema: &str) -> PathBuf {
     let file = dir.join("schema.prisma");
     std::fs::write(&file, schema).unwrap();
     let migrations = dir.join("migrations");
-    ddl::files::make(&migrations, &pulled_schema(schema), &Default::default()).unwrap();
+    ddl::files::make(&migrations, &project(schema), &Default::default()).unwrap();
     migrations
 }
 
@@ -93,9 +99,9 @@ fn a_database_made_by_the_orm_pulls_back_without_differences() {
         let dir = Dir::new("blog");
         let blog = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/blog/schema.prisma")).unwrap();
         let migrations = dir.join("blog");
-        ddl::files::make(&migrations, &pulled_schema(&blog), &Default::default()).unwrap();
-        assert!(!migrate::upgrade(&*conn, &migrations, None, None, true).await.unwrap().is_empty());
-        let drift = introspect::drift(&*conn, &migrations).await.unwrap();
+        ddl::files::make(&migrations, &project(&blog), &Default::default()).unwrap();
+        assert!(!migrate::upgrade(&*conn, &lowering(), &migrations, None, None, true).await.unwrap().is_empty());
+        let drift = introspect::drift(&*conn, &lowering(), &migrations).await.unwrap();
         assert!(drift.steps.is_empty(), "{:?}", drift.steps);
         let pulled = pull(&*conn).await;
         assert!(pulled.steps.is_empty(), "{:?}", pulled.steps);
@@ -116,7 +122,7 @@ fn add_identity_refuses_a_column_that_owns_a_sequence_but_defaults_to_another() 
             assert!(pulled.schema.contains(default), "{}", pulled.schema);
             let migrations = make(&dir, &pulled.schema.replace(default, "@default(autoincrement())"));
             migrate::baseline(&*conn, &migrations).await.unwrap();
-            let err = introspect::drift(&*conn, &migrations).await.err().unwrap().to_string();
+            let err = introspect::drift(&*conn, &lowering(), &migrations).await.err().unwrap().to_string();
             assert!(err.contains("t_owns.id: the column takes its values from a sequence it does not own"), "{err}");
         },
     );
@@ -160,7 +166,7 @@ fn drift_after_an_enum_value_recreates_the_columns() {
             let migrations = make(&dir, &pull(&*conn).await.schema);
             migrate::baseline(&*conn, &migrations).await.unwrap();
             conn.batch("ALTER TYPE order_state ADD VALUE 'refunded'".into()).await.unwrap();
-            let drift = introspect::drift(&*conn, &migrations).await.unwrap();
+            let drift = introspect::drift(&*conn, &lowering(), &migrations).await.unwrap();
             let sql: Vec<_> = drift.steps.iter().map(|s| s.sql.clone()).collect();
             assert!(sql.join("\n").contains("ALTER COLUMN \"state\" TYPE"), "{sql:?}");
         },
@@ -175,7 +181,7 @@ fn drift_after_pulling_an_interval_with_a_precision_is_a_step_not_a_refusal() {
         assert!(pulled.schema.contains("Duration"), "{}", pulled.schema);
         let migrations = make(&dir, &pulled.schema);
         migrate::baseline(&*conn, &migrations).await.unwrap();
-        let drift = introspect::drift(&*conn, &migrations).await.unwrap();
+        let drift = introspect::drift(&*conn, &lowering(), &migrations).await.unwrap();
         let sql: Vec<_> = drift.steps.iter().map(|s| s.sql.clone()).collect();
         assert!(sql.join("\n").contains("ALTER COLUMN \"timeout\" TYPE"), "{sql:?}");
     });
@@ -204,7 +210,7 @@ fn pull_reports_what_it_cannot_write() {
         let migrations = make(&dir, text);
         let other = db::connect(&urls().unwrap().0, 1).await.unwrap();
         other.batch("DROP SCHEMA public CASCADE; CREATE SCHEMA public".into()).await.unwrap();
-        migrate::upgrade(&*other, &migrations, None, None, true).await.unwrap();
+        migrate::upgrade(&*other, &lowering(), &migrations, None, None, true).await.unwrap();
     });
 }
 
@@ -237,8 +243,8 @@ fn audit_reports_each_state_of_a_trigger_and_pull_reads_the_forms_back() {
     with_database(setup, |conn, _, _| async move {
         let dir = Dir::new("triggers");
         let migrations = make(&dir, TRIGGERS);
-        migrate::upgrade(&*conn, &migrations, None, None, true).await.unwrap();
-        let target = ddl::files::latest_state(&migrations, monorm_core::dialect::Dialect::Postgres).unwrap();
+        migrate::upgrade(&*conn, &lowering(), &migrations, None, None, true).await.unwrap();
+        let target = ddl::snapshot(&lowering().schema(&ddl::files::latest_state(&migrations).unwrap()).unwrap()).unwrap();
         let all_installed = states(&[("plain", "installed"), ("seen", "installed"), ("settled", "installed"), ("touch", "installed")]);
         assert_eq!(trigger_states(&*conn, &target).await, all_installed);
 
@@ -276,15 +282,16 @@ fn postgres_pull_unmanaged_baselines_without_owning_the_tables() {
             let migrations = make(&dir, &pulled.schema);
             let first = ddl::files::list(&migrations).unwrap().remove(0);
             let file = std::fs::read_to_string(&first.path).unwrap();
-            // An unmanaged table is state only: every operation is a `separate` with no database step.
+            // An unmanaged table is state only: every model is `managed: false` and the migration renders no table.
             let doc: serde_json::Value = serde_json::from_str(&file).unwrap();
-            assert!(
-                doc["operations"].as_array().unwrap().iter().all(|op| op["separate"]["database"].as_array().is_some_and(|d| d.is_empty())),
-                "{file}"
-            );
+            let models: Vec<_> = doc["operations"].as_array().unwrap().iter().filter_map(|op| op.get("create_model")).collect();
+            assert_eq!(models.len(), 2, "{file}");
+            assert!(models.iter().all(|m| m["model"]["managed"] == false), "{file}");
+            let sql = ddl::render_migration(&lowering(), &migrations, &first.name, ddl::render::Direction::Up).unwrap();
+            assert!(!sql.contains("CREATE TABLE"), "{sql}");
             migrate::baseline(&*conn, &migrations).await.unwrap();
             conn.batch("ALTER TABLE accounts ADD COLUMN outside_monorm text".into()).await.unwrap();
-            let drift = introspect::drift(&*conn, &migrations).await.unwrap();
+            let drift = introspect::drift(&*conn, &lowering(), &migrations).await.unwrap();
             assert!(drift.steps.is_empty() && drift.gaps.is_empty(), "{drift:?}");
             assert_eq!(conn.query_text("SELECT id FROM accounts".into()).await.unwrap(), vec![vec![Some("1".into())]]);
         },

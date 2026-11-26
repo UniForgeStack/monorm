@@ -619,7 +619,7 @@ fn destructive_gate_flag_on_migrate_rollback_and_makemigrations() {
     let seed = dir.join("migrations/0002_seed.json");
     std::fs::write(
         &seed,
-        r#"{"version": 1, "operations": [{"run_sql": {"sql": "INSERT INTO book (title) VALUES ('a'); INSERT INTO note (body) VALUES ('a')", "reverse_sql": "noop"}}]}"#,
+        r#"{"version": 2, "operations": [{"run_sql": {"sql": "INSERT INTO book (title) VALUES ('a'); INSERT INTO note (body) VALUES ('a')", "reverse_sql": "noop"}}]}"#,
     )
     .unwrap();
     assert!(run(&["migrate"]).status.success());
@@ -673,7 +673,7 @@ fn an_atomic_false_migration_runs_and_rolls_back_on_postgres() {
         assert!(run(&["makemigrations", "--empty", "--name", "book_title_idx"]).status.success());
         std::fs::write(
             dir.join("migrations/0002_book_title_idx.json"),
-            r#"{"version": 1, "operations": [{"run_sql": {"sql": "CREATE INDEX CONCURRENTLY book_title_idx ON book (title)", "reverse_sql": "DROP INDEX CONCURRENTLY IF EXISTS book_title_idx"}, "atomic": false}]}"#,
+            r#"{"version": 2, "operations": [{"run_sql": {"sql": "CREATE INDEX CONCURRENTLY book_title_idx ON book (title)", "reverse_sql": "DROP INDEX CONCURRENTLY IF EXISTS book_title_idx"}, "atomic": false}]}"#,
         )
         .unwrap();
         let done = run(&["migrate"]);
@@ -688,6 +688,42 @@ fn an_atomic_false_migration_runs_and_rolls_back_on_postgres() {
     if let Err(e) = result {
         std::panic::resume_unwind(e);
     }
+}
+
+#[test]
+fn an_atomic_false_migration_runs_and_rolls_back_on_sqlite() {
+    let dir = std::env::temp_dir().join(format!("monorm-cli-notx-lite-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("schema.prisma"), format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\n{SCHEMA}")).unwrap();
+    let url = format!("sqlite://{}", dir.join("live.db").display());
+    let run = |args: &[&str]| monorm(&dir, &[&["--url", url.as_str()][..], args].concat());
+    assert!(run(&["makemigrations", "--name", "initial"]).status.success());
+    assert!(run(&["migrate"]).status.success());
+    assert!(run(&["makemigrations", "--empty", "--name", "indexes"]).status.success());
+    std::fs::write(
+        dir.join("migrations/0002_indexes.json"),
+        r#"{"version": 2, "operations": [
+            {"add_index": {"model": "Book", "index": {"name": "book_title_idx", "columns": [{"field": "title"}]}}, "atomic": false},
+            {"run_sql": {"sql": "UPDATE book SET title = title", "reverse_sql": "noop"}, "atomic": false}
+        ]}"#,
+    )
+    .unwrap();
+    let shown = run(&["sqlmigrate", "0002_indexes"]);
+    assert!(shown.status.success(), "{}", text(&shown.stderr));
+    let shown = text(&shown.stdout);
+    assert!(shown.contains("CREATE INDEX \"book_title_idx\"") && !shown.contains("CONCURRENTLY"), "{shown}");
+    let done = run(&["migrate"]);
+    assert!(done.status.success(), "{}", text(&done.stderr));
+    let drift = run(&["drift"]);
+    assert_eq!(drift.status.code(), Some(0), "{}", text(&drift.stdout));
+    let back = run(&["rollback"]);
+    assert!(back.status.success(), "{}", text(&back.stderr));
+    // the index is gone: the database lacks what 0002_indexes made
+    let drift = run(&["drift"]);
+    assert_eq!(drift.status.code(), Some(1), "{}", text(&drift.stdout));
+    assert!(text(&drift.stdout).contains("book_title_idx"), "{}", text(&drift.stdout));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn project(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
@@ -1058,5 +1094,51 @@ fn the_apps_table_builds_the_project_and_reports_a_wrong_app_with_its_file() {
     // --schema compiles one file as a one-app project and leaves [apps] alone
     let one = monorm(&dir, &["--schema", "shop.prisma", "check"]);
     assert!(one.status.success(), "{}", text(&one.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const PG_ENUM: &str = "datasource db {\n  provider = \"postgresql\"\n}\n\nenum Role {\n  member\n  admin\n}\n\nmodel Member {\n  id   Int  @id\n  role Role\n}\n";
+
+#[test]
+fn sqlmigrate_dialect_shows_the_sql_of_another_dialect_and_makemigrations_warns_when_it_does_not_port() {
+    let dir = project("sqlmigrate-dialect", &[("schema.prisma", PG_ENUM)]);
+    let made = monorm(&dir, &["makemigrations"]);
+    assert!(made.status.success(), "{}", text(&made.stderr));
+    assert!(text(&made.stderr).contains("warning: 0001_initial does not lower for sqlite (up): 0001_initial: operation 1: enum Role"), "{}", text(&made.stderr));
+    assert!(!text(&made.stderr).contains("for postgres"), "{}", text(&made.stderr));
+    assert_eq!(monorm(&dir, &["makemigrations", "--check"]).status.code(), Some(0));
+
+    let postgres = monorm(&dir, &["sqlmigrate", "1"]);
+    assert!(text(&postgres.stdout).contains("CREATE TYPE \"role\" AS ENUM"), "{}", text(&postgres.stdout));
+    let same = monorm(&dir, &["sqlmigrate", "1", "--dialect", "postgres"]);
+    assert_eq!(text(&same.stdout), text(&postgres.stdout));
+    let sqlite = monorm(&dir, &["sqlmigrate", "1", "--dialect", "sqlite"]);
+    assert_eq!(sqlite.status.code(), Some(1));
+    assert!(text(&sqlite.stderr).contains("0001_initial: operation 1") && text(&sqlite.stderr).contains("enum Role"), "{}", text(&sqlite.stderr));
+    assert_eq!(monorm(&dir, &["sqlmigrate", "1", "--dialect", "mysql"]).status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let plain = project("sqlmigrate-plain", &[("schema.prisma", SCHEMA)]);
+    assert!(monorm(&plain, &["makemigrations"]).status.success());
+    let sqlite = monorm(&plain, &["sqlmigrate", "1", "--dialect", "sqlite"]);
+    assert!(sqlite.status.success(), "{}", text(&sqlite.stderr));
+    assert!(text(&sqlite.stdout).contains("CREATE TABLE \"__orm_new_book\"") || text(&sqlite.stdout).contains("CREATE TABLE \"book\""), "{}", text(&sqlite.stdout));
+    let _ = std::fs::remove_dir_all(&plain);
+}
+
+#[test]
+fn a_history_that_needs_an_extension_that_is_not_loaded_fails_before_any_change() {
+    let dir = extension_fixture("missing-extension");
+    let manifest = ["--extension", "acme.outside=monorm-extension.toml"];
+    let made = monorm(&dir, &[&["makemigrations", "--schema", "schema.prisma"][..], &manifest].concat());
+    assert!(made.status.success(), "{}", text(&made.stderr));
+    std::fs::write(dir.join("schema.prisma"), "model Post {\n  id Int @id\n}\n").unwrap();
+    let url = format!("sqlite://{}", dir.join("live.db").display());
+    for args in [vec!["sqlmigrate", "1"], vec!["migrate", "--url", &url]] {
+        let out = monorm(&dir, &[&["--schema", "schema.prisma"][..], &args].concat());
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+        let error = text(&out.stderr);
+        assert!(error.contains("outside") && error.contains("0001_initial"), "{error}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -105,13 +105,13 @@ test("the first migration", () => {
   const m = migs.make()!;
   assert.equal(m.name, "0001_initial");
   assert.equal(m.path, join(dir, "0001_initial.json"));
-  assert.deepEqual(m.operations.map((op) => Object.keys(op)[0]), ["create_table", "create_table", "create_index"]);
+  assert.deepEqual(m.operations.map((op) => Object.keys(op)[0]), ["create_model", "create_model"]);
   const up = m.upSql;
   assert.ok(up.indexOf('CREATE TABLE "authors"') < up.indexOf('CREATE TABLE "books"'));
   assert.ok(up.includes('CONSTRAINT "books_author_id_fkey" FOREIGN KEY ("author_id") REFERENCES "authors" ("id") ON DELETE CASCADE'));
   assert.ok(up.includes('CREATE INDEX "books_author_id_idx" ON "books" ("author_id");'));
   assert.ok(m.downSql.includes('DROP TABLE "books";'));
-  assert.equal((JSON.parse(readFileSync(m.path, "utf8")) as { version: number }).version, 1);
+  assert.equal((JSON.parse(readFileSync(m.path, "utf8")) as { version: number }).version, 2);
   assert.deepEqual(readdirSync(dir), ["0001_initial.json"]);
   assert.equal(migs.make(), null); // nothing changed
 });
@@ -132,7 +132,7 @@ test("the second migration alters in place", () => {
   assert.ok(sql.includes('CREATE INDEX "books_name_idx" ON "books" USING gin ("name" gin_trgm_ops)'));
   assert.ok(sql.at(-2)!.startsWith('CREATE TRIGGER "touch" BEFORE UPDATE ON "books" FOR EACH ROW EXECUTE FUNCTION "books_touch"()'));
   assert.equal(sql.at(-1), 'COMMENT ON COLUMN "books"."meta" IS \'free-form attributes\'');
-  assert.ok(plan.operations.some((o) => o.warning?.includes("changes authors.email from varchar(254) to citext")));
+  assert.ok(plan.operations.some((o) => o.warning?.includes("Author.email changes its type")));
   assert.ok(down.includes('ALTER TABLE "books" RENAME COLUMN "name" TO "title"'));
   assert.deepEqual(down.slice(-3), ['DROP FUNCTION "books_touch"()', 'DROP EXTENSION IF EXISTS "citext"', 'DROP EXTENSION IF EXISTS "pg_trgm"']);
   const m = migs.make("catalog changes")!;
@@ -148,7 +148,7 @@ test("plan operations say which ones lose data", () => {
   assert.ok(!first.plan().operations.some((o) => o.destructive));
   first.make();
   const plan = new Migrations(dir, models(V2)).plan();
-  assert.deepEqual(plan.operations.filter((o) => o.destructive).map((o) => o.summary), ["change type of authors.email to citext"]);
+  assert.deepEqual(plan.operations.filter((o) => o.destructive).map((o) => o.summary), ["alter field Author.email (db_type, max_length, requires, type, write_sql)"]);
   assert.ok(plan.operations.every((o) => o.atomic));
   const m = new Migrations(dir, models(V2)).make("catalog")!;
   assert.ok(m.upSql.includes("-- WARNING: changes authors.email"));
@@ -170,7 +170,7 @@ test("online makemigrations runs an index on an existing table outside a transac
   const dir = tmp();
   new Migrations(dir, models(ONLINE_PLAIN), online).make();
   const migs = new Migrations(dir, models(ONLINE_INDEXED), online);
-  assert.deepEqual(migs.plan().operations.map((o) => [o.summary, o.atomic]), [["create index shop_name_idx on shop", false]]);
+  assert.deepEqual(migs.plan().operations.map((o) => [o.summary, o.atomic]), [["add index on Shop", false]]);
   const first = migs.make("add_idx")!;
   assert.deepEqual(migs.all().map((m) => m.name), ["0001_initial", "0002_add_idx"]); // one change, one file
   assert.equal(first.operations[0]!["atomic"], false);
@@ -182,7 +182,7 @@ test("online makemigrations runs an index on an existing table outside a transac
   const gone = new Migrations(dir, models(ONLINE_SHOP("  note String?\n")), online);
   const swapped = gone.make("swap")!;
   assert.equal(gone.all().at(-1)!.name, "0003_swap");
-  assert.deepEqual(swapped.operations.map((op) => [Object.keys(op)[0], op["atomic"] ?? true]), [["drop_index", false], ["add_column", true]]);
+  assert.deepEqual(swapped.operations.map((op) => [Object.keys(op)[0], op["atomic"] ?? true]), [["remove_index", false], ["add_field", true]]);
   assert.equal(gone.plan().operations.length, 0);
 });
 
@@ -191,14 +191,14 @@ test("online makemigrations adds a foreign key in the main group", () => {
   new Migrations(dir, models(ONLINE_PLAIN + ONLINE_ITEM()), online).make();
   const v2 = ONLINE_SHOP_WITH_ITEMS + ONLINE_ITEM_FK;
   const migs = new Migrations(dir, models(v2), online);
-  assert.deepEqual(migs.plan().operations.map((o) => o.atomic), [true]);
+  assert.deepEqual(migs.plan().operations.map((o) => o.atomic), [true, true]);
   const [up, down] = planned(migs);
   assert.equal(up.length, 1);
   assert.ok(up[0]!.includes("FOREIGN KEY") && !up[0]!.includes("NOT VALID"), up[0]);
   assert.deepEqual(down, ['ALTER TABLE "item" DROP CONSTRAINT "item_shop_id_fkey"']);
   const written = migs.make("add_fk")!;
   assert.deepEqual(migs.all().map((m) => m.name), ["0001_initial", "0002_add_fk"]); // one file, not two
-  assert.deepEqual(written.operations.map((op) => Object.keys(op)[0]), ["add_constraint"]);
+  assert.deepEqual(written.operations.map((op) => Object.keys(op)[0]), ["add_field", "add_field"]);
   assert.equal(migs.plan().operations.length, 0);
   assert.equal(new Migrations(dir, models(v2)).plan().operations.length, 0); // the file ends in the same schema
 });
@@ -251,7 +251,7 @@ test("the CLI online setting", () => {
   assert.equal(run("makemigrations", "--check").code, 1);
   const made = run("makemigrations");
   assert.equal(made.code, 0);
-  assert.ok(made.out.includes("0002_create_index_shop_name_idx_on_shop"));
+  assert.ok(made.out.includes("0002_add_index_on_shop"));
   assert.equal(run("makemigrations", "--check").code, 0);
   const file = readdirSync(join(dir, "migrations")).find((f) => f.startsWith("0002_"))!;
   assert.ok(readFileSync(join(dir, "migrations", file), "utf8").includes('"atomic": false'));
@@ -484,7 +484,7 @@ for (const dialect of GATE_DIALECTS) {
     await gateApply(db, dir, prefix + GATE_KEEP + GATE_SHOP);
     await db.execute("INSERT INTO shop (name) VALUES ('a')");
     const { migs, migration } = gateNext(dir, prefix + GATE_KEEP);
-    assert.deepEqual(migration.operations.map((op) => Object.keys(op)[0]), ["drop_table"]);
+    assert.deepEqual(migration.operations.map((op) => Object.keys(op)[0]), ["delete_model"]);
     await assert.rejects(new Migrator(db, migs).upgrade(), refusal(migration.name, "drops table shop", "shop"));
     assert.equal(await gateRows(db, "shop"), 1);
     assert.deepEqual((await new Migrator(db, migs).status()).map((s) => s.applied), [true, false]);
@@ -525,11 +525,11 @@ for (const dialect of GATE_DIALECTS) {
     const { db, prefix } = await gateDatabase(dialect);
     await gateApply(db, dir, prefix + GATE_KEEP + GATE_SHOP);
     await db.execute("INSERT INTO shop (name, note) VALUES ('a', 'n')");
-    const venue = GATE_SHOP.replace('@@map("shop")', '@@map("venue")\n  @@renamed_from("shop")').replace("model Shop", "model Venue").replace("  note String?\n", "");
+    const venue = GATE_SHOP.replace('@@map("shop")', '@@map("venue")\n  @@renamed_from("Shop")').replace("model Shop", "model Venue").replace("  note String?\n", "");
     const { migs, migration } = gateNext(dir, prefix + GATE_KEEP + venue);
     // the gate names the table as the database has it before the migration
     const kinds = migration.operations.map((op) => Object.keys(op)[0]);
-    assert.ok(kinds[0] === "rename_table" && kinds.includes("drop_column"));
+    assert.ok(kinds[0] === "rename_model" && kinds.includes("remove_field"));
     await assert.rejects(new Migrator(db, migs).upgrade(), refusal(migration.name, "drops column shop.note", "shop"));
     assert.equal(await gateRows(db, "shop"), 1);
     await new Migrator(db, migs).upgrade(undefined, { allowDestructive: true });
@@ -544,7 +544,7 @@ for (const dialect of GATE_DIALECTS) {
     const migrator = new Migrator(db, migs);
     await migrator.upgrade(); // creating a table is not destructive
     await db.execute("INSERT INTO shop (name) VALUES ('a')");
-    assert.deepEqual(migration.operations.map((op) => Object.keys(op)[0]), ["create_table"]);
+    assert.deepEqual(migration.operations.map((op) => Object.keys(op)[0]), ["create_model"]);
     await assert.rejects(migrator.downgrade(), refusal(`rolling back ${migration.name}`, "drops table shop", "shop"));
     assert.equal(await gateRows(db, "shop"), 1);
     assert.deepEqual((await migrator.downgrade({ allowDestructive: true })).map((m) => m.name), [migration.name]);
@@ -576,7 +576,7 @@ test("destructive gate waits for a concurrent insert on postgres", async () => {
 
 // -- no-transaction migrations ----------------------------------------------------------------------
 
-const NO_TX_INDEX = { create_index: { table: "shop", index: { name: "shop_name_idx", unique: true, keys: [{ column: "name" }] } }, atomic: false };
+const NO_TX_INDEX = { add_index: { model: "Shop", index: { name: "shop_name_idx", unique: true, columns: [{ field: "name" }] } }, atomic: false };
 const AFTER_TX = { run_sql: { sql: "CREATE TABLE after_tx (id integer)", reverse_sql: "DROP TABLE after_tx" } };
 
 /** Writes a migration file by hand; its index operation runs outside a transaction. */
@@ -634,15 +634,13 @@ test("a no-transaction operation with code is refused", async () => {
   assert.equal(await gateRows(db, "monorm_migrations"), 1);
 });
 
-test("a no-transaction migration is refused on sqlite", async () => {
+test("a no-transaction migration runs in its own transaction on sqlite", async () => {
   const dir = tmp();
   const { db, prefix } = await gateDatabase("sqlite");
   await gateApply(db, dir, prefix + GATE_KEEP + GATE_SHOP);
   const migs = noTxFolder(dir);
-  await assert.rejects(
-    new Migrator(db, migs).upgrade(),
-    (e) => e instanceof MigrationError && /0002_shop_name_idx: operation 1: .atomic.: false is not supported on SQLite/.test(e.message),
-  );
+  assert.deepEqual((await new Migrator(db, migs).upgrade()).map((m) => m.name), ["0002_shop_name_idx"]);
+  assert.equal(await gateRows(db, "monorm_migrations"), 2);
 });
 
 test("a no-transaction migration rolls back with its reverse", async () => {

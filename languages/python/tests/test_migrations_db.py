@@ -320,7 +320,7 @@ async def test_destructive_gate_refuses_a_drop_on_a_table_with_rows(tmp_path, di
         await gate_apply(db, tmp_path, prefix + GATE_KEEP + GATE_SHOP)
         await db.execute("INSERT INTO shop (name) VALUES ('a')")
         migs, dropped = gate_next(tmp_path, prefix + GATE_KEEP)
-        assert [next(iter(op)) for op in dropped.operations] == ["drop_table"]
+        assert [next(iter(op)) for op in dropped.operations] == ["delete_model"]
         with pytest.raises(MigrationError, match=gate_refusal(dropped.name, "drops table shop", "shop")):
             await Migrator(db, migs).upgrade()
         assert await gate_rows(db, "shop") == 1
@@ -367,12 +367,12 @@ async def test_destructive_gate_sees_a_drop_after_a_table_rename(tmp_path, diale
         await gate_apply(db, tmp_path, prefix + GATE_KEEP + GATE_SHOP)
         await db.execute("INSERT INTO shop (name, note) VALUES ('a', 'n')")
         venue = (
-            GATE_SHOP.replace('@@map("shop")', '@@map("venue")\n  @@renamed_from("shop")').replace("model Shop", "model Venue").replace("  note String?\n", "")
+            GATE_SHOP.replace('@@map("shop")', '@@map("venue")\n  @@renamed_from("Shop")').replace("model Shop", "model Venue").replace("  note String?\n", "")
         )
         migs, step = gate_next(tmp_path, prefix + GATE_KEEP + venue)
         # the gate names the table as the database has it before the migration
         kinds = [next(iter(op)) for op in step.operations]
-        assert kinds[0] == "rename_table" and "drop_column" in kinds
+        assert kinds[0] == "rename_model" and "remove_field" in kinds
         with pytest.raises(MigrationError, match=gate_refusal(step.name, "drops column shop.note", "shop")):
             await Migrator(db, migs).upgrade()
         assert await gate_rows(db, "shop") == 1
@@ -389,7 +389,7 @@ async def test_rollback_gate_refuses_a_down_drop_on_a_table_with_rows(tmp_path, 
         migrator = Migrator(db, migs)
         await migrator.upgrade()  # creating a table is not destructive
         await db.execute("INSERT INTO shop (name) VALUES ('a')")
-        assert [next(iter(op)) for op in created.operations] == ["create_table"]
+        assert [next(iter(op)) for op in created.operations] == ["create_model"]
         with pytest.raises(MigrationError, match=gate_refusal(f"rolling back {created.name}", "drops table shop", "shop")):
             await migrator.downgrade()
         assert await gate_rows(db, "shop") == 1
@@ -416,7 +416,7 @@ async def test_destructive_gate_waits_for_a_concurrent_insert_on_postgres(tmp_pa
 
 
 NO_TX_INDEX = {
-    "create_index": {"table": "shop", "index": {"name": "shop_name_idx", "unique": True, "keys": [{"column": "name"}]}},
+    "add_index": {"model": "Shop", "index": {"name": "shop_name_idx", "unique": True, "columns": [{"field": "name"}]}},
     "atomic": False,
 }
 AFTER_TX = {"run_sql": {"sql": "CREATE TABLE after_tx (id integer)", "reverse_sql": "DROP TABLE after_tx"}}
@@ -475,13 +475,13 @@ async def test_a_no_transaction_operation_with_code_is_refused(tmp_path):
         assert await gate_rows(db, "monorm_migrations") == 1
 
 
-@pytest.mark.case("migrations::a_no_transaction_migration_is_refused_on_sqlite")
-async def test_a_no_transaction_migration_is_refused_on_sqlite(tmp_path):
+@pytest.mark.case("migrations::a_no_transaction_migration_runs_in_its_own_transaction_on_sqlite")
+async def test_a_no_transaction_migration_runs_in_its_own_transaction_on_sqlite(tmp_path):
     async with gate_database("sqlite") as (db, prefix):
         await gate_apply(db, tmp_path, prefix + GATE_KEEP + GATE_SHOP)
         migs = no_tx_folder(tmp_path)
-        with pytest.raises(MigrationError, match=r"0002_shop_name_idx: operation 1: .atomic.: false is not supported on SQLite"):
-            await Migrator(db, migs).upgrade()
+        assert [m.name for m in await Migrator(db, migs).upgrade()] == ["0002_shop_name_idx"]
+        assert await gate_rows(db, "monorm_migrations") == 2
 
 
 @pytest.mark.case("migrations::a_no_transaction_migration_rolls_back_with_its_reverse")

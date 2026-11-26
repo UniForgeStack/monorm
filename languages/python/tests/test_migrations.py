@@ -97,7 +97,7 @@ def test_the_first_migration(tmp_path):
     m = migs.make()
     assert m.name == "0001_initial"
     assert m.path == tmp_path / "0001_initial.json"
-    assert [next(iter(op)) for op in m.operations] == ["create_table", "create_table", "create_index"]
+    assert [next(iter(op)) for op in m.operations] == ["create_model", "create_model"]
     up = m.up_sql
     assert up.index('CREATE TABLE "authors"') < up.index('CREATE TABLE "books"')
     assert (
@@ -106,7 +106,7 @@ def test_the_first_migration(tmp_path):
     )
     assert 'CREATE INDEX "books_author_id_idx" ON "books" ("author_id");' in up
     assert 'DROP TABLE "books";' in m.down_sql
-    assert json.loads(m.path.read_text())["version"] == 1
+    assert json.loads(m.path.read_text())["version"] == 2
     assert sorted(p.name for p in tmp_path.iterdir()) == ["0001_initial.json"]
     assert migs.make() is None  # nothing changed
 
@@ -126,7 +126,7 @@ def test_the_second_migration_alters_in_place(tmp_path):
     assert 'CREATE INDEX "books_name_idx" ON "books" USING gin ("name" gin_trgm_ops)' in sql
     assert sql[-2].startswith('CREATE TRIGGER "touch" BEFORE UPDATE ON "books" FOR EACH ROW EXECUTE FUNCTION "books_touch"()')
     assert sql[-1] == 'COMMENT ON COLUMN "books"."meta" IS \'free-form attributes\''
-    assert any("changes authors.email from varchar(254) to citext" in w for w in plan.warnings)
+    assert any("Author.email changes its type" in w for w in plan.warnings)
     assert 'ALTER TABLE "books" RENAME COLUMN "name" TO "title"' in down
     assert down[-3:] == [
         'DROP FUNCTION "books_touch"()',
@@ -145,7 +145,7 @@ def test_plan_operations_say_which_ones_lose_data(tmp_path):
     first.make()
     plan = Migrations(tmp_path, models(V2)).plan()
     flagged = [o.summary for o in plan.operations if o.destructive]
-    assert flagged == ["change type of authors.email to citext"]
+    assert flagged == ["alter field Author.email (db_type, max_length, requires, type, write_sql)"]
     assert all(o.atomic for o in plan.operations)
     m = Migrations(tmp_path, models(V2)).make("catalog")
     assert "-- WARNING: changes authors.email" in m.up_sql
@@ -224,7 +224,7 @@ def test_online_makemigrations_runs_an_index_on_an_existing_table_outside_a_tran
     Migrations(tmp_path, models(ONLINE_PLAIN), online=True).make()
     migs = Migrations(tmp_path, models(ONLINE_INDEXED), online=True)
     plan = migs.plan()
-    assert [(o.summary, o.atomic) for o in plan.operations] == [("create index shop_name_idx on shop", False)]
+    assert [(o.summary, o.atomic) for o in plan.operations] == [("add index on Shop", False)]
     first = migs.make("add_idx")
     assert [m.name for m in migs.all()] == ["0001_initial", "0002_add_idx"]  # one change, one file
     assert first.operations[0]["atomic"] is False
@@ -236,7 +236,7 @@ def test_online_makemigrations_runs_an_index_on_an_existing_table_outside_a_tran
     gone = Migrations(tmp_path, models(ONLINE_SHOP % "  note String?\n"), online=True)
     swapped = gone.make("swap")
     assert [m.name for m in gone.all()][-1] == "0003_swap"
-    assert [(next(iter(op)), op.get("atomic", True)) for op in swapped.operations] == [("drop_index", False), ("add_column", True)]
+    assert [(next(iter(op)), op.get("atomic", True)) for op in swapped.operations] == [("remove_index", False), ("add_field", True)]
     assert not gone.plan()
 
 
@@ -246,13 +246,13 @@ def test_online_makemigrations_adds_a_foreign_key_in_the_main_group(tmp_path):
     v2 = ONLINE_SHOP_WITH_ITEMS + ONLINE_ITEM_FK
     migs = Migrations(tmp_path, models(v2), online=True)
     plan = migs.plan()
-    assert [o.atomic for o in plan.operations] == [True]
+    assert [o.atomic for o in plan.operations] == [True, True]
     up, down = planned(migs)
     assert len(up) == 1 and "FOREIGN KEY" in up[0] and "NOT VALID" not in up[0], up
     assert down == ['ALTER TABLE "item" DROP CONSTRAINT "item_shop_id_fkey"']
     written = migs.make("add_fk")
     assert [m.name for m in migs.all()] == ["0001_initial", "0002_add_fk"]  # one file, not two
-    assert [next(iter(op)) for op in written.operations] == ["add_constraint"]
+    assert [next(iter(op)) for op in written.operations] == ["add_field", "add_field"]
     assert not migs.plan()
     assert not Migrations(tmp_path, models(v2)).plan()  # the file ends in the same schema
 
@@ -300,7 +300,7 @@ def test_the_cli_online_setting(tmp_path, capfd, monkeypatch):
     (tmp_path / "schema.prisma").write_text(ONLINE_INDEXED)
     assert cli(["makemigrations", "--check"]) == 1
     assert cli(["makemigrations"]) == 0
-    assert "0002_create_index_shop_name_idx_on_shop" in capfd.readouterr().out
+    assert "0002_add_index_on_shop" in capfd.readouterr().out
     assert cli(["makemigrations", "--check"]) == 0
     written = next((tmp_path / "migrations").glob("0002_*.json")).read_text()
     assert '"atomic": false' in written

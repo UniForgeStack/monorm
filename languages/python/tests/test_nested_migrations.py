@@ -98,7 +98,8 @@ def test_renamed_from_with_a_new_prefix_renames_the_default_named_columns(tmp_pa
     Migrations(tmp_path, models(V1)).make()
     prefixed = V1.replace("  address Address?", '  address Address? @storage(columns, prefix: "a_")')
     sql = up(tmp_path, prefixed)
-    assert 'ALTER TABLE "shop" RENAME COLUMN "address_city" TO "a_city"' not in sql  # no hint: a drop and an add
+    assert 'ALTER TABLE "shop" RENAME COLUMN "address_city" TO "a_city"' in sql  # the field tag matches the column
+    assert not any("DROP COLUMN" in s or "ADD COLUMN" in s for s in sql)
     hinted = V1.replace("  address Address?", '  addr Address? @storage(columns, prefix: "a_") @renamed_from("address")')
     sql = up(tmp_path, hinted)
     assert 'ALTER TABLE "shop" RENAME COLUMN "address_city" TO "a_city"' in sql
@@ -152,7 +153,6 @@ def test_a_snapshot_without_root_required_gives_no_migration(tmp_path):
     source = V1.replace("  address Address?\n", "  address Address\n")
     migs = Migrations(tmp_path, models(source))
     assert migs.make()
-    assert "root_required" not in next(tmp_path.glob("*.json")).read_text()  # the operations hold database tables only
     assert up(tmp_path, source) == []
 
 
@@ -208,7 +208,7 @@ def test_a_new_nullable_json_subfield_changes_no_rows(tmp_path):
     Migrations(tmp_path, models(JSON_V1)).make()
     migs = Migrations(tmp_path, models(JSON_V1.replace("  city String\n", "  city String\n  zip  String?\n")))
     assert planned_up(migs) == []
-    assert [list(o) for o in migs.make().operations] == [["separate"]]  # the shape of a json column lives in the replayed state only
+    assert [list(o) for o in migs.make().operations] == [["set_extension_state"]]  # the shape of a json column is extension state; it changes no table
 
 
 def test_a_new_required_subfield_in_a_json_list_is_filled_per_element(tmp_path):
@@ -812,5 +812,5 @@ def test_make_writes_a_snapshot_when_only_the_shape_of_a_json_field_changes(tmp_
     Migrations(tmp_path, models(JSON_SHAPE_V1)).make()
     assert Migrations(tmp_path, models(JSON_SHAPE_V1)).make() is None
     m = Migrations(tmp_path, models(JSON_SHAPE_V2)).make()
-    assert [list(o) for o in m.operations] == [["separate"]]
+    assert [list(o) for o in m.operations] == [["set_extension_state"]]
     assert Migrations(tmp_path, models(JSON_SHAPE_V2)).make() is None

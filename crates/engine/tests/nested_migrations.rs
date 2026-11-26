@@ -34,6 +34,7 @@ struct Live {
     db: Arc<dyn Driver>,
     dir: Dir,
     sqlite: bool,
+    lowering: Mutex<Option<ddl::logical::Lowering>>,
     _lock: Option<MutexGuard<'static, ()>>,
 }
 
@@ -46,7 +47,7 @@ async fn live(dialect: &str, label: &str) -> Live {
     let lock = (!sqlite).then(|| POSTGRES.lock().unwrap_or_else(|e| e.into_inner()));
     let db = db::connect(&if sqlite { "sqlite://:memory:".to_string() } else { pg_url() }, 2).await.unwrap();
     db.batch("DROP TABLE IF EXISTS shop; DROP TABLE IF EXISTS monorm_migrations".into()).await.unwrap();
-    Live { db, dir: Dir::new(label), sqlite, _lock: lock }
+    Live { db, dir: Dir::new(label), sqlite, lowering: Mutex::new(None), _lock: lock }
 }
 
 impl Live {
@@ -54,13 +55,17 @@ impl Live {
 
     /// Make the migration that leads to `source`, and apply it.
     async fn migrate(&self, source: &str) {
-        let schema = dsl::check(dsl::compile(&self.source(source), None).unwrap()).unwrap().1;
-        assert!(ddl::files::make(&self.dir.0, &schema, &Default::default()).unwrap().is_some(), "no change to migrate");
-        migrate::upgrade(&*self.db, &self.dir.0, None, None, true).await.unwrap();
+        let compiled = dsl::compile_project(&self.source(source), None).unwrap();
+        let logical = compiled.logical.clone().unwrap();
+        let project = ddl::logical::Project::of(&logical, &compiled.ir, &[]).unwrap();
+        assert!(ddl::files::make(&self.dir.0, &project, &Default::default()).unwrap().is_some(), "no change to migrate");
+        migrate::upgrade(&*self.db, &project.lowering, &self.dir.0, None, None, true).await.unwrap();
+        *self.lowering.lock().unwrap() = Some(project.lowering);
     }
 
     async fn downgrade(&self) {
-        migrate::downgrade(&*self.db, &self.dir.0, migrate::Down::Steps(1), None, false, true).await.unwrap();
+        let lowering = self.lowering.lock().unwrap().clone().unwrap();
+        migrate::downgrade(&*self.db, &lowering, &self.dir.0, migrate::Down::Steps(1), None, false, true).await.unwrap();
     }
 
     async fn text(&self, sql: &str) -> Vec<Vec<Option<String>>> { self.db.query_text(sql.into()).await.unwrap() }

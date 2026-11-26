@@ -1,444 +1,468 @@
 {
-  "version": 1,
+  "version": 2,
   "operations": [
     {
-      "create_extension": {
-        "name": "pg_trgm"
+      "create_enum": {
+        "enum": {
+          "db_name": "priority",
+          "name": "Priority",
+          "storage": "int",
+          "values": [
+            {
+              "name": "low",
+              "value": 1
+            },
+            {
+              "name": "normal",
+              "value": 2
+            },
+            {
+              "name": "high",
+              "value": 3
+            }
+          ]
+        }
       }
     },
     {
       "create_enum": {
-        "name": "role",
-        "values": [
-          "member",
-          "editor",
-          "admin"
-        ]
-      }
-    },
-    {
-      "create_table": {
-        "foreign_keys": [],
-        "table": {
-          "columns": [
+        "enum": {
+          "db_name": "role",
+          "name": "Role",
+          "storage": "native",
+          "values": [
             {
-              "identity": true,
-              "name": "id",
-              "type": "bigint"
+              "name": "member",
+              "value": "member"
             },
             {
-              "name": "email",
-              "type": "varchar(254)"
+              "name": "editor",
+              "value": "editor"
             },
             {
-              "name": "name",
-              "type": "varchar(100)"
-            },
-            {
-              "default": "now()",
-              "name": "created_at",
-              "type": "timestamp with time zone"
-            }
-          ],
-          "name": "users",
-          "primary_key": {
-            "columns": [
-              "id"
-            ],
-            "name": "users_pkey"
-          },
-          "uniques": [
-            {
-              "columns": [
-                "email"
-              ],
-              "name": "users_email_key"
+              "name": "admin",
+              "value": "admin"
             }
           ]
         }
       }
     },
     {
-      "create_table": {
-        "foreign_keys": [
-          {
-            "columns": [
-              "user_id"
-            ],
-            "name": "profiles_user_id_fkey",
-            "on_delete": "cascade",
-            "ref_columns": [
-              "id"
-            ],
-            "ref_table": "users"
-          }
-        ],
-        "table": {
-          "columns": [
+      "create_model": {
+        "model": {
+          "fields": [
             {
-              "identity": true,
+              "auto_increment": true,
+              "column": "id",
               "name": "id",
-              "type": "bigint"
+              "primary_key": true,
+              "type": "big_int"
             },
             {
-              "name": "user_id",
-              "type": "bigint"
-            },
-            {
-              "default": "'member'",
-              "name": "role",
-              "type": "\"role\""
-            },
-            {
-              "default": "0",
-              "name": "balance",
-              "type": "numeric(12, 2)"
-            },
-            {
-              "default": "'{}'::text[]",
-              "name": "links",
-              "type": "text[]"
-            }
-          ],
-          "name": "profiles",
-          "primary_key": {
-            "columns": [
-              "id"
-            ],
-            "name": "profiles_pkey"
-          },
-          "uniques": [
-            {
-              "columns": [
-                "user_id"
-              ],
-              "name": "profiles_user_id_key"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "create_table": {
-        "foreign_keys": [
-          {
-            "columns": [
-              "author_id"
-            ],
-            "name": "posts_author_id_fkey",
-            "on_delete": "cascade",
-            "ref_columns": [
-              "id"
-            ],
-            "ref_table": "users"
-          }
-        ],
-        "table": {
-          "checks": [
-            {
-              "expr": "views >= 0",
-              "name": "posts_views_not_negative"
-            }
-          ],
-          "columns": [
-            {
-              "identity": true,
-              "name": "id",
-              "type": "bigint"
-            },
-            {
-              "name": "author_id",
-              "type": "bigint"
-            },
-            {
-              "name": "title",
-              "type": "varchar(200)"
-            },
-            {
-              "name": "body",
-              "type": "text"
-            },
-            {
-              "default": "0",
-              "name": "views",
-              "type": "integer"
-            },
-            {
-              "default": "false",
-              "name": "published",
-              "type": "boolean"
-            },
-            {
-              "default": "now()",
-              "name": "created_at",
-              "type": "timestamp with time zone"
-            }
-          ],
-          "name": "posts",
-          "primary_key": {
-            "columns": [
-              "id"
-            ],
-            "name": "posts_pkey"
-          }
-        }
-      }
-    },
-    {
-      "create_table": {
-        "foreign_keys": [
-          {
-            "columns": [
-              "post_id"
-            ],
-            "name": "comments_post_id_fkey",
-            "on_delete": "cascade",
-            "ref_columns": [
-              "id"
-            ],
-            "ref_table": "posts"
-          },
-          {
-            "columns": [
-              "author_id"
-            ],
-            "name": "comments_author_id_fkey",
-            "on_delete": "set_null",
-            "ref_columns": [
-              "id"
-            ],
-            "ref_table": "users"
-          }
-        ],
-        "table": {
-          "columns": [
-            {
-              "identity": true,
-              "name": "id",
-              "type": "bigint"
-            },
-            {
+              "column": "post_id",
+              "index": true,
               "name": "post_id",
-              "type": "bigint"
+              "type": "big_int"
             },
             {
+              "column": "author_id",
+              "index": true,
               "name": "author_id",
               "nullable": true,
-              "type": "bigint"
+              "type": "big_int"
             },
             {
+              "column": "body",
               "name": "body",
               "type": "text"
-            },
-            {
-              "default": "now()",
-              "name": "created_at",
-              "type": "timestamp with time zone"
-            }
-          ],
-          "name": "comments",
-          "primary_key": {
-            "columns": [
-              "id"
-            ],
-            "name": "comments_pkey"
-          }
-        }
-      }
-    },
-    {
-      "create_table": {
-        "foreign_keys": [],
-        "table": {
-          "checks": [
-            {
-              "expr": "\"priority\" IN (1, 2, 3)",
-              "name": "tags_priority_enum_check"
-            }
-          ],
-          "columns": [
-            {
-              "identity": true,
-              "name": "id",
-              "type": "bigint"
-            },
-            {
-              "name": "name",
-              "type": "varchar(50)"
-            },
-            {
-              "default": "2",
-              "name": "priority",
-              "type": "integer"
-            }
-          ],
-          "name": "tags",
-          "primary_key": {
-            "columns": [
-              "id"
-            ],
-            "name": "tags_pkey"
-          },
-          "uniques": [
-            {
-              "columns": [
-                "name"
-              ],
-              "name": "tags_name_key"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "create_table": {
-        "foreign_keys": [
-          {
-            "columns": [
-              "post_id"
-            ],
-            "name": "post_tags_post_id_fkey",
-            "on_delete": "cascade",
-            "ref_columns": [
-              "id"
-            ],
-            "ref_table": "posts"
-          },
-          {
-            "columns": [
-              "tag_id"
-            ],
-            "name": "post_tags_tag_id_fkey",
-            "on_delete": "cascade",
-            "ref_columns": [
-              "id"
-            ],
-            "ref_table": "tags"
-          }
-        ],
-        "table": {
-          "columns": [
-            {
-              "identity": true,
-              "name": "id",
-              "type": "bigint"
-            },
-            {
-              "name": "post_id",
-              "type": "bigint"
-            },
-            {
-              "name": "tag_id",
-              "type": "bigint"
-            },
-            {
-              "name": "position",
-              "nullable": true,
-              "type": "integer"
-            }
-          ],
-          "name": "post_tags",
-          "primary_key": {
-            "columns": [
-              "id"
-            ],
-            "name": "post_tags_pkey"
-          },
-          "uniques": [
-            {
-              "columns": [
-                "post_id",
-                "tag_id"
-              ],
-              "name": "post_tags_post_id_tag_id_key"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "create_index": {
-        "index": {
-          "keys": [
-            {
-              "column": "author_id"
-            }
-          ],
-          "name": "posts_author_id_idx"
-        },
-        "table": "posts"
-      }
-    },
-    {
-      "create_index": {
-        "index": {
-          "keys": [
-            {
-              "column": "author_id"
             },
             {
               "column": "created_at",
-              "desc": true
+              "default_now": true,
+              "name": "created_at",
+              "type": "date_time"
             }
           ],
-          "name": "posts_author_id_created_at_idx",
-          "where": "published"
-        },
-        "table": "posts"
+          "mapped": true,
+          "name": "Comment",
+          "relations": [
+            {
+              "foreign_key": true,
+              "from": "post_id",
+              "kind": "one",
+              "name": "post",
+              "on_delete": "cascade",
+              "target": "Post",
+              "to": "id"
+            },
+            {
+              "foreign_key": true,
+              "from": "author_id",
+              "kind": "one",
+              "name": "author",
+              "on_delete": "set_null",
+              "target": "User",
+              "to": "id"
+            }
+          ],
+          "table": "comments"
+        }
       }
     },
     {
-      "create_index": {
-        "index": {
-          "keys": [
+      "create_model": {
+        "model": {
+          "constraints": [
+            {
+              "expr": "views >= 0",
+              "kind": "check",
+              "name": "posts_views_not_negative"
+            }
+          ],
+          "fields": [
+            {
+              "auto_increment": true,
+              "column": "id",
+              "name": "id",
+              "primary_key": true,
+              "type": "big_int"
+            },
+            {
+              "column": "author_id",
+              "index": true,
+              "name": "author_id",
+              "type": "big_int"
+            },
             {
               "column": "title",
-              "opclass": "gin_trgm_ops"
+              "max_length": 200,
+              "name": "title",
+              "type": "string"
+            },
+            {
+              "column": "body",
+              "name": "body",
+              "type": "text"
+            },
+            {
+              "column": "views",
+              "default": 0,
+              "name": "views",
+              "type": "int"
+            },
+            {
+              "column": "published",
+              "default": false,
+              "name": "published",
+              "type": "bool"
+            },
+            {
+              "column": "created_at",
+              "default_now": true,
+              "name": "created_at",
+              "type": "date_time"
             }
           ],
-          "method": "gin",
-          "name": "posts_title_idx"
-        },
-        "table": "posts"
+          "indexes": [
+            {
+              "columns": [
+                {
+                  "field": "author_id"
+                },
+                {
+                  "desc": true,
+                  "field": "created_at"
+                }
+              ],
+              "where": "published"
+            },
+            {
+              "columns": [
+                {
+                  "field": "title",
+                  "opclass": "gin_trgm_ops"
+                }
+              ],
+              "method": "gin"
+            }
+          ],
+          "mapped": true,
+          "name": "Post",
+          "relations": [
+            {
+              "foreign_key": true,
+              "from": "author_id",
+              "kind": "one",
+              "name": "author",
+              "on_delete": "cascade",
+              "target": "User",
+              "to": "id"
+            },
+            {
+              "from": "id",
+              "kind": "many",
+              "name": "comments",
+              "target": "Comment",
+              "to": "post_id"
+            },
+            {
+              "from": "id",
+              "kind": "many",
+              "name": "tags",
+              "target": "Tag",
+              "through": {
+                "model": "PostTag",
+                "source": "post_id",
+                "target": "tag_id"
+              },
+              "to": "id"
+            },
+            {
+              "from": "id",
+              "kind": "many",
+              "name": "post_tags",
+              "target": "PostTag",
+              "to": "post_id"
+            }
+          ],
+          "table": "posts"
+        }
       }
     },
     {
-      "create_index": {
-        "index": {
-          "keys": [
+      "create_model": {
+        "model": {
+          "constraints": [
             {
-              "column": "post_id"
+              "fields": [
+                "post_id",
+                "tag_id"
+              ],
+              "kind": "unique"
             }
           ],
-          "name": "comments_post_id_idx"
-        },
-        "table": "comments"
+          "fields": [
+            {
+              "auto_increment": true,
+              "column": "id",
+              "name": "id",
+              "primary_key": true,
+              "type": "big_int"
+            },
+            {
+              "column": "post_id",
+              "name": "post_id",
+              "type": "big_int"
+            },
+            {
+              "column": "tag_id",
+              "index": true,
+              "name": "tag_id",
+              "type": "big_int"
+            },
+            {
+              "column": "position",
+              "name": "position",
+              "nullable": true,
+              "type": "int"
+            }
+          ],
+          "mapped": true,
+          "name": "PostTag",
+          "relations": [
+            {
+              "foreign_key": true,
+              "from": "post_id",
+              "kind": "one",
+              "name": "post",
+              "on_delete": "cascade",
+              "target": "Post",
+              "to": "id"
+            },
+            {
+              "foreign_key": true,
+              "from": "tag_id",
+              "kind": "one",
+              "name": "tag",
+              "on_delete": "cascade",
+              "target": "Tag",
+              "to": "id"
+            }
+          ],
+          "table": "post_tags"
+        }
       }
     },
     {
-      "create_index": {
-        "index": {
-          "keys": [
+      "create_model": {
+        "model": {
+          "fields": [
             {
-              "column": "author_id"
+              "auto_increment": true,
+              "column": "id",
+              "name": "id",
+              "primary_key": true,
+              "type": "big_int"
+            },
+            {
+              "column": "user_id",
+              "name": "user_id",
+              "type": "big_int",
+              "unique": true
+            },
+            {
+              "column": "role",
+              "db_type": "\"role\"",
+              "default": "member",
+              "enum": "Role",
+              "name": "role",
+              "type": "string",
+              "write_sql": "CAST({} AS \"role\")"
+            },
+            {
+              "column": "balance",
+              "db_type": "numeric(12, 2)",
+              "default": 0,
+              "default_decimal": "0",
+              "name": "balance",
+              "type": "decimal"
+            },
+            {
+              "array": true,
+              "column": "links",
+              "default": [],
+              "name": "links",
+              "type": "string"
             }
           ],
-          "name": "comments_author_id_idx"
-        },
-        "table": "comments"
+          "mapped": true,
+          "name": "Profile",
+          "relations": [
+            {
+              "foreign_key": true,
+              "from": "user_id",
+              "kind": "one",
+              "name": "user",
+              "on_delete": "cascade",
+              "target": "User",
+              "to": "id"
+            }
+          ],
+          "table": "profiles"
+        }
       }
     },
     {
-      "create_index": {
-        "index": {
-          "keys": [
+      "create_model": {
+        "model": {
+          "fields": [
             {
-              "column": "tag_id"
+              "auto_increment": true,
+              "column": "id",
+              "name": "id",
+              "primary_key": true,
+              "type": "big_int"
+            },
+            {
+              "column": "name",
+              "max_length": 50,
+              "name": "name",
+              "type": "string",
+              "unique": true
+            },
+            {
+              "column": "priority",
+              "default": 2,
+              "enum": "Priority",
+              "name": "priority",
+              "type": "int"
             }
           ],
-          "name": "post_tags_tag_id_idx"
-        },
-        "table": "post_tags"
+          "mapped": true,
+          "name": "Tag",
+          "relations": [
+            {
+              "from": "id",
+              "kind": "many",
+              "name": "posts",
+              "target": "Post",
+              "through": {
+                "model": "PostTag",
+                "source": "tag_id",
+                "target": "post_id"
+              },
+              "to": "id"
+            },
+            {
+              "from": "id",
+              "kind": "many",
+              "name": "post_tags",
+              "target": "PostTag",
+              "to": "tag_id"
+            }
+          ],
+          "table": "tags"
+        }
+      }
+    },
+    {
+      "create_model": {
+        "model": {
+          "fields": [
+            {
+              "auto_increment": true,
+              "column": "id",
+              "name": "id",
+              "primary_key": true,
+              "type": "big_int"
+            },
+            {
+              "column": "email",
+              "max_length": 254,
+              "name": "email",
+              "type": "string",
+              "unique": true
+            },
+            {
+              "column": "name",
+              "max_length": 100,
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "column": "created_at",
+              "default_now": true,
+              "name": "created_at",
+              "type": "date_time"
+            }
+          ],
+          "mapped": true,
+          "name": "User",
+          "relations": [
+            {
+              "from": "id",
+              "kind": "many",
+              "name": "posts",
+              "target": "Post",
+              "to": "author_id"
+            },
+            {
+              "from": "id",
+              "kind": "many",
+              "name": "comments",
+              "target": "Comment",
+              "to": "author_id"
+            },
+            {
+              "from": "id",
+              "kind": "one",
+              "name": "profile",
+              "target": "Profile",
+              "to": "user_id"
+            }
+          ],
+          "table": "users"
+        }
       }
     }
   ]

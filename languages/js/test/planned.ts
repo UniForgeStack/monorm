@@ -40,6 +40,6 @@ export function appendOp(migration: Migration, op: Record<string, unknown>): voi
 /** Writes a hand-made migration file `<name>.json` and returns its path. */
 export function writeMigration(directory: string, name: string, operations: Record<string, unknown>[], top: Record<string, unknown> = {}): string {
   const path = join(directory, `${name}.json`);
-  writeFileSync(path, `${JSON.stringify({ version: 1, ...top, operations }, null, 2)}\n`);
+  writeFileSync(path, `${JSON.stringify({ version: 2, ...top, operations }, null, 2)}\n`);
   return path;
 }

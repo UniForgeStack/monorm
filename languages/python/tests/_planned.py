@@ -45,5 +45,5 @@ def append_op(migration, op: dict) -> None:
 def write_migration(directory, name: str, operations: list[dict], **top) -> Path:
     """Writes a hand-made migration file `<name>.json` and returns its path."""
     path = Path(directory) / f"{name}.json"
-    path.write_text(json.dumps({"version": 1, **top, "operations": operations}, indent=2) + "\n")
+    path.write_text(json.dumps({"version": 2, **top, "operations": operations}, indent=2) + "\n")
     return path

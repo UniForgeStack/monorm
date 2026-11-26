@@ -671,7 +671,9 @@ async def test_pull_moves_a_soft_delete_rule_to_triggers(tmp_path):
         assert await scalar(db, "SELECT count(*) FROM sdm_t WHERE _deleted_at IS NOT NULL") == "1"
         await db.execute("TRUNCATE sdm_t CASCADE")
 
-        move = migrations.make("move_soft_delete")
+        # the baseline writes the move itself, as its own migration after the baseline
+        move = migrations.all()[-1]
+        assert move.name != baseline_name and migrations.make("move_soft_delete") is None
         up = move.up_sql
         assert up.index('DROP RULE IF EXISTS "soft_delete" ON "sdm_t"') < up.index("CREATE TRIGGER")
         assert (

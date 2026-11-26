@@ -270,13 +270,15 @@ test("pull moves a soft delete rule to triggers", async () => {
   assert.equal(await scalar(db, "SELECT count(*) FROM sdm_t WHERE _deleted_at IS NOT NULL"), "1");
   await db.execute("TRUNCATE sdm_t CASCADE");
 
-  const move = migrations.make("move_soft_delete");
-  const up = move!.upSql;
+  // the baseline writes the move itself, as its own migration after the baseline
+  const move = migrations.all().at(-1)!;
+  assert.ok(move.name !== baselineName && migrations.make("move_soft_delete") === null);
+  const up = move.upSql;
   assert.ok(up.indexOf('DROP RULE IF EXISTS "soft_delete" ON "sdm_t"') >= 0);
   assert.ok(up.indexOf('DROP RULE IF EXISTS "soft_delete" ON "sdm_t"') < up.indexOf("CREATE TRIGGER"));
   assert.ok(up.includes('DROP RULE IF EXISTS "soft_delete" ON "sdm_c"') && up.includes('DROP RULE IF EXISTS "sdm_d_soft_delete" ON "sdm_d"'));
   assert.ok(!up.includes("sdm_o_keep") && !up.includes("soft_delete_related"));
-  assert.deepEqual((await migrator.upgrade()).map((m) => m.name), [move!.name]);
+  assert.deepEqual((await migrator.upgrade()).map((m) => m.name), [move.name]);
 
   assert.equal(
     await scalar(db, "SELECT string_agg(rulename, ',' ORDER BY rulename) FROM pg_rules WHERE schemaname = 'public'"),
@@ -305,12 +307,12 @@ test("pull moves a soft delete rule to triggers", async () => {
   assert.equal(again.differences.length, 0);
   assert.deepEqual(again.gaps, []);
   // the move is undone without the rule: the down migration warns and does not bring it back
-  assert.deepEqual((await migrator.downgrade()).map((m) => m.name), [move!.name]);
+  assert.deepEqual((await migrator.downgrade()).map((m) => m.name), [move.name]);
   assert.equal(await scalar(db, "SELECT count(*) FROM pg_rules WHERE rulename = 'soft_delete'"), "0");
   // a down and an up again, and a new database, run the move: there is no rule to drop
-  assert.deepEqual((await migrator.upgrade()).map((m) => m.name), [move!.name]);
+  assert.deepEqual((await migrator.upgrade()).map((m) => m.name), [move.name]);
   await db.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public");
-  assert.deepEqual((await migrator.upgrade()).map((m) => m.name), [baselineName, move!.name]);
+  assert.deepEqual((await migrator.upgrade()).map((m) => m.name), [baselineName, move.name]);
   await db.execute("INSERT INTO sdm_t (name) VALUES ('b'); DELETE FROM sdm_t");
   assert.equal(await scalar(db, "SELECT count(*) FROM sdm_t WHERE _deleted_at IS NOT NULL"), "1");
 });
