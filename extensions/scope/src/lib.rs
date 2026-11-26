@@ -111,14 +111,14 @@ fn secure(model: &mut ModelIr, policy: PolicyIr, exempt: Vec<PolicyIr>) -> Resul
 
 /// The physical model `name`: the storage snapshot first, then the logical list.
 fn model_of<'a>(ir: &'a SchemaIr, name: &str) -> Option<&'a ModelIr> {
-    ir.behavior.storage.iter().flat_map(|s| &s.models).chain(&ir.models).find(|m| m.name == name)
+    ir.behavior.storage.iter().flat_map(|s| &s.models).chain(&ir.models).find(|m| m.identity() == name)
 }
 
 fn declared(ir: &SchemaIr, d: &Declaration) -> Result<Vec<(String, String)>, String> {
     if d.field.is_some() { return Err(error(d, "@@scope.by goes on a model, not on a field")); }
     if !d.positional.is_empty() { return Err(error(d, format!("{}: @@scope.by takes keys, not positional values: @@scope.by(shop: shop_id)", d.model))); }
     if d.arguments.is_empty() { return Err(error(d, format!("{}: @@scope.by needs at least one key: @@scope.by(shop: shop_id)", d.model))); }
-    let model = ir.models.iter().find(|m| m.name == d.model).ok_or_else(|| error(d, format!("unknown model {}", d.model)))?;
+    let model = ir.models.iter().find(|m| m.identity() == d.model).ok_or_else(|| error(d, format!("unknown model {}", d.model)))?;
     let mut out = vec![];
     for (key, value) in &d.arguments {
         let Some(field) = value.as_str() else { return Err(error(d, format!("{}: @@scope.by({key}:) names a field of the model: {key}: {key}_id", d.model))) };
@@ -171,7 +171,7 @@ pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {
                 return Err(error(d, format!("{}: the scope key {key} has the setting {}, which is also the bypass setting; rename the key or set `scope_bypass`", d.model, ir.scope_settings.bypass_setting())));
             }
             if ir.dialect == Dialect::Postgres && !proxies.contains(&d.model) {
-                let model = ir.models.iter().find(|m| m.name == d.model).ok_or_else(|| error(d, "unknown model"))?;
+                let model = ir.models.iter().find(|m| m.identity() == d.model).ok_or_else(|| error(d, "unknown model"))?;
                 let f = model.fields.iter().find(|f| f.name == field).ok_or_else(|| error(d, format!("{} has no field {field}", d.model)))?;
                 if f.array || f.ty == ColType::Json { return Err(error(d, format!("{}: the scope field {field} must be a scalar column", d.model))); }
                 let (owner, column) = owner_of(ir, &d.model, &field);

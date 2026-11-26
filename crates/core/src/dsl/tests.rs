@@ -352,7 +352,7 @@ fn errors_point_at_the_problem() {
             format!("model A {{\n  id BigInt @id\n  b B\n}}\nmodel B {{\n  id BigInt @id\n  a_id BigInt @unique\n  a A @relation(fields: [a_id], references: [id])\n}}"),
             "a one-to-one back relation is optional: B?",
         ),
-        (format!("model A {{\n  id BigInt @id\n  bs B[] @relation(through: J)\n}}\n{b}"), "through: J is not a model"),
+        (format!("model A {{\n  id BigInt @id\n  bs B[] @relation(through: J)\n}}\n{b}"), "unknown model J; is its app in [apps]?"),
         (
             format!("model A {{\n  id BigInt @id\n  bs B[] @relation(through: J)\n}}\n{b}\nmodel J {{\n  id BigInt @id\n  a_id BigInt\n  a A @relation(fields: [a_id], references: [id])\n}}"),
             "J has no relation with fields: to B",
@@ -685,14 +685,14 @@ fn behavioral_arguments_preserve_names_null_and_nested_json() {
       @@view.members("state", [ACTIVE, OLD])
       @@view.payload("payload", {enabled: true, labels: ["null", null, 3]})
     }"#).unwrap();
-    let declarations = super::lower::behavior_declarations(&mut items, "views.prisma", &[]).unwrap();
+    let declarations = behavior_decls(&mut items, "views.prisma", &[]).unwrap();
     assert_eq!(declarations[0].positional, vec![serde_json::json!("User")]);
     assert_eq!(declarations[1].positional[1], serde_json::json!(["ACTIVE", "OLD"]));
     assert_eq!(declarations[2].positional[1], serde_json::json!({"enabled":true,"labels":["null",null,3]}));
     assert_eq!(declarations[2].location.file, "views.prisma");
     assert!(syntax::parse(r#"model V { @@view.payload("x", {key:1,key:2}) }"#).is_err());
     let mut items = syntax::parse(r#"model V { @@view.payload("x", now()) }"#).unwrap();
-    assert!(super::lower::behavior_declarations(&mut items, "v.prisma", &[]).is_err());
+    assert!(behavior_decls(&mut items, "v.prisma", &[]).is_err());
 }
 
 #[test]
@@ -705,7 +705,7 @@ fn behavioral_literal_forms_need_an_argument_of_kind_value() {
     })).unwrap();
     let lower = |source: &str| {
         let mut items = syntax::parse(source).unwrap();
-        super::lower::behavior_declarations(&mut items, "t.prisma", std::slice::from_ref(&manifest))
+        behavior_decls(&mut items, "t.prisma", std::slice::from_ref(&manifest))
     };
     let ok = lower(r#"model V { @@test.mark("a", Name, name: "x", tags: ["x", 1], payload: {labels: [null, Open]}) }"#).unwrap();
     assert_eq!(ok[0].positional[1], serde_json::json!("Name"));
@@ -729,7 +729,7 @@ fn model_arguments_resolve_to_identities_and_an_unknown_name_fails_at_the_name()
     })).unwrap();
     let lower = |source: &str| {
         let mut items = syntax::parse(source).unwrap();
-        super::lower::behavior_declarations(&mut items, "t.prisma", std::slice::from_ref(&manifest))
+        behavior_decls(&mut items, "t.prisma", std::slice::from_ref(&manifest))
     };
     let schema = |attr: &str| format!("enum Kind {{ A }}\nmodel User {{ id Int @id }}\nmodel Post {{ id Int @id }}\nmodel V {{\n  {attr}\n}}");
     // A bare name, a quoted name, one name and a list all resolve; a list keeps its shape.
@@ -740,10 +740,10 @@ fn model_arguments_resolve_to_identities_and_an_unknown_name_fails_at_the_name()
     assert_eq!(lower(&schema("@@test.base([User, Post])")).unwrap()[0].positional[0], serde_json::json!(["User", "Post"]));
     // The error sits at the unknown name: the value of a named argument, or the item of a list.
     for (attr, line, col, msg) in [
-        ("@@test.base(Nope)", 5, 15, "unknown model Nope"),
-        ("@@test.base(User, parent: \"Nope\")", 5, 29, "unknown model Nope"),
-        ("@@test.base(User, targets: [User, Nope])", 5, 37, "unknown model Nope"),
-        ("@@test.base(User, parent: Kind)", 5, 29, "unknown model Kind"),
+        ("@@test.base(Nope)", 5, 15, "unknown model Nope; is its app in [apps]?"),
+        ("@@test.base(User, parent: \"Nope\")", 5, 29, "unknown model Nope; is its app in [apps]?"),
+        ("@@test.base(User, targets: [User, Nope])", 5, 37, "unknown model Nope; is its app in [apps]?"),
+        ("@@test.base(User, parent: Kind)", 5, 29, "unknown model Kind; is its app in [apps]?"),
         ("@@test.base(User, parent: 3)", 5, 29, "expects a model name"),
     ] {
         let error = lower(&schema(attr)).unwrap_err();
@@ -861,7 +861,7 @@ fn a_manifest_attribute_owns_a_field_type_or_drops_a_field() {
       tags Tag[] @generic.reverse
     }"#;
     let mut items = syntax::parse(source).unwrap();
-    let declarations = super::lower::behavior_declarations(&mut items, "t.prisma", std::slice::from_ref(&manifest)).unwrap();
+    let declarations = behavior_decls(&mut items, "t.prisma", std::slice::from_ref(&manifest)).unwrap();
     assert_eq!(declarations[0].field_type.as_deref(), Some("Generic?"));
     assert_eq!(declarations[1].field_type.as_deref(), Some("Tag[]"));
     let members = |items: &[syntax::Item], i: usize| match &items[i] { syntax::Item::Model(m) => m.members.iter().map(|f| (f.name.clone(), f.ty.name.clone(), f.ty.optional)).collect::<Vec<_>>(), _ => unreachable!() };
@@ -875,12 +875,12 @@ fn a_manifest_attribute_owns_a_field_type_or_drops_a_field() {
         ("@generic.reverse", "@generic.reverse @relation(\"x\")", "Post.tags: @relation is not allowed on a @generic.reverse field; remove it (see the generic.* docs)"),
     ] {
         let mut items = syntax::parse(&source.replace(from, to)).unwrap();
-        let error = super::lower::behavior_declarations(&mut items, "t.prisma", std::slice::from_ref(&manifest)).unwrap_err().msg;
+        let error = behavior_decls(&mut items, "t.prisma", std::slice::from_ref(&manifest)).unwrap_err().msg;
         assert!(error.contains(message), "{error}");
     }
     // An owned type needs its attribute; the lowering error names the type, the attribute and the namespace.
     let mut items = syntax::parse("model Tag {\n id Int @id\n x Generic\n}").unwrap();
-    super::lower::behavior_declarations(&mut items, "t.prisma", std::slice::from_ref(&manifest)).unwrap();
+    behavior_decls(&mut items, "t.prisma", std::slice::from_ref(&manifest)).unwrap();
     assert_eq!(members(&items, 0)[1].1, "Generic");
     let owned = super::lower::owned_types(std::slice::from_ref(&manifest));
     assert_eq!(owned.get("Generic").map(String::as_str), Some("generic.relation"));
@@ -901,7 +901,7 @@ fn a_model_or_enum_cannot_share_the_name_of_an_owned_type() {
     for declaration in ["model Generic {\n id Int @id\n}", "enum Generic {\n A\n}"] {
         let source = format!("{declaration}\nmodel Tag {{\n id Int @id\n target Generic? @generic.relation(targets: [\"Tag\"])\n}}");
         let mut items = syntax::parse(&source).unwrap();
-        let error = super::lower::behavior_declarations(&mut items, "t.prisma", std::slice::from_ref(&manifest)).unwrap_err().msg;
+        let error = behavior_decls(&mut items, "t.prisma", std::slice::from_ref(&manifest)).unwrap_err().msg;
         assert!(error.contains("Tag.target: the type Generic is owned by @generic.relation, and a model or enum has that name; rename it"), "{error}");
     }
 }
@@ -1619,7 +1619,7 @@ fn resolved_in(models: &str, argument: &str) -> Result<(serde_json::Value, Vec<e
     let manifest = filter_manifest();
     let source = format!("{models}\nmodel Item2 {{\n  @@test.filter({argument})\n}}\n");
     let mut items = syntax::parse(&source).unwrap();
-    let mut declarations = super::lower::behavior_declarations(
+    let mut declarations = behavior_decls(
         &mut items,
         "t.prisma",
         std::slice::from_ref(&manifest),
@@ -1651,7 +1651,7 @@ fn resolved_each(
     let manifest = filter_manifest();
     let source = format!("{FILTER_MODELS}\nmodel Item2 {{\n  @@test.filter({argument})\n}}\n");
     let mut items = syntax::parse(&source).unwrap();
-    let declared = super::lower::behavior_declarations(
+    let declared = behavior_decls(
         &mut items,
         "t.prisma",
         std::slice::from_ref(&manifest),
@@ -1871,7 +1871,7 @@ fn a_resolved_tree_is_kept_when_the_step_runs_again() {
     let mut ir = ok(FILTER_MODELS);
     let manifest = filter_manifest();
     let mut items = syntax::parse(&format!("{FILTER_MODELS}\nmodel Item2 {{\n  @@test.filter(\"x\", a > 1)\n}}\n")).unwrap();
-    let mut declarations = super::lower::behavior_declarations(&mut items, "t.prisma", std::slice::from_ref(&manifest)).unwrap();
+    let mut declarations = behavior_decls(&mut items, "t.prisma", std::slice::from_ref(&manifest)).unwrap();
     declarations[0].model = "Item".into();
     ir.behavior.declarations = declarations;
     let mut warnings = vec![];
@@ -2739,4 +2739,76 @@ fn a_single_schema_file_is_a_one_app_project_with_a_derived_label() {
     assert_eq!(label(&file), ["blog"]);
     assert_eq!(compile_project(model, None).unwrap().apps[0].label, "main");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn behavior_decls(items: &mut Vec<super::syntax::Item>, label: &str, manifests: &[crate::behavior::Manifest]) -> Result<Vec<crate::behavior::Declaration>, super::syntax::Error> {
+    let scopes = super::lower::Scopes::of(items);
+    super::lower::resolve_references(items, &scopes)?;
+    super::lower::behavior_declarations(items, label, manifests, &scopes)
+}
+
+fn two_apps_with(name: &str, sales: &str, files: &[(&str, &str)]) -> Result<CompiledProject, String> {
+    let toml = format!("{DATABASE}[apps]\norders = \"orders.prisma\"\nsales = {sales}\n");
+    let (installed, anchor, dir) = apps_project(name, &toml, files);
+    let out = compile_project_file_with(&anchor, &installed);
+    std::fs::remove_dir_all(dir).unwrap();
+    out
+}
+
+fn two_apps(name: &str, files: &[(&str, &str)]) -> Result<CompiledProject, String> {
+    two_apps_with(name, "\"sales.prisma\"", files)
+}
+
+#[test]
+fn a_model_name_finds_its_own_app_first_and_a_dotted_name_names_one_app() {
+    let project = two_apps_with("own-first", "{ path = \"sales.prisma\", prefix = \"s_\" }", &[
+        ("orders.prisma", "model Order {\n id Int @id\n lines Line[]\n sale sales.Order? @relation(fields: [saleId], references: [id])\n saleId Int?\n}\nmodel Line {\n id Int @id\n orderId Int\n order Order @relation(fields: [orderId], references: [id])\n}\n"),
+        ("sales.prisma", "model Order {\n id Int @id\n}\nmodel Customer {\n id Int @id\n}\n"),
+    ]).unwrap();
+    let ids: Vec<_> = project.ir.models.iter().map(|m| (m.app.as_str(), m.name.as_str(), m.identity())).collect();
+    assert!(ids.contains(&("orders", "Order", "orders.Order".into())) && ids.contains(&("sales", "Order", "sales.Order".into())), "{ids:?}");
+    let line = project.ir.find_model("orders.Line").unwrap();
+    assert_eq!(line.relations.iter().find(|r| r.name == "order").unwrap().target, "orders.Order");
+    let order = project.ir.find_model("orders.Order").unwrap();
+    assert_eq!(order.relations.iter().find(|r| r.name == "sale").unwrap().target, "sales.Order");
+    // a prefix changes the table only
+    assert_eq!(project.ir.find_model("sales.Customer").unwrap().table, "s_customer");
+}
+
+#[test]
+fn a_plain_name_that_two_other_apps_have_is_ambiguous_and_the_error_names_both() {
+    let error = two_apps_with("ambiguous", "{ path = \"sales.prisma\", prefix = \"s_\" }", &[
+        ("orders.prisma", "model Order {\n id Int @id\n}\n"),
+        ("sales.prisma", "model Order {\n id Int @id\n}\nmodel Mixed {\n id Int @id\n orderId Int\n order Order @relation(fields: [orderId], references: [id])\n}\n"),
+    ]);
+    // `Order` is the own app of `sales`, so it resolves; the ambiguity needs a third app
+    assert!(error.is_ok(), "{:?}", error.as_ref().err());
+    let toml = format!("{DATABASE}[apps]\nbilling = \"billing.prisma\"\norders = \"orders.prisma\"\nsales = {{ path = \"sales.prisma\", prefix = \"s_\" }}\n");
+    let (installed, anchor, dir) = apps_project("ambiguous3", &toml, &[
+        ("orders.prisma", "model Order {\n id Int @id\n}\n"),
+        ("sales.prisma", "model Order {\n id Int @id\n}\n"),
+        ("billing.prisma", "model Invoice {\n id Int @id\n orderId Int\n order Order @relation(fields: [orderId], references: [id])\n}\n"),
+    ]);
+    let error = apps_error(&installed, &anchor);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(error.contains("orders.Order") && error.contains("sales.Order"), "{error}");
+}
+
+#[test]
+fn two_tables_of_one_name_fail_the_build_and_a_project_app_prefix_changes_tables_only() {
+    let error = two_apps("clash", &[
+        ("orders.prisma", "model Order {\n id Int @id\n}\n"),
+        ("sales.prisma", "model Order {\n id Int @id\n}\n"),
+    ]).err().unwrap();
+    assert!(error.contains("orders.Order") && error.contains("sales.Order") && error.contains("both use the table"), "{error}");
+    let toml = format!("{DATABASE}[apps]\norders = {{ path = \"orders.prisma\", prefix = \"o_\" }}\nsales = {{ path = \"sales.prisma\", prefix = \"s_\" }}\n");
+    let (installed, anchor, dir) = apps_project("prefix", &toml, &[
+        ("orders.prisma", "model Order {\n id Int @id\n}\n"),
+        ("sales.prisma", "model Order {\n id Int @id\n}\n"),
+    ]);
+    let project = compile_project_file_with(&anchor, &installed).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(project.ir.find_model("orders.Order").unwrap().table, "o_order");
+    assert_eq!(project.ir.find_model("orders.Order").unwrap().name, "Order");
+    assert_eq!(project.ir.find_model("sales.Order").unwrap().table, "s_order");
 }

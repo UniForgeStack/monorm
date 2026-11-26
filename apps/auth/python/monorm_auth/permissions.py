@@ -28,7 +28,8 @@ def _active_model(name: str, registry: Registry | None = None) -> Any:
 
     reg = registry if registry is not None else default_registry
     overrides: dict[str, str] = behavior_value("model_overrides", reg) or {}
-    return reg.get(overrides.get(name, name))
+    # the auth models have the identity `auth.<name>`; an app of the project without a label keeps the plain name
+    return reg.get(overrides.get(f"auth.{name}") or overrides.get(name) or name)
 
 
 def model_permission_names(models: Iterable[type[Any]], label: str) -> list[str]:

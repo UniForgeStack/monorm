@@ -1362,7 +1362,7 @@ pub fn build_with(schema: &Schema, baseline: bool, levels: &[LevelLink], auto: &
         // PostgreSQL inherits columns and ancestor rules. Only local objects belong in snapshots.
         table.columns.clear();
         table.primary_key = None;
-        let parent = schema.models.iter().find(|m| m.ir.name == p.of).map(|m| m.table())
+        let parent = schema.models.iter().find(|m| m.ir.identity() == p.of).map(|m| m.table())
             .or_else(|| schema.partitions.iter().find(|q| q.objects.name == p.of).map(|q| q.objects.table.as_str()))
             .ok_or_else(|| format!("partition {}: unknown parent {}", p.objects.name, p.of))?;
         table.partition_of = Some(PartitionOf { parent: parent.into(), bound: p.bound.clone() });

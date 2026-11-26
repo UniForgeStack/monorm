@@ -389,16 +389,17 @@ impl Lowering<'_> {
             }
         }
         let models: Vec<&ModelDecl> = items.iter().filter_map(|i| if let Item::Model(m) = i { Some(m) } else { None }).collect();
-        let model_names: HashMap<&str, &ModelDecl> = models.iter().map(|m| (m.name.as_str(), *m)).collect();
+        let identities: Vec<String> = models.iter().map(|m| m.identity()).collect();
+        let model_names: HashMap<&str, &ModelDecl> = identities.iter().zip(&models).map(|(id, m)| (id.as_str(), *m)).collect();
         if model_names.len() != models.len() {
             let mut seen = HashSet::new();
-            let dup = models.iter().find(|m| !seen.insert(m.name.as_str())).unwrap();
+            let dup = models.iter().find(|m| !seen.insert(m.identity())).unwrap();
             return err(dup.pos, format!("model {} is declared twice", dup.name));
         }
 
         for item in &items {
             if let Item::Enum(e) = item {
-                if model_names.contains_key(e.name.as_str()) || ctx.enums.contains_key(&e.name) {
+                if models.iter().any(|m| m.name == e.name) || ctx.enums.contains_key(&e.name) {
                     return err(e.pos, format!("{} is declared twice", e.name));
                 }
                 let lowered = enum_block(e)?;
@@ -442,20 +443,20 @@ impl Lowering<'_> {
         let mut all_hidden: Vec<(String, Deprecated)> = vec![];
         for m in &models {
             let (ir, paths, hidden) = model_fields(m, &model_names, &ctx, &items)?;
-            if !hidden.fields.is_empty() { all_hidden.push((m.name.clone(), hidden)); }
+            if !hidden.fields.is_empty() { all_hidden.push((m.identity(), hidden)); }
             lowered.push(ir);
             all_paths.push(paths);
         }
         let pks: HashMap<String, Option<String>> = lowered
             .iter()
-            .map(|m| (m.name.clone(), m.fields.iter().find(|f| f.primary_key).map(|f| f.name.clone())))
+            .map(|m| (m.identity(), m.fields.iter().find(|f| f.primary_key).map(|f| f.name.clone())))
             .collect();
         let field_types: HashMap<(String, String), ColType> = lowered
             .iter()
-            .flat_map(|m| m.fields.iter().map(move |f| ((m.name.clone(), f.name.clone()), f.ty)))
+            .flat_map(|m| m.fields.iter().map(move |f| ((m.identity(), f.name.clone()), f.ty)))
             .collect();
         for ((m, decl), paths) in lowered.iter_mut().zip(&models).zip(&all_paths) {
-            if pks[&m.name].is_none() && !self.deferred_identity.contains(&m.name) {
+            if pks[&m.identity()].is_none() && !self.deferred_identity.contains(&m.identity()) {
                 return err(decl.pos, format!("model {} has no @id field", decl.name));
             }
             for member in decl.members.iter().filter(|mm| model_names.contains_key(mm.ty.name.as_str())) {
@@ -495,7 +496,7 @@ fn hide_deprecated(ir: &mut SchemaIr, hidden: &[(String, Deprecated)]) -> Result
     let storage = ir.behavior.storage.take().expect("captured storage");
     let mut result = Ok(());
     for (name, Deprecated { fields, pos }) in hidden {
-        let (Some(source), Some(physical)) = (ir.models.iter().find(|m| &m.name == name), storage.models.iter().find(|m| &m.name == name)) else { continue };
+        let (Some(source), Some(physical)) = (ir.models.iter().find(|m| &m.identity() == name), storage.models.iter().find(|m| &m.identity() == name)) else { continue };
         let checked = monorm::hide::check(&ir.models, name, source, physical, fields, monorm::hide::Hide::Deprecated)
             .and_then(|()| match &source.partition {
                 Some(key) if key.keys.iter().filter_map(|k| k.field.as_ref()).any(|f| fields.contains(f)) => {
@@ -511,7 +512,7 @@ fn hide_deprecated(ir: &mut SchemaIr, hidden: &[(String, Deprecated)]) -> Result
     ir.behavior.storage = Some(storage);
     result?;
     for (name, Deprecated { fields, .. }) in hidden {
-        let model = ir.models.iter_mut().find(|m| &m.name == name).expect("lowered model");
+        let model = ir.models.iter_mut().find(|m| &m.identity() == name).expect("lowered model");
         let hiding = Hiding::of(model, fields);
         model.fields.retain(|f| !fields.contains(&f.name));
         model.indexes.retain(|i| !hiding.index(i));
@@ -814,7 +815,7 @@ fn model_fields(m: &ModelDecl, models: &HashMap<&str, &ModelDecl>, ctx: &Ctx<'_>
     let mut ir = ModelIr {
         partition: None,
         name: m.name.clone(),
-        app: String::new(),
+        app: m.app.clone(),
         table: m.name.to_lowercase(),
         mapped: m.mapped,
         managed: true,
@@ -1040,7 +1041,7 @@ fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pending
         }
         // `Status(ACTIVE, OLD)`: the members a view model expects.
         if !args.positional.is_empty() {
-            if !ctx.views.contains(&m.name) {
+            if !ctx.views.contains(&m.identity()) {
                 return err(args.pos, format!("{what}: an enum subset {name}(...) is only allowed on a field of a view model"));
             }
             let mut members: Vec<String> = vec![];
@@ -1109,7 +1110,7 @@ fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pending
         let hint = if name == "Generic" {
             "; Generic belongs to the built-in generic extension and needs @generic.relation(...)"
         } else {
-            ""
+            "; is its app in [apps]?"
         };
         return err(
             *pos,
@@ -1465,7 +1466,7 @@ fn relation(
         n.finish()?;
         if join.contains("{model}") {
             // A model with deferred identity gets its join model from a pass, which fills the relation from `join_label`.
-            if !deferred_identity.contains(&m.name) {
+            if !deferred_identity.contains(&m.identity()) {
                 return err(
                     member.pos,
                     format!("{what}: {{model}} in a through: name is only expanded in a relation that an extension pass derives; name the join model without it"),
@@ -1509,7 +1510,7 @@ fn relation(
             return err(rel.pos, format!("{what}: references: needs fields:"));
         }
         let placeholder_on_delete = match n.get("onDelete") {
-            Some((p, v)) if deferred_identity.contains(&m.name) => Some((p, action(p, &name_of(p, v, &what)?)?)),
+            Some((p, v)) if deferred_identity.contains(&m.identity()) => Some((p, action(p, &name_of(p, v, &what)?)?)),
             _ => None,
         };
         if let Some((op, _)) = n.get("owns") {
@@ -1519,7 +1520,7 @@ fn relation(
         let back: Vec<RelArgs> = target_decl
             .members
             .iter()
-            .filter(|o| o.ty.name == m.name && !std::ptr::eq(*o, member))
+            .filter(|o| o.ty.name == m.identity() && !std::ptr::eq(*o, member))
             .filter_map(|o| o.attrs.iter().find(|a| a.name == "relation").map(rel_args))
             .filter(|r| !r.fields.is_empty() && r.name == name)
             .collect();
@@ -1529,7 +1530,7 @@ fn relation(
             }
             [b] => b,
             // A model with declarations gets its owning relation from a pass: the pass fills `from`, `to` and `kind`'s key from `label`.
-            [] if deferred_identity.contains(&m.name) => {
+            [] if deferred_identity.contains(&m.identity()) => {
                 if member.ty.list && member.ty.optional {
                     return err(member.ty.pos, format!("{what}: a to-many relation can't be optional"));
                 }
@@ -1771,11 +1772,11 @@ fn many_to_many(
         }
     };
     let (source, target_link) = match through_fields {
-        [] if m.name == *target => {
+        [] if m.identity() == *target => {
             return err(pos, format!("{what}: a many-to-many relation of {target} to itself needs through_fields: [<from>, <to>]"))
         }
-        [] => (pick(None, &m.name, "source")?, pick(None, target, "target")?),
-        [a, b] => (pick(Some(a), &m.name, "source")?, pick(Some(b), target, "target")?),
+        [] => (pick(None, &m.identity(), "source")?, pick(None, target, "target")?),
+        [a, b] => (pick(Some(a), &m.identity(), "source")?, pick(Some(b), target, "target")?),
         _ => return err(pos, format!("{what}: through_fields takes two relations of {join}, e.g. [post, tag]")),
     };
     let ([from], [src]) = (source.references.as_slice(), source.fields.as_slice()) else {
@@ -2570,15 +2571,70 @@ pub(super) fn generator_extensions(items: &[Item]) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// What each app declares: its models, and its enums and types.
+pub(super) struct Scopes {
+    pub models: crate::model_ref::Scope,
+    /// Enums and types. Their IR names stay plain, so one name is declared once in a project (checked by the loader).
+    pub named: crate::model_ref::Scope,
+}
+
+impl Scopes {
+    pub(super) fn of(items: &[Item]) -> Self {
+        let models = items.iter().filter_map(|i| match i { Item::Model(m) => Some((m.app.as_str(), m.name.as_str())), _ => None });
+        let named = items.iter().filter_map(|i| match i { Item::Enum(e) => Some((e.app.as_str(), e.name.as_str())), Item::Type(t) => Some((t.app.as_str(), t.name.as_str())), _ => None });
+        Self { models: crate::model_ref::Scope::new(models), named: crate::model_ref::Scope::new(named) }
+    }
+}
+
+/// The helper for the argument kinds that name a model.
+fn is_model_kind(kind: Option<ArgumentKind>) -> bool {
+    matches!(kind, Some(ArgumentKind::Model | ArgumentKind::ModelList))
+}
+
+/// Resolve every model name that a field type or a `through:` writes into the model identity, in the scope of the app that writes it.
+/// A type that is an enum or a type keeps its plain name, also when it is written `label.Name`.
+/// The lowering after this reads identities only.
+pub(super) fn resolve_references(items: &mut [Item], scopes: &Scopes) -> Result<()> {
+    for item in items {
+        let (m, models_too) = match item {
+            Item::Model(m) => (m, true),
+            Item::Type(t) => (t, false),
+            _ => continue,
+        };
+        for member in &mut m.members {
+            let written = member.ty.name.clone();
+            let model = if models_too { scopes.models.find(&m.app, &written) } else { Ok(None) };
+            let named = scopes.named.find(&m.app, &written);
+            match (model, named) {
+                (Ok(Some(identity)), _) => member.ty.name = identity,
+                (_, Ok(Some(identity))) => member.ty.name = identity.split_once('.').map_or_else(|| identity.clone(), |(_, name)| name.to_owned()),
+                (Err(msg), _) => return err(member.ty.pos, format!("{}.{}: {msg}", m.name, member.name)),
+                (_, Err(msg)) if written.contains('.') => return err(member.ty.pos, format!("{}.{}: {msg}", m.name, member.name)),
+                _ => {}
+            }
+            for attr in member.attrs.iter_mut().filter(|a| a.name == "relation") {
+                for (key, pos, value) in &mut attr.args.named {
+                    if key != "through" { continue }
+                    let text = match value { Value::Str(s) => s.clone(), Value::Path(p, None) => p.join("."), _ => continue };
+                    if text.contains("{model}") { continue }
+                    let identity = scopes.models.resolve(&m.app, &text).map_err(|msg| super::syntax::Error { pos: *pos, msg: format!("{}.{}: through: {msg}", m.name, member.name) })?;
+                    *value = Value::Str(identity);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A `model` or `model_list` argument: each model name becomes its identity, and an unknown name is an error at the name.
-fn model_argument(models: &HashSet<String>, pos: Pos, value: &Value, kind: ArgumentKind) -> Result<serde_json::Value> {
+fn model_argument(scope: &crate::model_ref::Scope, writer_app: &str, pos: Pos, value: &Value, kind: ArgumentKind) -> Result<serde_json::Value> {
     let one = |pos: Pos, v: &Value| -> Result<serde_json::Value> {
         let written = match v {
             Value::Str(s) => s.clone(),
             Value::Path(path, None) => path.join("."),
             _ => return err(pos, "expects a model name"),
         };
-        crate::model_ref::resolve(models, "", &written).map(serde_json::Value::String).or_else(|msg| err(pos, msg))
+        scope.resolve(writer_app, &written).map(serde_json::Value::String).or_else(|msg| err(pos, msg))
     };
     match (kind, value) {
         (ArgumentKind::ModelList, Value::List(items)) => Ok(serde_json::Value::Array(items.iter().map(|(p, v)| one(*p, v)).collect::<Result<_>>()?)),
@@ -2588,15 +2644,14 @@ fn model_argument(models: &HashSet<String>, pos: Pos, value: &Value, kind: Argum
 
 /// Preserve namespaced behavioral declarations before ordinary schema lowering.
 /// Database type attributes keep their existing interpretation.
-pub(super) fn behavior_declarations(items: &mut [Item], file: &str, manifests: &[crate::behavior::Manifest]) -> Result<Vec<crate::behavior::Declaration>> {
+pub(super) fn behavior_declarations(items: &mut [Item], file: &str, manifests: &[crate::behavior::Manifest], scopes: &Scopes) -> Result<Vec<crate::behavior::Declaration>> {
     let mut out = vec![];
     let names: HashSet<String> = items.iter().filter_map(|i| match i { Item::Model(m) => Some(m.name.clone()), Item::Enum(e) => Some(e.name.clone()), _ => None }).collect();
-    let models: HashSet<String> = items.iter().filter_map(|i| match i { Item::Model(m) => Some(m.name.clone()), _ => None }).collect();
-    let value_of = |pos: Pos, value: &Value, kind: Option<ArgumentKind>| match kind {
-        Some(k @ (ArgumentKind::Model | ArgumentKind::ModelList)) => model_argument(&models, pos, value, k),
-        _ => declaration_value(pos, value, kind),
-    };
-    let mut collect = |attrs: &mut Vec<Attr>, model: &str, field: Option<(&str, String)>| -> Result<()> {
+    let mut collect = |attrs: &mut Vec<Attr>, app: &str, model: &str, field: Option<(&str, String)>| -> Result<()> {
+        let argument = |pos: Pos, value: &Value, kind: Option<ArgumentKind>| match kind {
+            Some(k @ (ArgumentKind::Model | ArgumentKind::ModelList)) => model_argument(&scopes.models, app, pos, value, k),
+            _ => declaration_value(pos, value, kind),
+        };
         let mut ordinary = vec![];
         for a in attrs.drain(..) {
             if !a.name.contains('.') || a.name.starts_with("db.") {
@@ -2607,18 +2662,18 @@ pub(super) fn behavior_declarations(items: &mut [Item], file: &str, manifests: &
             let mut arguments = BTreeMap::new();
             for (i, (name, name_pos, value)) in a.args.named.iter().enumerate() {
                 let kind = declared.and_then(|d| d.arguments.get(name)).map(|arg| arg.kind);
-                let pos = a.args.named_values.get(i).copied().filter(|_| matches!(kind, Some(ArgumentKind::Model | ArgumentKind::ModelList))).unwrap_or(*name_pos);
-                if arguments.insert(name.clone(), value_of(pos, value, kind)?).is_some() {
+                let pos = a.args.named_values.get(i).copied().filter(|_| is_model_kind(kind)).unwrap_or(*name_pos);
+                if arguments.insert(name.clone(), argument(pos, value, kind)?).is_some() {
                     return err(*name_pos, format!("@{}: duplicate argument {name}", a.name));
                 }
             }
             out.push(crate::behavior::Declaration {
                 lowered: false,
-                attribute: a.name, model: model.to_owned(),
+                attribute: a.name, model: crate::model_ref::identity(app, model),
                 field: field.as_ref().map(|(name, _)| (*name).to_owned()), field_type: field.as_ref().map(|(_, ty)| ty.clone()),
                 arguments,
                 positional: a.args.positional.iter().enumerate()
-                    .map(|(i, (pos, v))| value_of(*pos, v, declared.and_then(|d| d.positional_at(i)).map(|arg| arg.kind)))
+                    .map(|(i, (pos, v))| argument(*pos, v, declared.and_then(|d| d.positional_at(i)).map(|arg| arg.kind)))
                     .collect::<Result<_>>()?,
                 location: crate::behavior::SourceLocation { file: file.to_owned(), line: a.pos.line, column: a.pos.col },
             });
@@ -2628,7 +2683,7 @@ pub(super) fn behavior_declarations(items: &mut [Item], file: &str, manifests: &
     };
     for item in items {
         if let Item::Model(m) = item {
-            collect(&mut m.blocks, &m.name, None)?;
+            collect(&mut m.blocks, &m.app, &m.name, None)?;
             let mut members = vec![];
             for mut member in m.members.drain(..) {
                 let ty = format!("{}{}{}", member.ty.name, if member.ty.list { "[]" } else { "" }, if member.ty.optional { "?" } else { "" });
@@ -2641,7 +2696,7 @@ pub(super) fn behavior_declarations(items: &mut [Item], file: &str, manifests: &
                     return err(member.pos, format!("{}.{}: the type {} is owned by @{}, and a model or enum has that name; rename it", m.name, member.name, member.ty.name, owner_name.unwrap_or_default()));
                 }
                 let special = non_member.or(owner).map(|d| (d.name.clone(), if non_member.is_some() { format!("@{} ", d.name) } else { format!("{} ", member.ty.name) }));
-                collect(&mut member.attrs, &m.name, Some((&member.name, ty)))?;
+                collect(&mut member.attrs, &m.app, &m.name, Some((&member.name, ty)))?;
                 if let (Some(a), Some((name, kind))) = (member.attrs.first(), &special) {
                     return err(a.pos, format!("{}.{}: @{} is not allowed on a {}field; remove it (see the {}.* docs)", m.name, member.name, a.name, kind, crate::behavior::attribute_namespace(name)));
                 }
@@ -2692,9 +2747,10 @@ fn lower_partitions(items: &[Item], ir: &mut SchemaIr) -> Result<()> {
             let of = props.iter().find(|(k, _, _)| k == "of")
                 .ok_or_else(|| super::syntax::Error { pos, msg: format!("partition {name}: missing of") })?;
             let of = name_of(of.1, &of.2, "partition of")?;
-            let parent = ir.models.iter().find(|m| m.name == of)
+            let parent = ir.find_model(&of)
                 .or_else(|| ir.partitions.iter().find(|p| p.objects.name == of).map(|p| &p.objects));
             let Some(parent) = parent else { rest.push((pos, name, props, blocks)); continue };
+            let of = parent.identity();
             let Some(key) = &parent.partition else { return err(pos, format!("partition {name}: {of} has no @@partition")); };
             let get = |key: &str| props.iter().find(|(k, _, _)| k == key).map(|(_, _, v)| v);
             let value = |v: &Value, field: Option<&FieldIr>| -> Result<String> {

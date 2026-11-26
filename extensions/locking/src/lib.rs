@@ -18,7 +18,7 @@ pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {
     for d in &TRACKED.declarations(ir)? {
         let name = TRACKED.field_name(d)?;
         let upsert = tracking::upsert(d)?;
-        let model = ir.models.iter().find(|m| m.name == d.model).ok_or_else(|| error(d, "unknown model"))?;
+        let model = ir.models.iter().find(|m| m.identity() == d.model).ok_or_else(|| error(d, "unknown model"))?;
         if !model.fields.iter().any(|f| f.name == name) { return Err(error(d, "unknown field")); }
         if versions.iter().any(|a| a.model == d.model) { return Err(error(d, format!("{} has more than one version field", d.model))); }
         versions.push(WriteAssignment { source: SOURCE.into(), model: d.model.clone(), field: name,

@@ -272,6 +272,55 @@ fn is_js_ident(s: &str) -> bool {
 /// Schema payload for self-contained generated modules in every language.
 /// Compilation and validation stay in Rust; runtimes receive the same schema IR.
 /// Containers down to depth 4 take one line per child, so a schema change shows as a short diff.
+/// One generated module holds one class per model name. Per-app modules come with the Python and TypeScript app jobs.
+pub fn one_name_per_module(ir: &crate::ir::SchemaIr) -> Result<(), String> {
+    let mut seen: std::collections::HashMap<&str, &crate::ir::ModelIr> = Default::default();
+    for model in &ir.models {
+        if let Some(first) = seen.insert(model.name.as_str(), model) {
+            return Err(format!(
+                "{} and {} have one name; generate writes one module, so rename one of them (per-app modules come in a later release)",
+                first.identity(), model.identity()));
+        }
+    }
+    Ok(())
+}
+
+/// The schema with every model identity written as its plain name, and the prepared schema of it.
+/// A generated module names classes by plain name (`one_name_per_module` has checked that they are unique); the embedded schema keeps the identities.
+/// `None` when no model has an app.
+#[cfg(any(feature = "generate-python", feature = "generate-typescript", feature = "generate-rust"))]
+pub fn plain_view(ir: &crate::ir::SchemaIr) -> Result<Option<(crate::ir::SchemaIr, crate::schema::Schema)>, String> {
+    if ir.models.iter().all(|m| m.app.is_empty()) {
+        return Ok(None);
+    }
+    let mut names: std::collections::HashMap<String, String> = ir.models.iter().filter(|m| !m.app.is_empty()).map(|m| (m.identity(), m.name.clone())).collect();
+    // an abstract model is no model of the IR; its type model keeps the identity
+    for t in &ir.behavior.type_models {
+        if let Some((_, plain)) = t.name.rsplit_once('.') {
+            names.insert(t.name.clone(), plain.to_owned());
+        }
+    }
+    fn walk(v: &mut serde_json::Value, names: &std::collections::HashMap<String, String>) {
+        match v {
+            serde_json::Value::String(s) => if let Some(n) = names.get(s.as_str()) { *s = n.clone(); },
+            serde_json::Value::Array(items) => items.iter_mut().for_each(|i| walk(i, names)),
+            serde_json::Value::Object(map) => {
+                let old = std::mem::take(map);
+                for (k, mut item) in old {
+                    walk(&mut item, names);
+                    map.insert(names.get(&k).cloned().unwrap_or(k), item);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut json = serde_json::to_value(ir).map_err(|e| e.to_string())?;
+    walk(&mut json, &names);
+    let plain: crate::ir::SchemaIr = serde_json::from_value(json).map_err(|e| e.to_string())?;
+    let schema = crate::schema::Schema::from_ir_unbound(plain.clone()).map_err(|e| e.to_string())?;
+    Ok(Some((plain, schema)))
+}
+
 pub fn embedded_schema_json(ir: &crate::ir::SchemaIr) -> Result<String, String> {
     use serde::Serialize;
     let mut out = Vec::new();

@@ -56,7 +56,7 @@ fn rule(ir: &SchemaIr, declaration: &Declaration) -> Result<WriteRule, String> {
         .map_or(&ir.models, |storage| &storage.models)
         .iter()
         .chain(&ir.models)
-        .find(|model| model.name == declaration.model);
+        .find(|model| model.identity() == declaration.model);
     let column = |field: &str| {
         model
             .and_then(|m| m.fields.iter().find(|f| f.name == field))

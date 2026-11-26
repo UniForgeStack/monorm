@@ -50,7 +50,7 @@ fn compatible(a: &FieldIr, b: &FieldIr) -> bool {
         && a.db_type == b.db_type && a.read_sql == b.read_sql && a.write_sql == b.write_sql && a.max_length == b.max_length
 }
 fn check_name(ir: &SchemaIr, data: &GenericData, model: &str, name: &str) -> Result<(), String> {
-    let m = ir.models.iter().find(|m| m.name == model).ok_or_else(|| format!("unknown model {model}"))?;
+    let m = ir.models.iter().find(|m| m.identity() == model).ok_or_else(|| format!("unknown model {model}"))?;
     let collision = || format!("{model}.{name}: generic relation member collision");
     match m.check_new_member(name) {
         _ if name.starts_with('_') => return Err(format!("invalid generic relation name {name}")),
@@ -76,7 +76,7 @@ fn field_form(ir: &mut SchemaIr, d: &Declaration, targets: &[String]) -> Result<
         _ => return Err(error(d, "must be on a field of type Generic or Generic?")),
     };
     // Proxy and composition passes ran first; a model they made with this field holds the placeholder.
-    let keeps = |model: &str| ir.models.iter().any(|m| m.name == model && m.fields.iter().any(|f| f.name == name));
+    let keeps = |model: &str| ir.models.iter().any(|m| m.identity() == model && m.fields.iter().any(|f| f.name == name));
     let copy = ir.behavior.model_views.iter().filter(|v| v.root == d.model).map(|v| &v.model)
         .chain(ir.behavior.owner_links.iter().filter(|l| l.parent == d.model).map(|l| &l.child))
         .find(|m| keeps(m));
@@ -88,7 +88,7 @@ fn field_form(ir: &mut SchemaIr, d: &Declaration, targets: &[String]) -> Result<
         match d.arguments.get(argument).and_then(|v| v.as_str()) {
             None => created.push((argument, format!("{name}_{suffix}"))),
             Some(existing) => {
-                let model = ir.models.iter().find(|m| m.name == d.model).ok_or_else(|| error(d, "unknown source model"))?;
+                let model = ir.models.iter().find(|m| m.identity() == d.model).ok_or_else(|| error(d, "unknown source model"))?;
                 if model.fields.iter().find(|f| f.name == existing).is_some_and(|f| f.nullable != nullable) {
                     let mark = if nullable { "Generic?" } else { "Generic" };
                     return Err(error(d, format!("{argument} field {existing} must match the nullability of {mark}")));
@@ -98,7 +98,7 @@ fn field_form(ir: &mut SchemaIr, d: &Declaration, targets: &[String]) -> Result<
     }
     let mut keys = vec![];
     for target in targets {
-        let target_model = ir.models.iter().find(|m| &m.name == target).ok_or_else(|| error(d, format!("unknown target {target}")))?;
+        let target_model = ir.models.iter().find(|m| m.identity() == *target).ok_or_else(|| error(d, format!("unknown target {target}")))?;
         match target_model.fields.iter().filter(|f| f.primary_key).collect::<Vec<_>>().as_slice() {
             [pk] => keys.push((*pk).clone()),
             _ => return Err(error(d, format!("{target} needs one scalar primary key"))),
@@ -110,7 +110,7 @@ fn field_form(ir: &mut SchemaIr, d: &Declaration, targets: &[String]) -> Result<
     let mut models = vec![&mut ir.models];
     if let Some(storage) = &mut ir.behavior.storage { models.push(&mut storage.models); }
     for list in models {
-        let model = list.iter_mut().find(|m| m.name == d.model).ok_or_else(|| error(d, "source must have its own physical storage model"))?;
+        let model = list.iter_mut().find(|m| m.identity() == d.model).ok_or_else(|| error(d, "source must have its own physical storage model"))?;
         // Lowering kept the `Generic` field as a placeholder at its position.
         let at = model.fields.iter().position(|f| f.name == name).ok_or_else(|| error(d, "unknown Generic field"))?;
         model.fields.remove(at);
@@ -156,7 +156,8 @@ pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {
     identities.validate()?;
     let active: std::collections::BTreeMap<_, _> = identities.active().map(|e| (e.model.clone(), e.id)).collect();
     for d in declarations.iter().filter(|d| d.attribute == "generic.relation") {
-        let list = d.arguments.get("targets").and_then(|v| v.as_array()).ok_or_else(|| error(d, "targets must be a list"))?;
+        let one = d.arguments.get("targets").and_then(|v| v.as_str()).map(|s| vec![serde_json::Value::String(s.to_owned())]);
+        let list = one.as_ref().or_else(|| d.arguments.get("targets").and_then(|v| v.as_array())).ok_or_else(|| error(d, "targets must be a list"))?;
         let mut targets: Vec<String> = list.iter().map(|v| v.as_str().map(str::to_owned).ok_or_else(|| error(d, "targets must contain model names"))).collect::<Result<_, _>>()?;
         targets.sort();
         if targets.is_empty() || targets.windows(2).any(|w| w[0] == w[1]) { return Err(error(d, "targets must be nonempty and unique")); }
@@ -167,7 +168,7 @@ pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {
         };
         check_name(ir, &data, &d.model, &relation_name).map_err(|e| error(d, e))?;
         if type_field == key_field { return Err(error(d, "type and key must use distinct fields")); }
-        let model = ir.models.iter().find(|m| m.name == d.model).ok_or_else(|| error(d, "unknown source model"))?;
+        let model = ir.models.iter().find(|m| m.identity() == d.model).ok_or_else(|| error(d, "unknown source model"))?;
         let ty = model.fields.iter().find(|f| f.name == type_field).ok_or_else(|| error(d, "unknown discriminator field"))?;
         let key = model.fields.iter().find(|f| f.name == key_field).ok_or_else(|| error(d, "unknown object ID field"))?;
         if ty.ty != ColType::Int || ty.enum_name.as_deref() != Some("ContentType") || ty.array || ty.db_type.is_some() || ty.read_sql.is_some() || ty.write_sql.is_some() || ty.primary_key || key.primary_key {
@@ -181,7 +182,7 @@ pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {
         let mut members = vec![];
         for target in &targets {
             let id = *active.get(target).ok_or_else(|| error(d, format!("{target} is not an active concrete model identity")))?;
-            let target_model = ir.models.iter().find(|m| &m.name == target).ok_or_else(|| error(d, format!("unknown target {target}")))?;
+            let target_model = ir.models.iter().find(|m| m.identity() == *target).ok_or_else(|| error(d, format!("unknown target {target}")))?;
             let pks: Vec<_> = target_model.fields.iter().filter(|f| f.primary_key).collect();
             let pk = match pks.as_slice() { [pk] => *pk, _ => return Err(error(d, format!("{target} needs one scalar primary key"))) };
             if !compatible(key, pk) || !matches!(pk.ty, ColType::Int | ColType::BigInt | ColType::Uuid | ColType::String | ColType::Text) {
@@ -204,11 +205,11 @@ pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {
         union.from.push(type_field.clone());
         union.to.clear();
         union.members = members;
-        let model = ir.models.iter_mut().find(|m| m.name == d.model).unwrap();
+        let model = ir.models.iter_mut().find(|m| m.identity() == d.model).unwrap();
         model.constraints.push(check());
         model.relations.push(union);
         if let Some(storage) = &mut ir.behavior.storage {
-            storage.models.iter_mut().find(|m| m.name == d.model).ok_or_else(|| error(d, "source must have its own physical storage model"))?.constraints.push(check());
+            storage.models.iter_mut().find(|m| m.identity() == d.model).ok_or_else(|| error(d, "source must have its own physical storage model"))?.constraints.push(check());
         }
         data.relations.push(GenericRelation { model: d.model.clone(), name: relation_name, type_field, key_field, targets });
     }
@@ -231,7 +232,7 @@ pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {
         };
         if !forward.targets.contains(&d.model) { return Err(error(d, "reverse owner is not an allowed concrete target")); }
         let relation = forward.name.clone();
-        let model = ir.models.iter_mut().find(|m| m.name == d.model).unwrap();
+        let model = ir.models.iter_mut().find(|m| m.identity() == d.model).unwrap();
         let pk = model.key_fields()[0];
         let mut reverse = RelationIr::one(&relation_name, &source, pk, &forward.key_field);
         reverse.kind = RelKind::Many;

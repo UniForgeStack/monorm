@@ -2919,9 +2919,9 @@ export class ManyRelatedSet<M extends ModelSpec> extends QuerySet<M> {
   /** The delete-rewrite field of the join model and the names of the read defaults that hide its rewritten rows, from the neutral behavior records. */
   private hiddenLinks(): { field: Column<unknown, string>; names: string[] } | undefined {
     const join = this.through;
-    const [rewrite] = join.registry.behaviorRecords("delete_rewrites", join.name);
+    const [rewrite] = join.registry.behaviorRecords("delete_rewrites", join.label);
     if (!rewrite) return undefined;
-    const names = join.registry.behaviorRecords("read_defaults", join.name).filter((d) => d["source"] === rewrite["source"]).map((d) => d["name"] as string);
+    const names = join.registry.behaviorRecords("read_defaults", join.label).filter((d) => d["source"] === rewrite["source"]).map((d) => d["name"] as string);
     return { field: join.column(join.fieldByIr.get(rewrite["field"] as string)!), names };
   }
 

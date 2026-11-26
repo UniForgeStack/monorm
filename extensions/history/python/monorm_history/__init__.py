@@ -197,7 +197,7 @@ class History:
         if self._version_model() is not None:
             return await self._restore_version(event)
         event_class = type(event)
-        t = next((t for t in self._trackers() if t["event_model"] == event_class._meta.name), None)
+        t = next((t for t in self._trackers() if t["event_model"] == event_class._meta.label), None)
         if t is None:
             raise TypeError(f"{event_class._meta.name} is not the event model of a tracker of {self._model._meta.name}")
         model = self._model

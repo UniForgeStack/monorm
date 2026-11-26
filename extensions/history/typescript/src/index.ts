@@ -88,7 +88,7 @@ export class History {
   }
 
   private trackers(): Tracker[] {
-    const records = this.meta.registry.behaviorRecords("extension_records", this.meta.name) as Json[];
+    const records = this.meta.registry.behaviorRecords("extension_records", this.meta.label) as Json[];
     return records.filter((r) => r["source"] === SOURCE && r["kind"] === "tracker").map((r) => r["data"] as Tracker);
   }
 
@@ -189,7 +189,7 @@ export class History {
   async restore(event: Any): Promise<Any> {
     if (this.versionModel() !== null) return await this.restoreVersion(event);
     const eventMeta = metaOf(event) as Meta;
-    const t = this.trackers().find((x) => x.event_model === eventMeta.name);
+    const t = this.trackers().find((x) => x.event_model === eventMeta.label);
     if (t === undefined) throw new TypeError(`${String(eventMeta.name)} is not the event model of a tracker of ${this.meta.name}`);
     const meta = this.meta;
     const db = this.database(event);
@@ -237,7 +237,7 @@ export class History {
   // ---- versions mode ----
 
   private versionModel(): VersionModel | null {
-    const records = this.meta.registry.behaviorRecords("extension_records", this.meta.name) as Json[];
+    const records = this.meta.registry.behaviorRecords("extension_records", this.meta.label) as Json[];
     const found = records.find((r) => r["source"] === SOURCE && r["kind"] === "versions");
     return found === undefined ? null : (found["data"] as VersionModel);
   }

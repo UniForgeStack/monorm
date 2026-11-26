@@ -22,7 +22,9 @@ export function splitPerm(perm: string): [label: string, codename: string] {
  */
 export function activeModel(name: string, registry: Registry = defaultRegistry): AnyModel {
   const overrides = (behaviorValue("model_overrides", registry) ?? {}) as Readonly<Record<string, string>>;
-  return registry.get(Object.hasOwn(overrides, name) ? overrides[name]! : name).model as AnyModel;
+  // the auth models have the identity `auth.<name>`
+  const key = [`auth.${name}`, name].find((k) => Object.hasOwn(overrides, k));
+  return registry.get(key === undefined ? name : overrides[key]!).model as AnyModel;
 }
 
 /** The Django-style names `<label>.<action>_<model name in lower case>`: `add`, `change`, `delete` and `view` for each model. */

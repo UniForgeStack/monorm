@@ -122,10 +122,10 @@ pub fn lower_specs(ir: &mut SchemaIr, specs: &[ProxyModel]) -> Result<(), String
             || lowered.iter().any(|p| p.model == spec.model) {
             return Err(format!("{}: duplicate proxy source", spec.model));
         }
-        if !ir.models.iter().any(|m| m.name == spec.model) {
+        if !ir.models.iter().any(|m| m.identity() == spec.model) {
             return Err(format!("{}: unknown proxy model", spec.model));
         }
-        if !ir.models.iter().any(|m| m.name == spec.parent) {
+        if !ir.models.iter().any(|m| m.identity() == spec.parent) {
             return Err(format!("{}: unknown proxy source {}; define dependent schemas together", spec.model, spec.parent));
         }
     }
@@ -146,9 +146,9 @@ pub fn lower_specs(ir: &mut SchemaIr, specs: &[ProxyModel]) -> Result<(), String
     for name in by_model.keys() { visit(name, &by_model, &mut BTreeSet::new(), &mut done, &mut order)?; }
     capture_storage(ir)?;
     for spec in order {
-        let source = ir.models.iter().find(|m| m.name == spec.parent).expect("checked source");
+        let source = ir.models.iter().find(|m| m.identity() == spec.parent).expect("checked source");
         let mut model = source.clone();
-        let placeholder = ir.models.iter().find(|m| m.name == spec.model).expect("checked model");
+        let placeholder = ir.models.iter().find(|m| m.identity() == spec.model).expect("checked model");
         if !placeholder.relations.is_empty() {
             return Err(format!("{}: proxy relation overrides are unsupported; inherited relations retain their logical targets", spec.model));
         }
@@ -177,8 +177,8 @@ pub fn lower_specs(ir: &mut SchemaIr, specs: &[ProxyModel]) -> Result<(), String
             Some(ProxyPartition { table: placeholder.table.clone(), field: key.clone(), values })
         } else { inherited.and_then(|p| p.partition.clone()) };
 
-        let storage_owner = inherited.map(|p| p.storage_owner.clone()).unwrap_or_else(|| source.name.clone());
-        let physical = ir.behavior.storage.as_ref().expect("captured storage").models.iter().find(|m| m.name == storage_owner)
+        let storage_owner = inherited.map(|p| p.storage_owner.clone()).unwrap_or_else(|| source.identity());
+        let physical = ir.behavior.storage.as_ref().expect("captured storage").models.iter().find(|m| m.identity() == storage_owner)
             .ok_or_else(|| format!("{}: unknown storage owner {storage_owner}", spec.model))?;
         let stored = |f: &FieldIr| physical.fields.iter().find(|p| p.column == f.column);
         // A child selects from its source view, so a field its source omits is unknown here.
@@ -298,15 +298,15 @@ pub fn lower_specs(ir: &mut SchemaIr, specs: &[ProxyModel]) -> Result<(), String
             // A bound owns insert filling, overriding any inherited client default.
             field.client_default = if p.values.len() == 1 { Some(ClientDefaultIr::Value(p.values[0].clone())) } else { None };
         }
-        model.name = spec.model.clone();
+        (model.name, model.app) = (placeholder.name.clone(), placeholder.app.clone());
         model.comment = placeholder.comment.clone();
         model.indexes.clear(); model.constraints.clear(); model.triggers.clear(); model.renamed_from = None;
         // Relations retain logical targets; the physical schema resolves FKs to
         // owners below, avoiding references to nonexistent proxy tables.
         for rel in &mut model.relations { rel.foreign_key = false; }
-        let pos = ir.models.iter().position(|m| m.name == spec.model).expect("checked proxy");
+        let pos = ir.models.iter().position(|m| m.identity() == spec.model).expect("checked proxy");
         ir.models[pos] = model;
-        ir.behavior.storage.as_mut().expect("captured storage").models.retain(|m| m.name != spec.model);
+        ir.behavior.storage.as_mut().expect("captured storage").models.retain(|m| m.identity() != spec.model);
         // The view and check records are the general form of the partition and the shape fields; the core reads only them.
         let inherited_view = ir.behavior.model_views.iter().find(|v| v.model == spec.parent);
         let (row_filter, insert_table) = match (&spec.partition, &partition) {

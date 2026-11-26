@@ -89,7 +89,7 @@ fn order_key(model: &monorm::ir::ModelIr, source: &Value) -> Result<OrderKey, St
 /// A default order the model can run: its own fields, once each, an orderable type, and
 /// `nulls` on a column that can hold NULL. `source` is the model whose attribute set it.
 fn check_order(ir: &SchemaIr, model: &monorm::ir::ModelIr, order: &[OrderKey], source: &str) -> Result<(), String> {
-    let name = &model.name;
+    let name = &model.identity();
     let from = if source == name { String::new() } else { format!(" (from the default order of {source}; give {name} its own @@query.order(...), or clear it with @@query.order())") };
     let narrowed = |field: &str| ir.behavior.result_checks.iter().any(|c| c.model == *name && c.field == field && c.non_null);
     for (i, k) in order.iter().enumerate() {
@@ -122,7 +122,7 @@ pub fn lower(ir: &mut SchemaIr) -> Result<(), String> {
         if let Some(d) = resolved.get(name) { return Ok(d.clone()); }
         if stack.iter().any(|n| n == name) { return Err(format!("query-default inheritance cycle: {} -> {name}", stack.join(" -> "))); }
         stack.push(name.into());
-        let model = ir.models.iter().find(|m| m.name == name).ok_or_else(|| format!("unknown policy parent {name}"))?;
+        let model = ir.models.iter().find(|m| m.identity() == name).ok_or_else(|| format!("unknown policy parent {name}"))?;
         let given = options(ir, name)?;
         // The logical passes fill `model_views` and `owner_links` before this behavior pass.
         let view_parent = ir.behavior.derived_parent(name);
@@ -162,10 +162,10 @@ pub fn lower(ir: &mut SchemaIr) -> Result<(), String> {
         stack.pop(); resolved.insert(name.into(), out.clone()); Ok(out)
     }
     if !declarations.iter().any(|d| d.attribute.starts_with("query.")) && resolved.is_empty() { return Ok(()); }
-    for model in &ir.models { resolve(ir, &model.name, &mut resolved, &mut order_sources, &mut vec![])?; }
+    for model in &ir.models { resolve(ir, &model.identity(), &mut resolved, &mut order_sources, &mut vec![])?; }
     ir.behavior.read_defaults.retain(|d| d.source != SOURCE);
     for m in &ir.models {
-        let d = resolved.remove(&m.name).expect("resolved model");
+        let d = resolved.remove(&m.identity()).expect("resolved model");
         for (name, filter) in d.named {
             ir.behavior.read_defaults.push(ReadDefault { source: SOURCE.into(), name, model: d.model.clone(), filter: Some(filter), ..Default::default() });
         }

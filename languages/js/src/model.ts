@@ -191,9 +191,9 @@ export class ModelMeta implements Source {
     readonly registry: Registry,
   ) {
     const leaves = new Map<string, FieldMeta[]>();
-    const scoped = new Set(registry.behaviorRecords("scoped_fields", ir.name).map((r) => r["field"]));
+    const scoped = new Set(registry.behaviorRecords("scoped_fields", this.label).map((r) => r["field"]));
     for (const f of ir.fields) {
-      const physicalDefault = !!(f.auto_increment || f.default !== undefined || f.default_now || f.default_sql || (f.primary_key && registry.multiTable(ir.name)?.keyDefault));
+      const physicalDefault = !!(f.auto_increment || f.default !== undefined || f.default_now || f.default_sql || (f.primary_key && registry.multiTable(this.label)?.keyDefault));
       const n = f.nested;
       const base: FieldMeta = {
         name: camel(f.name),
@@ -262,7 +262,7 @@ export class ModelMeta implements Source {
       this.fieldByIr.set(group.ir, group);
       this.groups.push(group);
     }
-    const chain = registry.multiTable(ir.name);
+    const chain = registry.multiTable(this.label);
     if (chain) this.attachInputFields = ir.fields.filter((f) => chain.local.has(f.name)).map((f) => this.fieldByIr.get(f.name)!);
     for (const r of ir.relations ?? []) {
       const rm = relationMeta(r);
@@ -355,6 +355,16 @@ export class ModelMeta implements Source {
 
   get name(): string {
     return this.ir.name;
+  }
+
+  /** The app label of the model, empty for a project with one app. */
+  get appLabel(): string {
+    return typeof this.ir["app"] === "string" ? this.ir["app"] : "";
+  }
+
+  /** The identity `label.Name` that the behavior records of the IR use; the plain name when there is no app. */
+  get label(): string {
+    return this.appLabel === "" ? this.ir.name : `${this.appLabel}.${this.ir.name}`;
   }
 
   get table(): string {
@@ -869,7 +879,7 @@ export class Registry {
   }
 
   get(name: string): ModelMeta {
-    const m = this.models.get(name);
+    const m = this.models.get(name) ?? [...this.models.values()].find((x) => x.label === name);
     if (!m) {
       throw new TypeError(`unknown model ${JSON.stringify(name)}; is its module imported?`);
     }
@@ -951,17 +961,18 @@ export class Registry {
     if (!links.length) return;
     const parents = new Map(links.map((l) => [l.child, l.parent]));
     const stored = new Map(((this.behavior["field_storage"] ?? []) as { model: string; field: string; owner: string }[]).map((f) => [`${f.model}\0${f.field}`, f.owner]));
-    const tables = new Map(((this.behavior["storage"] as { models?: { name: string; table: string }[] } | undefined)?.models ?? []).map((m) => [m.table, m.name]));
-    const ownerOf = new Map(ir.models.map((m) => [m.name, tables.get(m.table) ?? m.name]));
-    const byOwner = new Map([...ir.models].reverse().map((m) => [ownerOf.get(m.name)!, m]));
+    const id = (m: { name: string; app?: unknown }): string => (typeof m.app === "string" && m.app !== "" ? `${m.app}.${m.name}` : m.name);
+    const tables = new Map(((this.behavior["storage"] as { models?: { name: string; app?: string; table: string }[] } | undefined)?.models ?? []).map((m) => [m.table, id(m)]));
+    const ownerOf = new Map(ir.models.map((m) => [id(m), tables.get(m.table) ?? id(m)]));
+    const byOwner = new Map([...ir.models].reverse().map((m) => [ownerOf.get(id(m))!, m]));
     for (const model of ir.models) {
-      const owner = ownerOf.get(model.name)!;
+      const owner = ownerOf.get(id(model))!;
       if (!parents.has(owner)) continue;
-      const local = new Set(model.fields.filter((f) => !f.primary_key && (stored.get(`${model.name}\0${f.name}`) ?? owner) === owner).map((f) => f.name));
+      const local = new Set(model.fields.filter((f) => !f.primary_key && (stored.get(`${id(model)}\0${f.name}`) ?? owner) === owner).map((f) => f.name));
       let root = owner;
       while (parents.has(root)) root = parents.get(root)!;
       const key = byOwner.get(root)?.fields.find((f) => f.primary_key);
-      this.chains.set(model.name, { local, keyDefault: !!(key && (key.auto_increment || key.default !== undefined || key.default_now || key.default_sql)) });
+      this.chains.set(id(model), { local, keyDefault: !!(key && (key.auto_increment || key.default !== undefined || key.default_now || key.default_sql)) });
     }
   }
 
@@ -1117,7 +1128,7 @@ export function define(
     }
     const meta = new ModelMeta(m, reg);
     const links = (ir.behavior as { owner_links?: { child: string; parent: string }[] } | undefined)?.owner_links ?? [];
-    let owner = m.name;
+    let owner = meta.label;
     for (let i = 0; i < links.length; i++) {
       const link = links.find((x) => x.child === owner);
       if (!link) break;
@@ -1127,8 +1138,8 @@ export function define(
     meta.guards = [...new Set(records("instance_guards").map((d) => d.field))].flatMap((f) => meta.fieldByIr.get(f) ?? []);
     meta.upsertDrop = new Set((records("write_assignments") as unknown as { field: string; on: string[]; upsert?: string }[]).filter((d) => (d.upsert ?? "drop") === "drop" && d.on.includes("upsert")).map((d) => d.field));
     const checks = (ir.behavior as { result_checks?: { model: string; field: string; non_null?: boolean }[] } | undefined)?.result_checks ?? [];
-    meta.narrowed = new Set(checks.filter((c) => c.model === m.name && c.non_null).map((c) => c.field));
-    const computed = new Set(((ir.behavior as { result_fields?: { model: string; field: string }[] } | undefined)?.result_fields ?? []).filter((f) => f.model === m.name).map((f) => f.field));
+    meta.narrowed = new Set(checks.filter((c) => c.model === meta.label && c.non_null).map((c) => c.field));
+    const computed = new Set(((ir.behavior as { result_fields?: { model: string; field: string }[] } | undefined)?.result_fields ?? []).filter((f) => f.model === meta.label).map((f) => f.field));
     meta.generated = new Set(m.fields.filter((f) => f.generated).flatMap((f) => meta.fieldByIr.get(f.name)?.name ?? []));
     if (computed.size || meta.generated.size) {
       meta.inputFieldList = meta.publicList.filter((f) => !computed.has(f.ir) && !meta.generated.has(f.name));

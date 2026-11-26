@@ -67,7 +67,7 @@ pub fn check(ir: &mut SchemaIr) -> Result<(), String> {
 
 /// The models of the batch, then the physical models of earlier batches that have no logical model.
 fn all_models(ir: &SchemaIr) -> Vec<&ModelIr> {
-    let physical = ir.behavior.storage.iter().flat_map(|s| &s.models).filter(|m| !ir.models.iter().any(|l| l.name == m.name));
+    let physical = ir.behavior.storage.iter().flat_map(|s| &s.models).filter(|m| !ir.models.iter().any(|l| l.identity() == m.identity()));
     ir.models.iter().chain(physical).collect()
 }
 
@@ -89,21 +89,21 @@ fn lost_children(ir: &SchemaIr) -> Result<(), String> {
     for d in &opt_outs {
         if !d.arguments.is_empty() || !d.positional.is_empty() { return Err(error(d, "takes no argument")); }
         let Some(field) = &d.field else { return Err(d.error_with("@@", "write it on the relation field that cascades, not on the model")) };
-        let relation = models.iter().find(|m| m.name == d.model).is_some_and(|m| m.relations.iter().any(|r| &r.name == field && r.foreign_key && r.constraint));
+        let relation = models.iter().find(|m| m.identity() == d.model).is_some_and(|m| m.relations.iter().any(|r| &r.name == field && r.foreign_key && r.constraint));
         if !relation { return Err(error(d, format!("{}.{field} is no relation field with a foreign key; write the attribute on the relation field, for example on {}.author", d.model, d.model))); }
     }
-    let table = |name: &str| models.iter().find(|m| m.name == name).map(|m| m.table.as_str());
+    let table = |name: &str| models.iter().find(|m| m.identity() == name).map(|m| m.table.as_str());
     let soft: Vec<&str> = ir.behavior.delete_rewrites.iter().filter(|d| d.source == SOURCE).filter_map(|d| table(&d.model)).collect();
     // A level of a composed model follows the soft delete of its root: the root row holds the flag for every level.
     let soft_roots: Vec<&str> = ir.behavior.delete_rewrites.iter().filter(|d| d.source == SOURCE).map(|d| d.model.as_str()).collect();
     let follows_root = |name: &str| tracking::composed_root(ir, name).is_some_and(|r| soft_roots.contains(&r.as_str()));
-    for child in models.iter().filter(|m| !soft.contains(&m.table.as_str()) && !follows_root(&m.name)) {
+    for child in models.iter().filter(|m| !soft.contains(&m.table.as_str()) && !follows_root(&m.identity())) {
         for r in child.relations.iter().filter(|r| r.foreign_key && r.constraint && r.on_delete == Some(OnDelete::Cascade)) {
             if !table(&r.target).is_some_and(|t| soft.contains(&t)) { continue; }
             // The link of a level to its parent is the composition itself.
-            if ir.behavior.owner_links.iter().any(|l| l.child == child.name && l.parent == r.target && r.from == [l.child_key.clone()]) { continue; }
-            if keeps_rows(ir, &child.name, &r.name) { continue; }
-            let (parent, child_name, relation) = (&r.target, &child.name, &r.name);
+            if ir.behavior.owner_links.iter().any(|l| l.child == child.identity() && l.parent == r.target && r.from == [l.child_key.clone()]) { continue; }
+            if keeps_rows(ir, &child.identity(), &r.name) { continue; }
+            let (parent, child_name, relation) = (&r.target, &child.identity(), &r.name);
             let message = format!("{parent} is soft-deleted, but {child_name}.{relation} cascades deletes (onDelete: Cascade) and {child_name} has no soft delete, so a soft delete of {parent} keeps the {child_name} rows; \
                 fix: add @@{} to {child_name}, or add @{KEEP_ROWS} to the relation field {child_name}.{relation} to keep the {child_name} rows on a soft delete", TRACKED.attribute);
             let parent_root = root(parent);
@@ -116,9 +116,9 @@ fn lost_children(ir: &SchemaIr) -> Result<(), String> {
     // An owning relation from a soft-delete owner into a table without soft delete: the sweep has nothing to stamp, so the owned row stays when its last owner is soft-deleted.
     for owner in models.iter().filter(|m| soft.contains(&m.table.as_str())) {
         for r in owner.relations.iter().filter(|r| r.owns && r.foreign_key) {
-            let Some(target) = models.iter().find(|m| m.name == r.target) else { continue };
-            if soft.contains(&target.table.as_str()) || follows_root(&target.name) || keeps_rows(ir, &owner.name, &r.name) { continue; }
-            let (owner_name, target_name, relation) = (&owner.name, &target.name, &r.name);
+            let Some(target) = models.iter().find(|m| m.identity() == r.target) else { continue };
+            if soft.contains(&target.table.as_str()) || follows_root(&target.identity()) || keeps_rows(ir, &owner.identity(), &r.name) { continue; }
+            let (owner_name, target_name, relation) = (&owner.identity(), &target.identity(), &r.name);
             return Err(format!("{owner_name} is soft-deleted, but {owner_name}.{relation} owns {target_name} and {target_name} has no soft delete, so the last soft delete of an owner keeps the {target_name} rows; \
                 fix: add @@{} to {target_name}, or add @{KEEP_ROWS} to the relation field {owner_name}.{relation} to keep the {target_name} rows on a soft delete", TRACKED.attribute));
         }
@@ -269,20 +269,20 @@ fn owning_relations(ir: &SchemaIr, roles: &[SoftDelete]) -> Result<Vec<Owning>, 
     for m in &models {
         for r in m.relations.iter().filter(|r| r.owns && r.foreign_key) {
             let Some(target) = models.iter().find(|t| t.name == r.target) else { continue };
-            let Some(role) = roles.iter().find(|s| s.model == target.name) else {
+            let Some(role) = roles.iter().find(|s| s.model == target.identity()) else {
                 // A composed level has no soft-delete column of its own: the root holds it, so no sweep can stamp the level.
-                if let Some(root) = composed_root(ir, &target.name).filter(|root| roles.iter().any(|s| &s.model == root)) {
+                if let Some(root) = composed_root(ir, &target.identity()).filter(|root| roles.iter().any(|s| &s.model == root)) {
                     return Err(format!("{}.{} owns {}, a level of the composed model {root}, and owning into a composed model is not supported; \
                         fix: point the relation at {root}, or remove owns: true", m.name, r.name, target.name));
                 }
                 continue;
             };
-            let soft = roles.iter().find(|s| s.model == m.name).map(|s| column(m, &s.field).map(str::to_owned)).transpose()?;
+            let soft = roles.iter().find(|s| s.model == m.identity()).map(|s| column(m, &s.field).map(str::to_owned)).transpose()?;
             let pairs = r.from.iter().zip(&r.to).map(|(f, t)| Ok((column(m, f)?.to_owned(), column(target, t)?.to_owned()))).collect::<Result<Vec<_>, String>>()?;
             let keys = m.key_fields().into_iter().map(|k| column(m, k).map(str::to_owned)).collect::<Result<Vec<_>, String>>()?;
-            let target_version = bumped(&ir.behavior.write_assignments, &target.name).map(|f| column(target, f).map(str::to_owned)).transpose()?;
+            let target_version = bumped(&ir.behavior.write_assignments, &target.identity()).map(|f| column(target, f).map(str::to_owned)).transpose()?;
             let target_keys = target.key_fields().into_iter().map(|k| column(target, k).map(str::to_owned)).collect::<Result<Vec<_>, String>>()?;
-            out.push(Owning { model: m.name.clone(), table: m.table.clone(), soft, keys, pairs, target: target.name.clone(), target_table: target.table.clone(), target_keys, target_soft: column(target, &role.field)?.to_owned(), target_version });
+            out.push(Owning { model: m.identity(), table: m.table.clone(), soft, keys, pairs, target: target.identity(), target_table: target.table.clone(), target_keys, target_soft: column(target, &role.field)?.to_owned(), target_version });
         }
     }
     Ok(out)
@@ -429,7 +429,7 @@ fn trigger_body(dialect: Dialect, statements: &[String]) -> String {
 /// True for an unmanaged model whose triggers the datasource trusts (`hard_delete_setting` is set, on any dialect): the extension adds no object to it.
 /// An unmanaged model with no such key is an error that names the key. A managed model, or an unknown one, is false.
 fn trusts_unmanaged(ir: &SchemaIr, model: &str) -> Result<bool, String> {
-    if all_models(ir).iter().find(|m| m.name == model).is_none_or(|m| m.managed) { return Ok(false); }
+    if all_models(ir).iter().find(|m| m.identity() == model).is_none_or(|m| m.managed) { return Ok(false); }
     if !ir.hard_delete_setting.is_empty() { return Ok(true); }
     Err(format!("{model}: soft delete on an unmanaged model adds triggers to a table that another service owns; set `hard_delete_setting` in the datasource to say that its triggers already work"))
 }
@@ -442,7 +442,7 @@ pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {
     for d in &TRACKED.declarations_besides(ir, &[KEEP_ROWS])? {
         let name = TRACKED.field_name(d)?;
         let mode = Mode::parse(d.arguments.get("mode")).map_err(|e| error(d, e))?;
-        let model = ir.models.iter().find(|m| m.name == d.model).ok_or_else(|| error(d, "unknown model"))?;
+        let model = ir.models.iter().find(|m| m.identity() == d.model).ok_or_else(|| error(d, "unknown model"))?;
         if !model.fields.iter().any(|f| f.name == name) { return Err(error(d, "unknown field")); }
         if roles.iter().any(|s| s.model == d.model) { return Err(error(d, format!("{} has more than one soft-delete field", d.model))); }
         let rule = match d.arguments.get("rule") {
@@ -488,41 +488,42 @@ pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {
         if trusts_unmanaged(ir, &s.model)? { continue; }
         // Children: soft-delete models, and the levels of a composed model with a soft-delete root, with a cascading foreign key to this model.
         let (parent_table, parent_soft, parent_columns) = {
-            let parent = ir.models.iter().find(|m| m.name == s.model).ok_or_else(|| format!("unknown model {}", s.model))?;
+            let parent = ir.models.iter().find(|m| m.identity() == s.model).ok_or_else(|| format!("unknown model {}", s.model))?;
             (parent.table.clone(), column(parent, &s.field)?.to_owned(), parent.fields.iter().map(|f| (f.name.clone(), f.column.clone())).collect::<Vec<_>>())
         };
         let mut guards = vec![];
         let mut children = vec![];
         for child in &ir.models {
-            let composed = composed_root(ir, &child.name);
-            let role_model = composed.as_deref().unwrap_or(&child.name);
+            let child_id = child.identity();
+            let composed = composed_root(ir, &child_id);
+            let role_model = composed.as_deref().unwrap_or(&child_id);
             let Some(child_field) = roles.iter().find(|c| c.model == role_model) else { continue };
-            let Some(soft_model) = ir.models.iter().find(|m| m.name == role_model) else { continue };
+            let Some(soft_model) = ir.models.iter().find(|m| m.identity() == role_model) else { continue };
             for r in child.relations.iter().filter(|r| r.foreign_key && r.constraint && r.target == s.model && r.on_delete == Some(OnDelete::Cascade)) {
                 // The link of a level to its parent is the composition itself: the root's soft delete covers every level.
-                if ir.behavior.owner_links.iter().any(|l| l.child == child.name && l.parent == r.target && r.from == [l.child_key.clone()]) { continue; }
-                if keeps_rows(ir, &child.name, &r.name) { continue; }
+                if ir.behavior.owner_links.iter().any(|l| l.child == child.identity() && l.parent == r.target && r.from == [l.child_key.clone()]) { continue; }
+                if keeps_rows(ir, &child.identity(), &r.name) { continue; }
                 let version = bumped(&ir.behavior.write_assignments, role_model).map(|f| column(soft_model, f).map(str::to_owned)).transpose()?;
                 let mut keys = vec![];
                 let mut holders = std::collections::BTreeSet::new();
                 for f in &r.from {
                     keys.push(column(child, f)?.to_owned());
-                    holders.insert(ir.behavior.field_storage.iter().find(|m| m.model == child.name && &m.field == f).map_or(child.name.as_str(), |m| m.owner.as_str()));
+                    holders.insert(ir.behavior.field_storage.iter().find(|m| m.model == child_id && &m.field == f).map_or(child_id.as_str(), |m| m.owner.as_str()));
                 }
                 let via = match (composed.is_some(), holders.iter().next()) {
                     (true, Some(&holder)) if holder != role_model => {
-                        if holders.len() > 1 { return Err(format!("{}.{}: the foreign key fields of a soft-deleted cascade must sit in one level table", child.name, r.name)); }
-                        let level = ir.behavior.storage.iter().flat_map(|st| &st.models).chain(&ir.models).find(|m| m.name == holder).ok_or_else(|| format!("unknown composition level {holder}"))?;
+                        if holders.len() > 1 { return Err(format!("{}.{}: the foreign key fields of a soft-deleted cascade must sit in one level table", child_id, r.name)); }
+                        let level = ir.behavior.storage.iter().flat_map(|st| &st.models).chain(&ir.models).find(|m| m.identity() == holder).ok_or_else(|| format!("unknown composition level {holder}"))?;
                         let key = |m: &ModelIr| m.key_fields().first().map(|f| column(m, f).map(str::to_owned)).unwrap_or_else(|| Err(format!("{} has no primary key", m.name)));
                         Some((level.table.clone(), key(level)?, key(soft_model)?))
                     }
                     _ => None,
                 };
                 // A level of a composed model keeps its flag on the root row, and a proxy shares the table of its root: neither gets a guard.
-                if via.is_none() && composed.is_none() && !ir.behavior.model_views.iter().any(|v| v.model == child.name) && !trusts_unmanaged(ir, &child.name)? {
+                if via.is_none() && composed.is_none() && !ir.behavior.model_views.iter().any(|v| v.model == child_id) && !trusts_unmanaged(ir, &child_id)? {
                     let referenced = r.to.iter().map(|f| parent_columns.iter().find(|(n, _)| n == f).map(|(_, c)| c.clone()).ok_or_else(|| format!("{} has no field {f}", s.model))).collect::<Result<Vec<_>, String>>()?;
                     let pk = child.key_fields().iter().map(|k| column(child, k).map(str::to_owned)).collect::<Result<Vec<_>, String>>()?;
-                    guards.push(Guard { model: child.name.clone(), relation: r.name.clone(), table: child.table.clone(), soft: column(soft_model, &child_field.field)?.to_owned(), pk,
+                    guards.push(Guard { model: child_id.clone(), relation: r.name.clone(), table: child.table.clone(), soft: column(soft_model, &child_field.field)?.to_owned(), pk,
                         fields: r.from.clone(), keys: keys.iter().cloned().zip(referenced).collect(), parent_table: parent_table.clone(), parent_soft: parent_soft.clone() });
                 }
                 children.push((Child { table: soft_model.table.clone(), soft: column(soft_model, &child_field.field)?.to_owned(), version, keys: vec![], via }, keys, r.to.clone()));
@@ -574,8 +575,8 @@ fn owning_triggers(ir: &mut SchemaIr, roles: &[SoftDelete], added: &[String]) ->
     for o in &all {
         let Some(field) = roles.iter().find(|s| s.model == o.model && o.soft.is_some()).map(|s| s.field.clone()) else { continue };
         let database = match roles.iter().find(|s| s.model == o.model) {
-            Some(s) if added.contains(&s.model) => s.mode == Mode::Database && !all_models(ir).iter().any(|m| m.name == s.model && !m.managed),
-            _ => all_models(ir).iter().any(|m| m.name == o.model && m.triggers.iter().any(|t| t.name == "soft_delete")),
+            Some(s) if added.contains(&s.model) => s.mode == Mode::Database && !all_models(ir).iter().any(|m| m.identity() == s.model && !m.managed),
+            _ => all_models(ir).iter().any(|m| m.identity() == o.model && m.triggers.iter().any(|t| t.name == "soft_delete")),
         };
         if database && !owners.iter().any(|(m, _)| m == &o.model) { owners.push((o.model.clone(), field)); }
     }

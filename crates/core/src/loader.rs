@@ -331,7 +331,7 @@ impl Plan {
         crate::dsl::expr_arg::reject_placeholders(ir)?;
         for declaration in &mut ir.behavior.declarations { declaration.lowered = true; }
         ir.behavior.declarations.extend(run.previous);
-        ir.behavior.lowered_models = ir.models.iter().map(|m| m.name.clone()).collect();
+        ir.behavior.lowered_models = ir.models.iter().map(|m| m.identity()).collect();
         ir.behavior.schema_contract = SCHEMA_CONTRACT;
         validate_requirements(ir, &self.manifests, language)?;
         self.evaluate_expression_hooks(ir)?;

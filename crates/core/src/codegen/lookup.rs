@@ -143,7 +143,9 @@ impl super::Options {
                     continue;
                 }
                 let owner = model.classes_from.as_deref().unwrap_or(&model.name);
-                let unit = units.iter().find(|u| u.models.iter().any(|m| m == owner))
+                // `classes_from` is an identity (an abstract model is not in the IR); a unit lists the plain names of its file.
+                let plain = ir.find_model(owner).map_or_else(|| owner.rsplit('.').next().unwrap_or(owner), |m| m.name.as_str());
+                let unit = units.iter().find(|u| u.models.iter().any(|m| m == plain))
                     .ok_or_else(|| format!("{}: @@{}(\"{class}\") comes from {owner}, which no schema file declares", model.name, kind.attribute()))?;
                 map.insert(model.name.clone(), target(language, &unit.path, out_dir, kind, class)?);
             }

@@ -54,6 +54,11 @@ Two rules follow, and the parser enforces them so a format can't break a file:
    attributes. A long trigger body goes in a `function` block instead.
 2. **Multi-line text (`"""..."""`) only appears in top-level blocks.**
 
+A type from another app is written `label.Name` (`orders.Order`), with no space around the `.`.
+The parser rejects `orders . Order`, so a format cannot split the name.
+A plain `Order` finds a model of its own app first, then the one model that only one other app has.
+If two other apps have it, the build fails and the error names both `label.Name` choices.
+
 ## Mapping from the `.orm` syntax
 
 `native` means Prisma syntax with no IDE error; `ours` means an IDE error is expected.

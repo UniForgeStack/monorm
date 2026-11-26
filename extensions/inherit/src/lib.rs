@@ -43,7 +43,7 @@ fn parse(ir: &SchemaIr) -> Result<Parsed, String> {
     let mut p = Parsed::default();
     for d in ir.behavior.declarations.iter().filter(|d| !d.lowered && d.attribute.starts_with("inherit.")) {
         if d.field.is_some() { return Err(error(d, "is a model attribute")); }
-        if !ir.models.iter().any(|m| m.name == d.model) { return Err(error(d, format!("unknown model {}", d.model))); }
+        if !ir.models.iter().any(|m| m.identity() == d.model) { return Err(error(d, format!("unknown model {}", d.model))); }
         match d.attribute.as_str() {
             "inherit.abstract" => {
                 if !d.arguments.is_empty() || !d.positional.is_empty() { return Err(error(d, "takes no arguments")); }
@@ -69,7 +69,7 @@ fn parse(ir: &SchemaIr) -> Result<Parsed, String> {
 }
 
 fn index(ir: &SchemaIr, name: &str) -> Result<usize, String> {
-    ir.models.iter().position(|m| m.name == name).ok_or_else(|| format!("unknown model {name}"))
+    ir.models.iter().position(|m| m.identity() == name).ok_or_else(|| format!("unknown model {name}"))
 }
 
 fn same<T: Serialize>(a: &T, b: &T) -> bool {
@@ -118,14 +118,14 @@ fn validate(ir: &SchemaIr, p: &Parsed) -> Result<(), String> {
     for (child, (d, bases)) in &p.extends {
         for base in bases {
             if base == child { return Err(error(d, format!("{child} extends itself"))); }
-            if !ir.models.iter().any(|m| &m.name == base) { return Err(error(d, format!("unknown model {base}"))); }
+            if !ir.models.iter().any(|m| m.identity() == *base) { return Err(error(d, format!("unknown model {base}"))); }
             if !p.abstracts.contains_key(base) { return Err(error(d, format!("`{base}` is not abstract; use `@@inherit.override(\"{base}\")`"))); }
         }
     }
     let mut taken: BTreeMap<&String, &String> = BTreeMap::new();
     for (child, (d, base)) in &p.overrides {
         if child == base { return Err(error(d, format!("{child} overrides itself"))); }
-        if !ir.models.iter().any(|m| &m.name == base) { return Err(error(d, format!("unknown model {base}"))); }
+        if !ir.models.iter().any(|m| m.identity() == *base) { return Err(error(d, format!("unknown model {base}"))); }
         if p.abstracts.contains_key(base) { return Err(error(d, format!("`{base}` is abstract; use `@@inherit.extends`"))); }
         if p.overrides.contains_key(base) { return Err(error(d, format!("{base} is itself an override; override the concrete model, not a chain"))); }
         if let Some(other) = taken.insert(base, child) { return Err(error(d, format!("{other} and {child} both override {base}"))); }
@@ -304,7 +304,7 @@ fn resolve(ir: &mut SchemaIr, child: &str, waiting: &[String], d: &Declaration, 
         };
         let key_field = ir.models[ci].fields.iter().find(|f| f.name == key).cloned().ok_or_else(|| error(d, format!("{child}: unknown key field {key}")))?;
         let label = rel.label.clone().filter(|l| !l.is_empty()).unwrap_or_else(|| format!("{{model}}_{member}"));
-        let back = label.replace("{model}", &child.to_lowercase());
+        let back = label.replace("{model}", &ir.models[ci].name.to_lowercase());
         if rel.join_label.is_some() {
             join_model(ir, child, &rel, &back, d, generated, touched)?;
             continue;
@@ -346,8 +346,9 @@ fn join_model(
         return Err(error(d, format!("{}: inheritance across schema batches is not supported", rel.target)));
     }
     let ti = index(ir, &rel.target)?;
-    let join_name = join.replace("{model}", child);
-    if ir.models.iter().any(|m| m.name == join_name) {
+    let join_name = join.replace("{model}", &ir.models[ci].name);
+    let join_identity = ir.models[ci].app_identity(&join_name);
+    if ir.models.iter().any(|m| m.identity() == join_identity) {
         return Err(error(d, format!("{child}.{member}: the join model {join_name} already exists; name it differently with {{model}} in through:")));
     }
     if let Some(other) = generated.get(&(rel.target.clone(), back.to_owned())) {
@@ -361,7 +362,7 @@ fn join_model(
         }
     };
     let (child_key, target_key) = (one_key(&ir.models[ci])?, one_key(&ir.models[ti])?);
-    let (child_side, target_side) = (child.to_lowercase(), rel.target.to_lowercase());
+    let (child_side, target_side) = (ir.models[ci].name.to_lowercase(), ir.models[ti].name.to_lowercase());
     if child_side == target_side {
         return Err(error(d, format!("{child}.{member}: a generated join model needs two different models; write the join model and through: yourself")));
     }
@@ -390,17 +391,17 @@ fn join_model(
     ir.models.push(model);
     ir.models[ti].relations.push(RelationIr {
         kind: RelKind::Many,
-        through: Some(ThroughIr { model: join_name.clone(), source: target.name.clone(), target: source.name.clone() }),
+        through: Some(ThroughIr { model: join_identity.clone(), source: target.name.clone(), target: source.name.clone() }),
         ..RelationIr::one(back, child, &target_key, &child_key)
     });
     let owner = ir.models[ci].relations.iter_mut().find(|r| r.name == member).ok_or("lost a relation")?;
     owner.from = vec![child_key];
     owner.to = vec![target_key];
-    owner.through = Some(ThroughIr { model: join_name.clone(), source: source.name, target: target.name });
+    owner.through = Some(ThroughIr { model: join_identity.clone(), source: source.name, target: target.name });
     owner.label = None;
     owner.join_label = None;
     touched.insert(rel.target.clone());
-    touched.insert(join_name);
+    touched.insert(join_identity);
     Ok(())
 }
 
@@ -426,7 +427,7 @@ fn step(
 /// Core takes a `@deprecated` field out of the logical model and keeps it, with the objects over it, in the captured storage.
 fn hides_fields(ir: &SchemaIr) -> bool {
     let Some(storage) = &ir.behavior.storage else { return false };
-    storage.models.iter().any(|s| ir.models.iter().find(|m| m.name == s.name).is_some_and(|m| s.fields.iter().any(|f| !m.fields.iter().any(|l| l.column == f.column))))
+    storage.models.iter().any(|s| ir.models.iter().find(|m| m.identity() == s.identity()).is_some_and(|m| s.fields.iter().any(|f| !m.fields.iter().any(|l| l.column == f.column))))
 }
 
 fn run(ir: &mut SchemaIr) -> Result<(), String> {
@@ -449,11 +450,11 @@ fn run(ir: &mut SchemaIr) -> Result<(), String> {
     let removed: BTreeSet<String> = p.abstracts.keys().cloned().chain(p.overrides.values().map(|(_, b)| b.clone())).collect();
     let source = physical.as_ref().unwrap_or(ir);
     let stored: Vec<ModelIr> = touched.iter().filter(|n| !removed.contains(*n))
-        .map(|name| source.models.iter().find(|m| &m.name == name).cloned().ok_or("lost a model")).collect::<Result<_, _>>()?;
+        .map(|name| source.models.iter().find(|m| m.identity() == *name).cloned().ok_or("lost a model")).collect::<Result<_, _>>()?;
     let storage = ir.behavior.storage.as_mut().ok_or("inherit requires captured physical storage")?;
-    storage.models.retain(|m| !removed.contains(&m.name));
+    storage.models.retain(|m| !removed.contains(&m.identity()));
     for model in stored {
-        match storage.models.iter_mut().find(|m| m.name == model.name) {
+        match storage.models.iter_mut().find(|m| m.identity() == model.identity()) {
             Some(slot) => *slot = model,
             None => storage.models.push(model),
         }
@@ -487,29 +488,30 @@ fn rewrite(ir: &mut SchemaIr, p: &Parsed) -> Result<BTreeSet<String>, String> {
         for part in ir.partitions.iter_mut().filter(|part| &part.of == base) { part.of = child.clone(); }
         touched.insert(child.clone());
         for m in &mut ir.models {
+            let id = m.identity();
             for r in &mut m.relations {
                 if &r.target == base {
                     r.target = child.clone();
-                    touched.insert(m.name.clone());
+                    touched.insert(id.clone());
                 }
                 if let Some(through) = r.through.as_mut().filter(|t| &t.model == base) {
                     through.model = child.clone();
-                    touched.insert(m.name.clone());
+                    touched.insert(id.clone());
                 }
             }
         }
     }
-    for m in ir.models.iter().filter(|m| p.abstracts.contains_key(&m.name)) {
-        if !ir.behavior.type_models.iter().any(|t| t.name == m.name) {
-            let mut extended_by: Vec<String> = ir.models.iter().map(|c| &c.name)
-                .filter(|c| p.extends.get(*c).is_some_and(|(_, bases)| bases.contains(&m.name))).cloned().collect();
+    for m in ir.models.iter().filter(|m| p.abstracts.contains_key(&m.identity())) {
+        if !ir.behavior.type_models.iter().any(|t| t.name == m.identity()) {
+            let mut extended_by: Vec<String> = ir.models.iter().map(|c| c.identity())
+                .filter(|c| p.extends.get(c).is_some_and(|(_, bases)| bases.contains(&m.identity()))).collect();
             // An override takes the abstract bases of the model it replaces.
             for (child, (_, base)) in &p.overrides {
-                if p.extends.get(base).is_some_and(|(_, bases)| bases.contains(&m.name)) && !extended_by.contains(child) {
+                if p.extends.get(base).is_some_and(|(_, bases)| bases.contains(&m.identity())) && !extended_by.contains(child) {
                     extended_by.push(child.clone());
                 }
             }
-            ir.behavior.type_models.push(TypeModel { name: m.name.clone(), fields: m.fields.clone(), extended_by });
+            ir.behavior.type_models.push(TypeModel { name: m.identity(), fields: m.fields.clone(), extended_by });
         }
     }
     for (child, (_, base)) in &p.overrides {
@@ -519,7 +521,7 @@ fn rewrite(ir: &mut SchemaIr, p: &Parsed) -> Result<BTreeSet<String>, String> {
         }
     }
     let removed: BTreeSet<String> = p.abstracts.keys().cloned().chain(p.overrides.values().map(|(_, b)| b.clone())).collect();
-    ir.models.retain(|m| !removed.contains(&m.name));
+    ir.models.retain(|m| !removed.contains(&m.identity()));
     ir.behavior.declarations.retain(|d| !removed.contains(&d.model));
     Ok(touched)
 }

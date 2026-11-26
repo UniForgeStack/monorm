@@ -209,6 +209,15 @@ pub fn generate(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str) -> 
 
 /// [`generate`] with generator options (the user's query-set classes).
 pub fn generate_with(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, options: &super::Options) -> Result<String, String> {
+    super::one_name_per_module(ir)?;
+    if let Some((plain, plain_schema)) = super::plain_view(ir)? {
+        return generate_plain(&plain, &plain_schema, source, runtime, options, Some(super::embedded_schema_json(ir)?));
+    }
+    generate_plain(ir, schema, source, runtime, options, None)
+}
+
+/// `ir_json` is the embedded schema when it differs from `ir` (the plain view of a schema with apps).
+fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, options: &super::Options, ir_json: Option<String>) -> Result<String, String> {
     let query_sets = options.query_sets(ir, schema, '#')?;
     // one namespace import per module, read lazily so an import cycle with it is safe
     let modules: Vec<&str> = query_sets.values().map(|(module, ..)| *module).collect::<BTreeSet<_>>().into_iter().collect();
@@ -239,7 +248,7 @@ pub fn generate_with(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str
             }
         }
     }
-    let ir_json = super::embedded_schema_json(ir)?;
+    let ir_json = match ir_json { Some(json) => json, None => super::embedded_schema_json(ir)? };
     let mut used: BTreeSet<&str> = BTreeSet::new();
     let mut used_index = false;
     let mut body = String::new();

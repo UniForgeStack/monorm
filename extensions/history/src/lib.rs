@@ -302,12 +302,12 @@ fn event_model(t: &Tracker, root: &ModelIr) -> Result<ModelIr, String> {
 
 fn parse(ir: &SchemaIr, d: &monorm::extension::Declaration) -> Result<(Tracker, ModelIr), String> {
     if !d.positional.is_empty() { return Err(fail(d, "takes named arguments only")); }
-    let declared = ir.models.iter().find(|m| m.name == d.model).ok_or_else(|| fail(d, "unknown model"))?;
+    let declared = ir.models.iter().find(|m| m.identity() == d.model).ok_or_else(|| fail(d, "unknown model"))?;
     if ir.behavior.field_storage.iter().any(|f| f.model == d.model && f.owner != d.model) {
         return Err(fail(d, format!("{} is a composed model, whose rows live in several tables; track each part model, or use versions mode", d.model)));
     }
     let root_name = ir.behavior.model_views.iter().find(|v| v.model == d.model).map_or(d.model.as_str(), |v| v.root.as_str());
-    let root = ir.models.iter().find(|m| m.name == root_name).ok_or_else(|| fail(d, format!("unknown model {root_name}")))?;
+    let root = ir.models.iter().find(|m| m.identity() == root_name).ok_or_else(|| fail(d, format!("unknown model {root_name}")))?;
     let key_names = root.key_fields();
     if key_names.is_empty() { return Err(fail(d, format!("{} has no primary key", root.name))); }
 
@@ -348,7 +348,7 @@ fn parse(ir: &SchemaIr, d: &monorm::extension::Declaration) -> Result<(Tracker, 
         (format!("{}_events", root.table), "events".to_owned())
     };
     let taken = |what: &str| fail(d, format!("{what}; name the event model with model: \"Other\""));
-    if ir.models.iter().any(|m| m.name == model_name) { return Err(taken(&format!("the model {model_name} exists"))); }
+    if ir.models.iter().any(|m| m.app == root.app && m.name == model_name) { return Err(taken(&format!("the model {model_name} exists"))); }
     if ir.models.iter().any(|m| m.table == event_table) { return Err(taken(&format!("the table {event_table} exists"))); }
     let key = key_names.iter().map(|name| {
         let field = root.fields.iter().find(|f| f.name == *name).ok_or_else(|| fail(d, format!("{} has no field {name}", root.name)))?;
@@ -365,7 +365,7 @@ fn parse(ir: &SchemaIr, d: &monorm::extension::Declaration) -> Result<(Tracker, 
         if longest > 63 { return Err(taken("the trigger function name is longer than 63 characters")); }
     }
 
-    let mut tracker = Tracker { event_model: model_name, event_table, root_model: root.name.clone(), root_table: root.table.clone(), kinds, row, label, when, full, key, fields: tracked, scope, trigger_suffix, event_sql: String::new(), backfill_sql: String::new(), restore_sql: restore_sql(ir.dialect) };
+    let mut tracker = Tracker { event_model: model_name, event_table, root_model: root.identity(), root_table: root.table.clone(), kinds, row, label, when, full, key, fields: tracked, scope, trigger_suffix, event_sql: String::new(), backfill_sql: String::new(), restore_sql: restore_sql(ir.dialect) };
     tracker.event_sql = manual_sql(ir.dialect, &ir.scope_settings, &tracker);
     tracker.backfill_sql = backfill_sql(ir.dialect, &ir.scope_settings, &tracker);
     let model = event_model(&tracker, root).map_err(|e| fail(d, e))?;
@@ -378,7 +378,7 @@ pub fn events(ir: &mut SchemaIr) -> Result<(), String> {
         let (tracker, model) = parse(ir, d)?;
         use monorm::writes::{WriteAction, WriteLayer, WriteRule};
         ir.behavior.write_rules.push(WriteRule {
-            source: SOURCE.into(), model: model.name.clone(), name: "append_only".into(),
+            source: SOURCE.into(), model: model.identity(), name: "append_only".into(),
             operations: vec![TriggerEvent::Update, TriggerEvent::Delete], fields: vec![],
             condition: None, changed: false, action: WriteAction::Refuse, layer: WriteLayer::Both, skippable: true, declaration: None,
         });
@@ -443,7 +443,7 @@ fn version_model(dialect: Dialect, names: &ScopeSettingsIr, model: &ModelIr, of:
     }
     let insert_sql = format!("WITH k AS (SELECT {entity} AS v) INSERT INTO {table} ({}) SELECT {} FROM k RETURNING {pk_column} AS id", columns.join(", "), values.join(", "));
     let lock_sql = (dialect == Dialect::Postgres).then(|| format!("SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(hashtext({}), hashtext(CAST($1 AS text)))) l", literal(&model.table)));
-    VersionModel { model: model.name.clone(), table: model.table.clone(), of_field: of.name.clone(), of_column: of.column.clone(), pk_field: pk.name.clone(), scope: scope.to_vec(), lock_sql, latest_sql, insert_sql }
+    VersionModel { model: model.identity(), table: model.table.clone(), of_field: of.name.clone(), of_column: of.column.clone(), pk_field: pk.name.clone(), scope: scope.to_vec(), lock_sql, latest_sql, insert_sql }
 }
 
 /// Append `fields` and `index` to the model of `d`, in the logical and the physical list.
@@ -451,7 +451,7 @@ fn add_version_fields(ir: &mut SchemaIr, d: &monorm::extension::Declaration, fie
     let mut lists = vec![&mut ir.models];
     if let Some(storage) = &mut ir.behavior.storage { lists.push(&mut storage.models); }
     for list in lists {
-        let model = list.iter_mut().find(|m| m.name == d.model).ok_or_else(|| fail(d, "unknown model"))?;
+        let model = list.iter_mut().find(|m| m.identity() == d.model).ok_or_else(|| fail(d, "unknown model"))?;
         for field in fields {
             if model.fields.iter().any(|f| f.name == field.name) || model.relations.iter().any(|r| r.name == field.name) {
                 return Err(fail(d, format!("adds the field {}.{}, which already exists; rename or remove that field", d.model, field.name)));
@@ -492,7 +492,7 @@ pub fn versions(ir: &mut SchemaIr) -> Result<(), String> {
             return Err(fail(d, format!("{} has @@history.track as well; a model is a version model or a tracked model, not both", d.model)));
         }
         if !d.positional.is_empty() { return Err(fail(d, "takes named arguments only")); }
-        let model = ir.models.iter().find(|m| m.name == d.model).ok_or_else(|| fail(d, "unknown model"))?.clone();
+        let model = ir.models.iter().find(|m| m.identity() == d.model).ok_or_else(|| fail(d, "unknown model"))?.clone();
         if ir.behavior.field_storage.iter().any(|f| f.model == d.model && f.owner != d.model) || ir.behavior.model_views.iter().any(|v| v.model == d.model && v.root != d.model) {
             return Err(fail(d, format!("{} is a composed or proxy model; a version model is a model with a table of its own", d.model)));
         }
@@ -509,7 +509,7 @@ pub fn versions(ir: &mut SchemaIr) -> Result<(), String> {
         check_scope(d, &scope, "version", |key| VERSION_FIELDS.contains(&key))?;
         let index = IndexIr { name: Some(format!("{}_{}_version_key", model.table, of.column)), unique: true, columns: [of.name.as_str(), "version_number"].iter().map(|f| IndexColumnIr { field: Some((*f).to_owned()), ..Default::default() }).collect(), ..Default::default() };
         // A version that a restore points to can be pruned later; the restore version then keeps its row.
-        let restored_from = RelationIr { foreign_key: true, on_delete: Some(OnDelete::SetNull), ..RelationIr::one("restored_from_version", &model.name, "restored_from", &pk.name) };
+        let restored_from = RelationIr { foreign_key: true, on_delete: Some(OnDelete::SetNull), ..RelationIr::one("restored_from_version", &model.identity(), "restored_from", &pk.name) };
         add_version_fields(ir, d, &version_fields(&pk, &scope), &index, &restored_from)?;
         publish_scope_keys(ir, &scope);
         let record = version_model(ir.dialect, &ir.scope_settings, &model, &of, &pk, &scope);
@@ -530,13 +530,13 @@ fn records(ir: &SchemaIr) -> Result<Vec<Tracker>, String> {
 pub fn triggers(ir: &mut SchemaIr) -> Result<(), String> {
     let (dialect, roles) = (ir.dialect, ir.bypass_roles.clone());
     for t in records(ir)? {
-        let root = ir.models.iter().find(|m| m.name == t.root_model).ok_or_else(|| format!("history: the tracked model {} is missing", t.root_model))?;
+        let root = ir.models.iter().find(|m| m.identity() == t.root_model).ok_or_else(|| format!("history: the tracked model {} is missing", t.root_model))?;
         let touched = ir.behavior.write_assignments.iter()
             .find(|a| a.model == t.root_model && a.on.contains(&WriteKind::Update) && matches!(a.value, AssignValue::Now))
             .and_then(|a| root.fields.iter().find(|f| f.name == a.field)).map(|f| f.column.clone());
         let lowered = ir.behavior.lowered_models.contains(&t.root_model);
         for trigger in build_triggers(dialect, &ir.scope_settings, &t, touched.as_deref(), &roles) {
-            let present = ir.models.iter().find(|m| m.name == t.root_model).is_some_and(|m| m.triggers.iter().any(|x| x.name == trigger.name));
+            let present = ir.models.iter().find(|m| m.identity() == t.root_model).is_some_and(|m| m.triggers.iter().any(|x| x.name == trigger.name));
             if present { continue; }
             if lowered {
                 let queued = ir.behavior.added_triggers.iter().any(|a| a.model == t.root_model && a.trigger.name == trigger.name);

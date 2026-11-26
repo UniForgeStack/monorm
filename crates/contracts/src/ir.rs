@@ -299,8 +299,18 @@ impl ScopeSettingsIr {
 
 impl SchemaIr {
     /// The model called `name` in the logical list, then in the storage snapshot.
+    /// `name` is an identity (`orders.Order`), or a plain name when no model has it as an identity.
     pub fn models_named_mut<'a>(&'a mut self, name: &'a str) -> impl Iterator<Item = &'a mut ModelIr> + 'a {
-        self.models.iter_mut().chain(self.behavior.storage.iter_mut().flat_map(|s| s.models.iter_mut())).filter(move |m| m.name == name)
+        let exact = self.models.iter().any(|m| m.identity() == name);
+        self.models.iter_mut().chain(self.behavior.storage.iter_mut().flat_map(|s| s.models.iter_mut())).filter(move |m| if exact { m.identity() == name } else { m.name == name })
+    }
+
+    /// The model with the identity `key`; else the one model with the plain name `key`.
+    pub fn find_model(&self, key: &str) -> Option<&ModelIr> {
+        self.models.iter().find(|m| m.identity() == key).or_else(|| {
+            let mut named = self.models.iter().filter(|m| m.name == key);
+            named.next().filter(|_| named.next().is_none())
+        })
     }
 
     /// Stamps the schema contract that the IR needs, so that an older engine refuses the IR with both
@@ -384,6 +394,12 @@ impl SchemaIr {
         if !self.hard_delete_setting.is_empty() {
             self.behavior.schema_contract = SCHEMA_CONTRACT;
             self.behavior.schema_contract_minor = self.behavior.schema_contract_minor.max(13);
+        }
+        // Contract 5.15 holds `ModelIr.app` and the identities (`label.Model`) in every field that names a model. An engine of 5.14 would look a model up by its plain name.
+        let physical = self.behavior.storage.iter().flat_map(|s| &s.models);
+        if self.models.iter().chain(physical).any(|m| !m.app.is_empty()) {
+            self.behavior.schema_contract = SCHEMA_CONTRACT;
+            self.behavior.schema_contract_minor = self.behavior.schema_contract_minor.max(15);
         }
     }
 
@@ -473,7 +489,7 @@ pub struct ModelIr {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partition: Option<PartitionKeyIr>,
     pub name: String,
-    /// The label of the app that owns the model. Empty while the project has one app with no label; a pass copies it from the model that declares the one it makes.
+    /// The label of the app that owns the model; empty only for a derived model. A pass sets it on the model that it makes, from the model that declares it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub app: String,
     pub table: String,
@@ -545,6 +561,16 @@ pub enum NewMemberError {
 }
 
 impl ModelIr {
+    /// `label.Name`; the plain name for a model with no app.
+    pub fn identity(&self) -> String {
+        if self.app.is_empty() { self.name.clone() } else { format!("{}.{}", self.app, self.name) }
+    }
+
+    /// The identity of a model `name` in the app of this model.
+    pub fn app_identity(&self, name: &str) -> String {
+        if self.app.is_empty() { name.to_owned() } else { format!("{}.{name}", self.app) }
+    }
+
     /// Add `policy`; a policy of the same name is an error.
     pub fn push_policy(&mut self, policy: PolicyIr) -> Result<(), String> {
         if self.policies.iter().any(|p| p.name == policy.name) { return Err(format!("{} already has a policy {}", self.name, policy.name)); }

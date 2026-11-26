@@ -47,7 +47,7 @@ pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {
         let name = TRACKED.field_name(d)?;
         let mode = Mode::parse(d.arguments.get("mode")).map_err(|e| error(d, e))?;
         let upsert = tracking::upsert(d)?;
-        let model = ir.models.iter().find(|m| m.name == d.model).ok_or_else(|| error(d, "unknown model"))?;
+        let model = ir.models.iter().find(|m| m.identity() == d.model).ok_or_else(|| error(d, "unknown model"))?;
         let field = model.fields.iter().find(|f| f.name == name).ok_or_else(|| error(d, "unknown field"))?;
         if ir.behavior.write_assignments.iter().any(|a| a.source == SOURCE && a.model == d.model && a.field == name) { return Err(error(d, "is given twice")); }
         if mode == Mode::Database {
@@ -57,7 +57,7 @@ pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {
                 model.push_trigger(trigger).map_err(|e| error(d, e))?;
             }
             // A composed model: a write to any level table below the root touches the root row.
-            let physical = |name: &str| ir.behavior.storage.iter().flat_map(|s| &s.models).chain(&ir.models).find(|m| m.name == name);
+            let physical = |name: &str| ir.behavior.storage.iter().flat_map(|s| &s.models).chain(&ir.models).find(|m| m.identity() == name);
             let root = physical(&d.model).ok_or_else(|| error(d, "unknown model"))?;
             let root_key = *root.key_fields().first().ok_or_else(|| error(d, format!("{} has no primary key", d.model)))?;
             let mut touches = vec![];
@@ -86,9 +86,9 @@ pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {
     // A proxy defined after its root's batch: the root has a record from that batch, and a database-mode root has a trigger.
     let roots: Vec<WriteAssignment> = ir.behavior.write_assignments.iter().filter(|a| a.source == SOURCE).cloned().collect();
     for root in roots {
-        let Some(column) = ir.models.iter().find(|m| m.name == root.model).and_then(|m| m.fields.iter().find(|f| f.name == root.field)).map(|f| f.column.clone()) else { continue };
+        let Some(column) = ir.models.iter().find(|m| m.identity() == root.model).and_then(|m| m.fields.iter().find(|f| f.name == root.field)).map(|f| f.column.clone()) else { continue };
         let trigger = format!("updated_at_{column}");
-        if ir.models.iter().find(|m| m.name == root.model).is_some_and(|m| m.triggers.iter().any(|t| t.name == trigger)) { continue; }
+        if ir.models.iter().find(|m| m.identity() == root.model).is_some_and(|m| m.triggers.iter().any(|t| t.name == trigger)) { continue; }
         let has = |model: &str| ir.behavior.write_assignments.iter().any(|a| a.source == SOURCE && a.model == model && a.field == root.field);
         let split = views_keeping(ir, &root.model, &root.field, has);
         if let Some(view) = split.lacking.first() { return Err(format!("{view}: proxy must keep the field {}, so its writes can set it", root.field)); }
@@ -405,7 +405,7 @@ mod tests {
     fn a_level_below_a_composed_root_gets_a_touch_trigger_on_the_root_in_database_mode() {
         for dialect in ["postgres", "sqlite"] {
             let ir = composed(dialect, "database");
-            let stored = |name: &str| ir.behavior.storage.as_ref().unwrap().models.iter().find(|m| m.name == name).unwrap().triggers.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+            let stored = |name: &str| ir.behavior.storage.as_ref().unwrap().models.iter().find(|m| m.identity() == name).unwrap().triggers.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
             assert_eq!(stored("Post"), ["updated_at_changed"], "{dialect}");
             assert_eq!(stored("Detail"), ["updated_at_changed_root"], "{dialect}");
             let touch = &ir.behavior.storage.as_ref().unwrap().models.iter().find(|m| m.name == "Detail").unwrap().triggers[0];

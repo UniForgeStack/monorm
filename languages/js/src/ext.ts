@@ -108,7 +108,7 @@ export const InstanceBase = class {} as unknown as new <H extends object = {}>()
 /** The prepared behavior records of `kind` for the model of `qs`. */
 export function behaviorRecords(qs: QuerySet<ModelSpec>, kind: string): readonly Readonly<Record<string, unknown>>[] {
   const meta = qs.meta;
-  return meta.registry.behaviorRecords(kind, meta.name);
+  return meta.registry.behaviorRecords(kind, meta.label);
 }
 
 /** The prepared behavior record of `kind` that is not a list of per-model records, `undefined` if absent. */

@@ -367,8 +367,11 @@ Schema contract 5.14 adds the argument kinds `model` and `model_list` to the man
 The core resolves such an argument against the declared models before any pass runs, and the pass reads the model identity. A name that no model has is an error at the name.
 A bare name and a quoted name both work. `model_list` takes one name or a list and keeps that shape.
 The identity is the model name while a project has one app. A model that a pass makes copies `app` from the model that declares the pass.
-`app` is empty for a project with one app, and an empty `app` stays out of the IR, so the IR is not stamped 5.14.
+`app` is empty for a project with one app, and an empty `app` stays out of the IR, so the IR is not stamped 5.14 or 5.15.
 An older host fails to read a manifest with these kinds; install an older release of the extension or update the ORM.
+Schema contract 5.15 fills `app` in the IR. A model has the identity `label.Name`, and every model name in an IR record (relation targets, `through.model`, `classes_from`, `PartitionIr.of`, behavior records) is an identity.
+An IR in which any model has a non-empty `app` is stamped 5.15. The manifest format does not change, and no extension declares 5.15.
+A model-name argument resolves against the declared models only. A model that a pass makes (history event, join model) cannot be named in such an argument.
 
 A version fits when its major equals the engine major and its minor is at most the engine minor.
 This holds for `schema_contract` and for `abi`, and for the `abi` that the library reports.

@@ -5,7 +5,7 @@ use crate::ir::{ColType, SchemaIr, ValueType};
 pub use crate::version::ContractVersion;
 
 /// The IR records. A library of the same major and a lower or equal minor fits.
-pub const SCHEMA_CONTRACT_VERSION: ContractVersion = ContractVersion::new(5, 14);
+pub const SCHEMA_CONTRACT_VERSION: ContractVersion = ContractVersion::new(5, 15);
 /// The C ABI that `monorm::extension!` writes.
 pub const ABI_VERSION: ContractVersion = ContractVersion::new(0, 2);
 /// The stamps of an IR and an artifact keep the major only.
@@ -230,7 +230,7 @@ pub struct ViewsKeeping {
 pub fn views_keeping(ir: &SchemaIr, root: &str, field: &str, has_record: impl Fn(&str) -> bool) -> ViewsKeeping {
     let mut split = ViewsKeeping::default();
     for view in ir.behavior.model_views.iter().filter(|v| v.root == root && !has_record(&v.model)) {
-        let holds = ir.models.iter().find(|m| m.name == view.model).is_some_and(|m| m.fields.iter().any(|f| f.name == field));
+        let holds = ir.models.iter().find(|m| m.identity() == view.model).is_some_and(|m| m.fields.iter().any(|f| f.name == field));
         if holds { split.keeping.push(view.model.clone()) } else { split.lacking.push(view.model.clone()) }
     }
     split
@@ -304,7 +304,7 @@ pub fn camel(name: &str) -> String {
 pub fn validate_field_adapters(ir: &SchemaIr) -> Result<(), String> {
     let mut seen = std::collections::BTreeSet::new();
     for adapter in &ir.behavior.field_adapters {
-        let model = ir.models.iter().find(|m| m.name == adapter.model)
+        let model = ir.models.iter().find(|m| m.identity() == adapter.model)
             .ok_or_else(|| format!("unknown field adapter model {}", adapter.model))?;
         let field = model.fields.iter().find(|f| f.name == adapter.field)
             .ok_or_else(|| format!("{}.{}: unknown adapter field", adapter.model, adapter.field))?;
@@ -968,7 +968,7 @@ fn validate_expression_hooks(ir: &SchemaIr) -> Result<(), String> {
                 _ => false,
             };
             if hook {
-                if let Some(h) = ir.behavior.hooks.iter().find(|h| matches!(h.point, 1 | 2) && h.model == model.name && h.field.as_deref() == Some(field.name.as_str())) {
+                if let Some(h) = ir.behavior.hooks.iter().find(|h| matches!(h.point, 1 | 2) && h.model == model.identity() && h.field.as_deref() == Some(field.name.as_str())) {
                     return Err(format!("{}.{}: a field with an expression default takes no transform or validator, but {} binds hook {} at point {}", model.name, field.name, h.source, h.export, h.point));
                 }
             }
@@ -994,7 +994,7 @@ fn validate_hook(ir: &SchemaIr, hook: &HookBinding, manifests: &[Manifest]) -> R
     let at = |field: Option<&str>| match field { Some(f) => format!("{}.{f}", hook.model), None => hook.model.clone() };
     let who = format!("hook {} of {}", hook.export, hook.source);
     if !(1..=7).contains(&hook.point) { return Err(format!("{}: {who} has point {}; use 1 to 7", at(hook.field.as_deref()), hook.point)); }
-    let model = ir.models.iter().find(|m| m.name == hook.model)
+    let model = ir.models.iter().find(|m| m.identity() == hook.model)
         .ok_or_else(|| format!("{who} is bound to unknown model {}", hook.model))?;
     for name in &hook.dependencies {
         if !model.fields.iter().any(|f| f.name == *name) { return Err(format!("{}: {who} depends on unknown field {name}", hook.model)); }
@@ -1076,7 +1076,7 @@ pub fn pass_effects(ir: &SchemaIr, pass: impl Fn(&mut SchemaIr) -> Result<(), St
     pass(&mut lowered)?;
     let effects = changed(&before, &snapshot(&lowered)?);
     for declaration in &mut lowered.behavior.declarations { declaration.lowered = true; }
-    lowered.behavior.lowered_models = lowered.models.iter().map(|m| m.name.clone()).collect();
+    lowered.behavior.lowered_models = lowered.models.iter().map(|m| m.identity()).collect();
     capture_storage(&mut lowered)?;
     let once = snapshot(&lowered)?;
     pass(&mut lowered)?;
@@ -1090,8 +1090,8 @@ pub fn capture_storage(ir: &mut SchemaIr) -> Result<(), String> {
     match &mut ir.behavior.storage {
         None => ir.behavior.storage = Some(PhysicalSchema { models }),
         Some(storage) => {
-            models.retain(|m| !ir.behavior.lowered_models.contains(&m.name)
-                && !storage.models.iter().any(|s| s.name == m.name || s.table == m.table));
+            models.retain(|m| !ir.behavior.lowered_models.contains(&m.identity())
+                && !storage.models.iter().any(|s| s.identity() == m.identity() || s.table == m.table));
             storage.models.extend(models);
         }
     }
@@ -1112,7 +1112,7 @@ pub fn merge_definition(mut context: SchemaIr, mut incoming: SchemaIr) -> Result
         _ => {}
     }
     for model in &incoming.models {
-        if context.models.iter().any(|m| m.name == model.name) {
+        if context.models.iter().any(|m| m.identity() == model.identity()) {
             return Err(format!("a model named {} is already registered", model.name));
         }
     }
@@ -1152,7 +1152,7 @@ pub fn merge_definition(mut context: SchemaIr, mut incoming: SchemaIr) -> Result
         };
         let mut models = prior;
         for model in new {
-            if models.iter().any(|m| m.name == model.name) { return Err(format!("duplicate physical owner {}", model.name)); }
+            if models.iter().any(|m| m.identity() == model.identity()) { return Err(format!("duplicate physical owner {}", model.identity())); }
             models.push(model);
         }
         context.behavior.storage = Some(PhysicalSchema { models });
@@ -1163,7 +1163,7 @@ pub fn merge_definition(mut context: SchemaIr, mut incoming: SchemaIr) -> Result
     for added in std::mem::take(&mut n.added_triggers) {
         let mut found = false;
         let storage = c.storage.iter_mut().flat_map(|p| p.models.iter_mut());
-        for model in context.models.iter_mut().chain(storage).filter(|m| m.name == added.model) {
+        for model in context.models.iter_mut().chain(storage).filter(|m| m.identity() == added.model) {
             found = true;
             if !model.triggers.iter().any(|t| t.name == added.trigger.name) { model.push_trigger(added.trigger.clone())?; }
         }
@@ -1217,7 +1217,8 @@ pub fn merge_definition(mut context: SchemaIr, mut incoming: SchemaIr) -> Result
 fn physical_models(ir: &SchemaIr) -> Result<Vec<crate::ir::ModelIr>, String> {
     let mut models = ir.models.clone();
     for model in &mut models {
-        model.fields.retain(|f| !ir.behavior.result_fields.iter().any(|r| r.model == model.name && r.field == f.name));
+        let id = model.identity();
+        model.fields.retain(|f| !ir.behavior.result_fields.iter().any(|r| r.model == id && r.field == f.name));
     }
     Ok(models)
 }
@@ -1225,14 +1226,14 @@ fn physical_models(ir: &SchemaIr) -> Result<Vec<crate::ir::ModelIr>, String> {
 /// Physical assumptions relevant to one specialization, including inherited owners.
 pub fn specialization_storage(model: &crate::ir::ModelIr, requirements: &Requirements, computed: &[String]) -> Result<Vec<crate::ir::ModelIr>, String> {
     if let Some(storage) = &requirements.storage {
-        let mut names: std::collections::BTreeSet<String> = requirements.field_storage.iter().filter(|f| f.model == model.name).map(|f| f.owner.clone()).collect();
-        if let Some(local) = storage.models.iter().find(|m| m.table == model.table) { names.insert(local.name.clone()); }
+        let mut names: std::collections::BTreeSet<String> = requirements.field_storage.iter().filter(|f| f.model == model.identity()).map(|f| f.owner.clone()).collect();
+        if let Some(local) = storage.models.iter().find(|m| m.table == model.table) { names.insert(local.identity()); }
         loop {
             let count = names.len();
             for link in &requirements.owner_links { if names.contains(&link.child) { names.insert(link.parent.clone()); } }
             if names.len() == count { break; }
         }
-        return Ok(storage.models.iter().filter(|m| names.contains(&m.name)).cloned().collect());
+        return Ok(storage.models.iter().filter(|m| names.contains(&m.identity())).cloned().collect());
     }
     let mut physical = model.clone();
     physical.fields.retain(|f| !computed.contains(&f.name));

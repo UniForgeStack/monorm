@@ -77,7 +77,7 @@ pub fn lower(ir: &mut SchemaIr) -> Result<(), String> {
         }
         let fail = |message: &str| declaration.error_with("@", message);
         let name = declaration.field.as_ref().ok_or_else(|| fail("field declaration required"))?;
-        let model = ir.models.iter().find(|m| m.name == declaration.model).ok_or_else(|| fail("unknown model"))?;
+        let model = ir.models.iter().find(|m| m.identity() == declaration.model).ok_or_else(|| fail("unknown model"))?;
         let field = model.fields.iter().find(|f| f.name == *name).ok_or_else(|| fail("unknown field"))?;
         if let Some(reason) = refusal(model, field) {
             return Err(fail(reason));
@@ -88,12 +88,12 @@ pub fn lower(ir: &mut SchemaIr) -> Result<(), String> {
             .and_then(|s| s.as_str())
             .filter(|s| message_name_ok(s))
             .ok_or_else(|| fail("the full message name is required, for example \"pkg.Message\""))?;
-        let taken = |a: &FieldAdapter| a.model == model.name && a.field == *name;
+        let taken = |a: &FieldAdapter| a.model == model.identity() && a.field == *name;
         if ir.behavior.field_adapters.iter().any(taken) || contributions.iter().any(taken) {
             return Err(fail("duplicate field adapter"));
         }
         contributions.push(FieldAdapter {
-            model: model.name.clone(),
+            model: model.identity(),
             field: name.clone(),
             adapter: ADAPTER.into(),
             options: serde_json::json!({"message": message}),

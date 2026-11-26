@@ -61,7 +61,7 @@ fn lower_candidate(ir: &mut SchemaIr) -> Result<(), String> {
         return Ok(());
     }
     capture_storage(ir)?;
-    let names: BTreeSet<_> = ir.models.iter().map(|m| m.name.clone()).collect();
+    let names: BTreeSet<_> = ir.models.iter().map(|m| m.identity()).collect();
     for c in pending.values() {
         if !names.contains(&c.child) || !names.contains(&c.parent) {
             return Err(format!(
@@ -99,7 +99,7 @@ fn lower_one(ir: &mut SchemaIr, c: &Composition) -> Result<(), String> {
     let index = |name: &str| {
         ir.models
             .iter()
-            .position(|m| m.name == name)
+            .position(|m| m.identity() == name)
             .ok_or_else(|| format!("{name}: unknown composition model"))
     };
     let parent_idx = index(&c.parent)?;
@@ -213,14 +213,14 @@ fn lower_one(ir: &mut SchemaIr, c: &Composition) -> Result<(), String> {
         .models;
     let parent = physical
         .iter_mut()
-        .find(|m| m.name == c.parent)
+        .find(|m| m.identity() == c.parent)
         .ok_or("composition parent has no physical owner")?;
     parent
         .relations
         .push(relation(&c.child_ref, &c.child, &key.name, false));
     let child = physical
         .iter_mut()
-        .find(|m| m.name == c.child)
+        .find(|m| m.identity() == c.child)
         .ok_or("composition child has no physical owner")?;
     child.fields.retain(|f| !f.primary_key);
     child.fields.insert(0, key.clone());

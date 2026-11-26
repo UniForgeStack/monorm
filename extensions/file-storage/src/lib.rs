@@ -23,7 +23,7 @@ fn copy_adapters_to_views(ir: &mut SchemaIr) -> Result<(), String> {
     for owner in owners {
         let has = |model: &str| ir.behavior.field_adapters.iter().any(|a| a.model == model && a.field == owner.field);
         for view in views_keeping(ir, &owner.model, &owner.field, has).keeping {
-            let model = ir.models.iter().find(|m| m.name == view).expect("a view model that holds the field");
+            let model = ir.models.iter().find(|m| m.identity() == view).expect("a view model that holds the field");
             check_adapter_methods(model, &method_names(&owner.field))?;
             copies.push(FieldAdapter { model: view, ..owner.clone() });
         }
@@ -48,7 +48,7 @@ pub fn lower(ir: &mut SchemaIr) -> Result<(), String> {
         let model = ir
             .models
             .iter()
-            .find(|m| m.name == declaration.model)
+            .find(|m| m.identity() == declaration.model)
             .ok_or_else(|| fail("unknown model"))?;
         let field = model
             .fields
@@ -73,16 +73,16 @@ pub fn lower(ir: &mut SchemaIr) -> Result<(), String> {
             .behavior
             .field_adapters
             .iter()
-            .any(|a| a.model == model.name && a.field == *name)
+            .any(|a| a.model == model.identity() && a.field == *name)
             || contributions
                 .iter()
-                .any(|f: &FieldAdapter| f.model == model.name && f.field == *name)
+                .any(|f: &FieldAdapter| f.model == model.identity() && f.field == *name)
         {
             return Err(fail("duplicate file-field adapter"));
         }
         check_adapter_methods(model, &method_names(name)).map_err(|e| fail(&e))?;
         contributions.push(FieldAdapter {
-            model: model.name.clone(),
+            model: model.identity(),
             field: name.clone(),
             adapter: ADAPTER.into(),
             options: serde_json::json!({"storage": storage}),

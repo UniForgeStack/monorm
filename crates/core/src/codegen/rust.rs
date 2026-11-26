@@ -7,6 +7,15 @@ use std::{collections::BTreeSet, fmt::Write};
 
 /// Validate the language/profile before producing a self-contained consumer module.
 pub fn generate(ir: &SchemaIr, schema: &Schema) -> Result<String, String> {
+    super::one_name_per_module(ir)?;
+    if let Some((plain, plain_schema)) = super::plain_view(ir)? {
+        return generate_plain(&plain, &plain_schema, Some(super::embedded_schema_json_compact(ir)?));
+    }
+    generate_plain(ir, schema, None)
+}
+
+/// `ir_json` is the embedded schema when it differs from `ir` (the plain view of a schema with apps).
+fn generate_plain(ir: &SchemaIr, schema: &Schema, ir_json: Option<String>) -> Result<String, String> {
     crate::behavior::validate_requirements(ir, crate::behavior::manifests(), Some("rust"))?;
     crate::behavior::validate_declarations(ir, crate::behavior::manifests(), Some("rust"))?;
     if ir.dialect != schema.dialect {
@@ -203,7 +212,7 @@ pub fn generate(ir: &SchemaIr, schema: &Schema) -> Result<String, String> {
     writeln!(
         out,
         "const JSON: &'static str = {:?};\n}}\npub type Database = monorm_client::Database<Schema>;",
-        super::embedded_schema_json_compact(ir)?
+        match ir_json { Some(json) => json, None => super::embedded_schema_json_compact(ir)? }
     )
     .unwrap();
     for e in &schema.enums {

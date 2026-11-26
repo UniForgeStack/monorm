@@ -44,14 +44,14 @@ pub fn validate(ir: &SchemaIr) -> Result<(), String> {
         let mut seen = HashSet::new();
         while let Some(p) = parent {
             if !seen.insert(&p.of) { return Err(format!("{}: cyclic partition parent", m.name)); }
-            let ancestor = models.iter().find(|a| a.name == p.of).ok_or_else(|| format!("{}: unknown parent {}", m.name, p.of))?;
+            let ancestor = models.iter().find(|a| a.identity() == p.of).ok_or_else(|| format!("{}: unknown parent {}", m.name, p.of))?;
             if !ancestor.key_fields().is_empty() { check(ancestor.key_fields())?; }
             for f in ancestor.fields.iter().filter(|f| f.unique) { check(vec![&f.name])?; }
             for c in &ancestor.constraints { if let ConstraintIr::Unique { fields, .. } = c { check(fields.iter().map(String::as_str).collect())?; } }
             for i in ancestor.indexes.iter().filter(|i| i.unique) { check(i.columns.iter().filter_map(|k| k.field.as_deref()).collect())?; }
             parent = ir.partitions.iter().find(|p| p.objects.name == ancestor.name);
         }
-        let children: Vec<_> = ir.partitions.iter().filter(|p| p.of == m.name).collect();
+        let children: Vec<_> = ir.partitions.iter().filter(|p| p.of == m.identity()).collect();
         if children.is_empty() { return Err(format!("{}: @@partition has no partition", m.name)); }
         let mut defaults = 0;
         let mut values = HashSet::new();
@@ -72,7 +72,7 @@ pub fn validate(ir: &SchemaIr) -> Result<(), String> {
         if defaults > 0 && key.strategy == "hash" { return Err(format!("{}: hash partition cannot have a default", m.name)); }
     }
     for p in &ir.partitions {
-        let parent = models.iter().find(|m| m.name == p.of).ok_or_else(|| format!("{}: unknown parent {}", p.objects.name, p.of))?;
+        let parent = models.iter().find(|m| m.identity() == p.of).ok_or_else(|| format!("{}: unknown parent {}", p.objects.name, p.of))?;
         if ir.behavior.model_views.iter().any(|view| view.model == p.of) { return Err(format!("{}: partition blocks require a physical parent, not view {}", p.objects.name, p.of)); }
         if parent.partition.is_none() { return Err(format!("{}: {} has no @@partition", p.objects.name, p.of)); }
     }
@@ -100,10 +100,10 @@ pub fn split_sql(s: &str) -> Vec<&str> {
 pub fn warnings(ir: &SchemaIr) -> Vec<String> {
     let mut out = vec![];
     for m in ir.models.iter().chain(ir.partitions.iter().map(|p| &p.objects)) {
-        if ir.behavior.model_views.iter().any(|v| v.model == m.name) { continue; }
+        if ir.behavior.model_views.iter().any(|v| v.model == m.identity()) { continue; }
         let Some(key) = &m.partition else { continue };
         if key.strategy != "list" || key.keys.len() != 1 { continue; }
-        let parts: Vec<_> = ir.partitions.iter().filter(|p| p.of == m.name).collect();
+        let parts: Vec<_> = ir.partitions.iter().filter(|p| p.of == m.identity()).collect();
         if parts.iter().any(|p| p.bound == "DEFAULT") { continue; }
         let Some(e) = key.keys[0].field.as_ref().and_then(|n| m.fields.iter().find(|f| &f.name == n)).and_then(|f| f.enum_name.as_ref()).and_then(|n| ir.enums.iter().find(|e| &e.name == n)) else { continue };
         let values: HashSet<_> = parts.iter().flat_map(|p| p.bound.strip_prefix("FOR VALUES IN (").and_then(|s| s.strip_suffix(')')).map(split_sql).unwrap_or_default()).collect();

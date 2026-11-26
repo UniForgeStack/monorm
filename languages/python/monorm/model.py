@@ -93,6 +93,9 @@ class ModelMeta:
     def __init__(self, model: type[Model], table: str, registry: Registry, key: Sequence[str] | None = None) -> None:
         self.model = model
         self.name = model.__name__
+        # The app label and the identity (`label.Name`) of the model; the build writes them into the IR.
+        self.app_label = ""
+        self.label = self.name
         self.table = table
         self.registry = registry
         # The model's schema IR when it was built from a compiled schema: it carries
@@ -239,10 +242,12 @@ class Registry:
         self._native = None
 
     def get(self, name: str) -> type[Model]:
-        try:
+        if name in self._models:
             return self._models[name]
-        except KeyError:
-            raise LookupError(f"unknown model {name!r}; is its module imported?") from None
+        for model in self._models.values():
+            if model._meta.label == name:
+                return model
+        raise LookupError(f"unknown model {name!r}; is its module imported?")
 
     def get_enum(self, name: str) -> type[enum.Enum]:
         try:
@@ -373,6 +378,8 @@ class Registry:
             meta.table = ir["table"]
             meta.key = _key_fields(meta.name, fields, ir.get("primary_key"))
             meta.schema_ir = ir
+            meta.app_label = ir.get("app", "")
+            meta.label = f"{meta.app_label}.{meta.name}" if meta.app_label else meta.name
             meta.filtered = read_flags[meta.name]["filtered"]
             meta.index_names = tuple(read_flags[meta.name]["indexes"])
             if isinstance(getattr(model, "indexes", None), (_Indexes, type(None))):
@@ -666,6 +673,8 @@ def define(
             )
             use_extensions(cls, tuple(c[0] for c in reversed(classes)), bound)
         cls._meta.schema_ir = m
+        cls._meta.app_label = m.get("app", "")
+        cls._meta.label = f"{cls._meta.app_label}.{m['name']}" if cls._meta.app_label else m["name"]
         cls._meta.key = tuple(cls._meta.fields[f.name] for f in cls._meta.key)
         computed = {f["field"] for f in ir.get("behavior", {}).get("result_fields", ()) if f["model"] == m["name"]}
         cls._meta.hide_computed(computed, m["fields"])

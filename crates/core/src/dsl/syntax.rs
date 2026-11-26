@@ -347,6 +347,8 @@ pub struct Member {
 
 #[derive(Debug)]
 pub struct ModelDecl {
+    /// The label of the app that declares the model; the loader sets it.
+    pub app: String,
     /// Explicit `@@map` in the source, before the loader adds import-prefix maps.
     pub mapped: bool,
     pub managed_override: Option<bool>,
@@ -364,12 +366,19 @@ pub struct ModelDecl {
 /// `enum Name { value @map("x") ... @@map("db_name") }`
 #[derive(Debug)]
 pub struct EnumDecl {
+    /// The label of the app that declares the enum; the loader sets it.
+    pub app: String,
     pub pos: Pos,
     pub name: String,
     /// (position, name, attributes) per value
     pub values: Vec<(Pos, String, Vec<Attr>)>,
     /// `@@...` attributes
     pub blocks: Vec<Attr>,
+}
+
+impl ModelDecl {
+    /// `label.Name`, the key of the model in the lowering.
+    pub fn identity(&self) -> String { crate::model_ref::identity(&self.app, &self.name) }
 }
 
 pub type Props = Vec<(String, Pos, Value)>;
@@ -631,7 +640,23 @@ impl<'a> Parser<'a> {
                 "an attribute"
             } else {
                 let (mpos, mname) = self.ident("a field name, `@@` or `}`")?;
-                let (tpos, tname) = self.ident("a type")?;
+                let (tpos, mut tname) = self.ident("a type")?;
+                if self.is(".") {
+                    // `orders.Order`: a label and a name, joined with no space.
+                    let dot = self.pos;
+                    if dot.line != self.prev_end.line || dot.col != self.prev_end.col {
+                        return err(dot, format!("{kind} {name}: write a qualified type as `label.Name`, with no space around the `.`"));
+                    }
+                    self.advance()?;
+                    if self.pos.line != self.prev_end.line || self.pos.col != self.prev_end.col {
+                        return err(dot, format!("{kind} {name}: write a qualified type as `label.Name`, with no space around the `.`"));
+                    }
+                    let (_, rest) = self.ident("a name after `.`")?;
+                    tname = format!("{tname}.{rest}");
+                    if self.is(".") {
+                        return err(self.pos, format!("{kind} {name}: {tname}.… has more than one `.`; a type is `Name` or `label.Name`"));
+                    }
+                }
                 let targs = if self.is("(") { self.args()? } else { Args { pos: tpos, ..Default::default() } };
                 let list = self.eat("[]")?;
                 let optional = self.eat("?")?;
@@ -653,7 +678,7 @@ impl<'a> Parser<'a> {
             last_line = start.line;
         }
         let mapped = blocks.iter().any(|a| a.name == "map");
-        Ok(ModelDecl { pos, name, members, blocks, mapped, managed_override: None, is_view: false, sql_body: None })
+        Ok(ModelDecl { app: String::new(), pos, name, members, blocks, mapped, managed_override: None, is_view: false, sql_body: None })
     }
 
     fn enum_block(&mut self, pos: Pos, name: String) -> Result<EnumDecl> {
@@ -686,7 +711,7 @@ impl<'a> Parser<'a> {
             }
             last_line = start.line;
         }
-        Ok(EnumDecl { pos, name, values, blocks })
+        Ok(EnumDecl { app: String::new(), pos, name, values, blocks })
     }
 
     fn args(&mut self) -> Result<Args> {

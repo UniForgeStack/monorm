@@ -207,6 +207,15 @@ pub fn generate(ir: &SchemaIr, schema: &Schema, source: &str) -> Result<Generate
 
 /// [`generate`] with generator options (the user's query-set classes).
 pub fn generate_with(ir: &SchemaIr, schema: &Schema, source: &str, options: &super::Options) -> Result<Generated, String> {
+    super::one_name_per_module(ir)?;
+    if let Some((plain, plain_schema)) = super::plain_view(ir)? {
+        return generate_plain(&plain, &plain_schema, source, options, Some(super::embedded_schema_json(ir)?));
+    }
+    generate_plain(ir, schema, source, options, None)
+}
+
+/// `ir_json` is the embedded schema when it differs from `ir` (the plain view of a schema with apps).
+fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, options: &super::Options, ir_json: Option<String>) -> Result<Generated, String> {
     let query_sets = options.query_sets(ir, schema, ':')?;
     let model_methods = options.model_methods(ir, schema, ':')?;
     let adapters = super::Adapters::resolve(options, ir, "python")?;
@@ -217,7 +226,7 @@ pub fn generate_with(ir: &SchemaIr, schema: &Schema, source: &str, options: &sup
     let inherits = |model: &str| query_sets.get(model).is_some_and(|q| q.2);
     // A class that an abstract model declares takes the model as its type parameter (`class UserQueries[M: AbstractUserFields]`).
     let generic = |model: &str| super::declares_generic(ir, &query_sets, model);
-    let ir_json = super::embedded_schema_json(ir)?;
+    let ir_json = match ir_json { Some(json) => json, None => super::embedded_schema_json(ir)? };
     if ir_json.contains("\"\"\"") {
         return Err("schema text contains \"\"\" which can't be embedded in the generated module".into());
     }

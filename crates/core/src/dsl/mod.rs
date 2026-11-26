@@ -115,7 +115,7 @@ pub struct AppUnit {
     pub entry: PathBuf,
     /// The entry file first, then every part file in import order.
     pub files: Vec<PathBuf>,
-    /// The table prefix; J1 reads and stores it, the table names do not use it yet.
+    /// The table prefix: the project's `prefix` (none by default), or `<label>_` for an installed app.
     pub prefix: String,
     pub managed: Option<bool>,
     /// The history folder: the `[apps]` key (against the settings folder), else the app block (against the entry file).
@@ -183,6 +183,8 @@ struct Loader<'a> {
     definitions: std::collections::HashSet<PathBuf>,
     /// The label and settings of the root schema's own `app settings` block (a single schema file).
     root_block: Option<AppBlock>,
+    /// The label of the app whose file is being read; a part file takes its importer's label.
+    current_label: String,
 }
 
 impl Loader<'_> {
@@ -255,8 +257,11 @@ impl Loader<'_> {
         if installed && block.prefix.is_some() {
             return Err(format!("{name}: {} sets `prefix`; the tables of an installed app take the prefix `{}_`, and no prefix can change it", origin.display(), entry.label));
         }
+        if installed && entry.prefix.is_some() {
+            return Err(format!("{name}: the [apps] entry sets `prefix`; the tables of an installed app take the prefix `{}_`, and no prefix can change it", entry.label));
+        }
         app.options = syntax::ImportOptions {
-            prefix: entry.prefix.clone().or(block.prefix).unwrap_or_default(),
+            prefix: if installed { format!("{}_", entry.label) } else { entry.prefix.clone().or(block.prefix).unwrap_or_default() },
             managed: entry.managed.or(block.managed),
         };
         app.migrations = entry.migrations.clone().or_else(|| block.migrations.map(|dir| origin.parent().unwrap_or(Path::new("")).join(dir)));
@@ -291,6 +296,7 @@ impl Loader<'_> {
         let items = if offset == 0 { syntax::parse(source) } else { syntax::parse_at(source, offset + 1) }
             .map_err(|e| self.located(e))?;
         let block = self.block_of(&items, role)?;
+        let block_label = block.as_ref().and_then(|b| b.label.clone());
         let mut root_options = None;
         if let Some(app) = self.app.as_mut() { app.files.push(origin.to_path_buf()); }
         if self.app.is_some() {
@@ -310,6 +316,16 @@ impl Loader<'_> {
             (None, None) => syntax::ImportOptions { prefix: options.prefix.clone(), managed: options.managed },
         };
         let options = &options;
+        // The label of the app that owns this file: the [apps] key, the root block or file stem, or (an old-form import) the label of the imported entry.
+        let app_label = match (&self.app, &self.root_block, role) {
+            (Some(app), _, _) => app.entry.label.clone(),
+            (None, _, Role::Entry) => block_label.clone().or_else(|| owner.map(str::to_owned)).unwrap_or_default(),
+            (None, _, Role::Part) => self.current_label.clone(),
+            // A root file with no label and no [apps] table is the one unnamed app: its models keep their plain names as identities.
+            (None, Some(root), Role::Root) => root.label.clone().unwrap_or_default(),
+            (None, None, Role::Root) => String::new(),
+        };
+        let previous_label = std::mem::replace(&mut self.current_label, app_label.clone());
         let index = self.units.len();
         self.units.push(SchemaUnit { path: origin.to_path_buf(), app: owner.map(str::to_owned), models: vec![], enums: vec![], types: vec![] });
         let mut out = vec![];
@@ -370,6 +386,7 @@ impl Loader<'_> {
                         msg: "datasource settings are only allowed in the main schema".into() }));
                 }
                 syntax::Item::Model(m) => {
+                    m.app = app_label.clone();
                     self.units[index].models.push(m.name.clone());
                     m.managed_override = options.managed.filter(|_| !m.is_view);
                     let prefix = &options.prefix;
@@ -388,13 +405,20 @@ impl Loader<'_> {
                         }
                     }
                 }
-                syntax::Item::Enum(e) => self.units[index].enums.push(e.name.clone()),
-                syntax::Item::Type(t) => self.units[index].types.push(t.name.clone()),
+                syntax::Item::Enum(e) => {
+                    e.app = app_label.clone();
+                    self.units[index].enums.push(e.name.clone());
+                }
+                syntax::Item::Type(t) => {
+                    t.app = app_label.clone();
+                    self.units[index].types.push(t.name.clone());
+                }
                 _ => {}
             }
             out.push(item);
         }
         self.active.pop();
+        self.current_label = previous_label;
         Ok(out)
     }
 }
@@ -501,9 +525,25 @@ fn compile_project_overlay(source: &str, origin: Option<&Path>, update: Option<I
 }
 
 /// `apps`: compile the apps of `installed.project` (the entry files) and not `source`. `origin` is then the anchor path of the project.
+/// Two models of one table are an error, except a view or an override that shares the table of its source on purpose.
+fn table_clashes(ir: &crate::ir::SchemaIr) -> Result<(), String> {
+    let shares = |m: &crate::ir::ModelIr| m.sql_view.is_some()
+        || ir.behavior.model_views.iter().any(|v| v.model == m.identity())
+        || ir.behavior.model_overrides.iter().any(|(base, child)| *base == m.identity() || *child == m.identity());
+    let mut seen: std::collections::HashMap<&str, &crate::ir::ModelIr> = Default::default();
+    for model in ir.models.iter().filter(|m| !shares(m)) {
+        if let Some(first) = seen.insert(model.table.as_str(), model) {
+            return Err(format!(
+                "{} and {} both use the table `{}`; set `prefix` on a project app, or `@@map` on one of the models (an installed app's tables take `<label>_`)",
+                first.identity(), model.identity(), model.table));
+        }
+    }
+    Ok(())
+}
+
 fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<IdentityUpdate<'_>>, installed: &Installed, overrides: &std::collections::BTreeMap<PathBuf, String>, apps: bool) -> Result<CompiledProject, String> {
     let mut loader = Loader { overrides, apps: &installed.apps, units: vec![], seen: Default::default(), active: vec![], locations: vec![], lines: 0, sourceless: origin.is_none(),
-        app: None, owners: Default::default(), definitions: Default::default(), root_block: None };
+        app: None, owners: Default::default(), definitions: Default::default(), root_block: None, current_label: String::new() };
     let origin = origin.unwrap_or(Path::new("<schema>"));
     let (mut items, mut app_units) = if apps {
         expand_apps(&mut loader, installed)?
@@ -521,21 +561,23 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
     let sidecars = view_bodies(&mut items, &loader, installed.database.as_ref())?;
     let mut declared = std::collections::HashMap::new();
     for item in &items {
-        let (name, pos) = match item {
-            syntax::Item::Model(m) => (&m.name, m.pos),
-            syntax::Item::Enum(e) => (&e.name, e.pos),
+        let (name, app, pos) = match item {
+            syntax::Item::Model(m) => (&m.name, &m.app, m.pos),
+            syntax::Item::Enum(e) => (&e.name, &e.app, e.pos),
             _ => continue,
         };
-        if let Some(first) = declared.insert(name, pos) {
+        if let Some(first) = declared.insert((app.clone(), name.clone()), pos) {
             let first = loader.located(syntax::Error { pos: first, msg: "first declaration".into() });
             return Err(loader.located(syntax::Error { pos, msg: format!("{name} is declared twice; {first}") }));
         }
     }
+    let scopes = lower::Scopes::of(&items);
+    lower::resolve_references(&mut items, &scopes).map_err(|e| loader.located(e))?;
     let label = origin.display().to_string();
     let named = lower::generator_extensions(&items).map_err(|e| loader.located(e))?;
     let plan = crate::loader::plan(&installed.extensions, &lower::used_namespaces(&items), &named, crate::behavior::manifests())?;
     let manifests = plan.as_ref().map_or(crate::behavior::manifests(), |p| &p.manifests);
-    let mut declarations = lower::behavior_declarations(&mut items, &label, manifests).map_err(|e| loader.located(e))?;
+    let mut declarations = lower::behavior_declarations(&mut items, &label, manifests, &scopes).map_err(|e| loader.located(e))?;
     for declaration in &mut declarations {
         let location = &mut declaration.location;
         let (file, base) = match loader.locations.iter().find(|(start, end, _)| location.line >= *start && location.line < *end) {
@@ -584,8 +626,8 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
     let mut positions = std::collections::HashMap::new();
     for item in &items {
         if let syntax::Item::Model(m) = item {
-            positions.insert((m.name.clone(), None), m.pos);
-            for member in &m.members { positions.insert((m.name.clone(), Some(member.name.clone())), member.pos); }
+            positions.insert((m.identity(), None), m.pos);
+            for member in &m.members { positions.insert((m.identity(), Some(member.name.clone())), member.pos); }
         }
     }
     let at = |model: &str, member: Option<&str>, msg: String| match positions.get(&(model.to_owned(), member.map(str::to_owned))) {
@@ -604,9 +646,16 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
         ir.behavior.schema_contract = crate::behavior::SCHEMA_CONTRACT;
         ir.behavior.declarations = declarations;
     }
+    let declared = ir.models.len();
     if update.is_none() {
         crate::behavior::prepare_staged(&mut ir, None, plan.as_ref(), &mut warnings, Some(&mut logical))?;
         if let Some(stage) = &mut logical { deferred.portable(stage); }
+    }
+    // A pass-made model belongs to the app of the model that made it. In a labeled project, a missing app is a pass bug.
+    if ir.models[..declared.min(ir.models.len())].iter().all(|m| !m.app.is_empty()) {
+        if let Some(model) = ir.models.iter().skip(declared).find(|m| m.app.is_empty()) {
+            return Err(format!("{}: a pass added this model with no app; a pass-made model takes the app of the model that made it", model.name));
+        }
     }
     // The passes ran, so a native expression may name a field that an extension added.
     // Update mode runs no pass: with declarations it leaves such an expression open, because the identity manifest does not need it.
@@ -618,31 +667,32 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
     if last { deferred.finish(&mut ir).map_err(|e| loader.located(e))?; }
     if update.is_none() {
         crate::partition::validate(&ir)?;
+        table_clashes(&ir)?;
         for model in &ir.models {
             if !model.fields.iter().any(|field| field.primary_key) {
-                return Err(at(&model.name, None, format!("model {} has no @id field after extension lowering", model.name)));
+                return Err(at(&model.identity(), None, format!("model {} has no @id field after extension lowering", model.name)));
             }
             for relation in &model.relations {
                 if relation.join_label.is_some() {
-                    return Err(at(&model.name, Some(&relation.name), format!(
+                    return Err(at(&model.identity(), Some(&relation.name), format!(
                         "relation {}.{}: {{model}} in a through: name is only expanded in a relation that an extension pass derives; name the join model without it",
                         model.name, relation.name)));
                 }
                 if relation.label.is_some() || relation.through.is_none() && relation.from.is_empty() && relation.path.is_empty() {
                     let named = relation.label.as_deref().filter(|l| !l.is_empty()).map(|l| format!(" named {l:?}")).unwrap_or_default();
-                    return Err(at(&model.name, Some(&relation.name), format!(
+                    return Err(at(&model.identity(), Some(&relation.name), format!(
                         "relation {}.{}: {} has no relation to {} with fields: / references:{named} after extension lowering",
                         model.name, relation.name, relation.target, model.name)));
                 }
-                if let Some(target) = ir.models.iter().find(|m| m.name == relation.target) {
+                if let Some(target) = ir.models.iter().find(|m| m.identity() == relation.target) {
                     if let Some(to) = relation.to.iter().find(|to| !target.fields.iter().any(|f| &f.name == *to)) {
-                        return Err(at(&model.name, Some(&relation.name), format!("relation {}.{}: {} has no field {to} after extension lowering", model.name, relation.name, relation.target)));
+                        return Err(at(&model.identity(), Some(&relation.name), format!("relation {}.{}: {} has no field {to} after extension lowering", model.name, relation.name, relation.target)));
                     }
                 }
             }
         }
     }
-    if ir.models.iter().any(|m| !m.managed) {
+    if ir.models.iter().any(|m| !m.managed || !m.app.is_empty()) {
         ir.stamp_schema_contract();
     }
     crate::identity::validate(&ir, manifests)?;
