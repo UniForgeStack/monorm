@@ -19,12 +19,13 @@
 //! `ops_done` equals `ops_total`. A migration that stopped halfway is refused by a plain run, which
 //! prints the `--ops` slice that continues it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use monorm_core::dialect::Dialect;
 use monorm_core::migrate::files::{self, MigrationEntry};
+use monorm_core::migrate::histories::{Graph, Layout};
 use monorm_core::migrate::logical::{self, Lowering, State};
 use monorm_core::migrate::ops::MigrationFile;
 use monorm_core::migrate::pg::ident;
@@ -43,14 +44,37 @@ pub const LOCK_ID: i64 = 0x6F72_6D6D;
 /// One migration file.
 #[derive(Debug, Clone)]
 pub struct Migration {
+    /// The record name: `<history name>/<file name>`, or the bare file name in a plain project.
     pub name: String,
     /// The `.json` file.
     pub path: PathBuf,
+    /// The index of its history in the layout.
+    pub history: usize,
+    /// The file name without `.json`, and the part of the record name before it.
+    stem: String,
+    prefix: String,
+    /// The graph that holds it and its place there.
+    node: Option<(Arc<Graph>, usize)>,
 }
 
 impl Migration {
+    fn of(layout: &Layout, graph: &Arc<Graph>, i: usize) -> Migration {
+        let n = &graph.nodes[i];
+        Migration { name: n.record.clone(), path: n.entry.path.clone(), history: n.history, stem: n.entry.name.clone(), prefix: layout.histories[n.history].prefix(), node: Some((graph.clone(), i)) }
+    }
+
+    #[cfg(test)]
+    fn bare(name: &str) -> Migration {
+        Migration { name: name.into(), path: PathBuf::new(), history: 0, stem: name.into(), prefix: String::new(), node: None }
+    }
+
     fn entry(&self) -> MigrationEntry {
-        MigrationEntry { name: self.name.clone(), path: self.path.clone() }
+        MigrationEntry { name: self.stem.clone(), path: self.path.clone() }
+    }
+
+    /// The file name without `.json`.
+    pub fn stem(&self) -> &str {
+        &self.stem
     }
 
     /// The directory of the file, and of the scripts it names.
@@ -62,26 +86,35 @@ impl Migration {
         files::read(&self.entry()).map_err(Error::Migration)
     }
 
-    /// The names of the migrations this one replaces: empty unless it is a squash file.
+    /// The record names of the migrations this one replaces: empty unless it is a squash file.
     pub fn replaces(&self) -> Result<Vec<String>> {
-        Ok(self.file()?.replaces)
+        Ok(self.file()?.replaces.into_iter().map(|r| format!("{}{r}", self.prefix)).collect())
     }
 
     /// Hex SHA-256 of the file and the `.sql` files it names.
     pub fn checksum(&self) -> Result<String> {
         files::file_checksum(&self.entry()).map_err(Error::Migration)
     }
-}
 
-impl From<MigrationEntry> for Migration {
-    fn from(f: MigrationEntry) -> Self {
-        Migration { name: f.name, path: f.path }
+    /// The state before this migration: the replay of the migrations it needs.
+    fn state_before(&self) -> Result<monorm_core::migrate::logical::State> {
+        match &self.node {
+            Some((graph, i)) => Ok(graph.state_before(*i)),
+            None => files::state_before(self.dir(), &self.stem).map_err(Error::Migration),
+        }
     }
 }
 
-/// The migrations of `dir` in order, without the files that a squash file replaces.
-pub fn list(dir: &Path) -> Result<Vec<Migration>> {
-    Ok(files::effective(dir).map_err(Error::Migration)?.into_iter().map(|(m, _)| Migration::from(m)).collect())
+/// The graph of the histories of `layout`, and its migrations in apply order, without the files that a squash file replaces.
+fn load_graph(layout: &Layout) -> Result<(Arc<Graph>, Vec<Migration>)> {
+    let graph = Arc::new(layout.graph().map_err(Error::Migration)?);
+    let all = (0..graph.nodes.len()).map(|i| Migration::of(layout, &graph, i)).collect();
+    Ok((graph, all))
+}
+
+/// The migrations of `layout` in apply order, without the files that a squash file replaces.
+pub fn list(layout: impl Into<Layout>) -> Result<Vec<Migration>> {
+    Ok(load_graph(&layout.into())?.1)
 }
 
 /// The place of `name` in the order of `statuses`: names compare by order key, not as text.
@@ -89,9 +122,12 @@ fn position(statuses: &[Status], name: &str) -> Result<usize> {
     statuses.iter().position(|s| s.migration.name == name).ok_or_else(|| Error::Migration(format!("no migration named {name}")))
 }
 
-/// A migration by name or number (`"3"`, `"0003"`, `"0003_add_tags"`).
-pub fn find(dir: &Path, name: &str) -> Result<Migration> {
-    files::find(dir, name).map(Migration::from).map_err(Error::Migration)
+/// A migration by name or number (`"3"`, `"0003"`, `"0003_add_tags"`), or `<history>/<name>` when the layout has several histories.
+pub fn find(layout: impl Into<Layout>, name: &str) -> Result<Migration> {
+    let layout = layout.into();
+    let (graph, mut all) = load_graph(&layout)?;
+    let at = layout.node_of(&graph, name).map_err(Error::Migration)?;
+    Ok(all.swap_remove(at))
 }
 
 #[derive(Debug, Clone)]
@@ -265,14 +301,19 @@ async fn applied(conn: &dyn Executor) -> Result<BTreeMap<String, Row>> {
 
 /// Every migration of `dir` and whether it is applied. Migrations recorded in the
 /// database but missing from the directory are an error.
-pub async fn status(conn: &dyn Executor, dir: &Path) -> Result<Vec<Status>> {
-    ensure_table(conn).await?;
-    read_status(conn, dir).await
+pub async fn status(conn: &dyn Executor, layout: impl Into<Layout>) -> Result<Vec<Status>> {
+    Ok(statuses_of(conn, &layout.into()).await?.1)
 }
 
-/// [`status`] for a database that has the bookkeeping tables: it creates nothing.
-async fn read_status(conn: &dyn Executor, dir: &Path) -> Result<Vec<Status>> {
-    let all = list(dir)?;
+/// [`status`] with the graph that its statuses follow, one for each node.
+async fn statuses_of(conn: &dyn Executor, layout: &Layout) -> Result<(Arc<Graph>, Vec<Status>)> {
+    ensure_table(conn).await?;
+    read_statuses(conn, layout).await
+}
+
+/// [`statuses_of`] for a database that has the bookkeeping tables: it creates nothing.
+async fn read_statuses(conn: &dyn Executor, layout: &Layout) -> Result<(Arc<Graph>, Vec<Status>)> {
+    let (graph, all) = load_graph(layout)?;
     let mut done = applied(conn).await?;
     let mut out: Vec<Status> = vec![];
     for m in all {
@@ -309,11 +350,12 @@ async fn read_status(conn: &dyn Executor, dir: &Path) -> Result<Vec<Status>> {
     if !done.is_empty() {
         let names: Vec<&str> = done.keys().map(String::as_str).collect();
         return Err(Error::Migration(format!(
-            "the database has migrations missing from the directory: {}",
-            names.join(", ")
+            "the database has migrations missing from the directory: {}{}",
+            names.join(", "),
+            if layout.is_single() || names.iter().any(|n| n.contains('/')) { "" } else { "; a database from before the apps keeps bare names: prefix each with its history name and `/` in the monorm_migrations table" }
         )));
     }
-    Ok(out)
+    Ok((graph, out))
 }
 
 /// How the database stands to a squash file (one with `replaces`).
@@ -344,21 +386,25 @@ fn squash_state(m: &Migration, replaces: &[String], done: &BTreeMap<String, Row>
     }
 }
 
-/// Applied migrations must be a prefix of the directory and unchanged since. A migration that
-/// stopped halfway must be the last one with a row.
-fn verify(statuses: &[Status], applied: &BTreeMap<String, Row>) -> Result<()> {
-    let mut pending: Option<&str> = None;
-    for s in statuses {
+/// A migration is applied only when every migration it needs is: the applied ones are a prefix of each history and of its dependencies.
+/// They must be unchanged since. A migration that stopped halfway must be the last one with a row.
+fn verify(graph: &Graph, statuses: &[Status], applied: &BTreeMap<String, Row>) -> Result<()> {
+    let pending = |i: usize| !statuses[i].applied && !applied.contains_key(&statuses[i].migration.name);
+    for (i, s) in statuses.iter().enumerate() {
         let m = &s.migration;
         let row = applied.get(&m.name);
-        if row.is_none() && !s.applied {
-            pending = pending.or(Some(&m.name));
-        } else if let Some(p) = pending {
-            return Err(Error::Migration(format!(
-                "{} is applied but the earlier {p} is not; renumber the unapplied migration after the applied ones",
-                m.name
-            )));
-        } else if let Some(row) = row {
+        if pending(i) {
+            continue;
+        }
+        if let Some(p) = graph.ancestors(i).into_iter().find(|p| pending(*p)) {
+            let p = &statuses[p].migration;
+            return Err(Error::Migration(if p.history == m.history {
+                format!("{} is applied but the earlier {} is not; renumber the unapplied migration after the applied ones", m.name, p.name)
+            } else {
+                format!("{} is applied but {}, which it needs, is not", m.name, p.name)
+            }));
+        }
+        if let Some(row) = row {
             if row.checksum != m.checksum()? {
                 return Err(Error::Migration(format!("{} changed after it was applied", m.name)));
             }
@@ -370,9 +416,9 @@ fn verify(statuses: &[Status], applied: &BTreeMap<String, Row>) -> Result<()> {
 /// For each squash file whose replaced migrations are all recorded and which is not yet: records the
 /// file and forgets the replaced rows, in one transaction under the migration lock, with no SQL of the
 /// file run. The new row is baselined when any replaced row was. Gives the files it adopted.
-pub async fn adopt(conn: &dyn Executor, dir: &Path) -> Result<Vec<Migration>> {
+pub async fn adopt(conn: &dyn Executor, layout: impl Into<Layout>) -> Result<Vec<Migration>> {
     let mut done = vec![];
-    for m in list(dir)? {
+    for m in list(layout)? {
         let replaces = m.replaces()?;
         if replaces.is_empty() {
             continue;
@@ -400,25 +446,27 @@ pub async fn adopt(conn: &dyn Executor, dir: &Path) -> Result<Vec<Migration>> {
 }
 
 /// The replaced files that stay on disk must still match what the database recorded for them.
-fn verify_replaced(dir: &Path, rows: &BTreeMap<String, Row>) -> Result<()> {
-    for entry in files::list(dir).map_err(Error::Migration)? {
-        let Some(row) = rows.get(&entry.name) else { continue };
-        let m = Migration::from(entry);
-        if row.checksum != m.checksum()? {
-            return Err(Error::Migration(format!("{} changed after it was applied", m.name)));
+fn verify_replaced(layout: &Layout, rows: &BTreeMap<String, Row>) -> Result<()> {
+    for h in &layout.histories {
+        for entry in files::list(&h.dir).map_err(Error::Migration)? {
+            let record = h.record(&entry.name);
+            let Some(row) = rows.get(&record) else { continue };
+            if row.checksum != files::file_checksum(&entry).map_err(Error::Migration)? {
+                return Err(Error::Migration(format!("{record} changed after it was applied")));
+            }
         }
     }
     Ok(())
 }
 
 /// [`adopt`] after the checks of [`status`] and [`verify`], so a partly applied database or a changed checksum fails before anything is written.
-async fn adopt_if_ready(conn: &dyn Executor, dir: &Path) -> Result<()> {
-    if list(dir)?.iter().any(|m| m.replaces().is_ok_and(|r| !r.is_empty())) {
-        let statuses = status(conn, dir).await?;
+async fn adopt_if_ready(conn: &dyn Executor, layout: &Layout) -> Result<()> {
+    if list(layout)?.iter().any(|m| m.replaces().is_ok_and(|r| !r.is_empty())) {
+        let (graph, statuses) = statuses_of(conn, layout).await?;
         let rows = applied(conn).await?;
-        verify(&statuses, &rows)?;
-        verify_replaced(dir, &rows)?;
-        adopt(conn, dir).await?;
+        verify(&graph, &statuses, &rows)?;
+        verify_replaced(layout, &rows)?;
+        adopt(conn, layout).await?;
     }
     Ok(())
 }
@@ -558,11 +606,11 @@ fn slice_range(slice: Slice, limit: usize) -> Result<(usize, usize)> {
 }
 
 /// The plan of one migration. The lowering of every run happens here, so a migration that does not lower fails before any change.
-fn render_plan(lowering: &Lowering, m: &Migration, direction: Direction, range: (usize, usize), what: String) -> Result<Plan> {
+fn render_plan(lowering: &Lowering, m: &Migration, direction: Direction, range: (usize, usize), what: String, held: &mut [usize]) -> Result<Plan> {
     let dir = m.dir().to_path_buf();
     let file = m.file()?;
     let total = file.operations.len();
-    let start = files::state_before(&dir, &m.name).map_err(Error::Migration)?;
+    let start = m.state_before()?;
     let rendered = render::render(lowering, &m.name, &dir, &file, &start, direction, Some(range)).map_err(Error::Migration)?;
     let mut plan = Plan { migration: m.clone(), direction, range, total, rendered, checksum: m.checksum()?, what, states: vec![], end_state: String::new() };
     // The state after `n` operations of the file, lowered once for each distinct `n`.
@@ -571,14 +619,41 @@ fn render_plan(lowering: &Lowering, m: &Migration, direction: Direction, range: 
         if let Some((_, json)) = known.iter().find(|(k, _)| *k == n) {
             return Ok(json.clone());
         }
-        let state = logical::replay_operations(start.clone(), &file.operations[..n.min(total)]);
+        let state = match &m.node {
+            Some((graph, i)) => {
+                let mut counts = held.to_vec();
+                counts[*i] = n.min(total);
+                replay_counts(graph, &counts)
+            }
+            None => logical::replay_operations(start.clone(), &file.operations[..n.min(total)]),
+        };
         let json = lowered_json(lowering, &state)?;
         known.push((n, json.clone()));
         Ok(json)
     };
     plan.states = plan.bounds().into_iter().map(|(_, n)| after(n)).collect::<Result<_>>()?;
-    plan.end_state = after(if direction == Direction::Up { range.1 } else { range.0 - 1 })?;
+    let end = if direction == Direction::Up { range.1 } else { range.0 - 1 };
+    plan.end_state = after(end)?;
+    if let Some((_, i)) = &m.node {
+        held[*i] = end.min(total);
+    }
     Ok(plan)
+}
+
+/// The state that the first `counts[i]` operations of each file `i` replay to, in apply order. The stored state follows this:
+/// it holds every applied file, not only the files that the one migration in hand needs.
+fn replay_counts(graph: &Graph, counts: &[usize]) -> State {
+    let mut state = State::default();
+    for (n, k) in graph.nodes.iter().zip(counts) {
+        let ops = &n.file.operations;
+        state = logical::replay_operations(state, &ops[..(*k).min(ops.len())]);
+    }
+    state
+}
+
+/// For each file of the graph, how many of its operations the database has applied.
+fn done_counts(statuses: &[Status]) -> Vec<usize> {
+    statuses.iter().map(|s| if s.applied { usize::MAX } else { s.partial.map_or(0, |(done, _)| done) }).collect()
 }
 
 /// The physical state of `state` for the dialect of `lowering`, as the JSON that the state table holds.
@@ -639,18 +714,20 @@ async fn wait_for_running(conn: &dyn Executor) -> Result<()> {
 /// the same checks. With `slice` (`--ops A-B`), `target` names one migration and the plan is the slice of
 /// its operations that follows the ones done. Unless `allow_destructive`, a destructive operation on a table
 /// with rows is refused. This check holds no lock: [`begin_group`] checks again in its transaction.
-pub async fn plan_up(conn: &dyn Executor, lowering: &Lowering, dir: &Path, target: Option<&str>, slice: Option<Slice>, host: Option<Host>, allow_destructive: bool) -> Result<Vec<Plan>> {
+pub async fn plan_up(conn: &dyn Executor, lowering: &Lowering, layout: impl Into<Layout>, target: Option<&str>, slice: Option<Slice>, host: Option<Host>, allow_destructive: bool) -> Result<Vec<Plan>> {
+    let layout = layout.into();
     let lowering = lowering.with_dialect(conn.dialect());
-    adopt_if_ready(conn, dir).await?;
+    adopt_if_ready(conn, &layout).await?;
     ensure_table(conn).await?;
     wait_for_running(conn).await?;
-    let statuses = status(conn, dir).await?;
+    let (graph, statuses) = statuses_of(conn, &layout).await?;
     let rows = applied(conn).await?;
-    verify(&statuses, &rows)?;
+    verify(&graph, &statuses, &rows)?;
+    let mut held = done_counts(&statuses);
     let mut plans = vec![];
     if let Some(slice) = slice {
         let name = target.ok_or_else(|| Error::Migration("--ops needs one named migration".into()))?;
-        let m = find(dir, name)?;
+        let m = statuses[layout.node_of(&graph, name).map_err(Error::Migration)?].migration.clone();
         let row = rows.get(&m.name);
         let total = m.file()?.operations.len();
         let done = row.map_or(0, |r| r.done.min(r.total));
@@ -658,7 +735,7 @@ pub async fn plan_up(conn: &dyn Executor, lowering: &Lowering, dir: &Path, targe
             return Err(Error::Migration(format!("{} is already applied", m.name)));
         }
         let at = position(&statuses, &m.name)?;
-        if let Some(p) = statuses[..at].iter().find(|s| !s.applied && !rows.contains_key(&s.migration.name)) {
+        if let Some(p) = graph.ancestors(at).into_iter().map(|p| &statuses[p]).find(|s| !s.applied && !rows.contains_key(&s.migration.name)) {
             return Err(Error::Migration(format!("the earlier {} is not applied", p.migration.name)));
         }
         let (a, b) = slice_range(slice, total)?;
@@ -668,10 +745,10 @@ pub async fn plan_up(conn: &dyn Executor, lowering: &Lowering, dir: &Path, targe
         if a != done + 1 {
             return Err(Error::Migration(format!("{} has {done} of {total} operations applied; the next slice starts at {} (--ops {}-)", m.name, done + 1, done + 1)));
         }
-        plans.push(render_plan(&lowering, &m, Direction::Up, (a, b), m.name.clone())?);
+        plans.push(render_plan(&lowering, &m, Direction::Up, (a, b), m.name.clone(), &mut held)?);
     } else {
-        let stop = target.map(|t| find(dir, t).and_then(|m| position(&statuses, &m.name))).transpose()?;
-        for s in statuses.iter().enumerate().filter(|(i, s)| !s.applied && stop.is_none_or(|stop| *i <= stop)).map(|(_, s)| s) {
+        let stop = layout.stop_of(&graph, target).map_err(Error::Migration)?.map(|at| graph.closure(at));
+        for s in statuses.iter().enumerate().filter(|(i, s)| !s.applied && stop.as_ref().is_none_or(|set| set.contains(i))).map(|(_, s)| s) {
             let m = &s.migration;
             if let Some((done, total)) = s.partial {
                 return Err(Error::Migration(format!(
@@ -681,7 +758,7 @@ pub async fn plan_up(conn: &dyn Executor, lowering: &Lowering, dir: &Path, targe
                 )));
             }
             let total = m.file()?.operations.len();
-            plans.push(render_plan(&lowering, m, Direction::Up, (1, total.max(1)), m.name.clone())?);
+            plans.push(render_plan(&lowering, m, Direction::Up, (1, total.max(1)), m.name.clone(), &mut held)?);
         }
     }
     for p in &plans {
@@ -699,19 +776,22 @@ pub async fn plan_up(conn: &dyn Executor, lowering: &Lowering, dir: &Path, targe
 /// `Down::To` no migration: `name` is the one newest migration, and the plan is the operations of
 /// the slice, which must end at the operations done.
 #[allow(clippy::too_many_arguments)]
-pub async fn plan_down(conn: &dyn Executor, lowering: &Lowering, dir: &Path, down: Down, slice: Option<(&str, Slice)>, host: Option<Host>, force: bool, allow_destructive: bool) -> Result<Vec<Plan>> {
+pub async fn plan_down(conn: &dyn Executor, lowering: &Lowering, layout: impl Into<Layout>, down: Down, slice: Option<(&str, Slice)>, host: Option<Host>, force: bool, allow_destructive: bool) -> Result<Vec<Plan>> {
+    let layout = layout.into();
     let lowering = lowering.with_dialect(conn.dialect());
-    adopt_if_ready(conn, dir).await?;
+    adopt_if_ready(conn, &layout).await?;
     ensure_table(conn).await?;
     wait_for_running(conn).await?;
-    let statuses = status(conn, dir).await?;
+    let (graph, statuses) = statuses_of(conn, &layout).await?;
     let rows = applied(conn).await?;
-    verify(&statuses, &rows)?;
-    refuse_pending_refresh(conn, &lowering, &statuses).await?;
-    let started: Vec<(usize, &Status)> = statuses.iter().enumerate().filter(|(_, s)| s.applied || s.partial.is_some()).collect();
+    verify(&graph, &statuses, &rows)?;
+    refuse_pending_refresh(conn, &lowering, &graph, &statuses).await?;
+    let started_all: Vec<usize> = statuses.iter().enumerate().filter(|(_, s)| s.applied || s.partial.is_some()).map(|(i, _)| i).collect();
+    let in_scope = |i: &usize| layout.only.is_none_or(|h| statuses[*i].migration.history == h);
+    let started: Vec<(usize, &Status)> = started_all.iter().filter(|i| in_scope(i)).map(|i| (*i, &statuses[*i])).collect();
     let mut plans = vec![];
     let revert: Vec<&Status> = if let Some((name, _)) = slice {
-        let m = find(dir, name)?;
+        let m = statuses[layout.node_of(&graph, name).map_err(Error::Migration)?].migration.clone();
         match started.last() {
             Some((_, last)) if last.migration.name == m.name => vec![*last],
             Some((_, last)) => return Err(Error::Migration(format!("{} is not the newest applied migration ({} is); roll back the newer ones first", m.name, last.migration.name))),
@@ -720,7 +800,10 @@ pub async fn plan_down(conn: &dyn Executor, lowering: &Lowering, dir: &Path, dow
     } else {
         match down {
             Down::To(t) => {
-                let keep = if t == "zero" { None } else { Some(position(&statuses, &find(dir, &t)?.name)?) };
+                let keep = if t == "zero" { None } else { Some(layout.node_of(&graph, &t).map_err(Error::Migration)?) };
+                if let Some(k) = keep.filter(|k| !in_scope(k)) {
+                    return Err(Error::Migration(format!("{} is not in the history that this command works on", statuses[k].migration.name)));
+                }
                 started.into_iter().filter(|(i, _)| keep.is_none_or(|k| *i > k)).map(|(_, s)| s).collect()
             }
             Down::Steps(n) => {
@@ -729,6 +812,16 @@ pub async fn plan_down(conn: &dyn Executor, lowering: &Lowering, dir: &Path, dow
             }
         }
     };
+    // A migration that stays applied must not need a migration that this run reverts.
+    let reverted: BTreeSet<usize> = revert.iter().filter_map(|s| position(&statuses, &s.migration.name).ok()).collect();
+    for &j in started_all.iter().filter(|j| !reverted.contains(j)) {
+        if let Some(i) = graph.ancestors(j).into_iter().find(|i| reverted.contains(i)) {
+            return Err(Error::Migration(format!(
+                "{} needs {}, which this run reverts; roll back {} first",
+                statuses[j].migration.name, statuses[i].migration.name, statuses[j].migration.name
+            )));
+        }
+    }
     if slice.is_none() {
         if let Some(s) = revert.iter().find(|s| s.partial.is_some()) {
             let (done, total) = s.partial.unwrap_or((0, 0));
@@ -748,6 +841,7 @@ pub async fn plan_down(conn: &dyn Executor, lowering: &Lowering, dir: &Path, dow
             )));
         }
     }
+    let mut held = done_counts(&statuses);
     for s in revert.iter().rev() {
         let m = &s.migration;
         let row = rows.get(&m.name);
@@ -763,7 +857,7 @@ pub async fn plan_down(conn: &dyn Executor, lowering: &Lowering, dir: &Path, dow
             }
             None => (1, done.max(1)),
         };
-        plans.push(render_plan(&lowering, m, Direction::Down, range, format!("rolling back {}", m.name))?);
+        plans.push(render_plan(&lowering, m, Direction::Down, range, format!("rolling back {}", m.name), &mut held)?);
     }
     for p in &plans {
         check_plan(conn, p, host)?;
@@ -787,18 +881,9 @@ async fn stored_state(conn: &dyn Executor) -> Result<Option<String>> {
 }
 
 /// The logical state that the applied operations replay to; `None` when no migration has started.
-fn applied_state(statuses: &[Status]) -> Result<Option<State>> {
-    let (mut state, mut any) = (State::default(), false);
-    for s in statuses {
-        let upto = if s.applied { usize::MAX } else if let Some((done, _)) = s.partial { done } else { break };
-        let ops = s.migration.file()?.operations;
-        state = logical::replay_operations(state, &ops[..upto.min(ops.len())]);
-        any = true;
-        if !s.applied {
-            break;
-        }
-    }
-    Ok(any.then_some(state))
+fn applied_state(graph: &Graph, statuses: &[Status]) -> Option<State> {
+    let any = statuses.iter().any(|s| s.applied || s.partial.is_some());
+    any.then(|| replay_counts(graph, &done_counts(statuses)))
 }
 
 /// Whether two snapshots (as JSON) are the same state.
@@ -818,9 +903,9 @@ enum Stand {
     Stale { state: State, json: String, stored: String },
 }
 
-async fn stand(conn: &dyn Executor, lowering: &Lowering, statuses: &[Status]) -> Result<Stand> {
+async fn stand(conn: &dyn Executor, lowering: &Lowering, graph: &Graph, statuses: &[Status]) -> Result<Stand> {
     let stored = stored_state(conn).await?;
-    let Some(state) = applied_state(statuses)? else { return Ok(Stand::Fresh(stored.is_some())) };
+    let Some(state) = applied_state(graph, statuses) else { return Ok(Stand::Fresh(stored.is_some())) };
     let json = lowered_json(lowering, &state)?;
     Ok(match stored {
         None => Stand::Unstored(json),
@@ -845,13 +930,14 @@ pub struct Refresh {
 
 /// The refresh of the applied migrations under `lowering`, read from the database with no change to it. The caller runs it with
 /// [`run_refresh`] after it checked the pending migrations.
-pub async fn plan_refresh(conn: &dyn Executor, lowering: &Lowering, dir: &Path) -> Result<Refresh> {
+pub async fn plan_refresh(conn: &dyn Executor, lowering: &Lowering, layout: impl Into<Layout>) -> Result<Refresh> {
     let lowering = lowering.with_dialect(conn.dialect());
-    refresh_in(conn, &lowering, &status(conn, dir).await?).await
+    let (graph, statuses) = statuses_of(conn, &layout.into()).await?;
+    refresh_in(conn, &lowering, &graph, &statuses).await
 }
 
-async fn refresh_in(conn: &dyn Executor, lowering: &Lowering, statuses: &[Status]) -> Result<Refresh> {
-    let stand = stand(conn, lowering, statuses).await?;
+async fn refresh_in(conn: &dyn Executor, lowering: &Lowering, graph: &Graph, statuses: &[Status]) -> Result<Refresh> {
+    let stand = stand(conn, lowering, graph, statuses).await?;
     let steps = match &stand {
         Stand::Stale { state, stored, .. } => refresh_of(lowering, state, stored)?,
         _ => vec![],
@@ -861,12 +947,13 @@ async fn refresh_in(conn: &dyn Executor, lowering: &Lowering, statuses: &[Status
 
 /// The steps of the refresh that [`run_refresh`] would run, for a database that has the bookkeeping tables and no
 /// change to it: `None` when there are none, or when a table is missing (nothing is created, so a read-only role can ask).
-pub async fn pending_refresh(conn: &dyn Executor, lowering: &Lowering, dir: &Path) -> Result<Option<Vec<Step>>> {
+pub async fn pending_refresh(conn: &dyn Executor, lowering: &Lowering, layout: impl Into<Layout>) -> Result<Option<Vec<Step>>> {
     if !exists(conn, TABLE).await? || !exists(conn, STATE_TABLE).await? {
         return Ok(None);
     }
     let lowering = lowering.with_dialect(conn.dialect());
-    let steps = refresh_in(conn, &lowering, &read_status(conn, dir).await?).await?.steps;
+    let (graph, statuses) = read_statuses(conn, &layout.into()).await?;
+    let steps = refresh_in(conn, &lowering, &graph, &statuses).await?.steps;
     Ok((!steps.is_empty()).then_some(steps))
 }
 
@@ -930,16 +1017,16 @@ pub async fn run_refresh(conn: &dyn Executor, refresh: &Refresh, allow_destructi
 
 /// [`plan_refresh`] and [`run_refresh`] in one call, for a caller that applies the plans of [`plan_up`] itself (the Python and
 /// TypeScript migrators). Gives the steps that it ran.
-pub async fn refresh(conn: &dyn Executor, lowering: &Lowering, dir: &Path, allow_destructive: bool) -> Result<Vec<Step>> {
-    let planned = plan_refresh(conn, lowering, dir).await?;
+pub async fn refresh(conn: &dyn Executor, lowering: &Lowering, layout: impl Into<Layout>, allow_destructive: bool) -> Result<Vec<Step>> {
+    let planned = plan_refresh(conn, lowering, layout).await?;
     run_refresh(conn, &planned, allow_destructive).await?;
     Ok(planned.steps)
 }
 
 /// The check of [`plan_down`]: a rollback starts from the state that the stored state says, so a pending refresh comes first.
-async fn refuse_pending_refresh(conn: &dyn Executor, lowering: &Lowering, statuses: &[Status]) -> Result<()> {
+async fn refuse_pending_refresh(conn: &dyn Executor, lowering: &Lowering, graph: &Graph, statuses: &[Status]) -> Result<()> {
     // No write here, as this check holds no lock: the rollback stores the lowering of the remaining replay.
-    if let Stand::Stale { state, stored, .. } = stand(conn, lowering, statuses).await? {
+    if let Stand::Stale { state, stored, .. } = stand(conn, lowering, graph, statuses).await? {
         let steps = refresh_of(lowering, &state, &stored)?;
         if !steps.is_empty() {
             return Err(Error::Migration(format!(
@@ -1200,9 +1287,10 @@ pub async fn apply(conn: &dyn Driver, plan: &Plan, allow_destructive: bool) -> R
 /// is refused before anything runs: the Python or TypeScript migrator applies it. Before the groups of the
 /// pending migrations, the refresh of the applied state runs (see [`run_refresh`]); `on_refresh` gets its
 /// steps first, when there are any.
-pub async fn upgrade_with(conn: &dyn Driver, lowering: &Lowering, dir: &Path, target: Option<&str>, slice: Option<Slice>, allow_destructive: bool, on_refresh: impl FnOnce(&[Step])) -> Result<Vec<Migration>> {
-    let plans = plan_up(conn, lowering, dir, target, slice, None, allow_destructive).await?;
-    let planned = plan_refresh(conn, lowering, dir).await?;
+pub async fn upgrade_with(conn: &dyn Driver, lowering: &Lowering, layout: impl Into<Layout>, target: Option<&str>, slice: Option<Slice>, allow_destructive: bool, on_refresh: impl FnOnce(&[Step])) -> Result<Vec<Migration>> {
+    let layout = layout.into();
+    let plans = plan_up(conn, lowering, &layout, target, slice, None, allow_destructive).await?;
+    let planned = plan_refresh(conn, lowering, &layout).await?;
     if !planned.steps.is_empty() {
         on_refresh(&planned.steps);
     }
@@ -1219,8 +1307,8 @@ pub async fn upgrade_with(conn: &dyn Driver, lowering: &Lowering, dir: &Path, ta
 }
 
 /// [`upgrade_with`] with no use for the refresh steps.
-pub async fn upgrade(conn: &dyn Driver, lowering: &Lowering, dir: &Path, target: Option<&str>, slice: Option<Slice>, allow_destructive: bool) -> Result<Vec<Migration>> {
-    upgrade_with(conn, lowering, dir, target, slice, allow_destructive, |_| {}).await
+pub async fn upgrade(conn: &dyn Driver, lowering: &Lowering, layout: impl Into<Layout>, target: Option<&str>, slice: Option<Slice>, allow_destructive: bool) -> Result<Vec<Migration>> {
+    upgrade_with(conn, lowering, layout, target, slice, allow_destructive, |_| {}).await
 }
 
 /// The names of the applied migrations, in order.
@@ -1257,8 +1345,8 @@ pub async fn baseline(conn: &dyn Executor, dir: &Path) -> Result<Migration> {
 /// migration was never run here, so its reverse would drop live tables: refused
 /// unless `force`, before anything is reverted. A reverse that is missing is refused
 /// before anything is reverted, and so is a destructive one unless `allow_destructive`.
-pub async fn downgrade(conn: &dyn Driver, lowering: &Lowering, dir: &Path, down: Down, slice: Option<(&str, Slice)>, force: bool, allow_destructive: bool) -> Result<Vec<Migration>> {
-    let plans = plan_down(conn, lowering, dir, down, slice, None, force, allow_destructive).await?;
+pub async fn downgrade(conn: &dyn Driver, lowering: &Lowering, layout: impl Into<Layout>, down: Down, slice: Option<(&str, Slice)>, force: bool, allow_destructive: bool) -> Result<Vec<Migration>> {
+    let plans = plan_down(conn, lowering, layout, down, slice, None, force, allow_destructive).await?;
     let mut done = vec![];
     for plan in plans {
         if apply(conn, &plan, allow_destructive).await? {
@@ -1285,7 +1373,7 @@ mod tests {
 
     #[test]
     fn a_squash_file_with_one_replaced_row_is_a_partial_database() {
-        let m = Migration { name: "0003_squash".into(), path: PathBuf::new() };
+        let m = Migration::bare("0003_squash");
         let replaces = vec!["0001_a".to_owned(), "0002_b".to_owned()];
         let rows = BTreeMap::from([("0001_a".to_owned(), row(1, 1))]);
         assert_eq!(squash_state(&m, &replaces, &rows), Squash::Partial(1));

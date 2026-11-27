@@ -11,7 +11,6 @@
 //! goes into [`Introspection::gaps`].
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
 
 use serde::Deserialize;
 
@@ -1611,14 +1610,15 @@ pub struct Drift {
     pub refresh: Vec<Step>,
 }
 
-/// Compares the live database with the state that the migrations of `dir` replay to, lowered for the dialect of `conn`.
-pub async fn drift(conn: &dyn Executor, lowering: &monorm_core::migrate::logical::Lowering, dir: &Path) -> Result<Drift> {
-    let list = monorm_core::migrate::files::list(dir).map_err(Error::Migration)?;
-    let state = monorm_core::migrate::files::latest_state(dir).map_err(Error::Migration)?;
+/// Compares the live database with the state that the migrations of `layout` replay to, lowered for the dialect of `conn`.
+pub async fn drift(conn: &dyn Executor, lowering: &monorm_core::migrate::logical::Lowering, layout: impl Into<monorm_core::migrate::histories::Layout>) -> Result<Drift> {
+    let layout = layout.into();
+    let graph = layout.graph().map_err(Error::Migration)?;
+    let state = graph.latest_state();
     let schema = lowering.with_dialect(conn.dialect()).schema(&state).map_err(Error::Migration)?;
     let target = monorm_core::migrate::snapshot(&schema).map_err(Error::Migration)?;
-    let refresh = crate::migrate::pending_refresh(conn, lowering, dir).await?.unwrap_or_default();
-    compare(conn, &target).await.map(|(steps, gaps)| Drift { migration: list.last().map(|m| m.name.clone()), steps, gaps, refresh })
+    let refresh = crate::migrate::pending_refresh(conn, lowering, &layout).await?.unwrap_or_default();
+    compare(conn, &target).await.map(|(steps, gaps)| Drift { migration: graph.nodes.last().map(|n| n.record.clone()), steps, gaps, refresh })
 }
 
 /// The live database against `target`: the steps between them and the live gaps.
