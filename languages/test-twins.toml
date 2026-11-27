@@ -226,6 +226,7 @@
 "languages/js/test/schema-warnings.test.ts" = "Twin: the warning tests of test_schema_expressions.py; the file stem differs, so the IDs do not meet"
 "languages/js/test/lazy-write-context.test.ts" = "TypeScript-only: lazy statements use the async stores of Node at their first await"
 "languages/js/test/bind-merge.test.ts" = "TypeScript-only: a JS Decimal loses its scale before it binds; the Python twin is in test_grouped_expressions.py"
+"languages/js/test/app-modules.test.ts" = "add-py: generated per-app modules at run time (import order, early use, the hash check); the Python twin comes with the J3 runtime tests, then remove this entry"
 "languages/js/test/auth/hashers.test.ts" = "The Python twin is in apps/auth/python/tests/test_hashers.py"
 "languages/js/test/auth/auth.test.ts" = "The Python twin is in apps/auth/python/tests/test_auth.py"
 "languages/js/test/auth/password-rules.test.ts" = "The Python twin is in apps/auth/python/tests/test_password_rules.py"

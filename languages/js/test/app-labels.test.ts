@@ -25,7 +25,7 @@ test("an installed app gives its models the identity label.name", (t) => {
   assert.deepEqual([post._meta.name, post._meta.appLabel, post._meta.label], ["Post", "", "Post"]);
   assert.equal(registry.get("auth.User").model, user);
   assert.equal(registry.get("Post").model, post);
-  assert.throws(() => registry.get("User"));
+  assert.throws(() => registry.get("User"), /unknown model/);
   assert.throws(() => registry.get("blog.User"));
 });
 

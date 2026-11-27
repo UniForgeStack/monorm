@@ -114,7 +114,7 @@ test("load resolves an installed app and loads names the way out", (t) => {
   const schema = write(join(dir, "schema.prisma"), PROJECT);
   pkg(join(dir, "node_modules"), "acme-auth", AUTH);
   pkg(join(dir, "node_modules"), "monorm-billing", BILLING);
-  assert.deepEqual(Object.keys(load(schema, { registry: new Registry() })).sort(), ["Invoice", "Post", "User"]);
+  assert.deepEqual(Object.keys(load(schema, { registry: new Registry() })).sort(), ["Post", "acme-auth.User", "monorm-billing.Invoice"]);
   assert.throws(() => loads(PROJECT, { registry: new Registry() }), /app:acme-auth.*use `load\(path\)` or generate/s);
 });
 
