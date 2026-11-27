@@ -69,8 +69,9 @@ model Post {
 The pass also adds `@@index([target_type, target_id])`; `index: false` disables it.
 An equal `@@index` replaces the added index.
 `type:` and `key:` name existing fields instead of created ones.
-A schema in the explicit form moves to the field form with no migration in two cases.
-It keeps its pair `@@index`, or it uses `index: false` and has no pair index.
+A schema in the explicit form moves to the field form when it keeps its pair `@@index`, or when it uses `index: false` and has no pair index.
+The table does not change, but the logical history records the move as a declaration change, so `makemigrations` writes one migration.
+On PostgreSQL that migration has no SQL; on SQLite it rebuilds the table and copies the old columns.
 A created name that collides with a member fails; name an existing field with `type:` or `key:` then.
 `Generic` is only a type on a field with `@generic.relation`; elsewhere it is an unknown type.
 A `Generic` field takes no other attribute, such as `@map`, `@unique` or `@db.*`; use the explicit form for those.

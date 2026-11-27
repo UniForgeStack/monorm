@@ -316,18 +316,21 @@ class _Loaded:
 
     plan: _native.MigrationPlan
     code: dict[tuple[int, int], _Code]  # (group, item) -> function
+    tables: dict[tuple[int, int], dict[str, str]]  # (group, item) -> the final table of each model
 
 
 def _load_plans(layout: _native.MigrationLayout, plans: list[_native.MigrationPlan]) -> list[_Loaded]:
     loaded = []
     for plan in plans:
         code: dict[tuple[int, int], _Code] = {}
+        tables: dict[tuple[int, int], dict[str, str]] = {}
         for k, (_, items) in enumerate(plan.groups):
-            for i, (_, _, entry) in enumerate(items):
+            for i, (_, _, entry, names) in enumerate(items):
                 if entry is not None:
                     # a script sits beside the file of its migration, in the folder of its history
                     code[(k, i)] = _load_code(Path(_native.find_migration(layout, plan.name)[1]).parent, entry)
-        loaded.append(_Loaded(plan, code))
+                    tables[(k, i)] = names
+        loaded.append(_Loaded(plan, code, tables))
     return loaded
 
 
@@ -466,7 +469,7 @@ class Migrator:
                     if run is None:
                         await engine.migration_run_item(tx, plan, k, i)
                     else:
-                        await run(self.db)
+                        await run(self.db._in_code(item.tables[(k, i)]))
             except BaseException:
                 with contextlib.suppress(Exception):
                     await tx.rollback()

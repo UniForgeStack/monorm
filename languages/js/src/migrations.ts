@@ -291,7 +291,7 @@ export function hasCode(directory: string, schema?: string): boolean {
 
 interface Group {
   readonly atomic: boolean;
-  readonly items: readonly { readonly first: number; readonly last: number; readonly entry: string | null }[];
+  readonly items: readonly { readonly first: number; readonly last: number; readonly entry: string | null; readonly tables: Readonly<Record<string, string>> }[];
 }
 
 /** A migration plan with the code of its `run_code` operations, loaded before anything runs. */
@@ -457,7 +457,7 @@ export class Migrator {
           for (const i of group.items.keys()) {
             const run = item.code.get(`${k}:${i}`);
             if (run === undefined) await wait(() => engine.migrationRunItem(tx, plan, k, i));
-            else await run(this.db);
+            else await run(this.db.inCode(group.items[i]!.tables));
           }
         });
       } catch (e) {

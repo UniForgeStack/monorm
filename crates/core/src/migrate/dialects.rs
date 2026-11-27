@@ -70,12 +70,12 @@ fn difference(a: &State, b: &State) -> Option<String> {
 }
 
 /// The lines for each dialect on which `file` (the migration `name`, after `start`) does not lower, in either direction.
-pub fn lowering_warnings(lowering: &logical::Lowering, dir: &Path, name: &str, file: &MigrationFile, start: &State) -> Vec<String> {
+pub fn lowering_warnings(lowering: &logical::Lowering, app: &str, dir: &Path, name: &str, file: &MigrationFile, start: &State) -> Vec<String> {
     let mut out = vec![];
     for dialect in DIALECTS {
         let lowering = lowering.with_dialect(dialect);
         for direction in [Direction::Up, Direction::Down] {
-            if let Err(e) = render::render(&lowering, name, dir, file, start, direction, None) {
+            if let Err(e) = render::render(&lowering, app, name, dir, file, start, direction, None) {
                 let way = if direction == Direction::Up { "up" } else { "down" };
                 out.push(format!("warning: {name} does not lower for {} ({way}): {e}", dialect.name()));
                 break;

@@ -18,7 +18,7 @@ MonOrm ignores the generator block, and it ignores `url`: the URL comes from `mo
 | `@default(uuid())` | Same. |
 | `DateTime @updatedAt` | Not supported. Use `@@timestamps.updated_at("updated_at")` (the `timestamps` extension, [schema-extensions.md](../extensions/schema-extensions.md)). |
 | `Bytes` | Not supported. |
-| `enum` on SQLite | Add `@@storage(text)` or `@@storage(int)` to the enum. PostgreSQL uses a native enum with no change. |
+| `enum` on SQLite | No change: SQLite stores it as text with a `CHECK`. `@@storage(text)` or `@@storage(int)` picks the storage on every database. |
 | `Decimal`, `String[]` on SQLite | Not supported on SQLite. They work on PostgreSQL. |
 | `autoincrement()`, `@@id`, `@@unique`, `@@index`, `@@map`, `@map`, `@relation(...)`, `onDelete`, `Json`, `@db.*` | The same. |
 

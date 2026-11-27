@@ -350,8 +350,9 @@ async def test_a_union_relation_loads_targets_with_string_keys(tmp_path):
         await db.close()
 
 
-@pytest.mark.case("identities::moving_to_the_generic_field_form_needs_no_migration")
-def test_moving_to_the_generic_field_form_needs_no_migration(tmp_path):
+@pytest.mark.case("identities::moving_to_the_generic_field_form_keeps_the_columns")
+def test_moving_to_the_generic_field_form_keeps_the_columns(tmp_path):
+    # the history is logical: the move is a declaration change, and the rebuild copies the old columns
     from monorm import _native
     from monorm.migrations import Migrations
 
@@ -375,8 +376,12 @@ def test_moving_to_the_generic_field_form_needs_no_migration(tmp_path):
         generate(schema)
         registry = monorm.Registry()
         monorm.load(schema, registry=registry)
-        made = Migrations(directory, registry).make("initial")
-        assert (made is None) == (i == 1)
+        migrations = Migrations(directory, registry)
+        made = migrations.make("initial")
+        assert made is not None
+        if i == 1:
+            assert '"target_type", "target_id" FROM "generic_field_tags"' in migrations.sqlmigrate(made.name, dialect="sqlite")
+            assert migrations.make("again") is None
 
 
 async def test_a_proxy_that_keeps_a_generic_field_fails_and_one_without_it_loads(tmp_path):

@@ -259,6 +259,8 @@ class Registry:
         self._project: tuple[str, str] | None = None
         # The path that `load` read: the migration commands take the histories of the project from it.
         self._source: str | None = None
+        # The logical stage of the one compile that built this registry; any change drops it.
+        self._staged: _native.Staged | None = None
 
     def register(self, model: type[Model]) -> None:
         label = model._meta.label
@@ -268,6 +270,7 @@ class Registry:
         self._native = None
         if model._meta.app_label and not _loaded:
             _loaded.append(label)
+        self._staged = None
 
     def get(self, identity: str) -> type[Model]:
         """The model with the identity ``label.Name`` (the plain name when the model has no app)."""
@@ -309,6 +312,7 @@ class Registry:
         self._enums[name] = cls
         self._enum_ir[name] = ir
         self._native = None
+        self._staged = None
 
     def __iter__(self) -> Any:
         return iter(self._models.values())
@@ -406,7 +410,7 @@ class Registry:
                         "class preparation cannot remove inherited members; use define() for this logical view"
                     )
             associations.append((model, ir, fields, relations))
-        native = _native.Schema(prepared_json, classes, package_dirs() if prepared.get("behavior", {}).get("hooks") else None)
+        native = _native.Schema(prepared_json, classes, package_dirs() if prepared.get("behavior", {}).get("hooks") else None, self._staged)
         snapshot._native = native
         read_flags: dict[str, dict[str, Any]] = json.loads(native.read_flags())
         snapshot._behavior = prepared.get("behavior", {})
@@ -474,6 +478,7 @@ class Registry:
         candidate._app_modules = self._app_modules.copy()
         candidate._project = self._project
         candidate._source = self._source
+        candidate._staged = self._staged
         return candidate
 
     def native(self) -> _native.Schema:
@@ -628,6 +633,7 @@ def define(
     members: dict[str, tuple[str, ...]] | None = None,
     model_methods: dict[str, type] | None = None,
     app: dict[str, Any] | None = None,
+    staged: _native.Staged | None = None,
 ) -> dict[str, Any]:
     """Build model classes from a compiled schema (the JSON IR ``monorm compile`` and
     :func:`load` produce). Generated ``models.py`` modules call this.
@@ -643,6 +649,8 @@ def define(
     identity. Its batch alone is incomplete, so the registry builds the native schema when every module is loaded.
     ``members`` and ``model_methods`` then name the models of this app by their plain names.
     A schema of several apps without ``app`` names models by ``label.Model`` there as well, as the result is keyed.
+    ``staged`` is the logical stage of the compile that made ``schema``: migrations of an empty registry lower from it.
+    A batch of an app module has none (a generated module does not compile), so it drops the stage and migrations lower from the IR.
     """
     from .query import BoundQuerySet, QuerySet, use_extensions
 
@@ -755,6 +763,8 @@ def define(
     reg._behavior = _detached(ir.get("behavior", {}))
     reg._identities = _detached(ir.get("identities"))
     if app is None:
+        # a stage describes the whole schema: it fits only the first definition of a registry
+        reg._staged = staged if not destination._models else None
         reg._prepare(None if _REPREPARE else (prepared_json, ir))
     destination._models = reg._models.copy()
     destination._app_modules = reg._app_modules.copy()
@@ -768,6 +778,7 @@ def define(
     destination._dialect = reg._dialect
     destination._schema_extra = {k: v.copy() for k, v in reg._schema_extra.items()}
     destination._native = reg._native
+    destination._staged = reg._staged
     destination._behavior = _detached(reg._behavior)
     destination._identities = _detached(reg._identities)
     return out
@@ -789,12 +800,8 @@ def load(
     ``model_methods`` is as for :func:`define`."""
     packages = _native.project_packages(os.fspath(path))
     target = registry if registry is not None else _default_registry()
-    models = define(
-        _native.compile_schema_file(os.fspath(path), resolve_apps(path, packages), resolve_extensions(), _database_json(database)),
-        registry=target,
-        module=module,
-        model_methods=model_methods,
-    )
+    schema, staged = _native.compile_schema_file_staged(os.fspath(path), resolve_apps(path, packages), resolve_extensions(), _database_json(database))
+    models = define(schema, registry=target, module=module, model_methods=model_methods, staged=staged)
     target._source = os.fspath(path)
     return models
 
@@ -1082,9 +1089,5 @@ def loads(
 ) -> dict[str, Any]:
     """Like :func:`load`, for schema source text: a one-app project with the label ``main`` (``import`` paths resolve against the
     current directory). ``import "app:<name>"`` needs a file: use :func:`load` or generate the models."""
-    return define(
-        _native.compile_schema(source, None, resolve_extensions(), "main", _database_json(database)),
-        registry=registry,
-        module=module,
-        model_methods=model_methods,
-    )
+    schema, staged = _native.compile_schema_staged(source, None, resolve_extensions(), "main", _database_json(database))
+    return define(schema, registry=registry, module=module, model_methods=model_methods, staged=staged)

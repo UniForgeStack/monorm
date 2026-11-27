@@ -17,7 +17,7 @@ import { existsSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { resolveApps } from "./apps.js";
 import { hookPackages, resolveExtensions } from "./packages.js";
-import { call, native, type NativeShape, type NativeSchema } from "./native.js";
+import { call, native, type NativeShape, type NativeSchema, type NativeStaged } from "./native.js";
 import { key as keyOf } from "./value-key.js";
 import { resolve, type Database } from "./db.js";
 import * as references from "./references.js";
@@ -866,6 +866,8 @@ export class Registry {
   private behavior: Record<string, unknown> = {};
   private identities: unknown;
   private nativeSchema: NativeSchema | undefined;
+  /** The logical stage of the compile that built the first definition; any later change drops it. */
+  private staged: NativeStaged | undefined;
   private packageDirs: Record<string, string> | undefined;
   private readonly types = new Map<string, IRType>();
   private built: Map<string, NestedType> | undefined;
@@ -963,6 +965,7 @@ export class Registry {
       this.types.set(identity, t);
       this.built = undefined;
       this.nativeSchema = undefined;
+      this.staged = undefined;
     }
   }
 
@@ -990,6 +993,7 @@ export class Registry {
     }
     this.models.set(meta.label, meta);
     this.nativeSchema = undefined;
+    this.staged = undefined;
   }
 
   /** The shared enum members of this prepared schema, including ContentType. */
@@ -1009,6 +1013,7 @@ export class Registry {
     this.enums.set(identity, e);
     if (!this.enumValues.has(identity)) this.enumValues.set(identity, Object.freeze(Object.fromEntries(e.values.map((v) => [v.name, v.value]))));
     this.nativeSchema = undefined;
+    this.staged = undefined;
   }
 
   /** @internal */
@@ -1031,6 +1036,7 @@ export class Registry {
       }
     }
     this.nativeSchema = undefined;
+    this.staged = undefined;
   }
 
   /** @internal */
@@ -1115,6 +1121,7 @@ export class Registry {
     next.dialect = this.dialect;
     next.behavior = detached(this.behavior);
     next.packageDirs = this.packageDirs;
+    next.staged = this.staged;
     next.identities = detached(this.identities);
     for (const [k, v] of Object.entries(this.extra)) next.extra[k] = [...v];
     return next;
@@ -1138,19 +1145,30 @@ export class Registry {
     for (const k of Object.keys(this.extra)) delete this.extra[k];
     for (const [k, v] of Object.entries(next.extra)) this.extra[k] = [...v];
     this.nativeSchema = next.nativeSchema;
+    this.staged = next.staged;
+  }
+
+  /** @internal */
+  isEmpty(): boolean {
+    return this.models.size === 0;
+  }
+
+  /** @internal: the logical stage that the next native schema carries. */
+  stage(staged: NativeStaged | undefined): void {
+    this.staged = staged;
   }
 
   /** @internal: `prepared` is the prepared schema JSON these models were just built from. */
   prepareFrom(prepared: string, packages?: Record<string, string>): NativeSchema {
     this.packageDirs = packages;
-    this.nativeSchema ??= call(() => new (native().Schema)(prepared, packages));
+    this.nativeSchema ??= call(() => new (native().Schema)(prepared, packages, this.staged));
     return this.nativeSchema;
   }
 
   /** The compiled native schema (cached until models change). */
   native(): NativeSchema {
     if (this.unfinished) throw new TypeError(this.notReadyMessage("schema"));
-    this.nativeSchema ??= call(() => new (native().Schema)(JSON.stringify(this.ir()), this.packageDirs));
+    this.nativeSchema ??= call(() => new (native().Schema)(JSON.stringify(this.ir()), this.packageDirs, this.staged));
     return this.nativeSchema;
   }
 }
@@ -1194,6 +1212,8 @@ export interface DefineOptions {
   readonly members?: Readonly<Record<string, readonly string[]>>;
   /** Set by a generated app module: its schema is one batch of the project, and its models are built once every module of the project is there. */
   readonly app?: AppInfo;
+  /** @internal The logical stage of the compile that made `schema`; it fits the first definition of a registry only. */
+  readonly staged?: NativeStaged;
 }
 
 type Models = Record<string, ModelClass<ModelSpec> & Record<string, unknown>>;
@@ -1293,6 +1313,7 @@ function build(destination: Registry, prepared: string, options: DefineOptions, 
     reg.add(meta);
     out[id] = meta.model;
   }
+  reg.stage(destination.isEmpty() ? options.staged : undefined);
   const flags = JSON.parse(reg.prepareFrom(prepared, hookPackages(ir.behavior as Parameters<typeof hookPackages>[0], options.extensionSchema)).readFlags()) as Record<string, { filtered: boolean; indexes?: string[] }>;
   for (const id of Object.keys(out)) {
     const meta = reg.get(id);
@@ -1336,14 +1357,17 @@ export function load(path: string, options: { readonly registry?: Registry } = {
   if (folder !== undefined) {
     const apps = resolveApps(folder, call(() => native().projectPackages(folder)));
     const anchor = join(folder, "monorm.toml");
-    return define(call(() => native().compileProjectDir(folder, apps, resolveExtensions(anchor))), { ...options, extensionSchema: anchor });
+    const staged = call(() => native().compileProjectDirStaged(folder, apps, resolveExtensions(anchor)));
+    return define(staged.ir, { ...options, extensionSchema: anchor, staged });
   }
-  return define(call(() => native().compileSchemaFile(path, resolveApps(path), resolveExtensions(path))), { ...options, extensionSchema: path });
+  const staged = call(() => native().compileSchemaFileStaged(path, resolveApps(path), resolveExtensions(path)));
+  return define(staged.ir, { ...options, extensionSchema: path, staged });
 }
 
 /** Like {@link load}, for schema source text. `import "app:<name>"` needs a file: use {@link load} or generate the models. */
 export function loads(source: string, options: { readonly registry?: Registry } = {}): Models {
-  return define(call(() => native().compileSchema(source, null, resolveExtensions())), options);
+  const staged = call(() => native().compileSchemaStaged(source, null, resolveExtensions()));
+  return define(staged.ir, { ...options, staged });
 }
 
 /** The metadata of a model object, if `x` is one. */

@@ -261,7 +261,7 @@ test("a union relation loads targets with string keys", async () => {
   } finally { rmSync(dir, { recursive: true }); }
 });
 
-test("moving to the Generic field form needs no migration", async () => {
+test("moving to the Generic field form keeps the columns", async () => {
   const dir = mkdtempSync(join(scratch, "generic-move-"));
   const path = join(dir, "schema.prisma");
   const explicit = `model Tag {\nid Int @id\ntarget_type ContentType?\ntarget_id Int?\nkind ContentType\nobject_id Int\n`
@@ -275,7 +275,13 @@ test("moving to the Generic field form needs no migration", async () => {
       assert.equal(await cli(["--schema", path, "identities"]), 0);
       const registry = new Registry();
       load(path, { registry });
-      assert.equal(new Migrations(join(dir, "migrations"), registry).make("initial") === null, i === 1);
+      const migrations = new Migrations(join(dir, "migrations"), registry);
+      const made = migrations.make("initial");
+      assert.notEqual(made, null);
+      if (i === 1) {
+        assert.ok(migrations.sqlmigrate(made!.name, { dialect: "sqlite" }).includes('"target_type", "target_id" FROM "generic_field_node_tags"'));
+        assert.equal(migrations.make("again"), null);
+      }
     }
   } finally { rmSync(dir, { recursive: true }); }
 });

@@ -147,6 +147,24 @@ class Database:
         # The setting that lists the keys an `unscoped` block opens.
         self._bypass_setting = ""
         self._hard_delete_setting = ""
+        # The final table of each model at the `run_code` operation that runs; None elsewhere.
+        self._tables: dict[str, str] | None = None
+
+    def table_name(self, model: str) -> str:
+        """The final table name of ``model`` (``"Post"``) at the
+        ``run_code`` operation that runs, as the schema names it at that operation."""
+        if self._tables is None:
+            raise RuntimeError("table_name works inside a run_code operation of a migration")
+        try:
+            return self._tables[model]
+        except KeyError:
+            raise KeyError(f"no model {model} at this operation; the models are {', '.join(sorted(self._tables))}") from None
+
+    def _in_code(self, tables: dict[str, str]) -> Database:
+        """A view of this database for one ``run_code`` operation: it shares the root, so it uses the transaction."""
+        view = self.primary
+        view._tables = tables
+        return view
 
     @property
     def primary(self) -> Database:

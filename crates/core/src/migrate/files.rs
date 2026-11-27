@@ -20,6 +20,7 @@ use super::logical::{self, Project, State};
 use super::ops::{FORMAT_VERSION, Form, MigrationFile, OpKind, Operation, RunSql, NOOP};
 use crate::dialect::Dialect;
 use super::generate;
+use super::render;
 use crate::schema::Result;
 
 #[derive(Debug, Clone)]
@@ -272,6 +273,7 @@ impl Default for MakeOptions<'_> {
 
 /// The operations of the next migration for `schema`, with the file name it would get.
 pub fn next(dir: &Path, project: &Project, opts: &MakeOptions) -> Result<(String, MigrationFile)> {
+    check_placeholders(dir, project)?;
     let existing = list(dir)?;
     let previous = latest_state(dir)?;
     let operations = generate(project, &previous, opts.online);
@@ -282,6 +284,16 @@ pub fn next(dir: &Path, project: &Project, opts: &MakeOptions) -> Result<(String
     };
     let name = opts.template.render(opts.template.next_key(&existing), &label);
     Ok((name, MigrationFile::new(operations)))
+}
+
+/// Refuses an unknown model or field in a placeholder of any migration file: `migrate` would refuse it too.
+fn check_placeholders(dir: &Path, project: &Project) -> Result<()> {
+    let mut state = State::default();
+    for (entry, file) in effective(dir)? {
+        render::check_placeholders(&project.lowering, "", &entry.name, dir, &file, &state)?;
+        for op in &file.operations { logical::apply_operation(&mut state, op); }
+    }
+    Ok(())
 }
 
 /// Writes the next migration. `None` when there is nothing to change and `empty` is off.

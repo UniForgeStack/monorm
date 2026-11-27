@@ -53,6 +53,8 @@ pub struct Migration {
     /// The file name without `.json`, and the part of the record name before it.
     stem: String,
     prefix: String,
+    /// The app of its history for a plain `{{Model}}` in its SQL (`""` when no one app owns the history).
+    app: String,
     /// The graph that holds it and its place there.
     node: Option<(Arc<Graph>, usize)>,
 }
@@ -60,12 +62,12 @@ pub struct Migration {
 impl Migration {
     fn of(layout: &Layout, graph: &Arc<Graph>, i: usize) -> Migration {
         let n = &graph.nodes[i];
-        Migration { name: n.record.clone(), path: n.entry.path.clone(), history: n.history, stem: n.entry.name.clone(), prefix: layout.histories[n.history].prefix(), node: Some((graph.clone(), i)) }
+        Migration { name: n.record.clone(), path: n.entry.path.clone(), history: n.history, stem: n.entry.name.clone(), prefix: layout.histories[n.history].prefix(), app: layout.histories[n.history].writer_app().to_owned(), node: Some((graph.clone(), i)) }
     }
 
     #[cfg(test)]
     fn bare(name: &str) -> Migration {
-        Migration { name: name.into(), path: PathBuf::new(), history: 0, stem: name.into(), prefix: String::new(), node: None }
+        Migration { name: name.into(), path: PathBuf::new(), history: 0, stem: name.into(), prefix: String::new(), app: String::new(), node: None }
     }
 
     fn entry(&self) -> MigrationEntry {
@@ -611,7 +613,7 @@ fn render_plan(lowering: &Lowering, m: &Migration, direction: Direction, range: 
     let file = m.file()?;
     let total = file.operations.len();
     let start = m.state_before()?;
-    let rendered = render::render(lowering, &m.name, &dir, &file, &start, direction, Some(range)).map_err(Error::Migration)?;
+    let rendered = render::render(lowering, &m.app, &m.name, &dir, &file, &start, direction, Some(range)).map_err(Error::Migration)?;
     let mut plan = Plan { migration: m.clone(), direction, range, total, rendered, checksum: m.checksum()?, what, states: vec![], end_state: String::new() };
     // The state after `n` operations of the file, lowered once for each distinct `n`.
     let mut known: Vec<(usize, String)> = vec![];

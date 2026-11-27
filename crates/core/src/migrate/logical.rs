@@ -307,26 +307,20 @@ fn written(v: Option<&Value>) -> bool {
 /// Marks each item of a model that holds author-written raw SQL with the `dialect` of the compile.
 /// A compiler-made `CAST({} AS ...)` write expression and the type of a native enum are not author-written.
 fn tag_model(m: &mut Map<String, Value>, dialect: &str) {
-    for f in m.get_mut("fields").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
-        let own_type = f.get("db_type").is_some() && !f.contains_key("enum");
-        let write = matches!(f.get("write_sql"), Some(Value::String(s)) if !s.starts_with("CAST({} AS "));
-        let generated = written(f.get("generated").and_then(|g| g.get("sql")));
-        if own_type || write || generated || ["default_sql", "read_sql", "check"].iter().any(|k| written(f.get(*k))) { tag(f, dialect); }
+    let mut hit: BTreeSet<(&'static str, usize)> = BTreeSet::new();
+    // a walk of the model never fails here: the visit does not return an error
+    let _ = crate::raw_sql::walk(m, |slot, text| {
+        let made = slot.what == "write_sql" && text.starts_with("CAST({} AS ");
+        if !made && !crate::dsl::is_native_slot(text) { hit.insert((slot.collection, slot.item)); }
+        Ok(())
+    });
+    for (i, f) in m.get("fields").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        if f.get("db_type").is_some() && f.get("enum").is_none() { hit.insert(("fields", i)); }
     }
-    for ix in m.get_mut("indexes").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
-        let keys = ix.get("columns").and_then(Value::as_array).is_some_and(|c| c.iter().any(|k| written(k.get("expr"))));
-        if keys || written(ix.get("where")) { tag(ix, dialect); }
+    for (collection, i) in hit {
+        let item = if collection == "sql_view" { m.get_mut(collection) } else { m.get_mut(collection).and_then(|c| c.get_mut(i)) };
+        if let Some(o) = item.and_then(Value::as_object_mut) { tag(o, dialect); }
     }
-    for c in m.get_mut("constraints").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
-        if c.get("kind").and_then(Value::as_str) == Some("check") && written(c.get("expr")) { tag(c, dialect); }
-    }
-    for t in m.get_mut("triggers").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
-        if ["body", "when"].iter().any(|k| written(t.get(*k))) { tag(t, dialect); }
-    }
-    for p in m.get_mut("policies").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
-        if ["using", "with_check"].iter().any(|k| written(p.get(*k))) { tag(p, dialect); }
-    }
-    if let Some(view) = m.get_mut("sql_view").and_then(Value::as_object_mut) { tag(view, dialect); }
 }
 
 /// The value without its `dialect` key (one level).
@@ -348,24 +342,33 @@ pub fn untagged(state: &State) -> State {
     s
 }
 
-/// The first item whose raw SQL was written for a dialect other than `dialect`, in words: the model, the attribute and the dialect.
+/// The first item whose raw SQL was written for a dialect other than `dialect`, in words: the model, the item, the attribute and the dialect.
 fn foreign_fragment(state: &State, dialect: &str) -> Option<String> {
     let other = |v: &Value| v.get(TAG).and_then(Value::as_str).filter(|d| *d != dialect).map(str::to_owned);
     let fail = |at: String, tag: String| format!("{at} holds SQL written for {tag}, so it cannot lower for {dialect}; write the schema for {dialect}, or move the SQL into a `run_sql` with an entry for each dialect");
     for m in &state.models {
         let model = name_of(m);
+        // the first written attribute of each item, by the one list of raw-SQL slots
+        let mut attrs: BTreeMap<(&'static str, usize), &'static str> = BTreeMap::new();
+        if let Some(mut copy) = m.as_object().cloned() {
+            let _ = crate::raw_sql::walk(&mut copy, |slot, text| {
+                if !crate::dsl::is_native_slot(text) { attrs.entry((slot.collection, slot.item)).or_insert(slot.what); }
+                Ok(())
+            });
+        }
         for (key, label) in [("fields", "field"), ("indexes", "index"), ("constraints", "constraint"), ("triggers", "trigger"), ("policies", "policy")] {
-            for item in list_of(m, key) {
+            for (i, item) in list_of(m, key).into_iter().enumerate() {
                 if let Some(t) = other(&item) {
                     let name = item.get("name").and_then(Value::as_str).unwrap_or("(unnamed)");
-                    return Some(fail(format!("model {model}, {label} {name}"), t));
+                    let attr = attrs.get(&(key, i)).copied().unwrap_or(if key == "fields" { "type" } else { "SQL" });
+                    return Some(fail(format!("model {model}, {label} {name}, {attr}"), t));
                 }
             }
         }
         if let Some(t) = m.get("sql_view").and_then(other) { return Some(fail(format!("model {model}, view body"), t)); }
     }
     for f in &state.functions {
-        if let Some(t) = other(f) { return Some(fail(format!("function {}", name_of(f)), t)); }
+        if let Some(t) = other(f) { return Some(fail(format!("function {}, body", name_of(f)), t)); }
     }
     None
 }

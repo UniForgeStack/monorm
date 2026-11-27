@@ -17,6 +17,7 @@ use serde_json::Value;
 use super::files::{self, MakeOptions, MigrationEntry};
 use super::logical::{self, LOp, Project, State};
 use super::ops::{MigrationFile, OpKind, Operation};
+use super::render;
 use crate::dsl::AppUnit;
 use crate::schema::Result;
 
@@ -40,6 +41,15 @@ impl History {
     /// The record name of the file `stem`: `<history name>/<file name>`, or the bare file name for the one history of a plain project.
     pub fn record(&self, stem: &str) -> String {
         if self.name.is_empty() { stem.to_owned() } else { format!("{}/{stem}", self.name) }
+    }
+
+    /// The app whose models a plain `{{Model}}` in a file of this history finds first: the one app that uses the history.
+    /// Empty for the project history, a history that several apps share, and the one history of a plain project.
+    pub fn writer_app(&self) -> &str {
+        match self.labels.as_slice() {
+            [one] => one,
+            _ => "",
+        }
     }
 
     /// The text that starts every record name of this history.
@@ -551,6 +561,9 @@ pub fn next_in(layout: &Layout, project: &Project, opts: &MakeOptions) -> Result
         return Ok(vec![Planned { history: 0, name, file }]);
     }
     let graph = layout.graph()?;
+    for (at, node) in graph.nodes.iter().enumerate() {
+        render::check_placeholders(&project.lowering, layout.histories[node.history].writer_app(), &node.record, node.entry.dir(), &node.file, &graph.state_before(at))?;
+    }
     let previous = graph.latest_state();
     let operations = super::generate(project, &previous, opts.online);
     let owners = Owners { layout, old: &previous, new: &project.state };
@@ -907,6 +920,28 @@ mod tests {
         let apps = vec![app("a", "a/s.prisma", None, None), app("b", "b/s.prisma", None, None)];
         let layout = Layout::of_state(&apps, &only_override, &root, "migrations").unwrap();
         assert!(layout.histories.iter().any(|h| h.labels == ["a"]) && layout.histories.iter().all(|h| h.labels != ["b"]));
+    }
+
+    #[test]
+    fn makemigrations_checks_the_placeholders_of_each_history_as_its_own_app() {
+        use serde_json::json;
+        let root = temp();
+        let layout = two(&root);
+        let model = |app: &str, table: &str| json!({"name": "Invoice", "app": app, "table": table, "fields": [{"name": "id", "column": "id", "type": "big_int", "primary_key": true}]});
+        let ir: crate::ir::SchemaIr = serde_json::from_value(json!({"models": [model("a", "a_invoice"), model("b", "b_invoice")]})).unwrap();
+        let project = Project::of(&ir, &ir, &[]).unwrap();
+        let opts = MakeOptions::default();
+        assert_eq!(make_in(&layout, &project, &opts).unwrap().len(), 2);
+        let seed = |text: &str, needs: &str| format!(r#"{{"version": 2, "dependencies": [{needs}], "operations": [{{"run_sql": {{"sql": "{text}", "portable": true, "reverse_sql": "noop"}}}}]}}"#);
+        let first = |history: &str| std::fs::read_dir(root.join(history)).unwrap().map(|e| e.unwrap().path()).next().unwrap().file_stem().unwrap().to_string_lossy().into_owned();
+        // both apps have `Invoice` and each file needs the files of both: a file of the history of each finds its own
+        let needs = format!(r#""a/{}", "b/{}""#, first("a"), first("b"));
+        std::fs::write(root.join("a/0002_seed.json"), seed("SELECT * FROM {{Invoice}}", &needs)).unwrap();
+        std::fs::write(root.join("b/0002_seed.json"), seed("SELECT * FROM {{Invoice}}", &needs)).unwrap();
+        assert!(next_in(&layout, &project, &opts).is_ok());
+        std::fs::write(root.join("b/0002_seed.json"), seed("SELECT * FROM {{Nope}}", &needs)).unwrap();
+        let e = next_in(&layout, &project, &opts).unwrap_err();
+        assert!(e.contains("b/0002_seed: operation 1") && e.contains("{{Nope}}: unknown model Nope"), "{e}");
     }
 
     #[test]

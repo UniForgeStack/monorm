@@ -6,6 +6,7 @@
 //! dialect, and the physical differ gives the SQL: PostgreSQL renders each operation, SQLite rebuilds
 //! the tables once for the run. The reverse of a run is the diff from its state after to its state before.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::diff::Op;
@@ -52,6 +53,8 @@ pub enum Body {
 pub struct CodeCall {
     pub python: Option<String>,
     pub typescript: Option<String>,
+    /// The final table name of each model, by model identity, in the project state at the operation.
+    pub tables: BTreeMap<String, String>,
 }
 
 impl Rendered {
@@ -108,7 +111,7 @@ enum Unit {
     Schema { ops: Vec<LOp>, before: State, after: State, first: usize, last: usize, atomic: bool },
     /// `state` is the project state at the operation: the names of `{{Model}}` come from it.
     Sql { sql: RunSql, number: usize, atomic: bool, state: State },
-    Code { code: RunCode, number: usize, atomic: bool },
+    Code { code: RunCode, number: usize, atomic: bool, state: State },
     Commit,
 }
 
@@ -155,7 +158,7 @@ fn build(ops: &[Operation], number: &dyn Fn(usize) -> usize, state: &mut State, 
                     return Err(at("run_code cannot be \"atomic\": false; code runs in the transaction of its group".into()));
                 }
                 flush(&mut units, &mut pending, state);
-                units.push(Unit::Code { code: r.clone(), number: n, atomic: op.atomic });
+                units.push(Unit::Code { code: r.clone(), number: n, atomic: op.atomic, state: state.clone() });
             }
             OpKind::Commit => {
                 flush(&mut units, &mut pending, state);
@@ -220,16 +223,38 @@ fn read_sql(dir: &Path, file: &str, name: &str, number: usize) -> Result<String,
 }
 
 /// `text` with each `{{Model}}` and `{{Model.field}}` replaced by the final table or column name of `state` under `lowering`.
-fn with_names(lowering: &Lowering, state: &State, text: &str) -> Result<String, String> {
+/// `app` is the app of the history that holds the file: a plain name finds a model of that app first.
+fn with_names(lowering: &Lowering, app: &str, state: &State, text: &str) -> Result<String, String> {
     if !text.contains("{{") { return Ok(text.to_owned()); }
-    crate::placeholder::Names::of(&lowering.ir(state)?.models).substitute(text)
+    crate::placeholder::Names::of(&lowering.ir(state)?.models).substitute_for(app, text)
+}
+
+/// Errors on a placeholder of a `run_sql` in `file` that names no model or field of the project state at its operation.
+/// It checks the text of each dialect that has one, as `migrate` resolves it, so a wrong name stops the next file early.
+pub fn check_placeholders(lowering: &Lowering, app: &str, name: &str, dir: &Path, file: &MigrationFile, start: &State) -> Result<(), String> {
+    let mut state = start.clone();
+    for unit in build(&file.operations, &|i| i + 1, &mut state, name)? {
+        let Unit::Sql { sql, number, state, .. } = unit else { continue };
+        for dialect in super::dialects::DIALECTS {
+            let dialect = dialect.name();
+            let texts = [
+                sql.forward(dialect).ok().and_then(|f| match f { Forward::Noop => None, Forward::Sql(s) => Some(Ok(s)), Forward::File(f) => Some(Err(f)) }),
+                sql.reverse(dialect).ok().and_then(|r| match r { Reverse::Noop | Reverse::Missing => None, Reverse::Sql(s) => Some(Ok(s)), Reverse::File(f) => Some(Err(f)) }),
+            ];
+            for text in texts.into_iter().flatten() {
+                let text = match text { Ok(s) => s, Err(f) => read_sql(dir, &f, name, number)? };
+                with_names(lowering, app, &state, &text).map_err(|e| format!("{name}: operation {number}: {e}"))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn sql_step(number: usize, text: String) -> Step {
     Step::new(format!("Run SQL (operation {number})"), text, None, vec![])
 }
 
-fn item(lowering: &Lowering, unit: &Unit, direction: Direction, dir: &Path, name: &str) -> Result<Option<Item>, String> {
+fn item(lowering: &Lowering, app: &str, unit: &Unit, direction: Direction, dir: &Path, name: &str) -> Result<Option<Item>, String> {
     Ok(match unit {
         Unit::Commit => None,
         Unit::Schema { ops, before, after, first, last, atomic } => {
@@ -252,16 +277,20 @@ fn item(lowering: &Lowering, unit: &Unit, direction: Direction, dir: &Path, name
                     Reverse::Missing => return Err(format!("{name}: operation {number} (run_sql) has no reverse; add \"reverse_sql\" (or \"reverse_file\"), or \"noop\" if there is nothing to undo")),
                 },
             };
-            let text = text.map(|t| with_names(lowering, state, &t).map_err(at)).transpose()?;
+            let text = text.map(|t| with_names(lowering, app, state, &t).map_err(at)).transpose()?;
             text.map(|t| Item { first: *number, last: *number, body: Body::Sql(vec![sql_step(*number, t)]) })
         }
-        Unit::Code { code, number, .. } => {
+        Unit::Code { code, number, state, .. } => {
+            let tables = || -> Result<BTreeMap<String, String>, String> {
+                let ir = lowering.ir(state).map_err(|e| format!("{name}: operation {number}: {e}"))?;
+                Ok(crate::placeholder::Names::of(&ir.models).tables())
+            };
             let call = match direction {
-                Direction::Up => Some(CodeCall { python: code.python.clone(), typescript: code.typescript.clone() }),
+                Direction::Up => Some(CodeCall { python: code.python.clone(), typescript: code.typescript.clone(), tables: tables()? }),
                 Direction::Down => match &code.reverse {
                     None => return Err(format!("{name}: operation {number} (run_code) has no reverse; add \"reverse\" (or \"noop\" if there is nothing to undo)")),
                     Some(CodeReverse::Noop(_)) => None,
-                    Some(CodeReverse::Code(c)) => Some(CodeCall { python: c.python.clone(), typescript: c.typescript.clone() }),
+                    Some(CodeReverse::Code(c)) => Some(CodeCall { python: c.python.clone(), typescript: c.typescript.clone(), tables: tables()? }),
                 },
             };
             call.map(|c| Item { first: *number, last: *number, body: Body::Code(c) })
@@ -323,10 +352,10 @@ pub fn needs_no_transaction(sql: &str) -> bool {
     words.iter().any(|w| w == "CONCURRENTLY" || w == "VACUUM") || words.windows(2).any(|w| PAIRS.contains(&(w[0].as_str(), w[1].as_str())))
 }
 
-/// Renders operations `range` (numbers from 1, both ends included; all by default) of `file`. `start`
-/// is the logical state before the file. The SQL is for the dialect of `lowering`. A reverse that is missing, a file that is missing and a statement
+/// Renders operations `range` (numbers from 1, both ends included; all by default) of `file`. `app` is the app of the history of `file`
+/// (`""` when no one app owns it). `start` is the logical state before the file. The SQL is for the dialect of `lowering`. A reverse that is missing, a file that is missing and a statement
 /// that needs `"atomic": false` are errors here, so the caller finds them before it changes anything.
-pub fn render(lowering: &Lowering, name: &str, dir: &Path, file: &MigrationFile, start: &State, direction: Direction, range: Option<(usize, usize)>) -> Result<Rendered, String> {
+pub fn render(lowering: &Lowering, app: &str, name: &str, dir: &Path, file: &MigrationFile, start: &State, direction: Direction, range: Option<(usize, usize)>) -> Result<Rendered, String> {
     let ops = &file.operations;
     let (a, b) = range.unwrap_or((1, ops.len()));
     if ops.is_empty() {
@@ -342,7 +371,7 @@ pub fn render(lowering: &Lowering, name: &str, dir: &Path, file: &MigrationFile,
     let mut groups = vec![];
     let mut current = Group { atomic: true, items: vec![] };
     for unit in order {
-        let made = item(lowering, unit, direction, dir, name)?;
+        let made = item(lowering, app, unit, direction, dir, name)?;
         if matches!(unit, Unit::Commit) {
             groups.push(std::mem::replace(&mut current, Group { atomic: true, items: vec![] }));
         } else if !atomic_of(unit) {

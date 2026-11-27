@@ -395,6 +395,23 @@ fn check_compares_extension_locks_and_python_facades() {
 }
 
 #[test]
+fn makemigrations_and_its_check_refuse_an_unknown_placeholder_in_a_migration_file() {
+    let dir = std::env::temp_dir().join(format!("monorm-cli-placeholder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("schema.prisma"), SCHEMA).unwrap();
+    assert!(monorm(&dir, &["makemigrations", "--name", "start"]).status.success());
+    std::fs::write(dir.join("migrations/0002_seed.json"), r#"{"version": 2, "operations": [{"run_sql": {"sql": "SELECT * FROM {{Nope}}", "portable": true, "reverse_sql": "noop"}}]}"#).unwrap();
+    for args in [&["makemigrations", "--check"][..], &["makemigrations", "--empty"]] {
+        let run = monorm(&dir, args);
+        assert_eq!(run.status.code(), Some(1), "{args:?}");
+        assert!(text(&run.stderr).contains("{{Nope}}: unknown model Nope"), "{}", text(&run.stderr));
+    }
+    assert_eq!(std::fs::read_dir(dir.join("migrations")).unwrap().count(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn fmt_native_is_offline_idempotent_and_preserves_imports_comments_and_history() {
     let dir = std::env::temp_dir().join(format!("monorm-cli-native-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1118,15 +1135,15 @@ fn the_apps_table_builds_the_project_and_reports_a_wrong_app_with_its_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-const PG_ENUM: &str = "datasource db {\n  provider = \"postgresql\"\n}\n\nenum Role {\n  member\n  admin\n}\n\nmodel Member {\n  id   Int  @id\n  role Role\n}\n";
+const PG_ENUM: &str = "datasource db {\n  provider = \"postgresql\"\n}\n\nenum Role {\n  member\n  admin\n}\n\nmodel Member {\n  id   Int  @id\n  role Role\n  name String\n  @@check(raw(\"length(name) > 0\"), name: \"name_ok\")\n}\n";
 
 #[test]
 fn sqlmigrate_dialect_shows_the_sql_of_another_dialect_and_makemigrations_warns_when_it_does_not_port() {
     let dir = project("sqlmigrate-dialect", &[("schema.prisma", PG_ENUM)]);
     let made = monorm(&dir, &["makemigrations"]);
     assert!(made.status.success(), "{}", text(&made.stderr));
-    assert!(text(&made.stderr).contains("warning: 0001_initial does not lower for sqlite (up): 0001_initial: operation 1: enum Role"), "{}", text(&made.stderr));
-    assert!(!text(&made.stderr).contains("for postgres"), "{}", text(&made.stderr));
+    assert!(text(&made.stderr).contains("warning: 0001_initial does not lower for sqlite (up): 0001_initial: operation 1: model Member, constraint name_ok, expr holds SQL written for postgres"), "{}", text(&made.stderr));
+    assert!(!text(&made.stderr).contains("does not lower for postgres"), "{}", text(&made.stderr));
     assert_eq!(monorm(&dir, &["makemigrations", "--check"]).status.code(), Some(0));
 
     let postgres = monorm(&dir, &["sqlmigrate", "1"]);
@@ -1135,7 +1152,7 @@ fn sqlmigrate_dialect_shows_the_sql_of_another_dialect_and_makemigrations_warns_
     assert_eq!(text(&same.stdout), text(&postgres.stdout));
     let sqlite = monorm(&dir, &["sqlmigrate", "1", "--dialect", "sqlite"]);
     assert_eq!(sqlite.status.code(), Some(1));
-    assert!(text(&sqlite.stderr).contains("0001_initial: operation 1") && text(&sqlite.stderr).contains("enum Role"), "{}", text(&sqlite.stderr));
+    assert!(text(&sqlite.stderr).contains("0001_initial: operation 1") && text(&sqlite.stderr).contains("written for postgres"), "{}", text(&sqlite.stderr));
     assert_eq!(monorm(&dir, &["sqlmigrate", "1", "--dialect", "mysql"]).status.code(), Some(2));
     let _ = std::fs::remove_dir_all(&dir);
 

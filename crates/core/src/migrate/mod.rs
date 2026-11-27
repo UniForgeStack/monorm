@@ -301,7 +301,7 @@ pub fn render_migration(lowering: &logical::Lowering, dir: &std::path::Path, nam
     let entry = files::find(dir, name)?;
     let file = files::read(&entry)?;
     let start = files::state_before(dir, &entry.name)?;
-    let rendered = render::render(lowering, &entry.name, dir, &file, &start, direction, None)?;
+    let rendered = render::render(lowering, "", &entry.name, dir, &file, &start, direction, None)?;
     let title = format!("{} ({})", entry.name, if direction == render::Direction::Up { "up" } else { "down" });
     Ok(rendered.text(&title))
 }
@@ -314,7 +314,7 @@ pub fn render_migration_in(lowering: &logical::Lowering, layout: &histories::Lay
     let graph = layout.graph()?;
     let at = layout.node_of(&graph, name)?;
     let node = &graph.nodes[at];
-    let rendered = render::render(lowering, &node.record, node.entry.dir(), &node.file, &graph.state_before(at), direction, None)?;
+    let rendered = render::render(lowering, layout.histories[node.history].writer_app(), &node.record, node.entry.dir(), &node.file, &graph.state_before(at), direction, None)?;
     let title = format!("{} ({})", node.record, if direction == render::Direction::Up { "up" } else { "down" });
     Ok(rendered.text(&title))
 }

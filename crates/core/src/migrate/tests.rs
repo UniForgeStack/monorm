@@ -2588,8 +2588,13 @@ fn run_sql_file(body: &str) -> ops::MigrationFile {
 
 /// The SQL text that the file runs for `dialect`, or the error of the render.
 fn run_sql_text(project: &logical::Project, file: &ops::MigrationFile, dialect: crate::dialect::Dialect, direction: render::Direction) -> std::result::Result<Vec<String>, String> {
+    run_sql_text_of(project, "", file, dialect, direction)
+}
+
+/// [`run_sql_text`] for a file of the history of the app `app`.
+fn run_sql_text_of(project: &logical::Project, app: &str, file: &ops::MigrationFile, dialect: crate::dialect::Dialect, direction: render::Direction) -> std::result::Result<Vec<String>, String> {
     let lowering = project.lowering.with_dialect(dialect);
-    let rendered = render::render(&lowering, "0002_x", std::path::Path::new("."), file, &project.state, direction, None)?;
+    let rendered = render::render(&lowering, app, "0002_x", std::path::Path::new("."), file, &project.state, direction, None)?;
     Ok(rendered.groups.iter().flat_map(|g| &g.items).flat_map(|i| match &i.body {
         render::Body::Sql(steps) => steps.iter().map(|s| s.sql.clone()).collect(),
         render::Body::Code(_) => vec![],
@@ -2622,6 +2627,7 @@ fn a_bare_string_without_portable_and_a_foreign_dialect_are_read_errors() {
     assert!(read(r#"{"file": "a.sql"}"#).contains("\"file\" is one string"));
     assert!(read(r#"{"sql": {"mysql": "SELECT 1"}}"#).contains("names the dialect \"mysql\""));
     assert!(read(r#"{"sql": {}}"#).contains("empty object"));
+    assert!(read(r#"{"sql": {"postgres": "SELECT 1", "sqlite": "SELECT 1"}, "portable": true}"#).contains("does not apply"));
 }
 
 #[test]
@@ -2648,6 +2654,20 @@ fn placeholders_give_the_final_table_and_column_names() {
         assert_eq!(up, ["UPDATE \"posts\" SET \"title\" = '{{ not }}' FROM \"users\" -- \"email\"\n$f$ \"posts\" $f$"]);
         assert_eq!(run_sql_text(&project, &file, dialect, Down).unwrap(), ["DELETE FROM \"posts\""]);
     }
+}
+
+#[test]
+fn a_plain_placeholder_in_a_file_of_an_app_finds_a_model_of_that_app_first() {
+    use crate::dialect::Dialect::Postgres;
+    use render::Direction::Up;
+    let model = |app: &str, table: &str| json!({"name": "Invoice", "app": app, "table": table, "fields": [id()]});
+    let project = project_of(json!({"models": [model("orders", "ord_invoice"), model("billing", "invoice")]}));
+    let file = run_sql_file(r#"{"sql": "SELECT * FROM {{Invoice}}, {{billing.Invoice}}", "portable": true, "reverse_sql": "noop"}"#);
+    assert_eq!(run_sql_text_of(&project, "orders", &file, Postgres, Up).unwrap(), ["SELECT * FROM \"ord_invoice\", \"invoice\""]);
+    assert_eq!(run_sql_text_of(&project, "billing", &file, Postgres, Up).unwrap(), ["SELECT * FROM \"invoice\", \"invoice\""]);
+    // a file that no one app owns cannot choose between the two
+    let e = run_sql_text_of(&project, "", &file, Postgres, Up).unwrap_err();
+    assert!(e.contains("ambiguous") && e.contains("orders.Invoice"), "{e}");
 }
 
 #[test]
@@ -2679,6 +2699,24 @@ fn a_placeholder_uses_the_state_at_its_operation_so_a_deleted_model_still_resolv
     ]}"#).unwrap();
     let text = run_sql_text(&project, &first, Postgres, Up).unwrap();
     assert_eq!(text[0], "INSERT INTO \"posts\" (title) VALUES ('x')");
+}
+
+#[test]
+fn makemigrations_refuses_an_unknown_placeholder_in_any_existing_file() {
+    let project = project_of(blog(vec![], json!({})));
+    let dir = std::env::temp_dir().join(format!("monorm-placeholder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let opts = files::MakeOptions::default();
+    files::make(&dir, &project, &opts).unwrap().unwrap();
+    // a later migration, written by hand, names a model that does not exist
+    std::fs::write(dir.join("0002_seed.json"), r#"{"version": 2, "operations": [{"run_sql": {"sql": {"postgres": "SELECT 1", "sqlite": "SELECT * FROM {{Nope}}"}, "reverse_sql": {"postgres": "noop", "sqlite": "noop"}}}]}"#).unwrap();
+    let before = std::fs::read_dir(&dir).unwrap().count();
+    let e = files::make(&dir, &project, &files::MakeOptions { empty: true, ..files::MakeOptions::default() }).unwrap_err();
+    assert!(e.contains("0002_seed: operation 1") && e.contains("{{Nope}}: unknown model Nope"), "{e}");
+    assert!(files::next(&dir, &project, &opts).is_err(), "--check goes through `next`");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before, "no file is written");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 const RAW_SCHEMA: &str = r#"
@@ -2753,7 +2791,7 @@ fn a_fragment_of_another_dialect_fails_the_lowering_with_the_model_and_the_attri
     use crate::dialect::Dialect::{Postgres, Sqlite};
     let (_, project) = compile_for(RAW_SCHEMA, Postgres).unwrap();
     let err = project.lowering.with_dialect(Sqlite).ir(&project.state).err().unwrap();
-    assert!(err.contains("model Post, ") && err.contains("written for postgres") && err.contains("cannot lower for sqlite"), "{err}");
+    assert!(err.contains("model Post, index post_title_idx, where holds") && err.contains("written for postgres") && err.contains("cannot lower for sqlite"), "{err}");
     project.lowering.with_dialect(Postgres).ir(&project.state).unwrap();
 }
 

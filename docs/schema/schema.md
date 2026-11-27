@@ -69,7 +69,7 @@ values use text storage; `String @db.Uuid` retains UUID conversion. Dates use
 windows, CTEs, sliced prefetch, bulk updates and `union()` / `union_all()` of
 `select()` queries use the shared query APIs.
 
-Unsupported features fail schema validation: exact Decimal, arrays, native enums,
+Unsupported features fail schema validation: exact Decimal, arrays,
 PostgreSQL extensions and declared SQL functions, native type overrides and SQL
 conversion templates, comments, exclusion constraints, covering indexes, non-btree
 index methods, operator classes, explicit NULL ordering in indexes, index storage
@@ -448,6 +448,7 @@ step carries a warning. A removed or reordered value recreates the type: the old
 renamed, the new one created, every column using it converted through text (defaults
 dropped and restored), and the old type dropped. That fails if rows still hold a removed
 value, and says so in a warning.
+On SQLite a native enum is a text column with the same `CHECK` constraint, so one history serves both dialects.
 
 | Attribute | Meaning |
 |---|---|
@@ -870,6 +871,8 @@ Use the [write-rules extension](../extensions/write-rules.md) to protect a model
 
 `raw("...")`, a quoted SQL text, `@db.*` of a type that the compiler does not know, `@@trigger` bodies, `@@policy` conditions, view bodies and function bodies are SQL that the author wrote for one database.
 `{{Model}}` in such a text gives the quoted final table name, and `{{Model.field}}` the quoted final column name.
+The name follows the rule of a model name in a schema: a plain name finds a model of the app of the text first, then the one other app that has it; `{{label.Model}}` names the app, and an ambiguous plain name is an error.
+The table has the prefix of its app.
 `generate` and `migrate` replace the placeholder once, after the last pass, so an extension that adds a raw fragment (for example `@@history.track(when: ...)`) can use it.
 The logical migration state keeps the `{{...}}` text, so a change of `table_prefix` or `@@map` changes the name and not the migration file.
 A native expression (`@@check(views > 0)`) is not raw: its `{{` inside a string literal stays as it is.
@@ -878,6 +881,10 @@ A name that no model has gives an error that names the model and the attribute, 
 The logical state tags each such fragment with the dialect of the compile.
 The tag is no part of a difference: the same schema on SQLite and on PostgreSQL gives no operation.
 Lowering for another dialect fails before any change, and the error names the model, the attribute and both dialects.
+SQL that the compiler or an extension made (a generated column, a soft-delete index, a history trigger) has no tag: it lowers for every dialect.
+This holds for a schema file and for the first `load()` or `loads()` into an empty `Registry`.
+A `Registry` from `define()`, from generated models, or from a second `loads()` into the same `Registry` has no logical stage: its compiler-made SQL carries the tag of the compile dialect.
+`migrate`, `makemigrations` and `makemigrations --check` refuse a `{{...}}` that no model has, in every migration file.
 To stay portable, use native expressions, or move the SQL into a `run_sql` operation with an entry for each dialect.
 `@@trigger` with its own body has no portable form: a PostgreSQL body is a `plpgsql` block and a SQLite body is a statement list.
 
@@ -1120,7 +1127,7 @@ live database, so it works offline and gives the same files everywhere.
   The SQL is the diff of the physical schema before the run and after it.
   `migrate` lowers every pending run first, and it fails before it changes anything when one does not lower.
   An extension that the history needs and the project does not load is such a failure: the error names the extension and the migration.
-  `makemigrations` lowers the new file for each dialect and warns for a dialect where it does not lower, for example a native enum on SQLite.
+  `makemigrations` lowers the new file for each dialect and warns for a dialect where it does not lower, for example a raw `@@check` written for PostgreSQL.
 * **One state for every dialect.** The project compiles for each dialect, and the logical states must be equal.
   A difference is an error that names the model and the part. A dialect where the project does not compile is skipped with a warning.
 * **Down** is the operations in reverse, bottom to top, each one reversed. `rollback` lowers the run in the other direction. A `run_sql`
@@ -1208,10 +1215,13 @@ The text of a `run_sql` (`sql`, `file`, `reverse_sql`, `reverse_file`) is one of
 * the value `"noop"`, which runs nothing for that dialect (`"sqlite": "noop"`, or `"reverse_sql": "noop"`).
 
 One string without `"portable": true` is an error, and so is a dialect other than `postgres` and `sqlite`.
+`"portable": true` with an object keyed by dialect is an error too.
 An object that has no entry for the dialect of the database fails before any change, in `migrate`, `rollback` and `sqlmigrate`.
 The check runs when `migrate` renders every pending migration, before the first one runs.
 
 `{{Model}}` in the text gives the quoted final table name, and `{{Model.field}}` the quoted final column name.
+A file of the history of one app finds a plain name in that app first, then in the one other app that has it; write `{{label.Model}}` to name a model of another app when two have the name.
+A file in the project history, in a history that several apps share, or in a project without apps belongs to no app, so a plain name there must be unique across the apps.
 The name is the name of the model in the logical state at that operation, so a model that a later migration deletes still resolves.
 Text with `{{` that is not a placeholder (for example `{{ x }}` or `{{a.b.c.d}}`) stays as it is.
 A name that no model has gives an error that names the placeholder.
@@ -1237,6 +1247,10 @@ Queries on `db` inside it, and ORM queries
 on that database, go into that transaction, so they see the new columns. A
 `db.transaction()` block in the function is a savepoint that inherits the migration's transaction (an explicit `isolation` or `timeout` there raises `QueryError`), and `db.on_commit()` callbacks run
 after the migration commits. An error rolls back the group and drops the callbacks. `makemigrations --empty name` writes a file with no operations, for hand-written steps.
+
+`db.table_name("Author")` (TypeScript: `db.tableName("Author")`) gives the final table name of a model at this operation,
+as the history names it, so one step runs on both dialects: `await db.execute(f"UPDATE {db.table_name('Author')} SET ...")`.
+It gives the name unquoted, and it raises for a model that does not exist at this operation, or when it runs outside a `run_code` operation.
 
 The models are the current ones, not the models at the time of the migration. Model
 queries in a code operation also pick up today's query defaults and extensions. A later model

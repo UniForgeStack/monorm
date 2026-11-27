@@ -4,7 +4,9 @@ use monorm_core::{app_split::split_by_app, behavior::merge_definition, dsl::{com
 const TOML: &str = "[database]\nprovider = \"sqlite\"\n[apps]\ncommon = \"common/common.prisma\"\norders = \"orders/orders.prisma\"\nsales = { path = \"sales/sales.prisma\", prefix = \"s_\" }\n";
 
 fn project() -> SchemaIr {
-    let dir = std::env::temp_dir().join(format!("monorm-split-{}", std::process::id()));
+    // each call has its own directory: the tests of this file run in parallel
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!("monorm-split-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&dir);
     for (path, text) in [
         ("monorm.toml", TOML),

@@ -342,3 +342,48 @@ def test_cli_migrate_with_a_data_step_and_no_database_is_a_usage_error(tmp_path)
     done = subprocess.run(base, cwd=tmp_path, env=env, capture_output=True, text=True)
     assert done.returncode == 2, done.stderr
     assert "no database" in done.stderr, done.stderr
+
+
+TABLES = """
+async def run(db):
+    assert db.table_name("Author") == "blog_author", db.table_name("Author")
+    assert db.table_name("Tag") == "tag"
+    try:
+        db.table_name("Nobody")
+    except KeyError as e:
+        assert "Author" in str(e), e
+    else:
+        raise AssertionError("an unknown model must fail")
+    await db.execute(f"INSERT INTO {db.table_name('Author')} (name) VALUES ('Ann')")
+"""
+
+MAPPED = """
+model Author {
+  id   BigInt @id @default(autoincrement())
+  name String
+
+  @@map("blog_author")
+}
+
+model Tag {
+  id BigInt @id
+}
+"""
+
+
+async def test_a_code_step_finds_a_table_by_model_name(tmp_path):
+    schema = tmp_path / "schema.prisma"
+    migrations = Migrations(tmp_path / "migrations", schema)
+    schema.write_text(SQLITE + MAPPED)
+    migrations.make()
+    data_migration(migrations, "0002_tables", "data.py", TABLES)
+    registry = Registry()
+    monorm.loads(SQLITE + MAPPED, registry=registry)
+    db = await monorm.connect(f"sqlite://{tmp_path / 'app.db'}", max_connections=1, default=False, registry=registry)
+    try:
+        assert [m.name for m in await Migrator(db, migrations).upgrade()] == ["0001_initial", "0002_tables"]
+        assert await db._fetch_text("SELECT name FROM blog_author") == [("Ann",)]
+        with pytest.raises(RuntimeError, match="inside a run_code operation"):
+            db.table_name("Author")
+    finally:
+        await db.close()

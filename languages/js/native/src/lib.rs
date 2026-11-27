@@ -537,6 +537,23 @@ pub struct JsSchema {
     migrations: Arc<Migratable>,
 }
 
+/// The logical stage of one compile, with the compiled schema JSON. It stays opaque to JavaScript, which
+/// only hands it back to `Schema`.
+#[napi(js_name = "Staged")]
+pub struct JsStaged {
+    project: Arc<migrate::logical::Project>,
+    ir: String,
+}
+
+#[napi]
+impl JsStaged {
+    /// The compiled schema JSON, as `compileSchema` returns it.
+    #[napi(getter)]
+    pub fn ir(&self) -> String {
+        self.ir.clone()
+    }
+}
+
 /// What the migration commands lower from. A schema file compiles to it for each dialect. The
 /// schema of a registry carries one stage only, so its project is built on first use.
 struct Migratable {
@@ -545,8 +562,8 @@ struct Migratable {
 }
 
 impl Migratable {
-    fn ready(project: migrate::logical::Project) -> Self {
-        Migratable { project: std::sync::OnceLock::from(Ok(Arc::new(project))), source: None }
+    fn ready(project: Arc<migrate::logical::Project>) -> Self {
+        Migratable { project: std::sync::OnceLock::from(Ok(project)), source: None }
     }
 
     fn of_ir(ir: ir::SchemaIr) -> Self {
@@ -563,7 +580,7 @@ impl Migratable {
 }
 
 impl JsSchema {
-    fn build(mut ir: ir::SchemaIr, packages: Option<std::collections::BTreeMap<String, String>>, project: Option<migrate::logical::Project>) -> napi::Result<Self> {
+    fn build(mut ir: ir::SchemaIr, packages: Option<std::collections::BTreeMap<String, String>>, project: Option<Arc<migrate::logical::Project>>) -> napi::Result<Self> {
         monorm_core::behavior::prepare(&mut ir, Some("typescript")).map_err(schema_err)?;
         let migrations = match project {
             Some(project) => Migratable::ready(project),
@@ -670,11 +687,13 @@ impl JsSchema {
         plan::unique_row_update(&self.inner, Target::new(self.inner.dialect), &op, &p).map_err(engine_err)
     }
 
+    /// `staged` is the logical stage that the compile of `schema_json` left: migrations lower from it, so
+    /// the SQL that the compiler and the extensions made stays portable.
     #[napi(constructor)]
-    pub fn new(schema_json: String, packages: Option<std::collections::BTreeMap<String, String>>) -> napi::Result<Self> {
+    pub fn new(schema_json: String, packages: Option<std::collections::BTreeMap<String, String>>, staged: Option<&JsStaged>) -> napi::Result<Self> {
         let ir: ir::SchemaIr =
             ir::SchemaIr::from_json(&schema_json).map_err(schema_err)?;
-        Self::build(ir, packages, None)
+        Self::build(ir, packages, staged.map(|s| s.project.clone()))
     }
 
     /// The schema file `path`, compiled for its own dialect and checked on each other one: it carries the
@@ -688,7 +707,7 @@ impl JsSchema {
             Js(env.raw()).emit_warning(warning, "SchemaWarning")?;
         }
         let (ir, _) = monorm_core::dsl::check(compiled.compiled.ir).map_err(schema_err)?;
-        Self::build(ir, None, Some(compiled.project))
+        Self::build(ir, None, Some(Arc::new(compiled.project)))
     }
 
     /// SQL for an operation with parameters inlined. For debugging and tests only.
@@ -856,7 +875,8 @@ impl MigrationPlan {
     }
 
     /// JSON `[{atomic, items: [{first, last, entry}]}]`: for each group whether it runs in a transaction,
-    /// and its items, `entry` being the `file:function` of a code item (null for SQL).
+    /// and its items, `entry` being the `file:function` of a code item (null for SQL) and `tables` the final table name
+    /// of each model, by model identity, at that item (empty for SQL).
     #[napi(getter)]
     pub fn groups(&self) -> String {
         let groups: Vec<_> = self
@@ -869,11 +889,11 @@ impl MigrationPlan {
                     .items
                     .iter()
                     .map(|i| {
-                        let entry = match &i.body {
-                            migrate::render::Body::Code(c) => engine_migrate::Host::TypeScript.entry(c).map(str::to_owned),
-                            migrate::render::Body::Sql(_) => None,
+                        let (entry, tables) = match &i.body {
+                            migrate::render::Body::Code(c) => (engine_migrate::Host::TypeScript.entry(c).map(str::to_owned), c.tables.clone()),
+                            migrate::render::Body::Sql(_) => (None, Default::default()),
                         };
-                        serde_json::json!({"first": i.first, "last": i.last, "entry": entry})
+                        serde_json::json!({"first": i.first, "last": i.last, "entry": entry, "tables": tables})
                     })
                     .collect();
                 serde_json::json!({"atomic": g.atomic, "items": items})
@@ -2004,6 +2024,16 @@ pub fn compile_schema(env: &Env, source: String, path: Option<String>, extension
     compiled(env, project)
 }
 
+/// `compileSchema` with the logical stage of the compile.
+#[napi]
+pub fn compile_schema_staged(env: &Env, source: String, path: Option<String>, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<JsStaged> {
+    let apps = installed(None, extensions)?;
+    let project = monorm_core::dsl::compile_project_with(&source, path.as_deref().map(std::path::Path::new), &apps).map_err(schema_err)?;
+    let logical = project.logical.as_ref().ok_or_else(|| schema_err("this compile mode has no logical stage".to_owned()))?;
+    let stage = migrate::logical::Project::of(logical, &project.ir, &apps.extensions).map_err(schema_err)?;
+    Ok(JsStaged { project: Arc::new(stage), ir: compiled(env, project)? })
+}
+
 /// `npx monorm`: the `monorm` command line (`monorm_cli`). Resolves to the exit code; output
 /// goes to the process's stdout / stderr.
 #[cfg(feature = "cli")]
@@ -2105,10 +2135,9 @@ pub fn project_packages(dir: String) -> napi::Result<Vec<String>> {
     Ok(apps.into_iter().filter_map(|a| match a.source { monorm_core::settings::AppSource::Installed(package) => Some(package), _ => None }).collect())
 }
 
-/// Compiles the project of the settings in `dir`: its `[apps]` and its `[database]`.
-#[napi]
-pub fn compile_project_dir(env: &Env, dir: String, apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<String> {
-    let settings = monorm_core::settings::Settings::load(Path::new(&dir)).map_err(schema_err)?;
+/// What the compile of the project of the settings in `dir` reads: its `[apps]`, its `[database]` and the installed apps.
+fn project_input(dir: &str, apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<monorm_core::dsl::Installed> {
+    let settings = monorm_core::settings::Settings::load(Path::new(dir)).map_err(schema_err)?;
     let entries = settings.apps().map_err(schema_err)?;
     if entries.is_empty() {
         return Err(schema_err(format!("{}: the settings have no [apps]; list the schema file as an app, e.g. main = \"schema.prisma\"", dir)));
@@ -2116,8 +2145,36 @@ pub fn compile_project_dir(env: &Env, dir: String, apps: Option<std::collections
     let mut installed = installed(apps, extensions)?;
     installed.database = settings.database().map_err(schema_err)?;
     installed.project = entries;
+    Ok(installed)
+}
+
+/// Compiles the project of the settings in `dir`: its `[apps]` and its `[database]`.
+#[napi]
+pub fn compile_project_dir(env: &Env, dir: String, apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<String> {
+    let installed = project_input(&dir, apps, extensions)?;
     let project = monorm_core::dsl::compile_project_file_with(Path::new(&dir), &installed).map_err(schema_err)?;
     compiled(env, project)
+}
+
+/// A staged compile of a schema file or of a project folder: the logical stage, checked on each dialect, and the IR.
+fn staged_compile(env: &Env, path: &Path, installed: &monorm_core::dsl::Installed) -> napi::Result<JsStaged> {
+    let c = migrate::dialects::compile(path, installed).map_err(schema_err)?;
+    for warning in &c.warnings {
+        Js(env.raw()).emit_warning(warning, "SchemaWarning")?;
+    }
+    Ok(JsStaged { project: Arc::new(c.project), ir: compiled(env, c.compiled)? })
+}
+
+/// `compileSchemaFile` with the logical stage of the compile, checked on each dialect.
+#[napi]
+pub fn compile_schema_file_staged(env: &Env, path: String, apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<JsStaged> {
+    staged_compile(env, Path::new(&path), &installed(apps, extensions)?)
+}
+
+/// `compileProjectDir` with the logical stage of the compile, checked on each dialect.
+#[napi]
+pub fn compile_project_dir_staged(env: &Env, dir: String, apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<JsStaged> {
+    staged_compile(env, Path::new(&dir), &project_input(&dir, apps, extensions)?)
 }
 
 /// `models.ts` source for a schema file; the runtime is imported from `runtime`.

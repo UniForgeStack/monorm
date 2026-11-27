@@ -345,6 +345,24 @@ export class Database {
     return held;
   }
 
+  /** @internal The final table of each model at the `run_code` operation that runs; null elsewhere. */
+  tables: Readonly<Record<string, string>> | null = null;
+
+  /** The final table name of `model` (`"Post"`) at the `run_code` operation that runs, as the schema names it at that operation. */
+  tableName(model: string): string {
+    if (this.tables === null) throw new Error("tableName works inside a run_code operation of a migration");
+    const table = this.tables[model];
+    if (table === undefined) throw new Error(`no model ${model} at this operation; the models are ${Object.keys(this.tables).sort().join(", ")}`);
+    return table;
+  }
+
+  /** @internal A view of this database for one `run_code` operation: it shares the root, so it uses the transaction. */
+  inCode(tables: Readonly<Record<string, string>>): Database {
+    const view = this.primary;
+    view.tables = tables;
+    return view;
+  }
+
   /** This database without its replicas: every statement goes to the primary. */
   get primary(): Database {
     const view = new Database(this.base, this.url, this.registry, [], this.allowUnfilteredWrites);

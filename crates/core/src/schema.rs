@@ -421,6 +421,7 @@ impl Schema {
             }
             None => None,
         };
+        crate::features::emulate(&mut ir);
         crate::features::validate(&ir)?;
         let model_index: HashMap<String, usize> = ir
             .models

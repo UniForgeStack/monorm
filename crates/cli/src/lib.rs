@@ -562,7 +562,7 @@ async fn command(argv: &[String], host: Host) -> Result<i32> {
                     print_operations(&p.file.operations);
                     let here = p.file.operations.iter().filter(|o| matches!(o.kind, files::ops::OpKind::Logical(_) | files::ops::OpKind::Separate { .. })).count();
                     if here > 0 {
-                        for warning in files::dialects::lowering_warnings(&project.lowering, &history.dir, &history.record(&p.name), &p.file, &start) { eprintln!("{warning}"); }
+                        for warning in files::dialects::lowering_warnings(&project.lowering, history.writer_app(), &history.dir, &history.record(&p.name), &p.file, &start) { eprintln!("{warning}"); }
                     }
                     changes += here;
                     for op in &p.file.operations { files::logical::apply_operation(&mut start, op); }
@@ -596,7 +596,7 @@ async fn command(argv: &[String], host: Host) -> Result<i32> {
                     (None, Some(s)) => s.clone(),
                     (None, None) => Default::default(),
                 };
-                for warning in files::dialects::lowering_warnings(&project.lowering, &history.dir, &record, file, &start) { eprintln!("{warning}"); }
+                for warning in files::dialects::lowering_warnings(&project.lowering, history.writer_app(), &history.dir, &record, file, &start) { eprintln!("{warning}"); }
             }
         }
         "squashmigrations" => {

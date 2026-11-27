@@ -171,7 +171,8 @@ impl Form {
         match self {
             Form::Text(t) if !portable && t != NOOP => Err(format!("run_sql \"{field}\" is one string; write an object keyed by dialect ({}) or add \"portable\": true", dialect_names())),
             Form::Text(_) => Ok(()),
-            Form::PerDialect(m) => match m.keys().find(|k| !DIALECT_NAMES.contains(&k.as_str())) {
+            Form::PerDialect(_) if portable => Err(format!("run_sql \"{field}\" is an object keyed by dialect, so \"portable\": true does not apply; remove one of the two")),
+            Form::PerDialect(m) => match m.keys().find(|k| !super::dialects::DIALECTS.iter().any(|d| d.name() == k.as_str())) {
                 Some(k) => Err(format!("run_sql \"{field}\" names the dialect {k:?}; the dialects are {}", dialect_names())),
                 None if m.is_empty() => Err(format!("run_sql \"{field}\" is an empty object; name a dialect ({})", dialect_names())),
                 None => Ok(()),
@@ -180,10 +181,8 @@ impl Form {
     }
 }
 
-const DIALECT_NAMES: [&str; 2] = ["postgres", "sqlite"];
-
 fn dialect_names() -> String {
-    DIALECT_NAMES.join(", ")
+    super::dialects::DIALECTS.iter().map(|d| d.name()).collect::<Vec<_>>().join(", ")
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

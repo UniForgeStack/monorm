@@ -1,14 +1,18 @@
 //! Table and column placeholders in SQL text: `{{Model}}`, `{{Model.field}}`.
 //!
 //! A placeholder is `{{`, one to three identifiers joined by dots, and `}}`. Any other text with `{{` stays as it is.
-//! The text of a model name is its identity ([`crate::model_ref::identity`]), so `{{label.Model}}` works when an app has a label.
+//! A model name is its identity ([`crate::model_ref::identity`]), so `{{label.Model}}` works when an app has a label.
+//! A plain name finds a model of the writer's own app first, then the one other app that has it, as in a schema file.
+//! The table is the final one: the prefix of its app is in it.
 //! A placeholder with a model becomes the quoted table name; with a field it becomes the quoted column name.
 
 use std::collections::HashMap;
 
 use monorm::sql::ident;
 
-use crate::ir::{ConstraintIr, ModelIr, SchemaIr};
+use serde_json::Value;
+
+use crate::ir::{ModelIr, SchemaIr};
 
 /// One placeholder in a text: the byte range of `{{...}}` and its dotted parts.
 #[derive(Debug, PartialEq, Eq)]
@@ -59,11 +63,12 @@ pub fn substitute(text: &str, mut resolve: impl FnMut(&[&str]) -> Result<String,
 /// The final table of each model and the final column of each of its fields, by model identity.
 pub struct Names {
     models: HashMap<String, (String, HashMap<String, String>)>,
+    declared: Vec<(String, String)>,
 }
 
 impl Names {
     pub fn of(models: &[ModelIr]) -> Names {
-        let mut names = Names { models: HashMap::new() };
+        let mut names = Names { models: HashMap::new(), declared: vec![] };
         names.add(models);
         names
     }
@@ -73,14 +78,28 @@ impl Names {
         for m in models {
             let columns = m.fields.iter().map(|f| (f.name.clone(), f.column.clone())).collect();
             self.models.insert(crate::model_ref::identity(&m.app, &m.name), (m.table.clone(), columns));
+            self.declared.retain(|(app, name)| !(*app == m.app && *name == m.name));
+            self.declared.push((m.app.clone(), m.name.clone()));
         }
     }
 
+    /// The final table name of each model, by model identity.
+    pub fn tables(&self) -> std::collections::BTreeMap<String, String> {
+        self.models.iter().map(|(identity, (table, _))| (identity.clone(), table.clone())).collect()
+    }
+
     /// The quoted table name for a path of one part (a model), or the quoted column name for a model and a field.
-    /// A model identity can hold a dot (`label.Model`), so the longest model prefix wins.
-    pub fn resolve(&self, path: &[&str]) -> Result<String, String> {
+    /// `writer_app` is the app of the text that holds the placeholder (`""` for a text that no app owns).
+    /// A model identity can hold a dot (`label.Model`), so the longest model prefix wins; a plain name goes through the app scope.
+    pub fn resolve(&self, writer_app: &str, path: &[&str]) -> Result<String, String> {
         for cut in (1..=path.len()).rev() {
-            let model = path[..cut].join(".");
+            let written = path[..cut].join(".");
+            let model = if cut == 1 && !self.models.contains_key(&written) {
+                let scope = crate::model_ref::Scope::new(self.declared.iter().map(|(a, n)| (a.as_str(), n.as_str())));
+                let found = scope.find(writer_app, &written).map_err(|e| format!("{{{{{}}}}}: {e}", path.join(".")))?;
+                let Some(identity) = found else { continue };
+                identity
+            } else { written };
             let Some((table, columns)) = self.models.get(&model) else { continue };
             return match &path[cut..] {
                 [] => Ok(ident(table)),
@@ -91,9 +110,14 @@ impl Names {
         Err(format!("{{{{{}}}}}: unknown model {}", path.join("."), path[..path.len().min(2)].join(".")))
     }
 
-    /// The text with every placeholder resolved.
+    /// The text with every placeholder resolved, as a text of the app `writer_app` writes it.
+    pub fn substitute_for(&self, writer_app: &str, text: &str) -> Result<String, String> {
+        substitute(text, |path| self.resolve(writer_app, path))
+    }
+
+    /// [`Names::substitute_for`] a text that no app owns.
     pub fn substitute(&self, text: &str) -> Result<String, String> {
-        substitute(text, |path| self.resolve(path))
+        self.substitute_for("", text)
     }
 }
 
@@ -107,51 +131,16 @@ pub fn resolve_ir(ir: &mut SchemaIr) -> Result<(), String> {
     let resolve_models = |models: &mut [ModelIr]| -> Result<(), String> {
         for m in models {
             let model = m.name.clone();
-            let is_native = |path: &str| native.iter().any(|(mm, p)| *mm == model && p == path);
-            let at = |what: String, text: &mut String, skip: bool| -> Result<(), String> {
-                if skip { return Ok(()); }
-                *text = names.substitute(text).map_err(|e| format!("model {model}, {what}: {e}"))?;
+            let m_app = m.app.clone();
+            let Value::Object(mut json) = serde_json::to_value(&*m).map_err(|e| e.to_string())? else { continue };
+            let mut changed = false;
+            crate::raw_sql::walk(&mut json, |slot, text| {
+                if slot.path.as_ref().is_some_and(|p| native.iter().any(|(mm, np)| *mm == model && np == p)) { return Ok(()); }
+                let resolved = names.substitute_for(&m_app, text).map_err(|e| format!("model {model}, {}: {e}", slot.label))?;
+                if resolved != *text { *text = resolved; changed = true; }
                 Ok(())
-            };
-            for f in &mut m.fields {
-                let n = f.name.clone();
-                if let Some(t) = &mut f.check { at(format!("field {n} check"), t, is_native(&format!("field:{n}")))?; }
-                if let Some(g) = &mut f.generated { at(format!("field {n} generated"), &mut g.sql, is_native(&format!("generated:{n}")))?; }
-                for (what, t) in [("default", &mut f.default_sql), ("read_sql", &mut f.read_sql), ("write_sql", &mut f.write_sql)] {
-                    if let Some(t) = t { at(format!("field {n} {what}"), t, false)?; }
-                }
-            }
-            for (i, ix) in m.indexes.iter_mut().enumerate() {
-                for (k, key) in ix.columns.iter_mut().enumerate() {
-                    if let Some(t) = &mut key.expr { at(format!("index {i} key {k}"), t, is_native(&format!("index:{i}:key:{k}")))?; }
-                }
-                if let Some(t) = &mut ix.where_ { at(format!("index {i} where"), t, is_native(&format!("index:{i}:where")))?; }
-            }
-            for (i, c) in m.constraints.iter_mut().enumerate() {
-                match c {
-                    ConstraintIr::Check { expr, .. } => at(format!("check {i}"), expr, is_native(&format!("check:{i}")))?,
-                    ConstraintIr::Exclude { elements, where_, .. } => {
-                        for (k, e) in elements.iter_mut().enumerate() {
-                            if let Some(t) = &mut e.column.expr { at(format!("exclude {i} key {k}"), t, is_native(&format!("exclude:{i}:key:{k}")))?; }
-                        }
-                        if let Some(t) = where_ { at(format!("exclude {i} where"), t, is_native(&format!("exclude:{i}:where")))?; }
-                    }
-                    _ => {}
-                }
-            }
-            for t in &mut m.triggers {
-                let n = t.name.clone();
-                for (what, text) in [("when", &mut t.when), ("body", &mut t.body)] {
-                    if let Some(text) = text { at(format!("trigger {n} {what}"), text, false)?; }
-                }
-            }
-            for p in &mut m.policies {
-                let n = p.name.clone();
-                for (what, text) in [("using", &mut p.using), ("with check", &mut p.with_check)] {
-                    if let Some(text) = text { at(format!("policy {n} {what}"), text, false)?; }
-                }
-            }
-            if let Some(v) = &mut m.sql_view { at("view body".into(), &mut v.body, false)?; }
+            })?;
+            if changed { *m = serde_json::from_value(Value::Object(json)).map_err(|e| e.to_string())?; }
         }
         Ok(())
     };
@@ -162,7 +151,8 @@ pub fn resolve_ir(ir: &mut SchemaIr) -> Result<(), String> {
     }
     for rule in &mut ir.behavior.write_rules {
         if let Some(sql) = rule.condition.as_mut().and_then(|c| c.sql.as_mut()) {
-            *sql = names.substitute(sql).map_err(|e| format!("model {}, write rule {}: {e}", rule.model, rule.name))?;
+            let app = rule.model.split_once('.').map_or("", |(app, _)| app);
+            *sql = names.substitute_for(app, sql).map_err(|e| format!("model {}, write rule {}: {e}", rule.model, rule.name))?;
         }
     }
     Ok(())
@@ -202,5 +192,39 @@ mod tests {
         assert!(n.substitute("{{Nope}}").unwrap_err().contains("unknown model Nope"));
         assert!(n.substitute("{{Post.nope}}").unwrap_err().contains("model Post has no field nope"));
         assert!(n.substitute("{{Nope.x}}").unwrap_err().contains("unknown model Nope.x"));
+    }
+
+    #[test]
+    fn the_table_map_holds_the_final_table_of_each_model_identity() {
+        let tag: ModelIr = serde_json::from_value(json!({"name": "Tag", "table": "blog_tag", "fields": []})).unwrap();
+        let mut n = names();
+        n.add(&[tag]);
+        let tables: Vec<(String, String)> = n.tables().into_iter().collect();
+        assert_eq!(tables, [("Post".to_string(), "blog_post".to_string()), (crate::model_ref::identity("", "Tag"), "blog_tag".to_string())]);
+    }
+
+    fn two_apps() -> Names {
+        let model = |app: &str, table: &str| -> ModelIr {
+            serde_json::from_value(json!({"name": "Invoice", "app": app, "table": table, "fields": [{"name": "total", "column": "total_c", "type": "int"}]})).unwrap()
+        };
+        let note: ModelIr = serde_json::from_value(json!({"name": "Note", "app": "billing", "table": "note", "fields": []})).unwrap();
+        Names::of(&[model("orders", "ord_invoice"), model("billing", "invoice"), note])
+    }
+
+    #[test]
+    fn an_identity_gives_the_table_with_the_prefix_of_its_app() {
+        let n = two_apps();
+        assert_eq!(n.substitute("{{orders.Invoice}} {{billing.Invoice.total}}").unwrap(), "\"ord_invoice\" \"total_c\"");
+    }
+
+    #[test]
+    fn a_plain_name_finds_the_own_app_first_then_the_one_other_app() {
+        let n = two_apps();
+        assert_eq!(n.substitute_for("orders", "{{Invoice}}").unwrap(), "\"ord_invoice\"");
+        assert_eq!(n.substitute_for("billing", "{{Invoice}}").unwrap(), "\"invoice\"");
+        assert_eq!(n.substitute_for("orders", "{{Note}}").unwrap(), "\"note\"");
+        let err = n.substitute("{{Invoice}}").unwrap_err();
+        assert!(err.contains("ambiguous") && err.contains("orders.Invoice"), "{err}");
+        assert!(n.substitute("{{shop.Invoice}}").unwrap_err().contains("unknown model shop.Invoice"));
     }
 }

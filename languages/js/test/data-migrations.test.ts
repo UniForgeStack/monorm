@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { Migrations, Migrator, Registry, connect, type Database, type Migration } from "../src/index.js";
+import { Migrations, Migrator, Registry, connect, loads, type Database, type Migration } from "../src/index.js";
 import { DATABASE_URL } from "./helpers.js";
 import { appendOp, writeMigration } from "./planned.js";
 
@@ -256,4 +256,46 @@ test("npx monorm migrate with a data step and no database is a usage error", () 
   const done = spawnSync(process.execPath, [CLI, "--schema", "schema.prisma", "--dir", "migrations", "migrate"], { cwd: dir, env, encoding: "utf8" });
   assert.equal(done.status, 2, done.stderr);
   assert.ok(done.stderr.includes("no database"), done.stderr);
+});
+
+const TABLES = `
+export async function run(db) {
+  if (db.tableName("Author") !== "blog_author") throw new Error("Author is " + db.tableName("Author"));
+  if (db.tableName("Tag") !== "tag") throw new Error("Tag is " + db.tableName("Tag"));
+  let unknown = "";
+  try { db.tableName("Nobody"); } catch (e) { unknown = String(e); }
+  if (!unknown.includes("Author")) throw new Error("an unknown model must fail: " + unknown);
+  await db.execute(\`INSERT INTO \${db.tableName("Author")} (name) VALUES ('Ann')\`);
+}
+`;
+
+const MAPPED = `
+model Author {
+  id   BigInt @id @default(autoincrement())
+  name String
+
+  @@map("blog_author")
+}
+
+model Tag {
+  id BigInt @id
+}
+`;
+
+test("a code step finds a table by model name", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "monorm-data-tables-"));
+  const schema = join(dir, "schema.prisma");
+  const migrations = new Migrations(join(dir, "migrations"), schema);
+  const text = 'datasource db {\n  provider = "sqlite"\n}\n' + MAPPED;
+  writeFileSync(schema, text);
+  migrations.make();
+  const second = migrations.make("tables", { empty: true })!;
+  addCode(migrations, second, "0002_tables.ts", TABLES);
+  const registry = new Registry();
+  loads(text, { registry });
+  const db = await connect(`sqlite://${join(dir, "app.db")}`, { maxConnections: 1, default: false, registry });
+  opened.push(db);
+  assert.deepEqual((await new Migrator(db, migrations).upgrade()).map((m) => m.name), ["0001_initial", "0002_tables"]);
+  assert.deepEqual(await db.fetchText("SELECT name FROM blog_author"), [["Ann"]]);
+  assert.throws(() => db.tableName("Author"), /inside a run_code operation/);
 });

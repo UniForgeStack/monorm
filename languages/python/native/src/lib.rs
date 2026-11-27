@@ -209,6 +209,12 @@ struct PySchema {
     migrations: Arc<Migratable>,
 }
 
+/// The logical stage of one compile. It stays opaque to Python, which only hands it back to `Schema`.
+#[pyclass(frozen, module = "monorm._native", name = "Staged")]
+struct PyStaged {
+    project: Arc<migrate::logical::Project>,
+}
+
 /// What the migration commands lower from. A schema file compiles to it for each dialect. The
 /// schema of a registry carries one stage only, so its project is built on first use.
 struct Migratable {
@@ -217,8 +223,8 @@ struct Migratable {
 }
 
 impl Migratable {
-    fn ready(project: migrate::logical::Project) -> Self {
-        Migratable { project: std::sync::OnceLock::from(Ok(Arc::new(project))), source: None }
+    fn ready(project: Arc<migrate::logical::Project>) -> Self {
+        Migratable { project: std::sync::OnceLock::from(Ok(project)), source: None }
     }
 
     fn of_ir(ir: ir::SchemaIr) -> Self {
@@ -235,7 +241,7 @@ impl Migratable {
 }
 
 impl PySchema {
-    fn build(py: Python<'_>, mut ir: ir::SchemaIr, classes: Option<&Bound<'_, PyDict>>, packages: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, project: Option<migrate::logical::Project>) -> PyResult<Self> {
+    fn build(py: Python<'_>, mut ir: ir::SchemaIr, classes: Option<&Bound<'_, PyDict>>, packages: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, project: Option<Arc<migrate::logical::Project>>) -> PyResult<Self> {
         monorm_core::behavior::prepare(&mut ir, Some("python")).map_err(schema_err)?;
         let migrations = match project {
             Some(project) => Migratable::ready(project),
@@ -261,11 +267,12 @@ impl PySchema {
     #[new]
     /// `packages` maps an extension id to its package directory, for the libraries that the hook bindings name.
     /// Without `packages` the hook bindings stay unresolved: migrations and code generation need no library.
-    #[pyo3(signature = (schema_json, classes = None, packages = None))]
-    fn new(py: Python<'_>, schema_json: &str, classes: Option<&Bound<'_, PyDict>>, packages: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<Self> {
+    /// `staged` is the logical stage that the compile of `schema_json` left: migrations lower from it, so the SQL that the compiler and the extensions made stays portable.
+    #[pyo3(signature = (schema_json, classes = None, packages = None, staged = None))]
+    fn new(py: Python<'_>, schema_json: &str, classes: Option<&Bound<'_, PyDict>>, packages: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, staged: Option<&PyStaged>) -> PyResult<Self> {
         let ir: ir::SchemaIr =
             ir::SchemaIr::from_json(schema_json).map_err(schema_err)?;
-        Self::build(py, ir, classes, packages, None)
+        Self::build(py, ir, classes, packages, staged.map(|s| s.project.clone()))
     }
 
     /// The schema file `path`, compiled for its own dialect and checked on each other one: it carries the
@@ -282,7 +289,7 @@ impl PySchema {
             PyErr::warn(py, &category, &message, 1)?;
         }
         let (ir, _) = monorm_core::dsl::check(compiled.compiled.ir).map_err(schema_err)?;
-        Self::build(py, ir, None, None, Some(compiled.project))
+        Self::build(py, ir, None, None, Some(Arc::new(compiled.project)))
     }
 
     /// `Engine.prepare_read` without a connection: `sql()` and `inspect()` only.
@@ -499,11 +506,12 @@ impl MigrationPlan {
         self.inner.what.clone()
     }
 
-    /// `[(atomic, [(first, last, entry)])]`: for each group whether it runs in a transaction, and its
-    /// items, `entry` being the `file:function` of a code item (`None` for SQL).
+    /// `[(atomic, [(first, last, entry, tables)])]`: for each group whether it runs in a transaction, and its
+    /// items, `entry` being the `file:function` of a code item (`None` for SQL) and `tables` the final table
+    /// name of each model, by model identity, at that item (empty for SQL).
     #[getter]
     #[allow(clippy::type_complexity)]
-    fn groups(&self) -> Vec<(bool, Vec<(usize, usize, Option<String>)>)> {
+    fn groups(&self) -> Vec<(bool, Vec<(usize, usize, Option<String>, std::collections::BTreeMap<String, String>)>)> {
         self.inner
             .rendered
             .groups
@@ -513,11 +521,11 @@ impl MigrationPlan {
                     .items
                     .iter()
                     .map(|i| {
-                        let entry = match &i.body {
-                            migrate::render::Body::Code(c) => engine_migrate::Host::Python.entry(c).map(str::to_owned),
-                            migrate::render::Body::Sql(_) => None,
+                        let (entry, tables) = match &i.body {
+                            migrate::render::Body::Code(c) => (engine_migrate::Host::Python.entry(c).map(str::to_owned), c.tables.clone()),
+                            migrate::render::Body::Sql(_) => (None, Default::default()),
                         };
-                        (i.first, i.last, entry)
+                        (i.first, i.last, entry, tables)
                     })
                     .collect();
                 (g.atomic, items)
@@ -1680,6 +1688,32 @@ fn emit_warnings(py: Python<'_>, project: &monorm_core::dsl::CompiledProject) ->
     Ok(())
 }
 
+/// `compile_schema` with the logical stage of the compile.
+#[pyfunction]
+#[pyo3(signature = (source, path = None, extensions = None, label = None, database = None))]
+fn compile_schema_staged(py: Python<'_>, source: &str, path: Option<&str>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, label: Option<&str>, database: Option<&str>) -> PyResult<(String, PyStaged)> {
+    let mut apps = installed(None, extensions, database)?;
+    apps.root_label = label.unwrap_or_default().to_owned();
+    let project = monorm_core::dsl::compile_project_with(source, path.map(std::path::Path::new), &apps).map_err(schema_err)?;
+    let logical = project.logical.as_ref().ok_or_else(|| schema_err("this compile mode has no logical stage".into()))?;
+    let staged = PyStaged { project: Arc::new(migrate::logical::Project::of(logical, &project.ir, &apps.extensions).map_err(schema_err)?) };
+    Ok((compiled(py, project)?, staged))
+}
+
+/// `compile_schema_file` with the logical stage of the compile, checked on each dialect.
+#[pyfunction]
+#[pyo3(signature = (path, apps = None, extensions = None, database = None))]
+fn compile_schema_file_staged(py: Python<'_>, path: &str, apps: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, database: Option<&str>) -> PyResult<(String, PyStaged)> {
+    let (installed, entry) = file_input(path, apps, extensions, database)?;
+    let c = migrate::dialects::compile(&entry, &installed).map_err(schema_err)?;
+    let category = py.get_type::<errors::SchemaWarning>();
+    for warning in &c.warnings {
+        let message = std::ffi::CString::new(warning.replace('\0', "")).unwrap_or_default();
+        PyErr::warn(py, &category, &message, 1)?;
+    }
+    Ok((compiled(py, c.compiled)?, PyStaged { project: Arc::new(c.project) }))
+}
+
 fn compiled(py: Python<'_>, project: monorm_core::dsl::CompiledProject) -> PyResult<String> {
     emit_warnings(py, &project)?;
     let (ir, _) = monorm_core::dsl::check(project.ir).map_err(schema_err)?;
@@ -1719,12 +1753,10 @@ fn project_packages(path: &str) -> PyResult<Vec<String>> {
     Ok(apps.into_iter().filter_map(|a| match a.source { monorm_core::settings::AppSource::Installed(package) => Some(package), _ => None }).collect())
 }
 
-/// The schema IR (JSON) of a schema file (a one-app project) or of the project that a settings file or folder holds.
-#[pyfunction]
-#[pyo3(signature = (path, apps = None, extensions = None, database = None))]
-fn compile_schema_file(py: Python<'_>, path: &str, apps: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, database: Option<&str>) -> PyResult<String> {
+/// What the compile of a schema file, or of the project that a settings file or folder holds, reads: the installed apps and the entry file.
+fn file_input(path: &str, apps: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, database: Option<&str>) -> PyResult<(monorm_core::dsl::Installed, std::path::PathBuf)> {
     let target = std::path::Path::new(path);
-    let (installed, entry) = match project_dir(target) {
+    Ok(match project_dir(target) {
         Some(dir) => {
             let settings = settings_of(&dir, database)?;
             let entries = settings.apps().map_err(schema_err)?;
@@ -1737,7 +1769,14 @@ fn compile_schema_file(py: Python<'_>, path: &str, apps: Option<std::collections
             (installed, anchor)
         }
         None => (installed(apps, extensions, database)?, target.to_path_buf()),
-    };
+    })
+}
+
+/// The schema IR (JSON) of a schema file (a one-app project) or of the project that a settings file or folder holds.
+#[pyfunction]
+#[pyo3(signature = (path, apps = None, extensions = None, database = None))]
+fn compile_schema_file(py: Python<'_>, path: &str, apps: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, database: Option<&str>) -> PyResult<String> {
+    let (installed, entry) = file_input(path, apps, extensions, database)?;
     let project = monorm_core::dsl::compile_project_file_with(&entry, &installed).map_err(schema_err)?;
     compiled(py, project)
 }
@@ -1878,6 +1917,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compile_schema, m)?)?;
     m.add_function(wrap_pyfunction!(compile_schema_file, m)?)?;
     m.add_function(wrap_pyfunction!(project_packages, m)?)?;
+    m.add_function(wrap_pyfunction!(compile_schema_staged, m)?)?;
+    m.add_function(wrap_pyfunction!(compile_schema_file_staged, m)?)?;
+    m.add_class::<PyStaged>()?;
     #[cfg(feature = "generate-python")]
     m.add_function(wrap_pyfunction!(generate_python, m)?)?;
     #[cfg(feature = "cli")]

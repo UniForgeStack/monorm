@@ -29,6 +29,7 @@ pub mod settings;
 pub mod features;
 
 pub mod behavior;
+pub(crate) mod raw_sql;
 pub mod hooks;
 pub mod loader;
 

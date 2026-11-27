@@ -34,8 +34,24 @@ impl Dialect {
         match (self, feature) {
             (Self::Postgres, _) => FeatureSupport::Native,
             (Self::Sqlite, RowTriggers) => FeatureSupport::Native,
-            (Self::Sqlite, Json | Uuid) => FeatureSupport::Emulated,
+            (Self::Sqlite, Json | Uuid | NativeEnums) => FeatureSupport::Emulated,
             (Self::Sqlite, _) => FeatureSupport::Unsupported,
+        }
+    }
+}
+
+/// Stores each native enum as text, with a check on the column, where the dialect has no enum type.
+/// The logical schema keeps `native`; only the schema that the engine and the migrations read changes.
+pub fn emulate(ir: &mut SchemaIr) {
+    if ir.dialect.feature_support(Feature::NativeEnums) == FeatureSupport::Native { return; }
+    let native: Vec<String> = ir.enums.iter().filter(|e| e.storage == EnumStorage::Native).map(|e| e.identity()).collect();
+    if native.is_empty() { return; }
+    for e in ir.enums.iter_mut().filter(|e| native.contains(&e.identity())) { e.storage = EnumStorage::Text; }
+    for f in ir.models.iter_mut().flat_map(|m| m.fields.iter_mut()) {
+        if f.enum_name.as_ref().is_some_and(|n| native.contains(n)) {
+            f.ty = ColType::Text;
+            f.db_type = None;
+            f.write_sql = None;
         }
     }
 }
@@ -47,9 +63,6 @@ pub fn validate(ir: &SchemaIr) -> Result<(), String> {
         } else { Ok(()) }
     };
     for e in &ir.enums {
-        if e.storage == EnumStorage::Native {
-            require(Feature::NativeEnums, &format!("enum {}; choose @@storage(text) or @@storage(int)", e.name))?;
-        }
         if e.comment.is_some() { require(Feature::Comments, &format!("enum {}", e.name))?; }
     }
     if !ir.extensions.is_empty() || !ir.catalog.is_empty() { require(Feature::Extensions, "schema")?; }

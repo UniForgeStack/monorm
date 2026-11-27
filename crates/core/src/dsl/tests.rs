@@ -84,7 +84,6 @@ fn sqlite_targets_and_feature_checks() {
     assert!(crate::migrate::create_all(&schema).unwrap()[0].contains("PRIMARY KEY AUTOINCREMENT"));
     for (body, message) in [
         ("model Item {\n  id BigInt @id\n  values String[]\n}", "Item.values: sqlite does not support Arrays"),
-        ("enum Role {\n  user\n}\nmodel Item {\n  id BigInt @id\n  role Role\n}", "choose @@storage(text)"),
         ("model Item {\n  id BigInt @id\n  amount Decimal\n}", "ExactDecimal"),
         ("model Item {\n  id BigInt @id\n  @@trigger(t, when: after, operation: [insert], level: statement, func: \"SELECT 1\")\n}", "StatementTriggers"),
         ("model Item {\n  id BigInt @id\n  @@trigger(t, when: after, operation: [insert, update], func: \"SELECT 1\")\n}", "one insert/update/delete event"),
@@ -95,6 +94,20 @@ fn sqlite_targets_and_feature_checks() {
     }
     let legacy: crate::ir::SchemaIr = serde_json::from_str(r#"{"models":[]}"#).unwrap();
     assert_eq!(legacy.dialect, crate::dialect::Dialect::Postgres);
+}
+
+#[test]
+fn a_native_enum_is_a_check_on_sqlite_and_a_type_on_postgres() {
+    let body = "enum Role {\n  user\n  admin\n}\nmodel Item {\n  id BigInt @id\n  role Role @default(user)\n}\n";
+    let sqlite = check(ok(&format!("datasource db {{\n  provider = \"sqlite\"\n}}\n{body}"))).unwrap().1;
+    let state = crate::migrate::snapshot(&sqlite).unwrap();
+    assert!(state.enums.is_empty());
+    assert_eq!(state.tables[0].columns[1].ty, "TEXT");
+    assert!(state.tables[0].checks.iter().any(|c| c.expr.contains("IN ('user', 'admin')")), "{:?}", state.tables[0].checks);
+    let postgres = check(ok(body)).unwrap().1;
+    let state = crate::migrate::snapshot(&postgres).unwrap();
+    assert_eq!(state.enums.len(), 1);
+    assert_eq!(state.tables[0].columns[1].ty, "\"role\"");
 }
 
 #[test]

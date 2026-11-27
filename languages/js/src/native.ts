@@ -332,10 +332,15 @@ export interface NativeAdminConfigBuilder {
   build(schema: NativeSchema, lateJson: string): NativeAdminSite;
 }
 
+/** The logical stage of one compile, with its compiled schema JSON. Hand it back to `Schema` so migrations lower from it. */
+export interface NativeStaged {
+  readonly ir: string;
+}
+
 interface Addon {
   /** Without `packages` the hook bindings stay unresolved: migrations and code generation need no library. */
   Schema: {
-    new (schemaJson: string, packages?: Record<string, string>): NativeSchema;
+    new (schemaJson: string, packages?: Record<string, string>, staged?: NativeStaged): NativeSchema;
     /** A schema file compiled for its dialect and checked on each other one: it carries the logical form that migrations lower from. */
     fromFile(path: string, apps?: Record<string, string> | null, extensions?: Record<string, string> | null): NativeSchema;
   };
@@ -362,6 +367,9 @@ interface Addon {
   compileSchemaFile(path: string, apps?: Record<string, string> | null, extensions?: Record<string, string> | null): string;
   compileProjectDir(dir: string, apps?: Record<string, string> | null, extensions?: Record<string, string> | null): string;
   projectPackages(dir: string): string[];
+  compileSchemaStaged(source: string, path?: string | null, extensions?: Record<string, string> | null): NativeStaged;
+  compileSchemaFileStaged(path: string, apps?: Record<string, string> | null, extensions?: Record<string, string> | null): NativeStaged;
+  compileProjectDirStaged(dir: string, apps?: Record<string, string> | null, extensions?: Record<string, string> | null): NativeStaged;
   generateTypescript(path: string, runtime?: string | null, querySets?: Record<string, string> | null, modelMethods?: Record<string, string> | null, apps?: Record<string, string> | null, extensions?: Record<string, string> | null): string;
   setDecimalClass(ctor: unknown): void;
   setValidationClass(ctor: unknown): void;
