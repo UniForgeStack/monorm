@@ -19,7 +19,7 @@ import "app:monorm-admin" (prefix: "admin_")
 async def world(tmp_path):
     (tmp_path / "schema.prisma").write_text(SCHEMA)
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"User": UserMethods})
+    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"auth.User": UserMethods})
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()
     yield admin.Admin(registry), db, models
@@ -28,7 +28,7 @@ async def world(tmp_path):
 
 async def test_a_wrong_config_raises_a_config_error_with_a_code(world):
     site, _, models = world
-    site.register(models["Role"], {"list": {"page_size": 0}})
+    site.register(models["auth.Role"], {"list": {"page_size": 0}})
     with pytest.raises(admin.AdminConfigError, match="Role: list.page_size is 0") as e:
         site.check()
     assert not isinstance(e.value, admin.AdminSettingsError)

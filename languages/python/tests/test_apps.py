@@ -127,3 +127,23 @@ def test_a_path_part_that_is_not_an_identifier_is_an_error(tmp_path: Path) -> No
     (tmp_path / "my-pkg" / "shop.prisma").write_text("model Shop {\n  id Int @id\n}\n")
     done = run(tmp_path, "", "generate", module="monorm")
     assert done.returncode != 0 and "my-pkg" in done.stdout + done.stderr
+
+
+def test_the_admin_reads_the_installed_app_that_no_module_imported(tmp_path: Path) -> None:
+    (tmp_path / "monorm.toml").write_text('[database]\nprovider = "sqlite"\n\n[apps]\nmain = "main.prisma"\nadmin = "app:monorm-admin"\n')
+    (tmp_path / "main.prisma").write_text("model Shop {\n  id Int @id\n  name String\n}\n")
+    assert run(tmp_path, "", "generate", module="monorm").returncode == 0
+    done = run(
+        tmp_path,
+        """
+        import monorm
+        from monorm.admin import Admin
+        import main
+        admin = Admin()
+        admin.register(main.Shop)
+        assert "admin.AdminLogEntry" not in monorm.registry._models
+        admin._site(monorm.registry)
+        assert "admin.AdminLogEntry" in monorm.registry._models
+        """,
+    )
+    assert done.returncode == 0, done.stderr

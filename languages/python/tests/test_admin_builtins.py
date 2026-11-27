@@ -23,8 +23,8 @@ SU = {"is_superuser": True}
 async def world(request, tmp_path):
     (tmp_path / "schema.prisma").write_text(SCHEMA % request.param)
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"User": UserMethods})
-    monorm.use_query_set(models["User"], UserQueries)
+    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"auth.User": UserMethods})
+    monorm.use_query_set(models["auth.User"], UserQueries)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -32,13 +32,13 @@ async def world(request, tmp_path):
         pytest.skip(f"{url} not reachable: {e}")
     await db.drop_tables()
     await db.create_tables()
-    await models["User"].objects.using(db).insert_many([{"username": "ann", "email": "ann@example.com", "password": make_password("pw")}])
-    await models["Role"].objects.using(db).insert_many([{"name": "editor"}])
+    await models["auth.User"].objects.using(db).insert_many([{"username": "ann", "email": "ann@example.com", "password": make_password("pw")}])
+    await models["auth.Role"].objects.using(db).insert_many([{"name": "editor"}])
     site = admin.Admin(registry)
-    site.register(models["User"])
+    site.register(models["auth.User"])
     await site.sync_permissions(db)
     # A permission that no admin option names must not reach the role form.
-    await models["Permission"].objects.using(db).insert_many([{"label": "other", "codename": "x", "name": "Can x"}])
+    await models["auth.Permission"].objects.using(db).insert_many([{"label": "other", "codename": "x", "name": "Can x"}])
     yield site, db, models
     await db.drop_tables()
     await db.close()
@@ -74,8 +74,8 @@ async def test_the_audit_log_is_read_only_even_for_a_superuser(world):
 async def test_the_role_membership_of_a_user_is_a_resource(world):
     site, db, models = world
     client = site.test_client(db, user=SU)
-    user = await models["User"].objects.using(db).filter(models["User"].username == "ann").first()
-    role = await models["Role"].objects.using(db).filter(models["Role"].name == "editor").first()
+    user = await models["auth.User"].objects.using(db).filter(models["auth.User"].username == "ann").first()
+    role = await models["auth.Role"].objects.using(db).filter(models["auth.Role"].name == "editor").first()
     made = await client.post(f"{API}/resources/auth.UserRole", json={"set": {"user_id": user.id, "role_id": role.id}})
     assert made.status == 201, made.text
     listed = (await client.get(f"{API}/resources/auth.UserRole")).json()

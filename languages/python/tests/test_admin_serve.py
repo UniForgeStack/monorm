@@ -12,11 +12,13 @@ import pytest
 from monorm.__main__ import main as cli
 
 SECRET = "s" * 40
-SCHEMA = 'datasource db {\n  provider = "sqlite"\n}\n\nmodel Book {\n  id    BigInt @id @default(autoincrement())\n  title String\n\n  @@map("books")\n}\n'
+SETTINGS = '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "schema.prisma"\n'
+SCHEMA = 'model Book {\n  id    BigInt @id @default(autoincrement())\n  title String\n\n  @@map("books")\n}\n'
 
 
 def project(tmp_path, monkeypatch, migrate=True):
     (tmp_path / "schema.prisma").write_text(SCHEMA)
+    (tmp_path / "monorm.toml").write_text(SETTINGS)
     monkeypatch.chdir(tmp_path)
     assert cli(["admin", "init"]) == 0
     assert cli(["generate"]) == 0
@@ -197,7 +199,7 @@ def test_two_processes_run_side_by_side_on_one_database(tmp_path, monkeypatch):
     assert run_to_end(first)[0] == 0 and run_to_end(second)[0] == 0
 
 
-AUTH_SCHEMA = 'datasource db {\n  provider = "sqlite"\n}\nimport "app:monorm-auth" (prefix: "auth_")\nimport "app:monorm-admin" (prefix: "admin_")\n'
+AUTH_SETTINGS = SETTINGS + 'auth = "app:monorm-auth"\n'
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 
@@ -208,7 +210,8 @@ def sync_permissions(tmp_path, url):
 
 
 def test_monorm_admin_sync_permissions_creates_the_names_and_a_second_run_creates_none(tmp_path, monkeypatch):
-    (tmp_path / "schema.prisma").write_text(AUTH_SCHEMA)
+    (tmp_path / "schema.prisma").write_text(SCHEMA)
+    (tmp_path / "monorm.toml").write_text(AUTH_SETTINGS)
     monkeypatch.chdir(tmp_path)
     for command in (["admin", "init"], ["generate"], ["makemigrations"]):
         assert cli(command) == 0
@@ -216,7 +219,7 @@ def test_monorm_admin_sync_permissions_creates_the_names_and_a_second_run_create
     assert cli(["migrate", "--url", url]) == 0
     code, out, err = sync_permissions(tmp_path, url)
     assert code == 0, err
-    assert "permissions: 19 created, 0 stale" in out
+    assert "permissions: 11 created, 0 stale" in out
     code, out, err = sync_permissions(tmp_path, url)
     assert code == 0 and "permissions: 0 created, 0 stale" in out, err
 
@@ -228,7 +231,8 @@ def test_monorm_admin_sync_permissions_names_a_schema_without_auth_models(tmp_pa
 
 
 def test_monorm_admin_sync_permissions_seeds_the_roles_of_the_admin_and_a_second_run_adds_none(tmp_path, monkeypatch):
-    (tmp_path / "schema.prisma").write_text(AUTH_SCHEMA)
+    (tmp_path / "schema.prisma").write_text(SCHEMA)
+    (tmp_path / "monorm.toml").write_text(AUTH_SETTINGS)
     monkeypatch.chdir(tmp_path)
     for command in (["admin", "init"], ["generate"], ["makemigrations"]):
         assert cli(command) == 0
@@ -237,6 +241,6 @@ def test_monorm_admin_sync_permissions_seeds_the_roles_of_the_admin_and_a_second
     module = (tmp_path / "admin.py").read_text()
     (tmp_path / "admin.py").write_text(module.replace("admin = Admin()", 'admin = Admin(roles={"reader": ["admin.access", "admin.read_*", "auth.read_*"]})'))
     code, out, err = sync_permissions(tmp_path, url)
-    assert code == 0 and "roles: 1 created, 10 grants added" in out, (out, err)
+    assert code == 0 and "roles: 1 created, 5 grants added" in out, (out, err)
     code, out, err = sync_permissions(tmp_path, url)
     assert code == 0 and "roles: 0 created, 0 grants added" in out, (out, err)

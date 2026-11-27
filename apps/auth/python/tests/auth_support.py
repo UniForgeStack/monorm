@@ -1,5 +1,6 @@
 """The `Auth` test harness: models loaded from a consumer schema that imports the app."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,12 +15,18 @@ class Variant:
     model: str
     base: str
     extends: bool = False
+    base_app: str = ""  # the app of the join models: empty for a model of the consumer schema
+
+
+def key(models: Mapping[str, Any], app: str, name: str) -> str:
+    """The key of a model in a loaded result: the identity when the result holds several apps, else the plain name."""
+    return f"{app}.{name}" if f"{app}.{name}" in models else name
 
 
 # an override keeps the join models of `User`; an `extends` child gets its own (`AccountRole`, `account_id`)
 VARIANTS = {
-    "plain": Variant("", "User", "User"),
-    "override": Variant('model MyUser {\n  bio String?\n  @@inherit.override("User")\n}\n', "MyUser", "User"),
+    "plain": Variant("", "User", "User", base_app="auth"),
+    "override": Variant('model MyUser {\n  bio String?\n  @@inherit.override("User")\n}\n', "MyUser", "User", base_app="auth"),
     "extends": Variant(
         'model Account {\n  bio String?\n  @@inherit.extends("AbstractUser")\n}\n', "Account", "Account", extends=True
     ),
@@ -30,8 +37,8 @@ class Auth:
     def __init__(self, db: monorm.Database, registry: monorm.Registry, models: dict[str, Any], variant: Variant) -> None:
         self.db, self.registry, self.models, self.variant = db, registry, models, variant
         self.User = models[variant.model]
-        self.Role, self.Permission = models["Role"], models["Permission"]
-        self.UserRole, self.UserPermission = models[f"{variant.base}Role"], models[f"{variant.base}Permission"]
+        self.Role, self.Permission = models[key(models, "auth", "Role")], models[key(models, "auth", "Permission")]
+        self.UserRole, self.UserPermission = models[key(models, variant.base_app, f"{variant.base}Role")], models[key(models, variant.base_app, f"{variant.base}Permission")]
         self.user_id = f"{variant.base.lower()}_id"
 
     @property
@@ -58,7 +65,7 @@ class Auth:
         )
         (role,) = await self.Role.objects.using(db).insert_many([{"name": "editor"}]).returning()
         await (
-            m["RolePermission"]
+            m[key(m, "auth", "RolePermission")]
             .objects.using(db)
             .insert_many([{"role_id": role.id, "permission_id": permissions[0].id}])
         )

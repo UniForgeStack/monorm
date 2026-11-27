@@ -26,8 +26,8 @@ import "app:monorm-admin" (prefix: "admin_")
 async def world(request, tmp_path):
     (tmp_path / "schema.prisma").write_text(SCHEMA % request.param)
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"User": UserMethods})
-    monorm.use_query_set(models["User"], UserQueries)
+    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"auth.User": UserMethods})
+    monorm.use_query_set(models["auth.User"], UserQueries)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -35,13 +35,13 @@ async def world(request, tmp_path):
         pytest.skip(f"{url} not reachable: {e}")
     await db.drop_tables()
     await db.create_tables()
-    await models["User"].objects.using(db).insert_many(
+    await models["auth.User"].objects.using(db).insert_many(
         [
             {"username": "ann@example.com", "email": "ann@example.com", "password": make_password("pw")},
             {"username": "off@example.com", "email": "off@example.com", "password": make_password("pw"), "is_active": False},
         ]
     )
-    await models["Role"].objects.using(db).insert_many([{"name": "editor"}, {"name": "auditor"}])
+    await models["auth.Role"].objects.using(db).insert_many([{"name": "editor"}, {"name": "auditor"}])
     yield admin.Admin(registry), db, models
     await db.drop_tables()
     await db.close()
@@ -54,16 +54,16 @@ def idp():
 
 
 async def audit(db, models):
-    entry = models["AdminLogEntry"]
+    entry = models["admin.AdminLogEntry"]
     rows = await entry.objects.using(db).order_by(entry.id)
     return [(r.action, r.record_label, r.changes) for r in rows]
 
 
 async def roles_of(db, models, username):
-    user = await models["User"].objects.using(db).filter(models["User"].username == username).first()
+    user = await models["auth.User"].objects.using(db).filter(models["auth.User"].username == username).first()
     assert user is not None
-    link = models["UserRole"]
-    role = models["Role"]
+    link = models["auth.UserRole"]
+    role = models["auth.Role"]
     ids = [j.role_id for j in await link.objects.using(db).filter(link.user_id == user.id)]
     return sorted(r.name for r in await role.objects.using(db).filter(role.id.in_(ids))) if ids else []
 
@@ -132,7 +132,7 @@ async def test_a_login_of_a_new_user_creates_it_and_sets_the_roles_of_the_claim(
     me = await client.get(ME)
     assert (me.status, me.json()["user"]["username"]) == (200, "new@example.com")
     assert await roles_of(db, models, "new@example.com") == ["editor"]
-    created = await models["User"].objects.using(db).filter(models["User"].username == "new@example.com").first()
+    created = await models["auth.User"].objects.using(db).filter(models["auth.User"].username == "new@example.com").first()
     assert created is not None and created.email == "new@example.com" and not created.is_superuser
     assert not created.check_password("")
     [(action, label, changes)] = await audit(db, models)

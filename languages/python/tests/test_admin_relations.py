@@ -86,15 +86,15 @@ class World:
         return [r.tag_id for r in rows]
 
     async def audit(self):
-        return await self.models["AdminLogEntry"].objects.using(self.db).order_by(self.models["AdminLogEntry"].id)
+        return await self.models["admin.AdminLogEntry"].objects.using(self.db).order_by(self.models["admin.AdminLogEntry"].id)
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
 async def world(request, tmp_path):
     (tmp_path / "schema.prisma").write_text(SCHEMA % request.param)
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"User": UserMethods})
-    monorm.use_query_set(models["User"], UserQueries)
+    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"auth.User": UserMethods})
+    monorm.use_query_set(models["auth.User"], UserQueries)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -103,7 +103,7 @@ async def world(request, tmp_path):
     await db.drop_tables()
     await db.create_tables()
     using = lambda name: models[name].objects.using(db)  # noqa: E731
-    await using("User").insert_many([{"username": "ann", "email": "ann@example.com", "password": make_password("pw"), "is_superuser": True}])
+    await using("auth.User").insert_many([{"username": "ann", "email": "ann@example.com", "password": make_password("pw"), "is_superuser": True}])
     await using("RAuthor").insert_many([{"name": "Ada"}, {"name": "Bo", "active": False}, *({"name": f"Author {i:02}"} for i in range(3, 31))])
     await using("RTag").insert_many([{"name": n} for n in ("red", "green", "blue", "grey")])
     await using("RBook").insert_many([{"author_id": 1, "title": "First"}])

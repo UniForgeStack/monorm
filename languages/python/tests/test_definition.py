@@ -37,7 +37,7 @@ def test_definition_is_eager_and_failure_is_atomic():
         )
     assert registry.ir() == before
     assert registry.native() is prepared
-    assert registry.get("User") is User
+    assert registry.get("main.User") is User
 
 
 def test_existing_models_keep_their_prepared_snapshot():

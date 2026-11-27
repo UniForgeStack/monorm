@@ -94,7 +94,7 @@ async def lines(db, models):
 
 
 async def audit(db, models):
-    entry = models["AdminLogEntry"]
+    entry = models["admin.AdminLogEntry"]
     return [r for r in await entry.objects.using(db).order_by(entry.id)]
 
 

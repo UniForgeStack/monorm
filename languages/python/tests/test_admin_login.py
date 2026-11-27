@@ -25,8 +25,8 @@ import "app:monorm-admin" (prefix: "admin_")
 async def world(request, tmp_path):
     (tmp_path / "schema.prisma").write_text(SCHEMA % request.param)
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"User": UserMethods})
-    monorm.use_query_set(models["User"], UserQueries)
+    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"auth.User": UserMethods})
+    monorm.use_query_set(models["auth.User"], UserQueries)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -34,7 +34,7 @@ async def world(request, tmp_path):
         pytest.skip(f"{url} not reachable: {e}")
     await db.drop_tables()
     await db.create_tables()
-    await models["User"].objects.using(db).insert_many(
+    await models["auth.User"].objects.using(db).insert_many(
         [
             {"username": "ann", "email": "ann@example.com", "password": make_password("pw"), "is_superuser": True},
             {"username": "off", "email": "off@example.com", "password": make_password("pw"), "is_active": False},
@@ -46,7 +46,7 @@ async def world(request, tmp_path):
 
 
 async def audit(db, models):
-    entry = models["AdminLogEntry"]
+    entry = models["admin.AdminLogEntry"]
     rows = await entry.objects.using(db).order_by(entry.id)
     return [(r.user_key, r.action, r.record_label) for r in rows]
 
@@ -268,7 +268,7 @@ RENEWS = {"idle_timeout": 4}  # a session is checked again every second (a quart
 
 
 async def change_ann(db, models, **values):
-    user_model = models["User"]
+    user_model = models["auth.User"]
     ann = await user_model.objects.using(db).filter(user_model.username == "ann").first()
     await ann.update(**values)
 
@@ -358,7 +358,7 @@ async def test_a_weak_new_password_is_refused_with_the_rule_codes_and_the_audit_
     assert [e["code"] for e in error["errors"]] == ["password_too_short", "password_too_common", "password_entirely_numeric"]
     assert error["errors"][0]["params"] == {"min": 8}
     assert error["message"].startswith("This password is too short.")
-    entry = models["AdminLogEntry"]
+    entry = models["admin.AdminLogEntry"]
     last = (await entry.objects.using(db).order_by(entry.id.desc()))[0]
     assert last.action == "password_change_failed"
     assert "password_too_short" in str(last.changes) and "1234" not in str(last.changes)
@@ -394,13 +394,13 @@ async def test_a_missing_or_short_secret_is_a_value_error(world):
 def test_set_password_needs_the_auth_user_model(world):
     site, _, models = world
     with pytest.raises(admin.AdminConfigError, match="set_password.*needs the auth user model"):
-        site.register(models["AdminLogEntry"], {"set_password": True})
+        site.register(models["admin.AdminLogEntry"], {"set_password": True})
         site.check()
 
 
 def test_set_password_action_cannot_replace_the_resource_change_rule(world):
     site, _, models = world
-    user = models["User"]
+    user = models["auth.User"]
 
     @admin.action(placement="detail", can=user.id > 0, replace_change=True)
     async def set_password(ctx, qs):
@@ -413,15 +413,15 @@ def test_set_password_action_cannot_replace_the_resource_change_rule(world):
 
 async def test_set_password_keeps_the_current_session_and_ends_the_other_sessions(world, capfd):
     site, db, models = world
-    site.register(models["User"], {"set_password": True})
+    site.register(models["auth.User"], {"set_password": True})
     actor = site.test_client(db, secret=SECRET)
     other = site.test_client(db, secret=SECRET)
     assert (await actor.login("ann", "pw")).status == 200
     assert (await other.login("ann", "pw")).status == 200
     path = "/admin/api/actions/auth.User/set_password"
-    entry = models["AdminLogEntry"]
-    users = models["User"].objects.using(db)
-    old_hash = (await users.filter(models["User"].id == 1).first()).password
+    entry = models["admin.AdminLogEntry"]
+    users = models["auth.User"].objects.using(db)
+    old_hash = (await users.filter(models["auth.User"].id == 1).first()).password
 
     async def reset(first, second, keys=("1",), *, statements):
         queries = []
@@ -439,7 +439,7 @@ async def test_set_password_keeps_the_current_session_and_ends_the_other_session
     weak = await reset("password", "password", statements=3)
     assert (weak.status, weak.json()["error"]["kind"]) == (400, "WeakPassword")
     assert [e["code"] for e in weak.json()["error"]["errors"]] == ["password_too_common"]
-    assert (await users.filter(models["User"].id == 1).first()).password == old_hash
+    assert (await users.filter(models["auth.User"].id == 1).first()).password == old_hash
     new = "new-private-password"
     done = await reset(new, new, statements=4)
     assert done.status == 200, done.text
@@ -447,7 +447,7 @@ async def test_set_password_keeps_the_current_session_and_ends_the_other_session
     assert cookie(done, "__Secure-monorm-session")
     assert (await actor.get(ME)).status == 200
     assert (await other.get(ME)).status == 401
-    assert (await users.filter(models["User"].id == 1).first()).check_password(new)
+    assert (await users.filter(models["auth.User"].id == 1).first()).check_password(new)
     rows = await entry.objects.using(db).filter(entry.action.in_(["password_set", "password_set_failed"])).order_by(entry.id)
     assert [(r.action, r.user_key, r.resource, r.record_key) for r in rows] == [
         ("password_set_failed", "1", "auth.User", "1"), ("password_set", "1", "auth.User", "1")
@@ -460,8 +460,8 @@ async def test_set_password_keeps_the_current_session_and_ends_the_other_session
 
 async def test_set_password_requires_change_and_row_scope_and_guards_superusers(world):
     site, db, models = world
-    user = models["User"]
-    entry = models["AdminLogEntry"]
+    user = models["auth.User"]
+    entry = models["admin.AdminLogEntry"]
     site.register(user, {
         "set_password": True,
         "queryset": user.objects.filter(user.id < 5).prepare(),
@@ -473,12 +473,12 @@ async def test_set_password_requires_change_and_row_scope_and_guards_superusers(
     await users.insert_many(
         [{"username": name, "email": f"{name}@example.com", "password": original} for name in ("staff", "target", "outside")]
     )
-    perms = models["Permission"]
+    perms = models["auth.Permission"]
     granted = await perms.objects.using(db).filter(perms.codename.in_(["access", "read_user"]))
-    role = (await models["Role"].objects.using(db).insert_many([{"name": "staff"}]).returning())[0]
-    role_permissions = models["RolePermission"].objects.using(db)
+    role = (await models["auth.Role"].objects.using(db).insert_many([{"name": "staff"}]).returning())[0]
+    role_permissions = models["auth.RolePermission"].objects.using(db)
     await role_permissions.insert_many([{"role_id": role.id, "permission_id": p.id} for p in granted])
-    await models["UserRole"].objects.using(db).insert_many([{"user_id": 3, "role_id": role.id}])
+    await models["auth.UserRole"].objects.using(db).insert_many([{"user_id": 3, "role_id": role.id}])
 
     staff = site.test_client(db, secret=SECRET)
     target = site.test_client(db, secret=SECRET)
@@ -525,8 +525,8 @@ async def test_set_password_requires_change_and_row_scope_and_guards_superusers(
 
 async def test_set_password_applies_the_action_rule_and_counts_the_transaction_queries(world):
     site, db, models = world
-    user = models["User"]
-    entry = models["AdminLogEntry"]
+    user = models["auth.User"]
+    entry = models["admin.AdminLogEntry"]
 
     @admin.action(placement="detail", can=user.id == 1)
     async def set_password(ctx, qs):

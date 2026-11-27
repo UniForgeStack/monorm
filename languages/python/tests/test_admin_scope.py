@@ -34,7 +34,7 @@ model ScopeItem {
 }
 """
 
-ITEMS = "/admin/api/resources/ScopeItem"
+ITEMS = "/admin/api/resources/main.ScopeItem"
 SU1 = {"key": 1, "is_superuser": True}
 SU2 = {"key": 2, "is_superuser": True}
 
@@ -110,7 +110,7 @@ def mine(w):
 async def test_the_queryset_filter_limits_the_list_the_count_the_search_and_the_detail(world):
     client = site_of(world, {"queryset": mine(world)}).test_client(world.db, user=SU1)
     assert titles(await client.get(ITEMS)) == ["one", "two", "four"]
-    assert (await client.get("/admin/api/counts/ScopeItem?exact=1")).json()["count"] == 3
+    assert (await client.get("/admin/api/counts/main.ScopeItem?exact=1")).json()["count"] == 3
     assert titles(await client.get(f"{ITEMS}?q=t")) == ["two"]
     assert titles(await client.get(f"{ITEMS}?q=fo")) == ["four"]
     assert (await client.get(f"{ITEMS}/1")).status == 200
@@ -132,9 +132,9 @@ async def test_a_parent_outside_the_queryset_has_no_tabs(world):
     site.register(world.Owner, {"queryset": own, "list": {"columns": [world.Owner.name], "order": [world.Owner.id]}})
     site.register(world.Item, {"queryset": mine(world), "list": {"columns": [world.Item.title], "order": [world.Item.id]}})
     client = site.test_client(world.db, user=SU1)
-    assert titles(await client.get("/admin/api/resources/ScopeOwner/1/items")) == ["one", "two", "four"]
-    assert (await client.get("/admin/api/resources/ScopeOwner/2/items")).status == 404
-    assert (await client.get("/admin/api/counts/ScopeOwner/2/items")).status == 404
+    assert titles(await client.get("/admin/api/resources/main.ScopeOwner/1/items")) == ["one", "two", "four"]
+    assert (await client.get("/admin/api/resources/main.ScopeOwner/2/items")).status == 404
+    assert (await client.get("/admin/api/counts/main.ScopeOwner/2/items")).status == 404
 
 
 async def test_can_rules_are_flags_of_every_row_in_the_list_and_the_detail(world):
@@ -150,7 +150,7 @@ async def test_can_rules_are_flags_of_every_row_in_the_list_and_the_detail(world
     assert len(body["rows"][0]) == 3
     assert (await client.get(f"{ITEMS}/4")).json()["flags"] == {"change": True, "delete": True}
     meta = (await client.get("/admin/api/resources")).json()
-    assert next(r for r in meta["resources"] if r["name"] == "ScopeItem")["can"] == ["change", "delete"]
+    assert next(r for r in meta["resources"] if r["name"] == "main.ScopeItem")["can"] == ["change", "delete"]
 
 
 async def test_a_callable_queryset_is_one_host_call_for_each_request(world):
@@ -169,14 +169,14 @@ async def test_a_tenant_read_default_is_off_in_every_admin_read(tenanted):
     client = site_of(tenanted, {"queryset": mine(tenanted)}).test_client(tenanted.db, user=SU1)
     assert titles(await client.get(ITEMS)) == ["one", "two", "four"]
     assert (await client.get(f"{ITEMS}/2")).status == 200
-    assert (await client.get("/admin/api/counts/ScopeItem?exact=1")).json()["count"] == 3
+    assert (await client.get("/admin/api/counts/main.ScopeItem?exact=1")).json()["count"] == 3
     assert titles(await client.get(f"{ITEMS}?q=t")) == ["two"]
     every = site_of(tenanted).test_client(tenanted.db, user=SU1)
     assert titles(await every.get(ITEMS)) == ["one", "two", "three", "four"]
     assert (await every.get(f"{ITEMS}?without=tenant")).status == 400
     meta = (await every.get("/admin/api/resources")).json()
     assert "tenants" not in meta
-    assert "tenant" not in next(r for r in meta["resources"] if r["name"] == "ScopeItem")["bypass"]
+    assert "tenant" not in next(r for r in meta["resources"] if r["name"] == "main.ScopeItem")["bypass"]
 
 
 async def test_a_bypass_permission_switches_a_read_default_off(soft):
@@ -185,10 +185,10 @@ async def test_a_bypass_permission_switches_a_read_default_off(soft):
     assert (await client.get(f"{ITEMS}/2")).status == 404
     assert titles(await client.get(f"{ITEMS}?without=deleted")) == ["one", "two", "three", "four"]
     assert (await client.get(f"{ITEMS}/2?without=deleted")).status == 200
-    assert (await client.get("/admin/api/counts/ScopeItem?without=deleted&exact=1")).json()["count"] == 4
+    assert (await client.get("/admin/api/counts/main.ScopeItem?without=deleted&exact=1")).json()["count"] == 4
     assert (await client.get(f"{ITEMS}?without=nope")).status == 400
     meta = (await client.get("/admin/api/resources")).json()
-    assert next(r for r in meta["resources"] if r["name"] == "ScopeItem")["bypass"] == ["deleted"]
+    assert next(r for r in meta["resources"] if r["name"] == "main.ScopeItem")["bypass"] == ["deleted"]
     plain = site_of(soft).test_client(soft.db, user={"key": 9})
     assert (await plain.get(f"{ITEMS}?without=deleted")).status in (401, 403)
 

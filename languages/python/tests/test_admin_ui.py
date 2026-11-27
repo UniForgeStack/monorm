@@ -62,11 +62,11 @@ async def test_brand_groups_titles_and_nav_reach_the_resources_route(world):
     assert body["brand"]["environment"] == "staging"
     assert body["brand"]["links"] == [{"label": "Docs", "url": "/docs"}]
     assert body["nav"] == [
-        {"group": None, "resources": ["UiHidden"]},
-        {"group": "People", "resources": ["UiAuthor", "UiMember"]},
+        {"group": None, "resources": ["main.UiHidden"]},
+        {"group": "People", "resources": ["main.UiAuthor", "main.UiMember"]},
     ]
     titles = {r["name"]: r["title"] for r in body["resources"]}
-    assert titles["UiAuthor"] == "Writers"
+    assert titles["main.UiAuthor"] == "Writers"
 
 
 async def test_switcher_group_icons_environment_level_and_resource_icon_reach_the_resources_route(world):
@@ -90,7 +90,7 @@ async def test_switcher_group_icons_environment_level_and_resource_icon_reach_th
     assert brand["switcher"]["services"][1]["url"] == "https://ops.example.com/admin"
     assert brand["switcher"]["build"]["commit"] == "0123456789abcdef"
     assert body["nav"][0]["icon"] == "users"
-    assert next(r for r in body["resources"] if r["name"] == "UiAuthor")["icon"] == "pen-line"
+    assert next(r for r in body["resources"] if r["name"] == "main.UiAuthor")["icon"] == "pen-line"
 
 
 async def test_a_wrong_switcher_is_refused(world):
@@ -150,10 +150,10 @@ def test_url_takes_a_scalar_a_list_or_an_object(world):
     site = admin.Admin(registry)
     site.register(classes["UiAuthor"])
     site.register(classes["UiMember"])
-    assert site.url(classes["UiAuthor"], 7) == "/admin/admin/uiauthor/7"
-    assert site.url(classes["UiMember"], ["acme", "a b"]) == "/admin/admin/uimember/acme,a%20b"
-    assert site.url(classes["UiMember"], ("acme", "x,y")) == "/admin/admin/uimember/acme,x%2Cy"
-    assert site.url(classes["UiMember"], {"slug": "s", "org": "o"}) == "/admin/admin/uimember/o,s"
+    assert site.url(classes["UiAuthor"], 7) == "/admin/main/uiauthor/7"
+    assert site.url(classes["UiMember"], ["acme", "a b"]) == "/admin/main/uimember/acme,a%20b"
+    assert site.url(classes["UiMember"], ("acme", "x,y")) == "/admin/main/uimember/acme,x%2Cy"
+    assert site.url(classes["UiMember"], {"slug": "s", "org": "o"}) == "/admin/main/uimember/o,s"
 
 
 def test_url_refuses_a_non_resource_and_a_wrong_key(world):
@@ -174,7 +174,7 @@ def test_url_sends_a_datetime_key_as_iso_8601_and_refuses_a_value_that_the_route
     site = admin.Admin(registry)
     site.register(classes["UiStamp"])
     at = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
-    assert site.url(classes["UiStamp"], at) == "/admin/admin/uistamp/2026-01-02T03%3A04%3A05%2B00%3A00"
+    assert site.url(classes["UiStamp"], at) == "/admin/main/uistamp/2026-01-02T03%3A04%3A05%2B00%3A00"
     with pytest.raises(ValueError):
         site.url(classes["UiStamp"], "2026-01-02 03:04:05")
 
@@ -185,7 +185,7 @@ async def test_the_url_of_a_row_opens_in_the_detail_route(world):
     site.register(classes["UiMember"])
     await classes["UiMember"].objects.using(db).insert_many([{"org": "a/b", "slug": "c,d", "note": "hi"}])
     path = site.url(classes["UiMember"], ["a/b", "c,d"])
-    api = path.replace("/admin/admin/uimember/", "/admin/api/resources/UiMember/", 1)
+    api = path.replace("/admin/main/uimember/", "/admin/api/resources/main.UiMember/", 1)
     reply = await site.test_client(db, user=SU).get(api)
     assert reply.status == 200
     assert reply.json()["values"][-1] == "hi"

@@ -951,7 +951,7 @@ class Admin:
         return host
 
     def _site(self, registry: Registry) -> _native.AdminSite:
-        schema = registry._native if registry._native is not None else registry.prepare()
+        schema = registry.prepare()
         try:
             return self._builder.build(schema, self._config_json(registry))
         except ValueError as e:
@@ -969,7 +969,7 @@ class Admin:
         ``key`` is the value of a single key field, a sequence of the key values in key order, or a mapping of key fields.
         Raises :class:`AdminConfigError` when ``model`` is no resource and ``ValueError`` when the key does not fit.
         """
-        schema = self._registry._native if self._registry._native is not None else self._registry.prepare()
+        schema = self._registry.prepare()
         if self._planned is None or self._planned[0] is not schema:
             self._planned = (schema, self._site(self._registry))
         try:

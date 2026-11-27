@@ -2168,7 +2168,7 @@ monorm admin init --lang python|typescript [--models MODULE]
 The standalone `monorm` binary needs `--lang`.
 Under Python or Node, the host sets the default.
 
-The Python module is `admin.py`, with `app = "admin:admin"`, and it imports the models from `models` (run `monorm generate` first, or pass `--models`).
+The Python module is `admin.py`, with `app = "admin:admin"`, and it imports the models from the generated module of the schema file (`db.schema` for `db/schema.prisma` under `[apps]`; `models` for a `schema` key), so run `monorm generate` first, or pass `--models`.
 The TypeScript module is `admin.ts`, with `app = "./admin.ts:admin"`, and it loads the schema itself unless you pass `--models`.
 The schema import is `import "app:monorm-admin" (prefix: "admin_")` in Python and `import "app:admin" (prefix: "admin_")` in TypeScript.
 It adds the tables `admin_adminlogentry`, `admin_userpreference` and `admin_adminsessionrevocation`.

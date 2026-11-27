@@ -29,7 +29,7 @@ model AdmNote {
 """
 
 SU = {"is_superuser": True}
-NOTES = "/admin/api/resources/AdmNote"
+NOTES = "/admin/api/resources/main.AdmNote"
 TITLES = ["alpha", "beta", "gamma", "delta", "epsilon"]
 LIST = {"columns": ["title", "rank"], "order": ["id"], "page_size": 2}
 
@@ -118,10 +118,10 @@ async def test_the_count_is_its_own_request_and_a_capped_count_has_a_limit(world
     site, client = register(world)
     rows = await client.get(NOTES)
     assert "count" not in rows.json()
-    capped = await client.get("/admin/api/counts/AdmNote")
+    capped = await client.get("/admin/api/counts/main.AdmNote")
     assert (capped.json()["count"], capped.json()["capped"]) == (5, False)
     assert "LIMIT" in capped.sql[-1]
-    exact = await client.get("/admin/api/counts/AdmNote?exact=1")
+    exact = await client.get("/admin/api/counts/main.AdmNote?exact=1")
     assert exact.json()["count"] == 5
     assert "LIMIT" not in exact.sql[-1]
 
@@ -210,7 +210,7 @@ async def test_a_timeout_is_a_504_on_a_list_a_count_a_sort_probe_and_a_detail_pa
     site, client = register(world, statement_timeout=0.2)
     async with locked(world):
         assert (await client.get(NOTES)).status == 504
-        assert (await client.get("/admin/api/counts/AdmNote")).status == 504
+        assert (await client.get("/admin/api/counts/main.AdmNote")).status == 504
         assert (await client.get(f"{NOTES}?sort=rank")).status == 504
         assert (await client.get(f"{NOTES}/1")).status == 504
     assert (await client.get(f"{NOTES}/1")).status == 200

@@ -18,7 +18,7 @@ Counts are from `main` on 2026-10-31.
 ## Types come from generated models
 
 Run `python -m monorm generate` or `npx monorm generate` to write a typed module from `schema.prisma`.
-`load(path)` and `loads(source)` make the same models at run time, but untyped.
+`load(path)` and `loads(source)` make the same models at run time, but untyped. `load` also takes a settings file or a folder, and a `database` keyword.
 Prisma also needs a generate step (`prisma generate`).
 
 ## What the type checker catches

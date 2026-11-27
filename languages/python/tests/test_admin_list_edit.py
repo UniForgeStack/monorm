@@ -167,7 +167,7 @@ async def test_a_model_with_host_behavior_saves_through_the_default_writer_in_on
     r = await client.patch(NOTES, json=body)
     assert r.status == 200, r.text
     assert [(x.title, x.slug) for x in await note.objects.using(db).order_by(note.id)] == [("One", "abc"), ("Zwei", ""), ("Three", "")]
-    entry = models["AdminLogEntry"]
+    entry = models["admin.AdminLogEntry"]
     assert [(x.action, x.record_key) for x in await entry.objects.using(db).order_by(entry.id)] == [("update", "1"), ("update", "2")]
     r = await client.patch(NOTES, json=rows((1, "Uno", "One"), (3, "x" * 21, "Three")))
     assert r.status == 400, r.text

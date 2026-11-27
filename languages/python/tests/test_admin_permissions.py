@@ -23,8 +23,8 @@ LIST = "/admin/api/resources"
 async def world(request, tmp_path):
     (tmp_path / "schema.prisma").write_text(SCHEMA % request.param)
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"User": UserMethods})
-    monorm.use_query_set(models["User"], UserQueries)
+    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"auth.User": UserMethods})
+    monorm.use_query_set(models["auth.User"], UserQueries)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -33,12 +33,12 @@ async def world(request, tmp_path):
     await db.drop_tables()
     await db.create_tables()
     pw = make_password("pw")
-    await models["User"].objects.using(db).insert_many(
+    await models["auth.User"].objects.using(db).insert_many(
         [{"username": name, "email": f"{name}@example.com", "password": pw, "is_superuser": name == "root"} for name in ("ann", "bob", "root")]
     )
     site = admin.Admin(registry)
-    site.register(models["Role"])
-    site.register(models["Permission"], {"allow": ["read"]})
+    site.register(models["auth.Role"])
+    site.register(models["auth.Permission"], {"allow": ["read"]})
     yield site, db, models
     await db.drop_tables()
     await db.close()
@@ -46,20 +46,20 @@ async def world(request, tmp_path):
 
 async def grant(db, models, username, names):
     """The user holds `names` through a role of the same name as the user."""
-    perms = models["Permission"]
+    perms = models["auth.Permission"]
     rows = [r for r in await perms.objects.using(db) if f"{r.label}.{r.codename}" in names]
     assert len(rows) == len(names)
-    Role = models["Role"]
+    Role = models["auth.Role"]
     await Role.objects.using(db).insert_many([{"name": f"for-{username}"}])
     role = await Role.objects.using(db).filter(Role.name == f"for-{username}").first()
-    user = await models["User"].objects.using(db).filter(models["User"].username == username).first()
-    await models["RolePermission"].objects.using(db).insert_many([{"role_id": role.id, "permission_id": p.id} for p in rows])
-    await models["UserRole"].objects.using(db).insert_many([{"user_id": user.id, "role_id": role.id}])
+    user = await models["auth.User"].objects.using(db).filter(models["auth.User"].username == username).first()
+    await models["auth.RolePermission"].objects.using(db).insert_many([{"role_id": role.id, "permission_id": p.id} for p in rows])
+    await models["auth.UserRole"].objects.using(db).insert_many([{"user_id": user.id, "role_id": role.id}])
     return user.id
 
 
 async def audit(db, models):
-    entry = models["AdminLogEntry"]
+    entry = models["admin.AdminLogEntry"]
     return [(r.user_key, r.action, r.resource) for r in await entry.objects.using(db).order_by(entry.id)]
 
 
@@ -78,7 +78,7 @@ def test_each_strategy_lists_its_names(world):
     ]
     registry = site._registry
     model = admin.Admin(registry, permissions="model")
-    model.register(models["Role"], {"actions": ["export"], "field_permissions": ["see_name"]})
+    model.register(models["auth.Role"], {"actions": ["export"], "field_permissions": ["see_name"]})
     assert model.permissions == [
         "admin.access",
         "auth.add_role",
@@ -101,14 +101,14 @@ def test_each_strategy_lists_its_names(world):
         "auth.view_userrole",
     ]
     only = admin.Admin(registry, permissions="access")
-    only.register(models["Role"])
+    only.register(models["auth.Role"])
     assert only.permissions == ["admin.access"]
 
 
 def test_perms_with_delete_adds_a_delete_name(world):
     site, db, models = world
     split = admin.Admin(site._registry)
-    split.register(models["Role"], {"perms": ["read", "manage", "delete"]})
+    split.register(models["auth.Role"], {"perms": ["read", "manage", "delete"]})
     assert "auth.delete_role" in split.permissions
 
 
@@ -122,17 +122,17 @@ def test_a_wrong_permission_option_is_an_admin_config_error(world):
         (admin.Admin(site._registry), {"actions": ["Bad.Name"]}, "lowercase"),
     ]
     for candidate, config, text in bad:
-        candidate.register(models["Role"], config)
+        candidate.register(models["auth.Role"], config)
         with pytest.raises(admin.AdminConfigError, match=text):
             candidate.check()
     with pytest.raises(admin.AdminConfigError, match="unknown option"):
-        site.register(models["User"], {"bogus": 1})  # type: ignore[typeddict-unknown-key]
+        site.register(models["auth.User"], {"bogus": 1})  # type: ignore[typeddict-unknown-key]
 
 
 def test_the_label_setting_is_an_error_because_the_app_label_decides(world):
     site, db, models = world
     with pytest.raises(admin.AdminConfigError, match="label is not an option.*app of the model"):
-        admin.Admin(site._registry).register(models["Role"], {"label": "staff"})  # type: ignore[typeddict-unknown-key]
+        admin.Admin(site._registry).register(models["auth.Role"], {"label": "staff"})  # type: ignore[typeddict-unknown-key]
     with pytest.raises(TypeError):
         admin.Admin(site._registry, label="staff")  # type: ignore[call-arg]
 
@@ -141,7 +141,7 @@ async def test_sync_creates_the_names_once_and_reports_stale_names_without_delet
     site, db, models = world
     first = await site.sync_permissions(db)
     assert first.created == 9 and first.stale == ()
-    perm = models["Permission"]
+    perm = models["auth.Permission"]
     await perm.objects.using(db).insert_many([{"label": "admin", "codename": "gone", "name": "Can gone"}, {"label": "other", "codename": "x", "name": "x"}])
     second = await site.sync_permissions(db)
     assert (second.created, second.stale) == (0, ("admin.gone",))
@@ -165,7 +165,7 @@ async def test_manage_includes_read_and_model_view_or_change_reads(world):
     ann = await grant(db, models, "ann", ["admin.access", "auth.manage_role"])
     assert (await site.test_client(db, user={"key": ann}).get(ROLES)).status == 200
     model = admin.Admin(site._registry, permissions="model")
-    model.register(models["Role"])
+    model.register(models["auth.Role"])
     await model.sync_permissions(db)
     bob = await grant(db, models, "bob", ["admin.access", "auth.change_role"])
     assert (await model.test_client(db, user={"key": bob}).get(ROLES)).status == 200
@@ -178,8 +178,8 @@ async def test_a_superuser_has_everything_but_allow_limits_it_and_an_inactive_us
     assert (await site.test_client(db, user=su).get(ROLES)).status == 200
     assert (await site.test_client(db, user={**su, "is_active": False}).get(ROLES)).status == 403
     limited = admin.Admin(site._registry)
-    limited.register(models["Role"], {"allow": ["create"]})
-    limited.register(models["Permission"])
+    limited.register(models["auth.Role"], {"allow": ["create"]})
+    limited.register(models["auth.Permission"])
     assert (await limited.test_client(db, user=su).get(ROLES)).status == 403
     names = [r["name"] for r in (await limited.test_client(db, user=su).get(LIST)).json()["resources"]]
     assert names == ["auth.Permission", "admin.AdminLogEntry", "auth.UserRole"]
@@ -210,15 +210,15 @@ async def test_metadata_has_only_what_the_user_can_use_and_the_filtered_names(wo
 async def test_pattern_grants_seed_roles_and_a_second_run_changes_nothing(world):
     site, db, models = world
     seeded = admin.Admin(site._registry, roles={"support": ["admin.*", "auth.*", "-admin.manage_*", "-auth.manage_*"], "reader": ["auth.read_role"]})
-    seeded.register(models["Role"])
-    seeded.register(models["Permission"])
+    seeded.register(models["auth.Role"])
+    seeded.register(models["auth.Permission"])
     await seeded.sync_permissions(db)
     first = await seeded.seed_roles(db)
     assert (len(first.roles_created), first.grants) == (2, 6)
     assert (await seeded.seed_roles(db)).grants == 0 and (await seeded.seed_roles(db)).roles_created == ()
-    role = models["Role"]
+    role = models["auth.Role"]
     support = await role.objects.using(db).filter(role.name == "support").first()
-    rows = await models["RolePermission"].objects.using(db).filter(models["RolePermission"].role_id == support.id)
+    rows = await models["auth.RolePermission"].objects.using(db).filter(models["auth.RolePermission"].role_id == support.id)
     assert len(rows) == 5
     assert await role.objects.using(db).count() == 2
 
@@ -226,15 +226,15 @@ async def test_pattern_grants_seed_roles_and_a_second_run_changes_nothing(world)
 async def test_a_pattern_that_matches_nothing_and_a_missing_sync_are_errors(world):
     site, db, models = world
     typo = admin.Admin(site._registry, roles={"support": ["orders.*"]})
-    typo.register(models["Role"])
+    typo.register(models["auth.Role"])
     with pytest.raises(admin.AdminConfigError, match="matches no permission name") as exc:
         await typo.seed_roles(db)
     assert exc.value.code == "config.role_grant"
     brackets = admin.Admin(site._registry, roles={"support": ["auth.[ar]*"]})
-    brackets.register(models["Role"])
+    brackets.register(models["auth.Role"])
     with pytest.raises(admin.AdminConfigError, match=r"has \[ or \]"):
         await brackets.seed_roles(db)
     unsynced = admin.Admin(site._registry, roles={"support": ["auth.read_role"]})
-    unsynced.register(models["Role"])
+    unsynced.register(models["auth.Role"])
     with pytest.raises(admin.AdminConfigError, match="sync-permissions"):
         await unsynced.seed_roles(db)

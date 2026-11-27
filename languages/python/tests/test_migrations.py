@@ -71,17 +71,17 @@ def models(source: str) -> Registry:
 
 def test_loads_builds_models_from_schema_text():
     reg = models(V2)
-    Book = reg.get("Book")
+    Book = reg.get("main.Book")
     assert Book._meta.table == "books"
     assert list(Book._meta.fields) == ["id", "author_id", "name", "pages", "meta", "updated_at"]
     assert Book._meta.fields["meta"].nullable
     assert Book._meta.fields["updated_at"].has_server_value
-    assert Book._meta.relations["author"].target is reg.get("Author")
+    assert Book._meta.relations["author"].target is reg.get("main.Author")
     # schema objects travel in the IR untouched by Python
     ir = Book._meta.ir()
     assert ir["triggers"][0]["body"].startswith("BEGIN\n    NEW.updated_at")
     assert ir["indexes"][1] == {"columns": [{"field": "name", "opclass": "gin_trgm_ops"}], "method": "gin"}
-    email = reg.get("Author")._meta.ir()["fields"][1]
+    email = reg.get("main.Author")._meta.ir()["fields"][1]
     assert email["db_type"] == "citext" and email["write_sql"] == "CAST({} AS citext)"
 
 
@@ -145,7 +145,7 @@ def test_plan_operations_say_which_ones_lose_data(tmp_path):
     first.make()
     plan = Migrations(tmp_path, models(V2)).plan()
     flagged = [o.summary for o in plan.operations if o.destructive]
-    assert flagged == ["alter field Author.email (db_type, max_length, requires, type, write_sql)"]
+    assert flagged == ["alter field main.Author.email (db_type, max_length, requires, type, write_sql)"]
     assert all(o.atomic for o in plan.operations)
     m = Migrations(tmp_path, models(V2)).make("catalog")
     assert "-- WARNING: changes authors.email" in m.up_sql
@@ -224,7 +224,7 @@ def test_online_makemigrations_runs_an_index_on_an_existing_table_outside_a_tran
     Migrations(tmp_path, models(ONLINE_PLAIN), online=True).make()
     migs = Migrations(tmp_path, models(ONLINE_INDEXED), online=True)
     plan = migs.plan()
-    assert [(o.summary, o.atomic) for o in plan.operations] == [("add index on Shop", False)]
+    assert [(o.summary, o.atomic) for o in plan.operations] == [("add index on main.Shop", False)]
     first = migs.make("add_idx")
     assert [m.name for m in migs.all()] == ["0001_initial", "0002_add_idx"]  # one change, one file
     assert first.operations[0]["atomic"] is False

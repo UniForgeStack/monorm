@@ -16,7 +16,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAIN_PY: &str = include_str!("../templates/main.py");
 const INDEX_TS: &str = include_str!("../templates/index.ts");
 /// The settings file of a new project: the defaults, written down so that the file is the place to change them.
-const MONORM_TOML: &str = "# Settings of the `monorm` commands. A flag overrides a key.\nschema = \"schema.prisma\"\nmigrations = \"migrations\"\n";
+const MONORM_TOML: &str = "# Settings of the `monorm` commands. A flag overrides a key.\nmigrations = \"migrations\"\n\n[apps]\nmain = \"schema.prisma\"\n";
 const SQLITE_URL: &str = "sqlite://dev.db";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -21,7 +21,7 @@ async def test_proxy_warning_rows_defaults_writes_and_relation_targets(dialect, 
     registry = monorm.Registry()
     models = monorm.loads(source, registry=registry)
     with pytest.raises(
-        monorm.SchemaError, match=r":\d+:\d+: relation \w+\.\w+: \w+ has no field missing after extension lowering"
+        monorm.SchemaError, match=r":\d+:\d+: relation \w+\.\w+: [\w.]+ has no field missing after extension lowering"
     ):
         monorm.loads(source.replace("references: [id]", "references: [missing]"), registry=monorm.Registry())
     User, Active, Post, Status = (models[k] for k in ("User", "Active", "Post", "Status"))
@@ -200,7 +200,7 @@ def test_proxy_field_rules_fail_at_definition():
         with pytest.raises(monorm.SchemaError, match=re.escape(message)):
             monorm.loads(source, registry=monorm.Registry())
     with pytest.raises(
-        monorm.SchemaError, match=re.escape("an enum subset Status(...) is only allowed on a field of a view model")
+        monorm.SchemaError, match=re.escape("an enum subset main.Status(...) is only allowed on a field of a view model")
     ):
         monorm.loads(
             "enum Status {\n  A\n  @@storage(text)\n}\nmodel M {\n  id Int @id\n  s Status(A)\n}",

@@ -59,9 +59,10 @@ It refuses a directory that is not empty.
 
 * **`models.py` (runtime).** The compiled schema IR plus `monorm.define()`, which builds
   the model classes (field and relation descriptors) from it. `monorm.load("schema.prisma")`
-  does the same at runtime without a generated file. `monorm.load` does not resolve `import "app:..."`:
-  generate the models (or `python -m monorm`) so the command line finds the installed app
-  through its `monorm.apps` entry point (see [`schema.md`](../schema/schema.md#installed-app-import)).
+  does the same at runtime without a generated file.
+  With `[apps]` in the settings file, `python -m monorm generate` writes one module for each app, beside its entry file.
+  A module imports no other app module. The registry keys models by `label.Model` and imports the module of a missing model.
+  `monorm.load("monorm.toml")` (or a folder) compiles the whole project with its `[apps]`.
 * **`models.pyi` (types).** Per model:
   * the model class (`id: f.BigInt[int]`, `posts: f.HasMany[Post, _PostPath]`, a typed
     `update()`);
@@ -76,7 +77,10 @@ It refuses a directory that is not empty.
 
 `monorm.define(schema, *, registry=None, module=None, required_capabilities=())` builds the
 classes from a compiled IR; `monorm.load(path)` and `monorm.loads(source)` compile a schema
-file or text first. Each returns the model and enum classes by name. Classes join
+file or text first. Each returns the model and enum classes by name
+(by `label.Model` when the project has several apps).
+`load(path)` of a settings file or a folder compiles its `[apps]`. `load(path)` of a `.prisma` file compiles one app, and `loads(source)` compiles one app with the label `main`.
+Both take `database={...}` with the keys of `[database]`. It wins over the settings file. Classes join
 `monorm.registry` unless you pass `registry=monorm.Registry()`; `connect(..., registry=...)`
 uses that registry.
 
@@ -1408,7 +1412,8 @@ Rails. What's left out on purpose: SQLAlchemy's session and dirty tracking, Rail
 The column-role extensions change these writes (see `schema-extensions.md`).
 Each update sets the `@@timestamps.updated_at` and `@@locking.version` fields.
 On a `@@soft_delete.deleted_at` model, `delete()` soft-deletes, and `hard_delete()`, `undelete()`, `all_with_deleted()` and `deleted_only()` exist (from the soft-delete extension's generated code).
-The module function `await sweep_owned(repair=False, models=None)` (from `monorm_soft_delete`) lists the live rows of an owned model that every owner has left, as `{model name: [key, ...]}` (`{}` when clean).
+The module function `await sweep_owned(repair=False, models=None)` (from `monorm_soft_delete`) lists the live rows of an owned model that every owner has left, as `{label.Model: [key, ...]}` (`{}` when clean).
+The `models=` filter takes `label.Model` identities, such as `"main.Spec"`.
 `repair=True` stamps them with the current time, in one transaction, one pass for each level of a chain.
 It raises `RuntimeError` and rolls back all passes when it needs more than the number of owning relations plus one.
 On PostgreSQL it needs a superuser or a role of `bypass_roles` (`PermissionError`) and takes no lock.

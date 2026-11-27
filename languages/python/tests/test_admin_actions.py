@@ -93,7 +93,7 @@ async def qtys(db, models):
 
 
 async def audit(db, models):
-    entry = models["AdminLogEntry"]
+    entry = models["admin.AdminLogEntry"]
     return [(r.action, r.resource, r.record_key, r.changes) for r in await entry.objects.using(db).order_by(entry.id)]
 
 

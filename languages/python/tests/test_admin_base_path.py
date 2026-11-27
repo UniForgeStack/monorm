@@ -26,8 +26,8 @@ import "app:monorm-admin" (prefix: "admin_")
 async def world(request, tmp_path):
     (tmp_path / "schema.prisma").write_text(SCHEMA % request.param)
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"User": UserMethods})
-    monorm.use_query_set(models["User"], UserQueries)
+    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"auth.User": UserMethods})
+    monorm.use_query_set(models["auth.User"], UserQueries)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -35,8 +35,8 @@ async def world(request, tmp_path):
         pytest.skip(f"{url} not reachable: {e}")
     await db.drop_tables()
     await db.create_tables()
-    await models["User"].objects.using(db).insert_many([{"username": "ann", "email": "ann@example.com", "password": make_password("pw"), "is_superuser": True}])
-    await models["Role"].objects.using(db).insert_many([{"name": "editors"}, {"name": "readers"}])
+    await models["auth.User"].objects.using(db).insert_many([{"username": "ann", "email": "ann@example.com", "password": make_password("pw"), "is_superuser": True}])
+    await models["auth.Role"].objects.using(db).insert_many([{"name": "editors"}, {"name": "readers"}])
     yield registry, db, models
     await db.drop_tables()
     await db.close()
@@ -44,7 +44,7 @@ async def world(request, tmp_path):
 
 def site_at(registry, models, base_path, **options):
     site = admin.Admin(registry, base_path=base_path, **options)
-    site.register(models["Role"])
+    site.register(models["auth.Role"])
     return site
 
 
@@ -70,9 +70,9 @@ async def test_a_site_at_a_base_path_serves_list_detail_write_export_and_a_custo
     created = await client.post(f"{api}/resources/auth.Role", json={"set": {"name": "ops"}})
     assert created.status == 201, created.text
     assert (listing.queries, created.queries) == (preamble.queries + 1, preamble.queries + 2)  # the base path adds no statement
-    role = await models["Role"].objects.using(db).filter(models["Role"].name == "ops").first()
+    role = await models["auth.Role"].objects.using(db).filter(models["auth.Role"].name == "ops").first()
     assert role is not None and created.json()["key"] == str(role.id)
-    entry = models["AdminLogEntry"]
+    entry = models["admin.AdminLogEntry"]
     rows = [r for r in await entry.objects.using(db).order_by(entry.id)]
     assert [(r.action, r.resource, r.record_key) for r in rows] == [("create", "auth.Role", str(role.id))]
     exported = await client.get(f"{api}/export/auth.Role")
@@ -80,7 +80,7 @@ async def test_a_site_at_a_base_path_serves_list_detail_write_export_and_a_custo
     assert {"editors", "ops"} <= {cell for row in csv.reader(io.StringIO(exported.text, newline="")) for cell in row}
     assert (await client.get(f"{api}/routes/reports/summary")).json() == {"rows": 2}
     assert (await client.get("/admin/api/resources/auth.Role")).status != 200
-    assert site.url(models["Role"], 1) == "/bundler/admin/auth/role/1"
+    assert site.url(models["auth.Role"], 1) == "/bundler/admin/auth/role/1"
 
 
 async def test_two_sites_on_one_host_keep_their_own_cookie_paths_and_sessions(world):

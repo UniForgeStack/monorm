@@ -47,13 +47,19 @@ def build(root: Path, schema: str, settings: str, provider: str, name: str = "mo
     registry = monorm.Registry()
     previous = monorm.model.registry
     monorm.model.registry = registry
+    # The installed apps of the project are modules of `monorm_apps` beside the settings file.
+    for loaded in [m for m in sys.modules if m == "monorm_apps" or m.startswith("monorm_apps.")]:
+        del sys.modules[loaded]
+    sys.path.insert(0, str(root))
     try:
-        spec = importlib.util.spec_from_file_location(f"proto_models_{name}", root / "models.py")
+        spec = importlib.util.spec_from_file_location(f"proto_models_{name}", root / next(f for f in ("models.py", "schema.py") if (root / f).exists()))
         assert spec and spec.loader
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
+        registry.prepare()
     finally:
         monorm.model.registry = previous
+        sys.path.remove(str(root))
     return SimpleNamespace(module=module, registry=registry, root=root)
 
 

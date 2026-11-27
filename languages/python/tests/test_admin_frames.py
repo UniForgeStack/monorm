@@ -56,7 +56,7 @@ async def world(request, tmp_path):
     await db.drop_tables()
     await db.create_tables()
     try:
-        await models["User"].objects.using(db).insert_many([
+        await models["auth.User"].objects.using(db).insert_many([
             {"username": "reader", "email": "reader@example.com", "password": "unused"},
             {"username": "denied", "email": "denied@example.com", "password": "unused"},
             {"username": "hopper", "email": "hopper@example.com", "password": "unused"},
@@ -237,7 +237,7 @@ async def test_frame_detail_and_embed_obey_permissions_and_scope(world, tmp_path
     assert outside.status == missing.status == 404 and outside.json() == missing.json()
     assert (await denied.get(f"{EMBED}?{query}")).status == 403
     assert (await reader.get(f"{EMBED}?domain=one&domain=two")).status == 400
-    assert await models["AdminLogEntry"].objects.using(db).count() == 0
+    assert await models["admin.AdminLogEntry"].objects.using(db).count() == 0
     assert await item.objects.using(db).count() == 3
 
 

@@ -85,16 +85,15 @@ fn a_warning_prints_with_its_file_line_and_column() {
 }
 
 #[test]
-fn schema_module_output_collisions_fail_before_writing() {
-    let dir = std::env::temp_dir().join(format!("monorm-cli-import-collision-{}", std::process::id()));
+fn an_imported_schema_file_joins_the_module_of_the_root() {
+    let dir = std::env::temp_dir().join(format!("monorm-cli-import-one-module-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("schema.prisma"), "import \"library.prisma\"\n").unwrap();
     std::fs::write(dir.join("library.prisma"), SCHEMA).unwrap();
     let result = monorm(&dir, &["generate", "python"]);
-    assert!(!result.status.success());
-    assert!(text(&result.stderr).contains("each schema in its own directory"));
-    assert!(!dir.join("models.py").exists());
-    assert!(!dir.join("_monorm_models.py").exists());
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(dir.join("models.py").exists() && !dir.join("library.py").exists() && !dir.join("_monorm_models.py").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -197,8 +196,9 @@ fn generate_python_writes_nothing_into_an_app_package() {
     let out = monorm(&dir.join("proj"), &["--app", "monorm-auth=../site/monorm_auth/schema.prisma", "generate", "python"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(std::fs::read_dir(dir.join("site/monorm_auth")).unwrap().count(), before, "{}", text(&out.stdout));
-    let module = std::fs::read_to_string(dir.join("proj/models.py")).unwrap();
-    assert!(module.contains("\"User\",") && module.contains("\"Post\","), "{module}");
+    let own = std::fs::read_to_string(dir.join("proj/models.py")).unwrap();
+    let installed = std::fs::read_to_string(dir.join("proj/monorm_apps/monorm_auth.py")).unwrap();
+    assert!(own.contains("\"Post\",") && installed.contains("\"User\","), "{own}\n{installed}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -372,9 +372,9 @@ fn check_compares_extension_locks_and_python_facades() {
 
     std::fs::write(dir.join("app.prisma"), "model AppItem {\n id Int @id\n}\n").unwrap();
     std::fs::write(dir.join("consumer.prisma"), "import \"app:sample\"\nmodel Consumer {\n id Int @id\n}\n").unwrap();
-    let app = monorm(&dir, &["generate", "python", "--schema", "consumer.prisma", "--app", "sample=app.prisma", "-o", "app-models.py"]);
+    let app = monorm(&dir, &["generate", "python", "--schema", "consumer.prisma", "--app", "sample=app.prisma", "-o", "app_models.py"]);
     assert!(app.status.success(), "{}", text(&app.stderr));
-    let app_check = monorm(&dir, &["check", "--schema", "consumer.prisma", "--app", "sample=app.prisma", "-o", "app-models.py"]);
+    let app_check = monorm(&dir, &["check", "--schema", "consumer.prisma", "--app", "sample=app.prisma", "-o", "app_models.py"]);
     assert!(app_check.status.success(), "{}", text(&app_check.stderr));
 
     // Default paths and the shared Python schema behind generated facades.
@@ -382,7 +382,7 @@ fn check_compares_extension_locks_and_python_facades() {
     std::fs::write(dir.join("multi/schema.prisma"), "import \"../schema.prisma\"\nmodel Other {\n id Int @id\n}\n").unwrap();
     let multi = monorm(&dir, &["generate", "python", "--schema", "multi/schema.prisma", "--extension", "acme.outside=monorm-extension.toml", "--extension-module", "acme.outside=acme_outside"]);
     assert!(multi.status.success(), "{}", text(&multi.stderr));
-    assert!(dir.join("multi/_monorm_models.py").is_file());
+    assert!(dir.join("multi/models.py").is_file() && !dir.join("multi/_monorm_models.py").exists());
     let current = monorm(&dir, &["check", "--schema", "multi/schema.prisma", "--extension", "acme.outside=monorm-extension.toml"]);
     assert!(current.status.success(), "{}", text(&current.stderr));
     std::fs::write(dir.join("monorm-extension.toml"), format!("{original}\n# changed\n")).unwrap();
@@ -790,6 +790,25 @@ fn admin_init_edits_the_first_settings_file_and_keeps_its_content() {
     assert!(monorm(&package, &["admin", "init", "--lang", "typescript"]).status.success());
     let edited = std::fs::read_to_string(package.join("package.json")).unwrap();
     assert_eq!(edited, "{\n  \"name\": \"x\",\n  \"monorm\": {\n    \"admin\": {\"app\": \"./admin.ts:admin\"},\n    \"migrations\": \"db\"\n  },\n  \"type\": \"module\"\n}\n");
+}
+
+#[test]
+fn admin_init_installs_the_admin_app_in_apps_and_leaves_the_schema() {
+    let toml = project("admin-init-apps-toml", &[("schema.prisma", SCHEMA), ("monorm.toml", "[apps]\nmain = \"schema.prisma\"\n")]);
+    assert!(monorm(&toml, &["admin", "init", "--lang", "python"]).status.success());
+    assert_eq!(std::fs::read_to_string(toml.join("monorm.toml")).unwrap(), "[apps]\nadmin = \"app:monorm-admin\"\nmain = \"schema.prisma\"\n\n[admin]\napp = \"admin:admin\"\n");
+    assert_eq!(std::fs::read_to_string(toml.join("schema.prisma")).unwrap(), SCHEMA);
+
+    let pyproject = project("admin-init-apps-pyproject", &[("schema.prisma", SCHEMA), ("pyproject.toml", "[tool.monorm.apps]\nmain = \"schema.prisma\"\n")]);
+    assert!(monorm(&pyproject, &["admin", "init", "--lang", "python", "--models", "models"]).status.success());
+    let text = std::fs::read_to_string(pyproject.join("pyproject.toml")).unwrap();
+    assert!(text.starts_with("[tool.monorm.apps]\nadmin = \"app:monorm-admin\"\n") && text.ends_with("[tool.monorm.admin]\napp = \"admin:admin\"\n"), "{text}");
+
+    let json = "{\n  \"monorm\": {\n    \"apps\": {\n      \"main\": \"schema.prisma\"\n    }\n  }\n}\n";
+    let package = project("admin-init-apps-package", &[("schema.prisma", SCHEMA), ("package.json", json)]);
+    assert!(monorm(&package, &["admin", "init", "--lang", "typescript"]).status.success());
+    let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(package.join("package.json")).unwrap()).unwrap();
+    assert_eq!((value["monorm"]["apps"]["admin"].as_str(), value["monorm"]["admin"]["app"].as_str()), (Some("app:admin"), Some("./admin.ts:admin")));
 }
 
 fn scratch(label: &str) -> std::path::PathBuf {

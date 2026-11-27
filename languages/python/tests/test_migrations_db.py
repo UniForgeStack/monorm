@@ -84,7 +84,7 @@ async def test_upgrade_downgrade_round_trip(tmp_path):
         assert [s.applied for s in await migrator.status()] == [True, False]
         await migrator.upgrade(allow_destructive=True)  # varchar to citext
 
-        Author, Book = reg2.get("Author"), reg2.get("Book")
+        Author, Book = reg2.get("main.Author"), reg2.get("main.Book")
         # renamed column kept its data; citext compares case-insensitively
         book = await Book.objects.using(db).get(Book.name == "Dune")
         assert await Author.objects.using(db).filter(Author.email == "ann@example.COM").count() == 1
@@ -165,7 +165,7 @@ async def test_extension_types_at_runtime():
           @@map("ext_docs")
         }
     """)
-    Doc = reg.get("Doc")
+    Doc = reg.get("main.Doc")
 
     db = await connect(reg)
     try:
@@ -234,8 +234,8 @@ async def test_enum_migrations(tmp_path):
         )
         await migrator.upgrade()
         assert await scalar(db, labels) == "draft,published,archived"
-        Doc = regs[2].get("Doc")
-        Status = regs[2].get_enum("Status")
+        Doc = regs[2].get("main.Doc")
+        Status = regs[2].get_enum("main.Status")
         docs = await Doc.objects.using(db).order_by(Doc.id)
         assert [(d.status, d.history) for d in docs] == [
             (Status.published, [Status.draft, Status.published]),
@@ -416,7 +416,7 @@ async def test_destructive_gate_waits_for_a_concurrent_insert_on_postgres(tmp_pa
 
 
 NO_TX_INDEX = {
-    "add_index": {"model": "Shop", "index": {"name": "shop_name_idx", "unique": True, "columns": [{"field": "name"}]}},
+    "add_index": {"model": "main.Shop", "index": {"name": "shop_name_idx", "unique": True, "columns": [{"field": "name"}]}},
     "atomic": False,
 }
 AFTER_TX = {"run_sql": {"sql": "CREATE TABLE after_tx (id integer)", "reverse_sql": "DROP TABLE after_tx"}}

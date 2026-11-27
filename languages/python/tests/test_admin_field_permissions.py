@@ -67,8 +67,8 @@ def table(response):
 async def world(request, tmp_path):
     (tmp_path / "schema.prisma").write_text(SCHEMA % request.param)
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"User": UserMethods})
-    monorm.use_query_set(models["User"], UserQueries)
+    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"auth.User": UserMethods})
+    monorm.use_query_set(models["auth.User"], UserQueries)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -78,7 +78,7 @@ async def world(request, tmp_path):
     await db.create_tables()
     using = lambda name: models[name].objects.using(db)  # noqa: E731
     pw = make_password("pw")
-    await using("User").insert_many([{"username": name, "email": f"{name}@example.com", "password": pw} for name in ("ann", "bob", "cy", "dee")])
+    await using("auth.User").insert_many([{"username": name, "email": f"{name}@example.com", "password": pw} for name in ("ann", "bob", "cy", "dee")])
     await using("FpSupplier").insert_many([{"name": "Acme", "iban": "DE01"}, {"name": "Bolt", "iban": "DE02"}])
     await using("FpProduct").insert_many(
         [
@@ -131,8 +131,8 @@ class World:
         )
         site.register(n, {"see": {"internal": "see_internal"}})
         site.register(s, {"list": {"columns": [s.name, s.iban], "order": [s.id], "search": [s.name]}, "see": {"name": "see_supplier_name", "logo": "see_logo"}, **({"files": {"logo": "media"}} if files else {})})
-        site.register(self.models["Role"])
-        site.register(self.models["Permission"], {"allow": ["read"]})
+        site.register(self.models["auth.Role"])
+        site.register(self.models["auth.Permission"], {"allow": ["read"]})
         return site
 
     async def users(self, site):
@@ -146,15 +146,15 @@ class World:
 
 
 async def grant(db, models, username, names):
-    perms = models["Permission"]
+    perms = models["auth.Permission"]
     rows = [r for r in await perms.objects.using(db) if f"{r.label}.{r.codename}" in names]
     assert len(rows) == len(names), names
-    Role = models["Role"]
+    Role = models["auth.Role"]
     await Role.objects.using(db).insert_many([{"name": f"for-{username}"}])
     role = await Role.objects.using(db).filter(Role.name == f"for-{username}").first()
-    user = await models["User"].objects.using(db).filter(models["User"].username == username).first()
-    await models["RolePermission"].objects.using(db).insert_many([{"role_id": role.id, "permission_id": p.id} for p in rows])
-    await models["UserRole"].objects.using(db).insert_many([{"user_id": user.id, "role_id": role.id}])
+    user = await models["auth.User"].objects.using(db).filter(models["auth.User"].username == username).first()
+    await models["auth.RolePermission"].objects.using(db).insert_many([{"role_id": role.id, "permission_id": p.id} for p in rows])
+    await models["auth.UserRole"].objects.using(db).insert_many([{"user_id": user.id, "role_id": role.id}])
     return user.id
 
 

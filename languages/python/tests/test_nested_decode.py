@@ -146,5 +146,5 @@ async def test_an_unknown_enum_value_is_refused_on_write(world):
         item = {**LEAVES, "color": "BLUE"}
         if name == "TC":
             del item["price"]
-        with pytest.raises(TypeError, match="not a value of Color"):
+        with pytest.raises(TypeError, match="not a value of main.Color"):
             await classes[name].objects.using(db).insert(id=1, item=item)

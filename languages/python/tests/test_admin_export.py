@@ -101,7 +101,7 @@ def client_of(w, **kw):
 
 
 async def exports(w):
-    entry = w.models["AdminLogEntry"]
+    entry = w.models["admin.AdminLogEntry"]
     rows = await entry.objects.using(w.db).filter(entry.action == "export").order_by(entry.id)
     return [(r.action, r.resource, r.record_key, r.changes) for r in rows]
 

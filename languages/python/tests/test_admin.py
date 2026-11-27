@@ -75,7 +75,7 @@ async def test_a_to_one_column_is_one_statement_and_keeps_the_row_without_an_aut
     site.register(Post, {"list": {"columns": [Post.title, Post.author.name], "order": [Post.title]}})
     client = site.test_client(db, user=SU)
     preamble = (await client.get("/admin/api/resources")).queries  # the statement timeout on PostgreSQL, nothing on SQLite
-    page = await client.get("/admin/api/resources/AdmPost")
+    page = await client.get("/admin/api/resources/main.AdmPost")
     assert page.status == 200
     assert page.queries == preamble + 1
     body = page.json()
@@ -88,10 +88,10 @@ async def test_keyset_pages_with_the_primary_key_as_tie_breaker(world):
     site, db, Author, Post = world
     site.register(Post, {"list": {"columns": [Post.rank, Post.title], "order": [Post.rank.desc()], "page_size": 2}})
     client = site.test_client(db, user=SU)
-    first = (await client.get("/admin/api/resources/AdmPost")).json()
+    first = (await client.get("/admin/api/resources/main.AdmPost")).json()
     assert len(first["rows"]) == 2
     assert first["next"]
-    second = (await client.get(f"/admin/api/resources/AdmPost?cursor={first['next']}")).json()
+    second = (await client.get(f"/admin/api/resources/main.AdmPost?cursor={first['next']}")).json()
     seen = [r[1] for r in first["rows"] + second["rows"]]
     assert sorted(seen) == ["one", "three", "two"]
     assert second["next"] is None
@@ -100,7 +100,7 @@ async def test_keyset_pages_with_the_primary_key_as_tie_breaker(world):
 async def test_bigint_and_decimal_are_strings_and_dates_carry_an_offset(world):
     site, db, Author, Post = world
     site.register(Post, {"list": {"columns": [Post.views, Post.price, Post.created_at], "order": [Post.views.desc()]}})
-    body = (await site.test_client(db, user=SU).get("/admin/api/resources/AdmPost")).json()
+    body = (await site.test_client(db, user=SU).get("/admin/api/resources/main.AdmPost")).json()
     first = body["rows"][0]
     assert first[0] == "9007199254740993"
     assert float(first[1]) == 1.5
@@ -113,17 +113,17 @@ async def test_with_no_config_every_concrete_model_is_a_read_only_resource(world
     site, db, Author, Post = world
     client = site.test_client(db, user=SU)
     listing = (await client.get("/admin/api/resources")).json()
-    assert sorted(r["name"] for r in listing["resources"]) == ["AdmAuthor", "AdmPost"]
+    assert sorted(r["name"] for r in listing["resources"]) == ["main.AdmAuthor", "main.AdmPost"]
     assert all(r["permissions"] == ["read"] for r in listing["resources"])
-    assert (await client.get("/admin/api/resources/AdmAuthor")).status == 200
+    assert (await client.get("/admin/api/resources/main.AdmAuthor")).status == 200
 
 
 async def test_the_prefix_is_a_config_value(world):
     site, db, Author, Post = world
     site.prefix = "/admin/back/office"
     client = site.test_client(db, user=SU)
-    assert (await client.get("/admin/back/office/resources/AdmAuthor")).status == 200
-    assert (await client.get("/admin/api/resources/AdmAuthor")).status == 404
+    assert (await client.get("/admin/back/office/resources/main.AdmAuthor")).status == 200
+    assert (await client.get("/admin/api/resources/main.AdmAuthor")).status == 404
 
 
 async def test_a_request_needs_a_superuser(world):
@@ -131,7 +131,7 @@ async def test_a_request_needs_a_superuser(world):
     assert (await site.test_client(db).get("/admin/api/resources")).status == 401
     assert (await site.test_client(db, user={"is_superuser": False}).get("/admin/api/resources")).status == 403
     assert (await site.test_client(db, user=SU).get("/admin/api/resources/Nope")).status == 404
-    assert (await site.test_client(db, user=SU).get("/admin/api/resources/AdmPost?cursor=zz")).status == 400
+    assert (await site.test_client(db, user=SU).get("/admin/api/resources/main.AdmPost?cursor=zz")).status == 400
 
 
 async def test_check_raises_one_precise_error_for_a_list_column_through_a_to_many_relation(world):
@@ -147,7 +147,7 @@ async def test_check_raises_one_precise_error_for_a_list_column_through_a_to_man
 def test_the_native_site_rejects_an_unknown_field():
     registry = monorm.Registry()
     monorm.loads(source("sqlite"), registry=registry)
-    config = '{"resources":[{"model":"AdmPost","list":{"columns":["nope"]}}]}'
+    config = '{"resources":[{"model":"main.AdmPost","list":{"columns":["nope"]}}]}'
     with pytest.raises(ValueError, match="nope"):
         _native.admin_site(registry.prepare(), config)
 
@@ -156,7 +156,7 @@ def test_a_column_of_another_model_is_refused():
     registry = monorm.Registry()
     classes = monorm.loads(source("sqlite"), registry=registry)
     site = admin.Admin(registry)
-    with pytest.raises(admin.AdminConfigError, match="not to AdmPost"):
+    with pytest.raises(admin.AdminConfigError, match="not to main.AdmPost"):
         site.register(classes["AdmPost"], {"list": {"columns": [classes["AdmAuthor"].name]}})
         site.check()
 

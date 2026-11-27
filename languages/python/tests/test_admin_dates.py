@@ -38,7 +38,7 @@ model DtEvent {
 
 SU1 = {"key": 1, "is_superuser": True}
 SU2 = {"key": 2, "is_superuser": True}
-DATES = "/admin/api/dates/DtEvent"
+DATES = "/admin/api/dates/main.DtEvent"
 MONTHS = "2026-01-01T00:00:00Z,2026-02-01T00:00:00Z,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z"
 
 
@@ -166,7 +166,7 @@ async def test_a_field_of_a_to_one_relation_counts_the_rows_of_the_list(world):
     reply = await client.get(DATES + "?edges=2025-12-01,2026-01-01,2026-02-01")
     assert reply.status == 200, reply.json()
     assert reply.json()["counts"] == [4, 1], "four events of Ada (joined in December) and one of Bo"
-    meta = next(r for r in (await client.get("/admin/api/resources")).json()["resources"] if r["name"] == "DtEvent")
+    meta = next(r for r in (await client.get("/admin/api/resources")).json()["resources"] if r["name"] == "main.DtEvent")
     assert meta["date_hierarchy"] == {"field": "person.joined", "counts": True, "kind": "date"}
     assert "person.joined" in [f["name"] for f in meta["filters"]], "the field joins the filters"
 
@@ -174,11 +174,11 @@ async def test_a_field_of_a_to_one_relation_counts_the_rows_of_the_list(world):
 async def test_counts_false_reaches_the_metadata_and_the_field_joins_the_filters(world):
     E = world.Event
     _, client = client_of(world, {"field": E.at, "counts": False})
-    meta = next(r for r in (await client.get("/admin/api/resources")).json()["resources"] if r["name"] == "DtEvent")
+    meta = next(r for r in (await client.get("/admin/api/resources")).json()["resources"] if r["name"] == "main.DtEvent")
     assert meta["date_hierarchy"] == {"field": "at", "counts": False, "kind": "datetime"}
     assert [f["name"] for f in meta["filters"]] == ["at"]
     _, plain = client_of(world, filters=[E.day])
-    meta = next(r for r in (await plain.get("/admin/api/resources")).json()["resources"] if r["name"] == "DtEvent")
+    meta = next(r for r in (await plain.get("/admin/api/resources")).json()["resources"] if r["name"] == "main.DtEvent")
     assert [f["name"] for f in meta["filters"]] == ["day", "at"], "a listed filter stays and the date field follows"
 
 

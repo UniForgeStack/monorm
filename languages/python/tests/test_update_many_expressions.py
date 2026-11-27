@@ -147,7 +147,7 @@ async def test_update_many_falls_back_to_case_with_an_expression(provider):
         params: list = []
         many = statement._many(params)
         (sql,) = native.update_many_sql(
-            "Item", statement._fields, statement._rows, "[]", params, None, ["update_from_values"], many
+            Item._meta.label, statement._fields, statement._rows, "[]", params, None, ["update_from_values"], many
         )
         assert "CASE" in sql and "VALUES" not in sql and '"ume_item"."views" + 1' in sql
         await statement

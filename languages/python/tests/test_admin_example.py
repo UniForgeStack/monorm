@@ -41,8 +41,8 @@ def load_example():
 async def world(request, tmp_path):
     (tmp_path / "schema.prisma").write_text(SCHEMA % request.param)
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"User": UserMethods})
-    monorm.use_query_set(models["User"], UserQueries)
+    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"auth.User": UserMethods})
+    monorm.use_query_set(models["auth.User"], UserQueries)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -50,7 +50,7 @@ async def world(request, tmp_path):
         pytest.skip(f"{url} not reachable: {e}")
     await db.drop_tables()
     await db.create_tables()
-    await models["User"].objects.using(db).insert_many([{"username": "root", "email": "root@example.com", "password": make_password("pw"), "is_superuser": True}])
+    await models["auth.User"].objects.using(db).insert_many([{"username": "root", "email": "root@example.com", "password": make_password("pw"), "is_superuser": True}])
     await models["Movie"].objects.using(db).insert_many([{"title": "Alpha", "stars": 4}, {"title": "Beta", "stars": 2}, {"title": "Gamma", "stars": None}])
     site = admin.Admin(registry)
     load_example().install(site, models["Movie"])

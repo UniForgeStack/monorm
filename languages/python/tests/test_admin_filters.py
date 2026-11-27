@@ -45,8 +45,8 @@ model FltComment {
 """
 
 SU = {"is_superuser": True}
-COMMENTS = "/admin/api/resources/FltComment"
-AUTHORS = "/admin/api/resources/FltAuthor"
+COMMENTS = "/admin/api/resources/main.FltComment"
+AUTHORS = "/admin/api/resources/main.FltAuthor"
 
 
 def bodies(response):
@@ -158,9 +158,9 @@ async def test_an_unknown_or_unfit_filter_field_is_a_build_error(world):
 async def test_a_column_of_another_model_or_a_host_value_in_a_config_column_is_a_build_error(world):
     C, A = world.Comment, world.Author
     cases = [
-        ({"columns": [A.name]}, "belongs to FltAuthor, not to FltComment"),
-        ({"order": [A.id]}, "belongs to FltAuthor, not to FltComment"),
-        ({"columns": [5]}, "a value of type int is not a column or a relation of FltComment"),
+        ({"columns": [A.name]}, "belongs to main.FltAuthor, not to main.FltComment"),
+        ({"order": [A.id]}, "belongs to main.FltAuthor, not to main.FltComment"),
+        ({"columns": [5]}, "a value of type int is not a column or a relation of main.FltComment"),
         ({"order": [5]}, "order takes columns, not a value of type int"),
     ]
     for list_config, text in cases:
@@ -189,10 +189,10 @@ async def test_a_named_filter_has_a_default_and_an_all_choice(world):
     assert bodies(await client.get(f"{COMMENTS}?n.recent=first")) == ["one", "two"]
     assert bodies(await client.get(f"{COMMENTS}?n.recent=all")) == ["one", "two", "three", "four"]
     assert (await client.get(f"{COMMENTS}?n.recent=nope")).status == 422
-    resource = next(r for r in (await client.get("/admin/api/resources")).json()["resources"] if r["name"] == "FltComment")
+    resource = next(r for r in (await client.get("/admin/api/resources")).json()["resources"] if r["name"] == "main.FltComment")
     assert resource["named_filters"][0]["default"] == "march"
     assert resource["named_filters"][0]["choices"][1] == {"name": "first", "title": "Rank one"}
-    assert (await client.get("/admin/api/counts/FltComment")).json()["count"] == 2
+    assert (await client.get("/admin/api/counts/main.FltComment")).json()["count"] == 2
 
 
 async def test_a_named_filter_with_a_parameter_is_a_build_error(world):
@@ -280,25 +280,25 @@ async def test_a_batch_function_column_runs_once_for_the_page(world):
 async def test_a_to_many_tab_lists_the_children_of_one_record_with_the_child_list_features(world):
     C = world.Comment
     _, client = site_of(world, comment={"search": [C.body], "page_size": 10})
-    tab = "/admin/api/resources/FltAuthor/1/comments"
+    tab = "/admin/api/resources/main.FltAuthor/1/comments"
     page = await client.get(tab)
     assert page.status == 200, page.json()
     assert bodies(page) == ["one", "four"]
     assert bodies(await client.get(f"{tab}?f.level=high")) == ["one"]
     assert bodies(await client.get(f"{tab}?q=fou")) == ["four"]
     assert bodies(await client.get(f"{tab}?sort=-id")) == ["four", "one"]
-    assert (await client.get("/admin/api/counts/FltAuthor/1/comments")).json()["count"] == 2
-    assert (await client.get("/admin/api/resources/FltAuthor/99/comments")).status == 404
-    assert (await client.get("/admin/api/resources/FltAuthor/1/nothing")).status == 404
-    author = next(r for r in (await client.get("/admin/api/resources")).json()["resources"] if r["name"] == "FltAuthor")
-    assert author["tabs"] == [{"name": "comments", "title": "Comments", "target": "FltComment", "prefill": [{"parent": "id", "child": "author_id"}]}]
+    assert (await client.get("/admin/api/counts/main.FltAuthor/1/comments")).json()["count"] == 2
+    assert (await client.get("/admin/api/resources/main.FltAuthor/99/comments")).status == 404
+    assert (await client.get("/admin/api/resources/main.FltAuthor/1/nothing")).status == 404
+    author = next(r for r in (await client.get("/admin/api/resources")).json()["resources"] if r["name"] == "main.FltAuthor")
+    assert author["tabs"] == [{"name": "comments", "title": "Comments", "target": "main.FltComment", "prefill": [{"parent": "id", "child": "author_id"}]}]
 
 
 async def test_labels_and_empty_texts_reach_the_metadata(world):
     C = world.Comment
     columns = [C.body, C.author.name]
     _, client = site_of(world, comment={"columns": columns, "labels": {C.body: "Text"}, "empty": "none", "empty_fields": {C.author.name: "no author"}})
-    resource = next(r for r in (await client.get("/admin/api/resources")).json()["resources"] if r["name"] == "FltComment")
+    resource = next(r for r in (await client.get("/admin/api/resources")).json()["resources"] if r["name"] == "main.FltComment")
     assert resource["columns"][0]["title"] == "Text"
     assert resource["columns"][0]["empty"] == "none"
     assert resource["columns"][1]["empty"] == "no author"
@@ -323,7 +323,7 @@ async def test_a_badge_has_text_keys_for_an_int_and_a_bool_column(world):
     badges = {C.rank: {1: "green", 3: "red"}, C.author.active: {True: "green", False: "grey"}, C.level: {"high": "purple"}}
     columns = [C.body, C.rank, C.author.active, C.level]
     _, client = site_of(world, comment={"columns": columns, "badges": badges})
-    resource = next(r for r in (await client.get("/admin/api/resources")).json()["resources"] if r["name"] == "FltComment")
+    resource = next(r for r in (await client.get("/admin/api/resources")).json()["resources"] if r["name"] == "main.FltComment")
     assert resource["columns"][1]["badge"] == {"1": "green", "3": "red"}
     assert resource["columns"][2]["badge"] == {"true": "green", "false": "grey"}
     assert resource["columns"][3]["badge"] == {"high": "purple"}

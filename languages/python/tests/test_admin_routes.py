@@ -24,8 +24,8 @@ import "app:monorm-admin" (prefix: "admin_")
 async def world(request, tmp_path):
     (tmp_path / "schema.prisma").write_text(SCHEMA % request.param)
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"User": UserMethods})
-    monorm.use_query_set(models["User"], UserQueries)
+    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"auth.User": UserMethods})
+    monorm.use_query_set(models["auth.User"], UserQueries)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -34,7 +34,7 @@ async def world(request, tmp_path):
     await db.drop_tables()
     await db.create_tables()
     pw = make_password("pw")
-    await models["User"].objects.using(db).insert_many(
+    await models["auth.User"].objects.using(db).insert_many(
         [{"username": name, "email": f"{name}@example.com", "password": pw, "is_superuser": name == "root"} for name in ("ann", "bob", "cy", "root")]
     )
     yield registry, db, models
@@ -43,25 +43,25 @@ async def world(request, tmp_path):
 
 
 async def user_id(db, models, name):
-    User = models["User"]
+    User = models["auth.User"]
     return (await User.objects.using(db).filter(User.username == name).first()).id
 
 
 async def grant(db, models, username, names):
-    perms = models["Permission"]
+    perms = models["auth.Permission"]
     rows = [r for r in await perms.objects.using(db) if f"{r.label}.{r.codename}" in names]
     assert len(rows) == len(names)
-    Role = models["Role"]
+    Role = models["auth.Role"]
     await Role.objects.using(db).insert_many([{"name": f"for-{username}"}])
     role = await Role.objects.using(db).filter(Role.name == f"for-{username}").first()
     uid = await user_id(db, models, username)
-    await models["RolePermission"].objects.using(db).insert_many([{"role_id": role.id, "permission_id": p.id} for p in rows])
-    await models["UserRole"].objects.using(db).insert_many([{"user_id": uid, "role_id": role.id}])
+    await models["auth.RolePermission"].objects.using(db).insert_many([{"role_id": role.id, "permission_id": p.id} for p in rows])
+    await models["auth.UserRole"].objects.using(db).insert_many([{"user_id": uid, "role_id": role.id}])
     return uid
 
 
 async def audit(db, models):
-    entry = models["AdminLogEntry"]
+    entry = models["admin.AdminLogEntry"]
     return [(r.action, r.resource, r.changes) for r in await entry.objects.using(db).order_by(entry.id)]
 
 
@@ -76,7 +76,7 @@ async def report(ctx, request):
 async def build(world, *routes):
     registry, db, models = world
     site = admin.Admin(registry)
-    site.register(models["Role"])
+    site.register(models["auth.Role"])
     for method, path, fn, permission in routes:
         site.route(method, path, fn, permission=permission)
     await site.sync_permissions(db)
@@ -121,11 +121,11 @@ async def test_a_route_needs_the_gate_and_its_permission_and_a_refusal_is_audite
 async def test_the_route_permission_shows_in_permissions_and_an_unknown_label_is_a_build_error(world):
     registry, db, models = world
     site = admin.Admin(registry)
-    site.register(models["Role"])
+    site.register(models["auth.Role"])
     site.route("GET", "a", summary, permission="admin.run_report")
     assert "admin.run_report" in site.permissions
     bad = admin.Admin(registry)
-    bad.register(models["Role"])
+    bad.register(models["auth.Role"])
     bad.route("GET", "a", summary, permission="nope.run_report")
     with pytest.raises(admin.AdminConfigError, match='unknown label "nope"'):
         bad.permissions
@@ -134,7 +134,7 @@ async def test_the_route_permission_shows_in_permissions_and_an_unknown_label_is
 async def test_check_reports_an_unknown_route_label_as_a_build_error(world):
     registry, _, models = world
     bad = admin.Admin(registry)
-    bad.register(models["Role"])
+    bad.register(models["auth.Role"])
     bad.route("GET", "a", summary, permission="nope.run_report")
     with pytest.raises(admin.AdminConfigError, match='unknown label "nope"'):
         bad.check()

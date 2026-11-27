@@ -21,6 +21,7 @@
 "apps::modules_of_different_generations_are_refused" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
 "apps::scope_needs_a_loaded_app_module" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
 "apps::the_import_order_does_not_matter" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
+"apps::the_admin_reads_the_installed_app_that_no_module_imported" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
 "apps::the_registry_is_whole_after_connect" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
 "apps::two_apps_with_one_model_name_work_together" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
 # languages/python/tests/test_db_duration_arith.py

@@ -241,13 +241,13 @@ async def test_one_update_many_call_counts_once_and_a_loop_of_insert_many_is_an_
                     [{"id": 100 + n * 10 + i, "person_id": 0} for i in range(n)]
                 )
     [shape] = raised.value.report.repeated
-    assert shape.count == 8 and shape.key.startswith("insert:Customer:") and shape.sql.startswith("INSERT")
+    assert shape.count == 8 and shape.key.startswith("insert:main.Customer:") and shape.sql.startswith("INSERT")
     with pytest.raises(debug.NPlusOne) as raised:
         with debug.n_plus_one(threshold=5, fail=True):
             for n in range(1, 9):
                 await Person.objects.using(db).update_many(people[:n])
     assert [s.count for s in raised.value.report.repeated] == [8]
-    assert next(iter(raised.value.report.shapes)).startswith("update_many:Person:")
+    assert next(iter(raised.value.report.shapes)).startswith("update_many:main.Person:")
     # Reads keep the SQL shape: a different IN size is a different shape.
     with debug.n_plus_one(threshold=5, fail=True) as report:
         for n in range(1, 9):

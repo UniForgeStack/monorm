@@ -116,7 +116,7 @@ def test_load_resolves_an_installed_app_and_loads_names_the_way_out(site: Path, 
     install(site, "monorm-billing", BILLING, "monorm_billing:schema.prisma")
     schema = project(tmp_path)
     models = monorm.load(schema, registry=Registry())
-    assert sorted(models) == ["Invoice", "Post", "User"]
+    assert sorted(models) == ["Post", "monorm-billing.Invoice", "monorm-fixture-auth.User"]
     with pytest.raises(SchemaError, match=r'app:monorm-fixture-auth.*use `load\(path\)` or generate'):
         monorm.loads(PROJECT, registry=Registry())
 

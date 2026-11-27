@@ -25,11 +25,7 @@ async def test_generated_schema_modules(
     (package / "__init__.py").touch()
     (billing / "__init__.py").touch()
     root = package / "schema.prisma"
-    root.write_text("""datasource db {
- provider = "sqlite"
-}
-import "billing/schema.prisma" (prefix: "billing_")
-model User {
+    root.write_text("""model User {
  id Int @id
  invoices Invoice[]
 }
@@ -40,28 +36,25 @@ model User {
  user User @relation(fields: [user_id], references: [id])
 }
 """)
-    if external:
-        root.write_text(root.read_text().replace("billing/schema.prisma", "../library/schema.prisma"))
-    loaded = monorm.load(root, registry=Registry())
-    assert loaded["Invoice"]._meta.ir()["table"] == "billing_invoice"
-    repo = Path(__file__).resolve().parents[3]
-    result = subprocess.run(
-        ["cargo", "run", "-q", "-p", "monorm-cli", "--", "--schema", str(root), "generate", "python"],
-        cwd=repo,
-        text=True,
-        capture_output=True,
+    child_path = "library/schema.prisma" if external else "composed/billing/schema.prisma"
+    (tmp_path / "monorm.toml").write_text(
+        f'[database]\nprovider = "sqlite"\n\n[apps]\nmain = "composed/schema.prisma"\nbilling = {{ path = "{child_path}", prefix = "billing_" }}\n'
     )
+    repo = Path(__file__).resolve().parents[3]
+    loaded = monorm.load(tmp_path / "monorm.toml", registry=Registry())
+    assert loaded["billing.Invoice"]._meta.ir()["table"] == "billing_invoice"
+    result = subprocess.run([sys.executable, "-m", "monorm", "generate"], cwd=tmp_path, text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
     monkeypatch.syspath_prepend(str(tmp_path))
     reg = Registry()
     monkeypatch.setattr(monorm.model, "registry", reg)
-    child_name = "library.models" if external else "composed.billing.models"
+    child_name = "library.schema" if external else "composed.billing.schema"
     try:
-        importlib.import_module("composed.models" if first == "main" else child_name)
-        main = importlib.import_module("composed.models")
+        importlib.import_module("composed.schema" if first == "main" else child_name)
+        main = importlib.import_module("composed.schema")
         child = importlib.import_module(child_name)
-        assert main.User is reg.get("User")
-        assert child.Invoice is reg.get("Invoice")
+        assert main.User is reg.get("main.User")
+        assert child.Invoice is reg.get("billing.Invoice")
         assert not hasattr(main, "Invoice")
         assert not hasattr(child, "User")
         assert child.Invoice._meta.ir()["table"] == "billing_invoice"
@@ -76,14 +69,13 @@ model User {
             assert len(invoices) == 1 and invoices[0].user.id == 1
         finally:
             await db.close()
-        stub_import = "composed._monorm_models" if external else ".._monorm_models"
-        assert f"from {stub_import} import Invoice as Invoice" in (billing / "models.pyi").read_text()
-        assert "from ._monorm_models import User as User" in (package / "models.pyi").read_text()
+        assert f"from {child_name} import Invoice" in (package / "schema.pyi").read_text()
+        assert "from composed.schema import User" in (billing / "schema.pyi").read_text()
         assert len(list(reg)) == 2
         if first == "main" and external:
             consumer = tmp_path / "check.py"
             consumer.write_text(
-                "from typing import assert_type\nfrom monorm import ColumnRef\nfrom composed.models import User\nfrom library.models import Invoice\nassert_type(User.invoices.id, ColumnRef[int])\nassert_type(Invoice.user.id, ColumnRef[int])\n"
+                "from typing import assert_type\nfrom monorm import ColumnRef\nfrom composed.schema import User\nfrom library.schema import Invoice\nassert_type(User.invoices.id, ColumnRef[int])\nassert_type(Invoice.user.id, ColumnRef[int])\n"
             )
             checked = subprocess.run(
                 [sys.executable, "-m", "mypy", "--strict", str(consumer)],
@@ -105,6 +97,5 @@ model User {
             if (
                 name in ("composed", "library")
                 or name.startswith(("composed.", "library."))
-                or name == f"_monorm_schema:{package / '_monorm_models.py'}"
             ):
                 del sys.modules[name]

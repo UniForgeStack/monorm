@@ -24,8 +24,8 @@ import "app:monorm-admin" (prefix: "admin_")
 async def world(request, tmp_path):
     (tmp_path / "schema.prisma").write_text(SCHEMA % request.param)
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"User": UserMethods})
-    monorm.use_query_set(models["User"], UserQueries)
+    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"auth.User": UserMethods})
+    monorm.use_query_set(models["auth.User"], UserQueries)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -33,7 +33,7 @@ async def world(request, tmp_path):
         pytest.skip(f"{url} not reachable: {e}")
     await db.drop_tables()
     await db.create_tables()
-    await models["User"].objects.using(db).insert_many([{"username": "root", "email": "root@example.com", "password": make_password("pw"), "is_superuser": True}])
+    await models["auth.User"].objects.using(db).insert_many([{"username": "root", "email": "root@example.com", "password": make_password("pw"), "is_superuser": True}])
     package = tmp_path / "rating"
     (package / "lib").mkdir(parents=True)
     (package / "stars.js").write_text('import React from "react";\nexport const adminMajor = 1;\nexport default () => null;\n')
@@ -49,7 +49,7 @@ async def world(request, tmp_path):
 def build(world, **options):
     registry, db, models, package = world
     site = admin.Admin(registry, widgets={"auth.Role.name": "rating.stars"})
-    site.register(models["Role"], {"detail_tabs": ["rating.reviews"]})
+    site.register(models["auth.Role"], {"detail_tabs": ["rating.reviews"]})
     site.package("rating", package, widgets={"stars": "stars.js"}, forms={"edit": "lib/form.mjs"}, tabs={"reviews": "lib/reviews.js"}, styles=["stars.css"], **options)
     return site, db
 
@@ -103,7 +103,7 @@ async def test_a_package_that_is_added_twice_or_names_a_missing_file_is_refused(
         site.package("rating", world[3])
     registry, _, models, package = world
     bad = admin.Admin(registry)
-    bad.register(models["Role"])
+    bad.register(models["auth.Role"])
     bad.package("rating", package, widgets={"stars": "missing.js"})
     with pytest.raises(admin.AdminConfigError, match="missing.js"):
         bad.permissions
@@ -112,7 +112,7 @@ async def test_a_package_that_is_added_twice_or_names_a_missing_file_is_refused(
 async def test_a_detail_tab_of_no_package_is_a_build_error(world):
     registry, _, models, package = world
     site = admin.Admin(registry)
-    site.register(models["Role"], {"detail_tabs": ["rating.nothing"]})
+    site.register(models["auth.Role"], {"detail_tabs": ["rating.nothing"]})
     site.package("rating", package, tabs={"reviews": "lib/reviews.js"})
     with pytest.raises(admin.AdminConfigError, match="rating.nothing"):
         site.permissions
@@ -121,7 +121,7 @@ async def test_a_detail_tab_of_no_package_is_a_build_error(world):
 async def test_a_widget_of_no_package_is_a_build_error(world):
     registry, _, models, package = world
     site = admin.Admin(registry, widgets={"auth.Role.name": "rating.nothing"})
-    site.register(models["Role"])
+    site.register(models["auth.Role"])
     site.package("rating", package, widgets={"stars": "stars.js"})
     with pytest.raises(admin.AdminConfigError, match="rating.nothing"):
         site.permissions

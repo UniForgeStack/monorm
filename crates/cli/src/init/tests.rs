@@ -81,7 +81,9 @@ fn every_combination_writes_its_files_and_passes_check() {
         assert_eq!(command(&["check", "--schema", schema.to_str().unwrap()]).unwrap(), 0, "{lang} {db} {ext}");
         let settings = monorm_core::settings::Settings::load(&dir).unwrap();
         assert_eq!(settings.source(), Some(monorm_core::settings::Source::MonormToml), "{lang} {db} {ext}");
-        assert_eq!(settings.string("schema").unwrap().as_deref(), Some("schema.prisma"));
+        let apps = settings.apps().unwrap();
+        assert_eq!(apps.len(), 1, "{lang} {db} {ext}");
+        assert_eq!((apps[0].label.as_str(), &apps[0].source), ("main", &monorm_core::settings::AppSource::Path(dir.join("schema.prisma"))));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
