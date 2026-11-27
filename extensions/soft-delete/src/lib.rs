@@ -431,7 +431,7 @@ fn trigger_body(dialect: Dialect, statements: &[String]) -> String {
 fn trusts_unmanaged(ir: &SchemaIr, model: &str) -> Result<bool, String> {
     if all_models(ir).iter().find(|m| m.identity() == model).is_none_or(|m| m.managed) { return Ok(false); }
     if !ir.hard_delete_setting.is_empty() { return Ok(true); }
-    Err(format!("{model}: soft delete on an unmanaged model adds triggers to a table that another service owns; set `hard_delete_setting` in the datasource to say that its triggers already work"))
+    Err(format!("{model}: soft delete on an unmanaged model adds triggers to a table that another service owns; set `hard_delete_setting` in the settings file to say that its triggers already work"))
 }
 
 pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {

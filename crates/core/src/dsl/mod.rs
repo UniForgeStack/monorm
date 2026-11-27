@@ -605,7 +605,7 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
         }
         let manifest = if let Some((renames, restores)) = update {
             let prior = if path.exists() { crate::identity::read(&path)? } else { Default::default() };
-            let names = items.iter().filter_map(|i| if let syntax::Item::Model(m) = i { if views.contains(&m.name) || tableless.contains(&m.name) { None } else { Some(m.name.clone()) } } else { None }).collect::<Vec<_>>();
+            let names = items.iter().filter_map(|i| if let syntax::Item::Model(m) = i { if views.contains(&m.identity()) || tableless.contains(&m.identity()) { None } else { Some(m.identity()) } } else { None }).collect::<Vec<_>>();
             crate::identity::reconcile(&prior, &names, renames, restores)?
         } else { crate::identity::read(&path)? };
         let e = crate::identity::content_type(&manifest)?;
@@ -642,6 +642,7 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
     }).collect();
     ir.identities = identities;
     let mut logical: Option<SchemaIr> = None;
+    ir.app_prefixes = app_units.iter().filter(|a| !a.prefix.is_empty()).map(|a| (a.label.clone(), a.prefix.clone())).collect();
     if !declarations.is_empty() {
         ir.behavior.schema_contract = crate::behavior::SCHEMA_CONTRACT;
         ir.behavior.declarations = declarations;

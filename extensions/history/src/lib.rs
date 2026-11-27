@@ -342,7 +342,7 @@ fn parse(ir: &SchemaIr, d: &monorm::extension::Declaration) -> Result<(Tracker, 
     let model_name = text(d, "model")?.unwrap_or_else(|| format!("{}Event", d.model));
     if !is_model_name(&model_name) { return Err(fail(d, format!("model {model_name} must be a model name"))); }
     let (event_table, trigger_suffix) = if d.arguments.contains_key("model") {
-        let table = snake_case(&model_name);
+        let table = format!("{}{}", ir.app_prefixes.get(&root.app).map_or("", String::as_str), snake_case(&model_name));
         (table.clone(), table)
     } else {
         (format!("{}_events", root.table), "events".to_owned())
@@ -619,6 +619,16 @@ mod tests {
         let tracker: Tracker = serde_json::from_value(record.data.clone()).unwrap();
         assert!(tracker.full && tracker.event_sql.contains("RETURNING") && tracker.backfill_sql.contains("count(*)"));
         assert_eq!(tracker.fields.len(), 5);
+    }
+
+    #[test]
+    fn a_named_event_model_takes_the_app_and_the_table_prefix_of_its_root() {
+        let mut ir = schema("postgres", vec![at("blog.Post", serde_json::json!({"model": "PostAudit"}))]);
+        ir.models[0].app = "blog".into();
+        ir.app_prefixes.insert("blog".into(), "blog_".into());
+        events(&mut ir).unwrap();
+        let event = ir.models.last().unwrap();
+        assert_eq!((event.identity().as_str(), event.table.as_str()), ("blog.PostAudit", "blog_post_audit"));
     }
 
     #[test]

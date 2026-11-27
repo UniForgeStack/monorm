@@ -246,6 +246,8 @@ impl Plan {
         let mut resolved = false;
         self.passes(&run, ir, run_static, warnings, &mut resolved, |phase| phase <= Phase::Logical)?;
         if let Some(out) = logical { *out = Some(ir.clone()); }
+        // Back fields are derived from the keys, so the logical state holds none; a second run adds nothing.
+        crate::backfields::add(ir)?;
         self.passes(&run, ir, run_static, warnings, &mut resolved, |phase| phase > Phase::Logical)?;
         self.finish(run, ir, language, warnings, resolved)
     }
@@ -254,6 +256,7 @@ impl Plan {
     pub fn lower_resume(&self, ir: &mut SchemaIr, language: Option<&str>, run_static: &dyn Fn(&mut SchemaIr, &str) -> Result<bool, String>, warnings: &mut Vec<crate::dsl::expr::Warning>) -> Result<(), String> {
         let run = self.begin(ir, language, true)?;
         let mut resolved = false;
+        crate::backfields::add(ir)?;
         self.passes(&run, ir, run_static, warnings, &mut resolved, |phase| phase > Phase::Logical)?;
         self.finish(run, ir, language, warnings, resolved)
     }

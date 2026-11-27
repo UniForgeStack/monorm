@@ -40,7 +40,7 @@ pub fn prepare_collecting(ir: &mut crate::ir::SchemaIr, language: Option<&str>, 
 
 /// Runs the passes after the `logical` phase on a schema that [`prepare_staged`] stored (or a replay of it).
 pub fn resume_staged(ir: &mut crate::ir::SchemaIr, language: Option<&str>, plan: Option<&crate::loader::Plan>, warnings: &mut Vec<crate::dsl::expr::Warning>) -> Result<(), String> {
-    if let Some(plan) = plan { plan.lower_resume(ir, language, &run_static_pass, warnings)?; }
+    if let Some(plan) = plan { plan.lower_resume(ir, language, &run_static_pass, warnings)?; } else { crate::backfields::add(ir)?; }
     validate_requirements(ir, plan.map_or(manifests(), |p| &p.manifests), language)?;
     check_requirements(ir, artifact())
 }
@@ -54,6 +54,7 @@ pub fn prepare_staged(ir: &mut crate::ir::SchemaIr, language: Option<&str>, plan
     } else {
         validate_declarations(ir, &[], language)?;
         if let Some(out) = logical { *out = Some(ir.clone()); }
+        crate::backfields::add(ir)?;
     }
     validate_requirements(ir, manifests(), language)?;
     check_requirements(ir, artifact())

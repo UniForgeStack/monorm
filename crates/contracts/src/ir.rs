@@ -208,6 +208,9 @@ pub struct SchemaIr {
     /// Frozen storage identities for the complete application schema set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identities: Option<crate::identity::IdentityManifest>,
+    /// The table prefix of each app that has one (label to prefix). A pass reads it for a table that it names itself.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub app_prefixes: std::collections::BTreeMap<String, String>,
     /// Database targeted by compilation. Older artifacts imply PostgreSQL.
     #[serde(default, skip_serializing_if = "crate::dialect::Dialect::is_postgres")]
     pub dialect: crate::dialect::Dialect,

@@ -163,12 +163,23 @@ pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {
     let mut scoped = vec![];
     let mut secured: BTreeMap<String, BTreeMap<String, Key>> = BTreeMap::new();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    // One key has one type in the project (D10): the first model that uses a key sets it.
+    let mut key_types: BTreeMap<String, (String, String)> = BTreeMap::new();
     let proxies: BTreeSet<String> = ir.behavior.model_views.iter().map(|v| v.model.clone()).collect();
     for d in ir.behavior.declarations.iter().filter(|d| d.attribute == "scope.by" && !d.lowered) {
         for (key, field) in declared(ir, d)? {
             if !seen.insert((d.model.clone(), key.clone())) { return Err(error(d, format!("{}: the scope key {key} is declared twice", d.model))); }
             if ir.scope_settings.key_setting(&key) == ir.scope_settings.bypass_setting() {
                 return Err(error(d, format!("{}: the scope key {key} has the setting {}, which is also the bypass setting; rename the key or set `scope_bypass`", d.model, ir.scope_settings.bypass_setting())));
+            }
+            if !proxies.contains(&d.model) {
+                if let Some(f) = ir.models.iter().find(|m| m.identity() == d.model).and_then(|m| m.fields.iter().find(|f| f.name == field)) {
+                    let sql_type = f.db_type.clone().unwrap_or_else(|| column_type(f.ty, f.max_length, false));
+                    let (first, ty) = key_types.entry(key.clone()).or_insert_with(|| (d.model.clone(), sql_type.clone())).clone();
+                    if ty != sql_type {
+                        return Err(error(d, format!("the scope key {key} has the type {ty} on {first} and the type {sql_type} on {}; one key has one type in the project", d.model)));
+                    }
+                }
             }
             if ir.dialect == Dialect::Postgres && !proxies.contains(&d.model) {
                 let model = ir.models.iter().find(|m| m.identity() == d.model).ok_or_else(|| error(d, "unknown model"))?;
@@ -200,7 +211,7 @@ pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {
         // A key in the datasource says that the policy of an unmanaged table already works: MonOrm adds no object to it.
         if model_of(ir, &owner).is_some_and(|m| !m.managed) {
             if !names.list_form() && names.bypass_value().is_none() {
-                return Err(format!("{owner}: @@scope.by on an unmanaged model adds a policy to a table that another service owns; set `scope_prefix` or `scope_bypass` in the datasource to say that its policy already works"));
+                return Err(format!("{owner}: @@scope.by on an unmanaged model adds a policy to a table that another service owns; set `scope_prefix` or `scope_bypass` in the settings file to say that its policy already works"));
             }
             continue;
         }
@@ -229,6 +240,23 @@ mod tests {
         })).unwrap();
         ir.behavior.declarations = vec![serde_json::from_value(serde_json::json!({"attribute": "scope.by", "model": "Order", "field": field, "positional": [], "arguments": arguments, "location": {"file": "schema.prisma", "line": 4, "column": 3}})).unwrap()];
         ir
+    }
+
+    #[test]
+    fn one_key_with_two_types_in_two_apps_is_an_error_that_names_both_models() {
+        let mut ir = schema(serde_json::json!({"shop": "shop_id"}), None);
+        ir.models[0].app = "orders".into();
+        ir.behavior.declarations[0].model = "orders.Order".into();
+        let mut other = ir.models[0].clone();
+        other.app = "sales".into();
+        other.table = "sales_orders".into();
+        other.fields[1].ty = ColType::BigInt;
+        ir.models.push(other);
+        let mut d = ir.behavior.declarations[0].clone();
+        d.model = "sales.Order".into();
+        ir.behavior.declarations.push(d);
+        let e = prepare(&mut ir).unwrap_err();
+        assert!(e.contains("the scope key shop has the type integer on orders.Order and the type bigint on sales.Order; one key has one type in the project"), "{e}");
     }
 
     #[test]
