@@ -1384,23 +1384,25 @@ impl Engine {
 
     /// `[(name, applied, applied_at, partial)]` for the migrations of `dir`; `partial` is `(done, total)`
     /// operations of a migration that stopped halfway (see `monorm_engine::migrate`).
-    fn migration_status<'py>(&self, py: Python<'py>, dir: PathBuf) -> PyResult<Bound<'py, PyAny>> {
+    fn migration_status<'py>(&self, py: Python<'py>, layout: PyRef<'_, PyLayout>) -> PyResult<Bound<'py, PyAny>> {
         let driver = self.driver.clone();
+        let layout = layout.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let out = engine_migrate::status(&*driver, &dir).await.map_err(engine_err)?;
+            let out = engine_migrate::status(&*driver, &layout).await.map_err(engine_err)?;
             Ok(out.into_iter().map(|s| (s.migration.name, s.applied, s.applied_at, s.partial)).collect::<Vec<_>>())
         })
     }
 
     /// Applies pending migrations (up to `target`); the names applied. With `ops` (`"A-B"`, `"A-"`)
     /// it applies those operations of the one migration `target`. A migration with `run_code` is refused.
-    #[pyo3(signature = (dir, target = None, allow_destructive = false, ops = None))]
-    fn migrate_up<'py>(&self, py: Python<'py>, dir: PathBuf, target: Option<String>, allow_destructive: bool, ops: Option<String>) -> PyResult<Bound<'py, PyAny>> {
+    #[pyo3(signature = (layout, target = None, allow_destructive = false, ops = None))]
+    fn migrate_up<'py>(&self, py: Python<'py>, layout: PyRef<'_, PyLayout>, target: Option<String>, allow_destructive: bool, ops: Option<String>) -> PyResult<Bound<'py, PyAny>> {
         let driver = self.driver.clone();
+        let layout = layout.inner.clone();
         let lowering = self.lowering()?;
         let slice = ops.as_deref().map(engine_migrate::parse_slice).transpose().map_err(engine_err)?;
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let done = engine_migrate::upgrade(&*driver, &lowering, &dir, target.as_deref(), slice, allow_destructive).await.map_err(engine_err)?;
+            let done = engine_migrate::upgrade(&*driver, &lowering, &layout, target.as_deref(), slice, allow_destructive).await.map_err(engine_err)?;
             Ok(done.into_iter().map(|m| m.name).collect::<Vec<_>>())
         })
     }
@@ -1420,21 +1422,23 @@ impl Engine {
 
     /// The live database against the newest snapshot of `dir`:
     /// `(migration, [(summary, sql, warning)], gaps)`.
-    #[pyo3(signature = (dir, extensions = None))]
-    fn migration_drift<'py>(&self, py: Python<'py>, dir: PathBuf, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<Bound<'py, PyAny>> {
+    #[pyo3(signature = (layout, extensions = None))]
+    fn migration_drift<'py>(&self, py: Python<'py>, layout: PyRef<'_, PyLayout>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<Bound<'py, PyAny>> {
         let driver = self.driver.clone();
+        let layout = layout.inner.clone();
         let mut lowering = self.lowering()?;
         // The snapshot may hold declarations that only an installed extension lowers.
         lowering.extensions = installed(None, extensions, None)?.extensions;
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let d = monorm_engine::introspect::drift(&*driver, &lowering, &dir).await.map_err(engine_err)?;
+            let d = monorm_engine::introspect::drift(&*driver, &lowering, &layout).await.map_err(engine_err)?;
             Ok((d.migration, d.steps.into_iter().map(|s| (s.summary, s.sql, s.warning)).collect::<Vec<_>>(), d.gaps))
         })
     }
 
     /// Records the first migration of `dir` as applied without running it; its name.
-    fn migrate_baseline<'py>(&self, py: Python<'py>, dir: PathBuf) -> PyResult<Bound<'py, PyAny>> {
+    fn migrate_baseline<'py>(&self, py: Python<'py>, layout: PyRef<'_, PyLayout>) -> PyResult<Bound<'py, PyAny>> {
         let driver = self.driver.clone();
+        let dir = layout.only_dir("baseline")?;
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
             Ok(engine_migrate::baseline(&*driver, &dir).await.map_err(engine_err)?.name)
         })
@@ -1442,38 +1446,40 @@ impl Engine {
 
     /// The work `migrate_up` would do for the Python host: one plan for each migration (see
     /// [`MigrationPlan`]). The caller runs the groups of each plan.
-    #[pyo3(signature = (dir, target = None, allow_destructive = false, ops = None, extensions = None))]
-    fn migration_plan_up<'py>(&self, py: Python<'py>, dir: PathBuf, target: Option<String>, allow_destructive: bool, ops: Option<String>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<Bound<'py, PyAny>> {
+    #[pyo3(signature = (layout, target = None, allow_destructive = false, ops = None, extensions = None))]
+    fn migration_plan_up<'py>(&self, py: Python<'py>, layout: PyRef<'_, PyLayout>, target: Option<String>, allow_destructive: bool, ops: Option<String>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<Bound<'py, PyAny>> {
         let driver = self.driver.clone();
+        let layout = layout.inner.clone();
         let mut lowering = self.lowering()?;
         lowering.extensions = installed(None, extensions, None)?.extensions;
         let slice = ops.as_deref().map(engine_migrate::parse_slice).transpose().map_err(engine_err)?;
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let plans = engine_migrate::plan_up(&*driver, &lowering, &dir, target.as_deref(), slice, Some(engine_migrate::Host::Python), allow_destructive).await.map_err(engine_err)?;
+            let plans = engine_migrate::plan_up(&*driver, &lowering, &layout, target.as_deref(), slice, Some(engine_migrate::Host::Python), allow_destructive).await.map_err(engine_err)?;
             Ok(plans.into_iter().map(|p| MigrationPlan { inner: Arc::new(p) }).collect::<Vec<_>>())
         })
     }
 
     /// The refresh of the applied state (`engine_migrate::refresh`): the caller runs it after `migration_plan_up` and before the groups of its plans.
-    #[pyo3(signature = (dir, allow_destructive = false, extensions = None))]
-    fn migration_refresh<'py>(&self, py: Python<'py>, dir: PathBuf, allow_destructive: bool, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<Bound<'py, PyAny>> {
+    #[pyo3(signature = (layout, allow_destructive = false, extensions = None))]
+    fn migration_refresh<'py>(&self, py: Python<'py>, layout: PyRef<'_, PyLayout>, allow_destructive: bool, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<Bound<'py, PyAny>> {
         let driver = self.driver.clone();
+        let layout = layout.inner.clone();
         let mut lowering = self.lowering()?;
         lowering.extensions = installed(None, extensions, None)?.extensions;
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            engine_migrate::refresh(&*driver, &lowering, &dir, allow_destructive).await.map_err(engine_err)?;
+            engine_migrate::refresh(&*driver, &lowering, &layout, allow_destructive).await.map_err(engine_err)?;
             Ok(())
         })
     }
 
     /// The work `migrate_down` would do for the Python host (see `migration_plan_up`). `ops` is
     /// `(migration, "A-B")`.
-    #[pyo3(signature = (dir, steps = 1, target = None, force = false, allow_destructive = false, ops = None, extensions = None))]
+    #[pyo3(signature = (layout, steps = 1, target = None, force = false, allow_destructive = false, ops = None, extensions = None))]
     #[allow(clippy::too_many_arguments)]
     fn migration_plan_down<'py>(
         &self,
         py: Python<'py>,
-        dir: PathBuf,
+        layout: PyRef<'_, PyLayout>,
         steps: usize,
         target: Option<String>,
         force: bool,
@@ -1482,11 +1488,12 @@ impl Engine {
         extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let driver = self.driver.clone();
+        let layout = layout.inner.clone();
         let (down, slice) = down_args(steps, target, ops)?;
         let mut lowering = self.lowering()?;
         lowering.extensions = installed(None, extensions, None)?.extensions;
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let plans = engine_migrate::plan_down(&*driver, &lowering, &dir, down, slice.as_ref().map(|(n, s)| (n.as_str(), *s)), Some(engine_migrate::Host::Python), force, allow_destructive).await.map_err(engine_err)?;
+            let plans = engine_migrate::plan_down(&*driver, &lowering, &layout, down, slice.as_ref().map(|(n, s)| (n.as_str(), *s)), Some(engine_migrate::Host::Python), force, allow_destructive).await.map_err(engine_err)?;
             Ok(plans.into_iter().map(|p| MigrationPlan { inner: Arc::new(p) }).collect::<Vec<_>>())
         })
     }
@@ -1544,12 +1551,12 @@ impl Engine {
     /// Reverts the last `steps` migrations, or every one after `target`; the names reverted. With
     /// `ops` (`(migration, "A-B")`) it reverts those operations of the one migration. A migration
     /// with `run_code` is refused.
-    #[pyo3(signature = (dir, steps = 1, target = None, force = false, allow_destructive = false, ops = None))]
+    #[pyo3(signature = (layout, steps = 1, target = None, force = false, allow_destructive = false, ops = None))]
     #[allow(clippy::too_many_arguments)]
     fn migrate_down<'py>(
         &self,
         py: Python<'py>,
-        dir: PathBuf,
+        layout: PyRef<'_, PyLayout>,
         steps: usize,
         target: Option<String>,
         force: bool,
@@ -1557,10 +1564,11 @@ impl Engine {
         ops: Option<(String, String)>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let driver = self.driver.clone();
+        let layout = layout.inner.clone();
         let (down, slice) = down_args(steps, target, ops)?;
         let lowering = self.lowering()?;
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let done = engine_migrate::downgrade(&*driver, &lowering, &dir, down, slice.as_ref().map(|(n, s)| (n.as_str(), *s)), force, allow_destructive).await.map_err(engine_err)?;
+            let done = engine_migrate::downgrade(&*driver, &lowering, &layout, down, slice.as_ref().map(|(n, s)| (n.as_str(), *s)), force, allow_destructive).await.map_err(engine_err)?;
             Ok(done.into_iter().map(|m| m.name).collect::<Vec<_>>())
         })
     }
@@ -1788,23 +1796,48 @@ fn cli_migrate_args(argv: Vec<String>) -> Option<monorm_cli::MigrateArgs> {
     monorm_cli::migrate_args(&argv)
 }
 
-/// Migration folders of `dir` in order: `[(name, path)]`.
+/// The histories of a project, for the migrations folder `dir` of the schema file `schema` (see `Layout::for_binding`).
+#[pyclass(frozen, module = "monorm._native", name = "MigrationLayout")]
+struct PyLayout {
+    inner: migrate::histories::Layout,
+}
+
+#[pymethods]
+impl PyLayout {
+    /// The one folder of a project with no `[apps]`; an error for a call that cannot work on several histories.
+    fn only_dir(&self, what: &str) -> PyResult<PathBuf> {
+        self.inner.only_dir(what).map(std::path::Path::to_path_buf).map_err(schema_err)
+    }
+}
+
+/// The histories that `Migrations(dir, schema)` uses: one folder with bare names, or the histories of a project with `[apps]`.
 #[pyfunction]
-fn list_migrations(dir: PathBuf) -> PyResult<Vec<(String, PathBuf)>> {
-    let all = engine_migrate::list(&dir).map_err(engine_err)?;
+#[pyo3(signature = (dir, schema = None, apps = None, extensions = None))]
+fn migration_layout(dir: PathBuf, schema: Option<&str>, apps: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<PyLayout> {
+    let inner = match schema {
+        Some(schema) => migrate::histories::Layout::for_binding(std::path::Path::new(schema), &dir, &installed(apps, extensions, None)?, std::path::Path::new(".")).map_err(schema_err)?,
+        None => migrate::histories::Layout::single(&dir),
+    };
+    Ok(PyLayout { inner })
+}
+
+/// Migrations of `layout` in order: `[(name, path)]`.
+#[pyfunction]
+fn list_migrations(layout: PyRef<'_, PyLayout>) -> PyResult<Vec<(String, PathBuf)>> {
+    let all = engine_migrate::list(&layout.inner).map_err(engine_err)?;
     Ok(all.into_iter().map(|m| (m.name, m.path)).collect())
 }
 
 /// The checksum of a migration: its canonical JSON and the `.sql` files it names.
 #[pyfunction]
-fn migration_checksum(dir: PathBuf, name: &str) -> PyResult<String> {
-    engine_migrate::find(&dir, name).and_then(|m| m.checksum()).map_err(engine_err)
+fn migration_checksum(layout: PyRef<'_, PyLayout>, name: &str) -> PyResult<String> {
+    engine_migrate::find(&layout.inner, name).and_then(|m| m.checksum()).map_err(engine_err)
 }
 
 /// A migration file by name or number: `(name, path)`.
 #[pyfunction]
-fn find_migration(dir: PathBuf, name: &str) -> PyResult<(String, PathBuf)> {
-    let m = engine_migrate::find(&dir, name).map_err(engine_err)?;
+fn find_migration(layout: PyRef<'_, PyLayout>, name: &str) -> PyResult<(String, PathBuf)> {
+    let m = engine_migrate::find(&layout.inner, name).map_err(engine_err)?;
     Ok((m.name, m.path))
 }
 
@@ -1854,12 +1887,14 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     #[cfg(feature = "cli")]
     m.add_function(wrap_pyfunction!(cli_schema, m)?)?;
     m.add_function(wrap_pyfunction!(cli_app_packages, m)?)?;
+    m.add_function(wrap_pyfunction!(migration_layout, m)?)?;
     m.add_function(wrap_pyfunction!(list_migrations, m)?)?;
     m.add_function(wrap_pyfunction!(migration_checksum, m)?)?;
     m.add_function(wrap_pyfunction!(find_migration, m)?)?;
     #[cfg(feature = "admin")]
     admin::register(m)?;
     m.add_class::<PySchema>()?;
+    m.add_class::<PyLayout>()?;
     m.add_class::<Engine>()?;
     m.add_class::<PreparedRead>()?;
     m.add_class::<PreparedWrite>()?;

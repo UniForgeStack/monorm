@@ -31,7 +31,7 @@ import { resolveExtensions } from "./packages.js";
 import { connect, inTransaction, restoreCause, type Database } from "./db.js";
 import { MigrationError } from "./errors.js";
 import { Registry, load, registry as defaultRegistry } from "./model.js";
-import { call, native, wait, type NativeMigrationPlan, type NativeSchema } from "./native.js";
+import { call, native, wait, type NativeMigrationLayout, type NativeMigrationPlan, type NativeSchema } from "./native.js";
 
 export { MigrationError };
 
@@ -67,7 +67,13 @@ export class Migration {
     /** The JSON file. */
     readonly path: string,
     private readonly schema: NativeSchema | null = null,
+    /** The histories; `null` for the one folder of `path`. */
+    private readonly layout: NativeMigrationLayout | null = null,
   ) {}
+
+  private dir(what: string): string {
+    return this.layout === null ? dirname(this.path) : call(() => this.layout!.onlyDir(what));
+  }
 
   /** The operations of the file, as JSON objects. */
   get operations(): Record<string, unknown>[] {
@@ -85,11 +91,11 @@ export class Migration {
 
   private render(down: boolean): string {
     if (this.schema === null) throw new MigrationError("rendering SQL needs the schema: use Migrations.get() or Migrations.sqlmigrate()");
-    return call(() => this.schema!.sqlmigrate(dirname(this.path), this.name, down));
+    return call(() => this.schema!.sqlmigrate(this.dir("sqlmigrate"), this.name, down));
   }
 
   get checksum(): string {
-    return call(() => native().migrationChecksum(dirname(this.path), this.name));
+    return call(() => native().migrationChecksum(this.layout ?? native().migrationLayout(dirname(this.path)), this.name));
   }
 
   toString(): string {
@@ -123,24 +129,50 @@ export class Migrations {
     readonly options: { readonly online?: boolean; readonly nameTemplate?: string } = {},
   ) {}
 
+  private histories: NativeMigrationLayout | null = null;
+
+  /** @internal The histories of the project: the engine reads the settings file, as the command line does.
+   * In a project with `[apps]` the directory `migrations.dir` holds one history for each app. */
+  layout(): NativeMigrationLayout {
+    if (this.histories === null) {
+      const source = this.source;
+      this.histories = call(() => {
+        if (typeof source !== "string") return native().migrationLayout(this.directory);
+        // the installed packages that `[apps]` of the settings in the working directory names, as the command line passes them
+        const addon = native();
+        const packages = typeof addon.cliAppPackages === "function" ? addon.cliAppPackages(["migrate"]) : [];
+        return addon.migrationLayout(this.directory, source, resolveApps(source, packages), resolveExtensions(source));
+      });
+    }
+    return this.histories;
+  }
+
   get schema(): NativeSchema {
     return nativeSchema(this.source);
   }
 
+  /** The one folder of a project with no `[apps]`; a project with `[apps]` writes its migrations with `monorm makemigrations`. */
+  private onlyDir(what: string): string {
+    const layout = this.layout();
+    return call(() => layout.onlyDir(what));
+  }
+
   all(): Migration[] {
     const schema = this.schema;
-    return call(() => native().listMigrations(this.directory)).map(([name, path]) => new Migration(name!, path!, schema));
+    const layout = this.layout();
+    return call(() => native().listMigrations(layout)).map(([name, path]) => new Migration(name!, path!, schema, layout));
   }
 
   /** A migration by file name or order key (`"3"`, `"0003_add_tags"`). */
   get(name: string): Migration {
-    const [found, path] = call(() => native().findMigration(this.directory, name));
-    return new Migration(found!, path!, this.schema);
+    const layout = this.layout();
+    const [found, path] = call(() => native().findMigration(layout, name));
+    return new Migration(found!, path!, this.schema, layout);
   }
 
   /** What the next migration would contain (no operations if the schema is unchanged). */
   plan(name?: string): Plan {
-    return JSON.parse(call(() => this.schema.planMigration(this.directory, this.options.nameTemplate ?? null, this.options.online ?? false, name ?? null))) as Plan;
+    return JSON.parse(call(() => this.schema.planMigration(this.onlyDir("makemigrations"), this.options.nameTemplate ?? null, this.options.online ?? false, name ?? null))) as Plan;
   }
 
   /** Writes the next migration and returns it, or `null` when there is nothing to migrate.
@@ -153,13 +185,13 @@ export class Migrations {
   /** `make` with the baseline form: a trigger that replaces a database rule is left out, and the rule is recorded. */
   write(name: string | undefined, empty: boolean, baseline: boolean): Migration | null {
     const schema = this.schema;
-    const made = call(() => schema.makeMigration(this.directory, name ?? null, empty, this.options.online ?? false, baseline, this.options.nameTemplate ?? null));
+    const made = call(() => schema.makeMigration(this.onlyDir("makemigrations"), name ?? null, empty, this.options.online ?? false, baseline, this.options.nameTemplate ?? null));
     return made === null ? null : new Migration(made, join(this.directory, `${made}.json`), schema);
   }
 
   /** The numbered operations of a migration with their SQL, in one direction. */
   sqlmigrate(name: string, options: { readonly down?: boolean; readonly dialect?: "postgres" | "sqlite" } = {}): string {
-    return call(() => this.schema.sqlmigrate(this.directory, name, options.down ?? false, options.dialect ?? null));
+    return call(() => this.schema.sqlmigrate(this.onlyDir("sqlmigrate"), name, options.down ?? false, options.dialect ?? null));
   }
 
   /** Folds the migrations 1..`to` (a number or a name) into one file.
@@ -169,7 +201,7 @@ export class Migrations {
    * The new file lists the replaced migrations; a database that applied all of them adopts it with no SQL.
    * Keep the old files until every database has passed them. Reads no database. */
   squash(options: { readonly to: string; readonly name?: string }): Migration {
-    const [name, path] = call(() => this.schema.squashMigration(this.directory, options.to, options.name ?? null, this.options.nameTemplate ?? null));
+    const [name, path] = call(() => this.schema.squashMigration(this.onlyDir("squashmigrations"), options.to, options.name ?? null, this.options.nameTemplate ?? null));
     return new Migration(name!, path!, this.schema);
   }
 }
@@ -251,9 +283,10 @@ async function loadCode(directory: string, entry: string): Promise<Code> {
   return run as Code;
 }
 
-/** Whether a migration of `directory` has a `run_code` operation. */
-export function hasCode(directory: string): boolean {
-  return call(() => native().listMigrations(directory)).some(([, path]) => readFileSync(path!, "utf8").includes('"run_code"'));
+/** Whether a migration of `directory` has a `run_code` operation. `schema` finds the histories of a project with `[apps]`. */
+export function hasCode(directory: string, schema?: string): boolean {
+  const layout = schema === undefined ? call(() => native().migrationLayout(directory)) : new Migrations(directory, schema).layout();
+  return call(() => native().listMigrations(layout)).some(([, path]) => readFileSync(path!, "utf8").includes('"run_code"'));
 }
 
 interface Group {
@@ -268,14 +301,15 @@ interface Loaded {
   readonly code: Map<string, Code>; // "group:item" -> function
 }
 
-async function loadPlans(directory: string, plans: readonly NativeMigrationPlan[]): Promise<Loaded[]> {
+async function loadPlans(layout: NativeMigrationLayout, plans: readonly NativeMigrationPlan[]): Promise<Loaded[]> {
   const out: Loaded[] = [];
   for (const plan of plans) {
     const groups = JSON.parse(plan.groups) as Group[];
     const code = new Map<string, Code>();
     for (const [k, g] of groups.entries()) {
       for (const [i, item] of g.items.entries()) {
-        if (item.entry !== null) code.set(`${k}:${i}`, await loadCode(directory, item.entry));
+        // a script sits beside the file of its migration, in the folder of its history
+        if (item.entry !== null) code.set(`${k}:${i}`, await loadCode(dirname(call(() => native().findMigration(layout, plan.name))[1]!), item.entry));
       }
     }
     out.push({ plan, groups, code });
@@ -344,18 +378,22 @@ export class Migrator {
     readonly migrations: Migrations,
   ) {}
 
-  private get dir(): string {
-    return this.migrations.directory;
+  private get layout(): NativeMigrationLayout {
+    return this.migrations.layout();
   }
 
-  private migration(name: string): Migration {
-    return new Migration(name, join(this.dir, `${name}.json`));
+  /** The files of the record names `names`, from the histories that the engine reads. */
+  private files(names: readonly string[]): Migration[] {
+    const layout = this.layout;
+    const paths = new Map(call(() => native().listMigrations(layout)).map(([name, path]) => [name!, path!]));
+    return names.map((n) => new Migration(n, paths.get(n) ?? join(this.migrations.directory, `${n}.json`), null, layout));
   }
 
   async status(): Promise<Status[]> {
-    const json = await wait(() => this.db.engine.migrationStatus(this.dir));
+    const json = await wait(() => this.db.engine.migrationStatus(this.layout));
     const rows = JSON.parse(json) as { name: string; path: string; applied: boolean; appliedAt: string | null; partial: { done: number; total: number } | null }[];
-    return rows.map((r) => ({ migration: new Migration(r.name, r.path), applied: r.applied, appliedAt: r.appliedAt, partial: r.partial }));
+    const layout = this.layout;
+    return rows.map((r) => ({ migration: new Migration(r.name, r.path, null, layout), applied: r.applied, appliedAt: r.appliedAt, partial: r.partial }));
   }
 
   /**
@@ -379,23 +417,23 @@ export class Migrator {
 
   /** @internal The plans of the pending migrations with their loaded code; refuses before anything runs. */
   async loadUp(target: string | null, allowDestructive: boolean, ops: string | null): Promise<Loaded[]> {
-    const plans = await wait(() => this.db.engine.migrationPlanUp(this.dir, target, allowDestructive, ops, resolveExtensions()));
-    return loadPlans(this.dir, plans);
+    const plans = await wait(() => this.db.engine.migrationPlanUp(this.layout, target, allowDestructive, ops, resolveExtensions()));
+    return loadPlans(this.layout, plans);
   }
 
   /** @internal Brings the stored state to the applied migrations, then runs the plans: `loadUp` checked them first. */
   async runUp(loaded: readonly Loaded[], allowDestructive: boolean): Promise<Migration[]> {
-    await wait(() => this.db.engine.migrationRefresh(this.dir, allowDestructive, resolveExtensions()));
+    await wait(() => this.db.engine.migrationRefresh(this.layout, allowDestructive, resolveExtensions()));
     return this.run(loaded, allowDestructive);
   }
 
   /** @internal */
   async run(loaded: readonly Loaded[], allowDestructive = false): Promise<Migration[]> {
-    const done: Migration[] = [];
+    const done: string[] = [];
     for (const item of loaded) {
-      if (await this.runPlan(item, allowDestructive)) done.push(this.migration(item.plan.name));
+      if (await this.runPlan(item, allowDestructive)) done.push(item.plan.name);
     }
-    return done;
+    return this.files(done);
   }
 
   /** Runs the groups of one plan; `false` when a concurrent migrator did the work. */
@@ -436,7 +474,7 @@ export class Migrator {
    * shadow (a Postgres schema in a transaction that is rolled back, or an in-memory SQLite
    * database) and read back, so both sides use the database's text. */
   async drift(): Promise<Drift> {
-    return JSON.parse(await wait(() => this.db.engine.migrationDrift(this.dir, resolveExtensions()))) as Drift;
+    return JSON.parse(await wait(() => this.db.engine.migrationDrift(this.layout, resolveExtensions()))) as Drift;
   }
 
   /** Marks the first migration as applied and does not run it, for a database that
@@ -447,8 +485,8 @@ export class Migrator {
       await this.status(); // fails first if the database has applied migrations
       this.migrations.write(undefined, false, true);
     }
-    const name = await wait(() => this.db.engine.migrateBaseline(this.dir));
-    return this.migration(name);
+    const name = await wait(() => this.db.engine.migrateBaseline(this.layout));
+    return this.files([name])[0]!;
   }
 
   /** Reverts the last `steps` applied migrations (default 1), or every one after `target`
@@ -472,8 +510,8 @@ export class Migrator {
     const allow = options.allowDestructive ?? false;
     const slice = options.migration !== undefined || options.ops !== undefined;
     const plans = await wait(() =>
-      this.db.engine.migrationPlanDown(this.dir, steps, options.target ?? null, options.force ?? false, allow, slice ? (options.migration ?? "") : null, slice ? (options.ops ?? "") : null, resolveExtensions()),
+      this.db.engine.migrationPlanDown(this.layout, steps, options.target ?? null, options.force ?? false, allow, slice ? (options.migration ?? "") : null, slice ? (options.ops ?? "") : null, resolveExtensions()),
     );
-    return this.run(await loadPlans(this.dir, plans), allow);
+    return this.run(await loadPlans(this.layout, plans), allow);
   }
 }

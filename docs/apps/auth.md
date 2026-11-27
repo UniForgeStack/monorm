@@ -39,6 +39,13 @@ Run `monorm generate` and `monorm makemigrations` as usual.
 `User` extends the abstract model `AbstractUser`.
 The join models `UserRole` and `UserPermission` come from the `{model}` template in the `through:` option.
 
+## Migrations
+
+The Python package and the npm package ship the history `migrations/0001_initial.json` beside `schema.prisma`.
+`migrate` applies it with the other histories of the project (see [Apps and histories](../schema/schema.md#apps-and-histories)).
+The tables are `auth_user`, `auth_role`, `auth_permission`, `auth_role_permission`, `auth_user_role` and `auth_user_permission`.
+`makemigrations` writes no file in that folder and warns when the schema of the app has a change.
+
 ## Use your own user model
 
 You can add fields in two ways.

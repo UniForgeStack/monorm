@@ -1,0 +1,380 @@
+{
+  "version": 2,
+  "operations": [
+    {
+      "create_model": {
+        "model": {
+          "constraints": [
+            {
+              "fields": [
+                "label",
+                "codename"
+              ],
+              "kind": "unique"
+            }
+          ],
+          "fields": [
+            {
+              "auto_increment": true,
+              "column": "id",
+              "name": "id",
+              "primary_key": true,
+              "type": "int"
+            },
+            {
+              "column": "label",
+              "name": "label",
+              "type": "string"
+            },
+            {
+              "column": "codename",
+              "name": "codename",
+              "type": "string"
+            },
+            {
+              "column": "name",
+              "name": "name",
+              "type": "string"
+            }
+          ],
+          "name": "auth.Permission",
+          "relations": [
+            {
+              "from": "id",
+              "kind": "many",
+              "name": "roles",
+              "target": "auth.Role",
+              "through": {
+                "model": "auth.RolePermission",
+                "source": "permission_id",
+                "target": "role_id"
+              },
+              "to": "id"
+            },
+            {
+              "from": "id",
+              "kind": "many",
+              "name": "user_permissions",
+              "target": "auth.User",
+              "through": {
+                "model": "auth.UserPermission",
+                "source": "permission_id",
+                "target": "user_id"
+              },
+              "to": "id"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "create_model": {
+        "model": {
+          "fields": [
+            {
+              "auto_increment": true,
+              "column": "id",
+              "name": "id",
+              "primary_key": true,
+              "type": "int"
+            },
+            {
+              "column": "name",
+              "name": "name",
+              "type": "string",
+              "unique": true
+            }
+          ],
+          "name": "auth.Role",
+          "relations": [
+            {
+              "from": "id",
+              "kind": "many",
+              "name": "permissions",
+              "target": "auth.Permission",
+              "through": {
+                "model": "auth.RolePermission",
+                "source": "role_id",
+                "target": "permission_id"
+              },
+              "to": "id"
+            },
+            {
+              "from": "id",
+              "kind": "many",
+              "name": "user_roles",
+              "target": "auth.User",
+              "through": {
+                "model": "auth.UserRole",
+                "source": "role_id",
+                "target": "user_id"
+              },
+              "to": "id"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "create_model": {
+        "model": {
+          "constraints": [
+            {
+              "fields": [
+                "role_id",
+                "permission_id"
+              ],
+              "kind": "unique"
+            }
+          ],
+          "fields": [
+            {
+              "auto_increment": true,
+              "column": "id",
+              "name": "id",
+              "primary_key": true,
+              "type": "int"
+            },
+            {
+              "column": "role_id",
+              "name": "role_id",
+              "type": "int"
+            },
+            {
+              "column": "permission_id",
+              "name": "permission_id",
+              "type": "int"
+            }
+          ],
+          "name": "auth.RolePermission",
+          "relations": [
+            {
+              "foreign_key": true,
+              "from": "role_id",
+              "kind": "one",
+              "name": "role",
+              "on_delete": "cascade",
+              "target": "auth.Role",
+              "to": "id"
+            },
+            {
+              "foreign_key": true,
+              "from": "permission_id",
+              "kind": "one",
+              "name": "permission",
+              "on_delete": "cascade",
+              "target": "auth.Permission",
+              "to": "id"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "create_model": {
+        "model": {
+          "fields": [
+            {
+              "auto_increment": true,
+              "column": "id",
+              "name": "id",
+              "primary_key": true,
+              "type": "int"
+            },
+            {
+              "column": "username",
+              "name": "username",
+              "type": "string",
+              "unique": true
+            },
+            {
+              "column": "email",
+              "name": "email",
+              "type": "string"
+            },
+            {
+              "column": "password",
+              "name": "password",
+              "type": "string"
+            },
+            {
+              "column": "is_active",
+              "default": true,
+              "name": "is_active",
+              "type": "bool"
+            },
+            {
+              "column": "is_superuser",
+              "default": false,
+              "name": "is_superuser",
+              "type": "bool"
+            },
+            {
+              "column": "last_login",
+              "name": "last_login",
+              "nullable": true,
+              "type": "date_time"
+            },
+            {
+              "column": "date_joined",
+              "default_now": true,
+              "name": "date_joined",
+              "type": "date_time"
+            }
+          ],
+          "name": "auth.User",
+          "relations": [
+            {
+              "from": "id",
+              "kind": "many",
+              "name": "roles",
+              "target": "auth.Role",
+              "through": {
+                "model": "auth.UserRole",
+                "source": "user_id",
+                "target": "role_id"
+              },
+              "to": "id"
+            },
+            {
+              "from": "id",
+              "kind": "many",
+              "name": "permissions",
+              "target": "auth.Permission",
+              "through": {
+                "model": "auth.UserPermission",
+                "source": "user_id",
+                "target": "permission_id"
+              },
+              "to": "id"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "create_model": {
+        "model": {
+          "constraints": [
+            {
+              "fields": [
+                "user_id",
+                "permission_id"
+              ],
+              "kind": "unique"
+            }
+          ],
+          "fields": [
+            {
+              "auto_increment": true,
+              "column": "id",
+              "name": "id",
+              "primary_key": true,
+              "type": "int"
+            },
+            {
+              "column": "user_id",
+              "name": "user_id",
+              "type": "int"
+            },
+            {
+              "column": "permission_id",
+              "name": "permission_id",
+              "type": "int"
+            }
+          ],
+          "name": "auth.UserPermission",
+          "relations": [
+            {
+              "foreign_key": true,
+              "from": "user_id",
+              "kind": "one",
+              "name": "user",
+              "on_delete": "cascade",
+              "target": "auth.User",
+              "to": "id"
+            },
+            {
+              "foreign_key": true,
+              "from": "permission_id",
+              "kind": "one",
+              "name": "permission",
+              "on_delete": "cascade",
+              "target": "auth.Permission",
+              "to": "id"
+            }
+          ],
+          "table": "user_permissions"
+        }
+      }
+    },
+    {
+      "create_model": {
+        "model": {
+          "constraints": [
+            {
+              "fields": [
+                "user_id",
+                "role_id"
+              ],
+              "kind": "unique"
+            }
+          ],
+          "fields": [
+            {
+              "auto_increment": true,
+              "column": "id",
+              "name": "id",
+              "primary_key": true,
+              "type": "int"
+            },
+            {
+              "column": "user_id",
+              "name": "user_id",
+              "type": "int"
+            },
+            {
+              "column": "role_id",
+              "name": "role_id",
+              "type": "int"
+            }
+          ],
+          "name": "auth.UserRole",
+          "relations": [
+            {
+              "foreign_key": true,
+              "from": "user_id",
+              "kind": "one",
+              "name": "user",
+              "on_delete": "cascade",
+              "target": "auth.User",
+              "to": "id"
+            },
+            {
+              "foreign_key": true,
+              "from": "role_id",
+              "kind": "one",
+              "name": "role",
+              "on_delete": "cascade",
+              "target": "auth.Role",
+              "to": "id"
+            }
+          ],
+          "table": "user_roles"
+        }
+      }
+    },
+    {
+      "add_attribute": {
+        "arguments": {},
+        "attribute": "inherit.extends",
+        "field": null,
+        "lowered": true,
+        "model": "auth.User",
+        "positional": [
+          "auth.AbstractUser"
+        ]
+      }
+    }
+  ]
+}

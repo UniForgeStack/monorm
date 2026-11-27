@@ -257,6 +257,8 @@ class Registry:
         # App modules: the module of each model identity, and the project hash with the module that set it.
         self._app_modules: dict[str, str] = {}
         self._project: tuple[str, str] | None = None
+        # The path that `load` read: the migration commands take the histories of the project from it.
+        self._source: str | None = None
 
     def register(self, model: type[Model]) -> None:
         label = model._meta.label
@@ -471,6 +473,7 @@ class Registry:
         candidate._identities = _detached(self._identities)
         candidate._app_modules = self._app_modules.copy()
         candidate._project = self._project
+        candidate._source = self._source
         return candidate
 
     def native(self) -> _native.Schema:
@@ -671,6 +674,7 @@ def define(
     chains = {name: [(ident, packaged[ident]) for ident in ids] for name, ids in selected.items()}
     reg = destination._candidate()
     reg._project = destination._project
+    reg._source = destination._source
     nested_types: dict[str, NestedType] = {}
     dialect = ir.get("dialect", "postgres")
     if reg._dialect is not None and reg._dialect != dialect:
@@ -755,6 +759,7 @@ def define(
     destination._models = reg._models.copy()
     destination._app_modules = reg._app_modules.copy()
     destination._project = reg._project
+    destination._source = reg._source
     for model in destination._models.values():
         if model._meta.registry is reg:
             model._meta.registry = destination
@@ -783,12 +788,15 @@ def load(
     An ``import "app:<name>"`` resolves to the installed app from its package metadata; no app code is imported.
     ``model_methods`` is as for :func:`define`."""
     packages = _native.project_packages(os.fspath(path))
-    return define(
+    target = registry if registry is not None else _default_registry()
+    models = define(
         _native.compile_schema_file(os.fspath(path), resolve_apps(path, packages), resolve_extensions(), _database_json(database)),
-        registry=registry,
+        registry=target,
         module=module,
         model_methods=model_methods,
     )
+    target._source = os.fspath(path)
+    return models
 
 
 def _database_json(database: Mapping[str, Any] | None) -> str | None:

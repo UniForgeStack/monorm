@@ -73,6 +73,11 @@ The server needs the variable `MONORM_ADMIN_SECRET` to sign sessions (see [`MONO
 A login needs an active user with a valid password: the login creates the session.
 The pages of a resource need more: the user needs the `admin.access` permission or the superuser flag, and the grant of the operation (see [Permissions](#permissions)).
 
+## Migrations
+
+The Python package and the npm package ship the history `migrations/0001_initial.json` for the log, session revocation and preference tables (`admin_*`).
+`migrate` applies it with the other histories of the project (see [Apps and histories](../schema/schema.md#apps-and-histories)).
+
 ## Register a model
 
 `register` takes a model and a config.

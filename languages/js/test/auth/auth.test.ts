@@ -27,6 +27,11 @@ function each(name: string, body: (t: TestContext, auth: Auth) => Promise<void>)
   }
 }
 
+test("the history copies of both packages match", () => {
+  const history = readFileSync(join(PACKAGE, "../../apps/auth/python/monorm_auth/migrations/0001_initial.json"), "utf8");
+  assert.equal(readFileSync(join(PACKAGE, "auth/migrations/0001_initial.json"), "utf8"), history);
+});
+
 test("the schema copies of both packages match the source", () => {
   const source = readFileSync(join(PACKAGE, "../../apps/auth/schema.prisma"), "utf8");
   assert.equal(readFileSync(join(PACKAGE, "auth/schema.prisma"), "utf8"), source);

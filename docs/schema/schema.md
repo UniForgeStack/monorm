@@ -980,6 +980,7 @@ TypeScript: see [`typescript-api.md`](../api/typescript-api.md).
 python -m monorm makemigrations [name]          # migrations/NNNN_name.json
 python -m monorm makemigrations --check         # exit 1 if the schema changed without a migration (CI)
 python -m monorm makemigrations --empty data    # an empty migration for hand-written SQL or code
+python -m monorm makemigrations <app label> --empty [--name data]   # with [apps]: the empty file goes into the history of that app; the argument is the label, and --name sets the name
 python -m monorm sqlmigrate 2 [--down] [--dialect postgres|sqlite]   # the SQL of one migration, for one dialect
 python -m monorm migrate [target] [--allow-destructive] [--ops A-B]   # apply pending migrations
 python -m monorm rollback [--steps N | --to 0002_x | --to zero] [--force] [--allow-destructive]
@@ -1049,7 +1050,9 @@ One migration is one file, `migrations/NNNN_name.json`:
   A version 1 file (physical operations such as `create_table`) gets this error: delete the migrations folder, run `makemigrations` for a new first migration, and run `baseline` on each existing database.
   There is no converter.
 * A schema operation is **logical**: it names a model and a field, not a table and a column. `migrate` lowers it for the dialect of the database, so one file serves PostgreSQL and SQLite.
+* **`history`** (optional) is the history name of the folder. The first file of a folder in a project with `[apps]` has it, and every record name of the folder starts with it. Later files do not have it. A new app that uses the folder, or a change of app order, does not change the name (see "Apps and histories").
 * **`replaces`** (optional) lists the migrations that a squash file replaces (see "Squash").
+* **`dependencies`** (optional) lists the migrations of other histories that this file needs, as `<history>/<file>` records (see "Apps and histories"). A file with no key has none. A name that no history holds is an error. A dependency on a replaced file means the squash file.
 * **`operations`** is an ordered list. Each entry is an object with one key, the operation, and an optional `"atomic": false`.
 * A folder in the old format (`NNNN_name/up.sql`, `down.sql`, `snapshot.json`) is an error that says to delete the migration history and run `baseline`. There is no converter and no second reader.
 * A `.sql` file that an operation names sits next to the JSON file, in the migrations directory.
@@ -1272,6 +1275,66 @@ The column must be nullable or have a database `@default`. Before step 1, add th
 3. Deploy code that reads and writes the new field. Old code reads the old column, so it does not see these writes. If old code must see them, add a second trigger that copies the new column back to the old one.
 4. Add `@deprecated` to the old field and deploy. No migration is made.
 5. Delete the old field line and the trigger, and run `makemigrations`. It drops the column.
+
+### Apps and histories
+
+A project with `[apps]` in the settings file keeps one **history** (a folder of migration files) for each folder of an app.
+The apps that name one folder share one history.
+The default folders are:
+
+* A local app: the `dir` of its entry file, as before.
+* An installed app (`app:<package>`) that ships a `migrations` folder beside its entry schema file: that folder. `makemigrations` writes no file there and warns when the app has a change to record. Put the change in the project history, or ship it with the package.
+* An installed app with no such folder: `<migrations dir>/<label>` beside the settings file.
+* The project history, `<migrations dir>/project`: the objects that no app owns (extensions, identities, extension state, a function that no trigger of a table uses, and the residue that no model owns: types, the catalog and the behavior keys).
+  A partition table and the residue of a partitioned model (`partitions:<root>`) belong to the history of that model.
+
+The label `project` is reserved. A project with no `[apps]`, or a run with `--dir`, has one history and bare record names, as before.
+
+The **history name** is the label of the app that uses the folder (the first one in app order, when apps share a folder), and `project` for the project history.
+`makemigrations` writes the name into the first file of a folder as `history` and reads it from there afterwards, so app order and later apps do not change it. A folder with files from an older version has no key: its name is the label of the first app.
+The folder path is not part of any name, so moving a folder breaks no record and no dependency.
+A **record name** is `<history name>/<file stem>` (`orders/0001_initial`).
+`monorm_migrations` stores record names.
+A database from an older version holds bare names. Prefix each one once with the history name of the folder that holds the file, and `migrate` works on it:
+
+```sql
+UPDATE monorm_migrations SET name = 'orders/' || name;
+```
+
+`showmigrations` lists the history names.
+There is no upgrade command. A project with many folders runs one `UPDATE` for each folder, with `WHERE name IN (...)` for the files of that folder.
+
+An object belongs to the history of its app: a model, its indexes, constraints, triggers and policies, and an enum goes to the app that declares it.
+A model that overrides a model of another app (`@@inherit.override`) keeps the table of its base, so its table belongs to the history of the base app.
+That is schema contract 5.19: `ModelIr.table_app` names the app of the base, and an IR with a non-empty `table_app` is stamped 5.19.
+`makemigrations` writes a dependency on the latest file of each other history whose object the new operations name (a foreign key to a model of another app).
+The files form a graph. `migrate` applies a file after the file before it in its history and after its dependencies, in the order of the histories (the project history first), then of the files.
+A cycle is an error that names it.
+When two models of two apps point at each other, `makemigrations` writes the closing relation as an `add_field` in a second file of its history, so the graph has no cycle. The `create_model` of the split model and every object that it needs (an enum, for example) come before the `add_field`. A second run writes nothing.
+
+```bash
+python -m monorm migrate [<app label>] [target]   # apply the pending files; with a label, only what that app needs
+python -m monorm rollback <app label> [--steps N | --to <file>]   # revert in that app's history
+python -m monorm showmigrations [<app label>]     # one block for each history
+python -m monorm sqlmigrate <history>/<file> [--down]
+```
+
+`rollback` refuses to revert a file that a file outside the run needs (`orders/0002 needs common/0001, which this run reverts; roll back orders/0002 first`).
+`drift` and `audit` compare the database with the replay of all histories.
+`baseline` and `pull` work on one folder and are an error in a project with `[apps]`.
+The Python and TypeScript `Migrator` read the histories from the engine, as the command line does, so both hosts store the same record names.
+The engine reads the settings file in the working directory. A `Migrator` with `[apps]` needs a schema file path and the directory `migrations.dir`; with another directory, or a registry as schema, it has one folder and bare names.
+`Migrations.make`, `plan`, `squash` and `sqlmigrate` and `Migrator.baseline` are an error with `[apps]`: use the command line.
+
+**Move an app, or split it.**
+A model that changes app gives one `move_model` operation with no SQL (see "What the generator does").
+Its file goes to the history of the new app and depends on the file that creates the model.
+A dependency names a file by its history name, which is the label, so moving the folder of an app breaks nothing.
+To move a model in a project that has no identity file, run `identities --rename orders.Invoice=billing.Invoice`: it creates the file.
+
+**The shipped histories.** The `auth` and `admin` apps ship `migrations/0001_initial.json` in the Python package and in the npm package (a bundled app finds `migrations/` beside its schema file).
+They use the tables `auth_*` and `admin_*`.
+`migrate` applies them like any other history.
 
 ### Pull, baseline and drift: a live database under migrations
 

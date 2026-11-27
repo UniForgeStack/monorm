@@ -98,6 +98,7 @@ class Migration:
     name: str
     path: Path  # the JSON file
     _schema: Any = field(default=None, repr=False, compare=False)
+    _layout: Any = field(default=None, repr=False, compare=False)  # the histories; None for the one folder of `path`
 
     @property
     def operations(self) -> list[dict[str, Any]]:
@@ -116,11 +117,14 @@ class Migration:
     def _render(self, down: bool) -> str:
         if self._schema is None:
             raise MigrationError("rendering SQL needs the schema: use Migrations.get() or Migrations.sqlmigrate()")
-        return str(self._schema.sqlmigrate(str(self.path.parent), self.name, down))
+        return str(self._schema.sqlmigrate(str(self._dir("sqlmigrate")), self.name, down))
+
+    def _dir(self, what: str) -> Path:
+        return self.path.parent if self._layout is None else Path(self._layout.only_dir(what))
 
     @property
     def checksum(self) -> str:
-        return _native.migration_checksum(str(self.path.parent), self.name)
+        return _native.migration_checksum(self._layout or _native.migration_layout(str(self.path.parent)), self.name)
 
     def __str__(self) -> str:
         return self.name
@@ -158,23 +162,40 @@ class Migrations:
         self._schema = schema
         self.online = online
         self.name_template = name_template
+        self._histories: _native.MigrationLayout | None = None
+
+    def _layout(self) -> _native.MigrationLayout:
+        """The histories of the project: the engine reads the settings file, as the command line does.
+        In a project with ``[apps]`` the directory ``migrations.dir`` holds one history for each app."""
+        if self._histories is None:
+            schema = self._schema
+            source = schema._source if isinstance(schema, Registry) else None
+            if isinstance(schema, _native.Schema) or (isinstance(schema, Registry) and source is None):
+                self._histories = _native.migration_layout(str(self.directory))
+            else:
+                path = source if source is not None else os.fspath(schema)  # type: ignore[arg-type]
+                self._histories = _native.migration_layout(
+                    str(self.directory), path, resolve_apps(path, _native.project_packages(path) or _native.project_packages(os.curdir)), resolve_extensions()
+                )
+        return self._histories
 
     @property
     def schema(self) -> _native.Schema:
         return _native_schema(self._schema)
 
     def all(self) -> list[Migration]:
-        schema = self.schema
-        return [Migration(name, Path(path), schema) for name, path in _native.list_migrations(str(self.directory))]
+        schema, layout = self.schema, self._layout()
+        return [Migration(name, Path(path), schema, layout) for name, path in _native.list_migrations(layout)]
 
     def get(self, name: str) -> Migration:
         """A migration by file name or order key (``"3"``, ``"0003_add_tags"``)."""
-        found, path = _native.find_migration(str(self.directory), name)
-        return Migration(found, Path(path), self.schema)
+        layout = self._layout()
+        found, path = _native.find_migration(layout, name)
+        return Migration(found, Path(path), self.schema, layout)
 
     def plan(self, name: str | None = None) -> Plan:
         """What the next migration would contain (empty if the schema is unchanged)."""
-        new_name, ops = self.schema.plan_migration(str(self.directory), self.name_template, self.online, name)
+        new_name, ops = self.schema.plan_migration(str(self._layout().only_dir("makemigrations")), self.name_template, self.online, name)
         return Plan(new_name, [PlanOperation(*o) for o in ops])
 
     def make(self, name: str | None = None, *, empty: bool = False) -> Migration | None:
@@ -186,7 +207,7 @@ class Migrations:
 
     def _make(self, name: str | None, empty: bool, baseline: bool) -> Migration | None:
         schema = self.schema
-        made = schema.make_migration(str(self.directory), name, empty, self.online, baseline, self.name_template)
+        made = schema.make_migration(str(self._layout().only_dir("makemigrations")), name, empty, self.online, baseline, self.name_template)
         if made is None:
             return None
         return Migration(made, self.directory / f"{made}.json", schema)
@@ -194,7 +215,7 @@ class Migrations:
     def sqlmigrate(self, name: str, *, down: bool = False, dialect: str | None = None) -> str:
         """The numbered operations of a migration with their SQL, in one direction.
         ``dialect`` (``"postgres"`` or ``"sqlite"``) lowers for that dialect instead of the project's."""
-        return str(self.schema.sqlmigrate(str(self.directory), name, down, dialect))
+        return str(self.schema.sqlmigrate(str(self._layout().only_dir("sqlmigrate")), name, down, dialect))
 
     def squash(self, *, to: str, name: str | None = None) -> Migration:
         """Fold the migrations 1..``to`` (a number or a name) into one file.
@@ -204,7 +225,7 @@ class Migrations:
         ``commit`` and the operations after them stay as written.
         The new file lists the replaced migrations; a database that applied all of them adopts it with no SQL.
         Keep the old files until every database has passed them. Reads no database."""
-        found, path = self.schema.squash_migration(str(self.directory), to, name, self.name_template)
+        found, path = self.schema.squash_migration(str(self._layout().only_dir("squashmigrations")), to, name, self.name_template)
         return Migration(found, Path(path), self.schema)
 
 
@@ -283,9 +304,10 @@ def _load_code(directory: Path, entry: str) -> _Code:
     return run
 
 
-def has_code(directory: str | os.PathLike[str]) -> bool:
-    """Whether a migration of ``directory`` has a ``run_code`` operation."""
-    return any('"run_code"' in Path(path).read_text() for _, path in _native.list_migrations(os.fspath(directory)))
+def has_code(directory: str | os.PathLike[str], schema: Schema | None = None) -> bool:
+    """Whether a migration of ``directory`` has a ``run_code`` operation. ``schema`` finds the histories of a project with ``[apps]``."""
+    layout = _native.migration_layout(os.fspath(directory)) if schema is None else Migrations(directory, schema)._layout()
+    return any('"run_code"' in Path(path).read_text() for _, path in _native.list_migrations(layout))
 
 
 @dataclass
@@ -296,14 +318,15 @@ class _Loaded:
     code: dict[tuple[int, int], _Code]  # (group, item) -> function
 
 
-def _load_plans(directory: Path, plans: list[_native.MigrationPlan]) -> list[_Loaded]:
+def _load_plans(layout: _native.MigrationLayout, plans: list[_native.MigrationPlan]) -> list[_Loaded]:
     loaded = []
     for plan in plans:
         code: dict[tuple[int, int], _Code] = {}
         for k, (_, items) in enumerate(plan.groups):
             for i, (_, _, entry) in enumerate(items):
                 if entry is not None:
-                    code[(k, i)] = _load_code(directory, entry)
+                    # a script sits beside the file of its migration, in the folder of its history
+                    code[(k, i)] = _load_code(Path(_native.find_migration(layout, plan.name)[1]).parent, entry)
         loaded.append(_Loaded(plan, code))
     return loaded
 
@@ -370,15 +393,19 @@ class Migrator:
         self.migrations = migrations
 
     @property
-    def _dir(self) -> str:
-        return str(self.migrations.directory)
+    def _layout(self) -> _native.MigrationLayout:
+        return self.migrations._layout()
 
-    def _migration(self, name: str) -> Migration:
-        return Migration(name, self.migrations.directory / f"{name}.json")
+    def _migrations(self, names: list[str]) -> list[Migration]:
+        """The files of the record names ``names``, from the histories that the engine reads."""
+        layout = self._layout
+        paths = dict(_native.list_migrations(layout))
+        return [Migration(n, Path(paths.get(n) or self.migrations.directory / f"{n}.json"), None, layout) for n in names]
 
     async def status(self) -> list[Status]:
-        rows = await self.db._engine.migration_status(self._dir)
-        return [Status(self._migration(name), applied, at, partial) for name, applied, at, partial in rows]
+        rows = await self.db._engine.migration_status(self._layout)
+        found = self._migrations([row[0] for row in rows])
+        return [Status(m, applied, at, partial) for m, (_, applied, at, partial) in zip(found, rows)]
 
     async def upgrade(
         self, target: str | None = None, *, allow_destructive: bool = False, ops: str | None = None
@@ -398,20 +425,20 @@ class Migrator:
         return await self._run_up(await self._load_up(target, allow_destructive, ops), allow_destructive)
 
     async def _load_up(self, target: str | None, allow_destructive: bool, ops: str | None) -> list[_Loaded]:
-        plans = await self.db._engine.migration_plan_up(self._dir, target, allow_destructive, ops, resolve_extensions())
-        return _load_plans(self.migrations.directory, plans)
+        plans = await self.db._engine.migration_plan_up(self._layout, target, allow_destructive, ops, resolve_extensions())
+        return _load_plans(self._layout, plans)
 
     async def _run_up(self, loaded: list[_Loaded], allow_destructive: bool) -> list[Migration]:
         """Brings the stored state to the applied migrations, then runs the plans: ``_load_up`` checked them first."""
-        await self.db._engine.migration_refresh(self._dir, allow_destructive, resolve_extensions())
+        await self.db._engine.migration_refresh(self._layout, allow_destructive, resolve_extensions())
         return await self._run(loaded, allow_destructive)
 
     async def _run(self, loaded: list[_Loaded], allow_destructive: bool = False) -> list[Migration]:
         done = []
         for item in loaded:
             if await self._run_plan(item, allow_destructive):
-                done.append(self._migration(item.plan.name))
-        return done
+                done.append(item.plan.name)
+        return self._migrations(done)
 
     async def _run_plan(self, item: _Loaded, allow_destructive: bool) -> bool:
         """Runs the groups of one plan; False when a concurrent migrator did the work."""
@@ -456,7 +483,7 @@ class Migrator:
         """Compares the database with the schema the migrations reach. That schema is
         created in a shadow (a Postgres schema in a transaction that is rolled back, or an
         in-memory SQLite database) and read back, so both sides use the database's text."""
-        migration, steps, gaps = await self.db._engine.migration_drift(self._dir, resolve_extensions())
+        migration, steps, gaps = await self.db._engine.migration_drift(self._layout, resolve_extensions())
         return Drift(migration, [Step(*step) for step in steps], gaps)
 
     async def baseline(self) -> Migration:
@@ -466,8 +493,8 @@ class Migrator:
         if not self.migrations.all():
             await self.status()  # fails first if the database has applied migrations
             self.migrations._make(None, False, True)
-        name = await self.db._engine.migrate_baseline(self._dir)
-        return self._migration(name)
+        name = await self.db._engine.migrate_baseline(self._layout)
+        return self._migrations([name])[0]
 
     async def downgrade(
         self,
@@ -488,7 +515,7 @@ class Migrator:
         ``migration`` with ``ops="2-4"`` reverts only those operations of that one migration."""
         slice_ = None if migration is None and ops is None else (migration or "", ops or "")
         plans = await self.db._engine.migration_plan_down(
-            self._dir, max(steps, 0), target, force, allow_destructive, slice_, resolve_extensions()
+            self._layout, max(steps, 0), target, force, allow_destructive, slice_, resolve_extensions()
         )
-        loaded = _load_plans(self.migrations.directory, plans)
+        loaded = _load_plans(self._layout, plans)
         return await self._run(loaded, allow_destructive)

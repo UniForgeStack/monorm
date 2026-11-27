@@ -13,6 +13,8 @@ def test_the_admin_schema_copies_of_both_packages_match_the_source():
     source = (ROOT / "apps/admin/schema.prisma").read_text()
     assert (ROOT / "apps/admin/python/monorm_admin/schema.prisma").read_text() == source
     assert (ROOT / "languages/js/admin/schema.prisma").read_text() == source
+    history = (ROOT / "apps/admin/python/monorm_admin/migrations/0001_initial.json").read_text()
+    assert (ROOT / "languages/js/admin/migrations/0001_initial.json").read_text() == history
 
 
 def test_admin_init_writes_the_module_and_the_settings_and_the_schema_still_checks(tmp_path, capfd, monkeypatch):

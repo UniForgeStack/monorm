@@ -1,0 +1,147 @@
+{
+  "version": 2,
+  "operations": [
+    {
+      "create_model": {
+        "model": {
+          "fields": [
+            {
+              "auto_increment": true,
+              "column": "id",
+              "name": "id",
+              "primary_key": true,
+              "type": "int"
+            },
+            {
+              "column": "at",
+              "default_now": true,
+              "name": "at",
+              "type": "date_time"
+            },
+            {
+              "column": "user_key",
+              "name": "user_key",
+              "type": "string"
+            },
+            {
+              "column": "action",
+              "name": "action",
+              "type": "string"
+            },
+            {
+              "column": "resource",
+              "name": "resource",
+              "type": "string"
+            },
+            {
+              "column": "record_key",
+              "name": "record_key",
+              "type": "string"
+            },
+            {
+              "column": "record_label",
+              "name": "record_label",
+              "type": "string"
+            },
+            {
+              "column": "changes",
+              "name": "changes",
+              "nullable": true,
+              "type": "json"
+            }
+          ],
+          "indexes": [
+            {
+              "columns": [
+                {
+                  "field": "resource"
+                },
+                {
+                  "field": "record_key"
+                }
+              ]
+            },
+            {
+              "columns": [
+                {
+                  "field": "user_key"
+                },
+                {
+                  "field": "at"
+                }
+              ]
+            }
+          ],
+          "name": "admin.AdminLogEntry"
+        }
+      }
+    },
+    {
+      "create_model": {
+        "model": {
+          "fields": [
+            {
+              "auto_increment": true,
+              "column": "id",
+              "name": "id",
+              "primary_key": true,
+              "type": "int"
+            },
+            {
+              "column": "sid",
+              "index": true,
+              "name": "sid",
+              "type": "string"
+            },
+            {
+              "column": "until",
+              "name": "until",
+              "type": "big_int"
+            }
+          ],
+          "name": "admin.AdminSessionRevocation"
+        }
+      }
+    },
+    {
+      "create_model": {
+        "model": {
+          "constraints": [
+            {
+              "fields": [
+                "user_key",
+                "name"
+              ],
+              "kind": "unique"
+            }
+          ],
+          "fields": [
+            {
+              "auto_increment": true,
+              "column": "id",
+              "name": "id",
+              "primary_key": true,
+              "type": "int"
+            },
+            {
+              "column": "user_key",
+              "name": "user_key",
+              "type": "string"
+            },
+            {
+              "column": "name",
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "column": "value",
+              "name": "value",
+              "type": "json"
+            }
+          ],
+          "name": "admin.UserPreference"
+        }
+      }
+    }
+  ]
+}

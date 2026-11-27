@@ -24,6 +24,8 @@ test("the admin schema copies of both packages match the source", () => {
   const source = readFileSync(join(PACKAGE, "../../apps/admin/schema.prisma"), "utf8");
   assert.equal(readFileSync(join(PACKAGE, "admin/schema.prisma"), "utf8"), source);
   assert.equal(readFileSync(join(PACKAGE, "../../apps/admin/python/monorm_admin/schema.prisma"), "utf8"), source);
+  const history = readFileSync(join(PACKAGE, "../../apps/admin/python/monorm_admin/migrations/0001_initial.json"), "utf8");
+  assert.equal(readFileSync(join(PACKAGE, "admin/migrations/0001_initial.json"), "utf8"), history);
 });
 
 test("admin init writes the module and the settings and the schema still checks", () => {

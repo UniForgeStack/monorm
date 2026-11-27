@@ -39,7 +39,7 @@ export async function main(rawArgv: readonly string[]): Promise<number> {
   if (found !== null) {
     const [schema, dir, url, target, allowDestructive, ops] = found;
     // a run_code script runs in TypeScript, so this migrator applies the directory; without a URL the CLI reports the usage error
-    if (url && hasCode(dir!)) {
+    if (url && hasCode(dir!, schema!)) {
       return migrateCommand(schema!, dir!, url, target ?? null, allowDestructive === "true", ops ?? null).catch((e: unknown) => {
         process.stderr.write(`error: ${e instanceof Error ? e.message : String(e)}\n`);
         return 1;

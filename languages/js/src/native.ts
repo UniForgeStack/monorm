@@ -148,6 +148,12 @@ export interface NativeSchema extends NativeInspector {
 }
 
 /** One traced statement: `start` in Unix milliseconds, `duration` in milliseconds. */
+/** The histories of a project (see `migrationLayout`). */
+export interface NativeMigrationLayout {
+  /** The one folder of a project with no `[apps]`; throws for a call that cannot work on several histories. */
+  onlyDir(what: string): string;
+}
+
 /** The work of one migration in one direction: the transaction groups to run. */
 export interface NativeMigrationPlan {
   readonly name: string;
@@ -297,15 +303,15 @@ export interface NativeEngine extends NativeInspector {
   fetchText(sql: string, tx: NativeTransaction | null): Promise<(string | null)[][]>;
   adminLog(entryJson: string, tx: NativeTransaction | null): Promise<number>;
   executeScript(statements: string[], tx: NativeTransaction | null): Promise<void>;
-  migrationStatus(dir: string): Promise<string>;
-  migrateUp(dir: string, target: string | null, allowDestructive: boolean, ops?: string | null): Promise<string[]>;
-  migrateDown(dir: string, steps: number, target: string | null, force: boolean, allowDestructive: boolean, opsMigration?: string | null, ops?: string | null): Promise<string[]>;
+  migrationStatus(layout: NativeMigrationLayout): Promise<string>;
+  migrateUp(layout: NativeMigrationLayout, target: string | null, allowDestructive: boolean, ops?: string | null): Promise<string[]>;
+  migrateDown(layout: NativeMigrationLayout, steps: number, target: string | null, force: boolean, allowDestructive: boolean, opsMigration?: string | null, ops?: string | null): Promise<string[]>;
   pullSchema(extensions?: Record<string, string> | null): Promise<string>;
-  migrationDrift(dir: string, extensions?: Record<string, string> | null): Promise<string>;
-  migrateBaseline(dir: string): Promise<string>;
-  migrationPlanUp(dir: string, target: string | null, allowDestructive: boolean, ops?: string | null, extensions?: Record<string, string> | null): Promise<NativeMigrationPlan[]>;
-  migrationRefresh(dir: string, allowDestructive: boolean, extensions?: Record<string, string> | null): Promise<void>;
-  migrationPlanDown(dir: string, steps: number, target: string | null, force: boolean, allowDestructive: boolean, opsMigration?: string | null, ops?: string | null, extensions?: Record<string, string> | null): Promise<NativeMigrationPlan[]>;
+  migrationDrift(layout: NativeMigrationLayout, extensions?: Record<string, string> | null): Promise<string>;
+  migrateBaseline(layout: NativeMigrationLayout): Promise<string>;
+  migrationPlanUp(layout: NativeMigrationLayout, target: string | null, allowDestructive: boolean, ops?: string | null, extensions?: Record<string, string> | null): Promise<NativeMigrationPlan[]>;
+  migrationRefresh(layout: NativeMigrationLayout, allowDestructive: boolean, extensions?: Record<string, string> | null): Promise<void>;
+  migrationPlanDown(layout: NativeMigrationLayout, steps: number, target: string | null, force: boolean, allowDestructive: boolean, opsMigration?: string | null, ops?: string | null, extensions?: Record<string, string> | null): Promise<NativeMigrationPlan[]>;
   migrationBeginGroup(plan: NativeMigrationPlan, k: number, allowDestructive: boolean): Promise<NativeTransaction | null>;
   migrationRunItem(tx: NativeTransaction, plan: NativeMigrationPlan, k: number, i: number): Promise<void>;
   migrationFinishGroup(tx: NativeTransaction, plan: NativeMigrationPlan, k: number): Promise<void>;
@@ -375,9 +381,10 @@ interface Addon {
   cliSchema(argv: string[]): string;
   cliAppPackages(argv: string[]): string[];
   cliMigrateArgs(argv: string[]): (string | null)[] | null;
-  listMigrations(dir: string): string[][];
-  findMigration(dir: string, name: string): string[];
-  migrationChecksum(dir: string, name: string): string;
+  migrationLayout(dir: string, schema?: string | null, apps?: Record<string, string> | null, extensions?: Record<string, string> | null): NativeMigrationLayout;
+  listMigrations(layout: NativeMigrationLayout): string[][];
+  findMigration(layout: NativeMigrationLayout, name: string): string[];
+  migrationChecksum(layout: NativeMigrationLayout, name: string): string;
 }
 
 /** The platforms of the bundled libraries: `${process.platform}-${process.arch}`, and `-musl` after a Linux key on a musl system. */

@@ -1682,10 +1682,11 @@ impl Engine {
     /// The migrations of `dir` and whether they are applied: JSON
     /// `[{name, path, applied, appliedAt}]` (see `monorm_engine::migrate`).
     #[napi]
-    pub fn migration_status<'env>(&self, env: &'env Env, dir: String) -> napi::Result<PromiseRaw<'env, String>> {
+    pub fn migration_status<'env>(&self, env: &'env Env, layout: &MigrationLayout) -> napi::Result<PromiseRaw<'env, String>> {
         let driver = self.driver.clone();
+        let layout = layout.inner.clone();
         env.spawn_future(async move {
-            let out = engine_migrate::status(&*driver, Path::new(&dir)).await.map_err(engine_err)?;
+            let out = engine_migrate::status(&*driver, &layout).await.map_err(engine_err)?;
             let rows: Vec<_> = out
                 .into_iter()
                 .map(|s| serde_json::json!({"name": s.migration.name, "path": s.migration.path, "applied": s.applied, "appliedAt": s.applied_at, "partial": s.partial.map(|(done, total)| serde_json::json!({"done": done, "total": total}))}))
@@ -1700,16 +1701,17 @@ impl Engine {
     pub fn migrate_up<'env>(
         &self,
         env: &'env Env,
-        dir: String,
+        layout: &MigrationLayout,
         target: Option<String>,
         allow_destructive: bool,
         ops: Option<String>,
     ) -> napi::Result<PromiseRaw<'env, Vec<String>>> {
         let driver = self.driver.clone();
+        let layout = layout.inner.clone();
         let lowering = self.lowering()?;
         let slice = ops.as_deref().map(engine_migrate::parse_slice).transpose().map_err(engine_err)?;
         env.spawn_future(async move {
-            let done = engine_migrate::upgrade(&*driver, &lowering, Path::new(&dir), target.as_deref(), slice, allow_destructive).await.map_err(engine_err)?;
+            let done = engine_migrate::upgrade(&*driver, &lowering, &layout, target.as_deref(), slice, allow_destructive).await.map_err(engine_err)?;
             Ok(done.into_iter().map(|m| m.name).collect())
         })
     }
@@ -1729,22 +1731,24 @@ impl Engine {
     /// The live database against the newest snapshot of `dir`: JSON
     /// `{migration, steps: [{summary, sql}], gaps}`.
     #[napi]
-    pub fn migration_drift<'env>(&self, env: &'env Env, dir: String, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<PromiseRaw<'env, String>> {
+    pub fn migration_drift<'env>(&self, env: &'env Env, layout: &MigrationLayout, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<PromiseRaw<'env, String>> {
         let driver = self.driver.clone();
+        let layout = layout.inner.clone();
         let mut lowering = self.lowering()?;
         // The snapshot may hold declarations that only an installed extension lowers.
         lowering.extensions = installed(None, extensions)?.extensions;
         env.spawn_future(async move {
-            let d = monorm_engine::introspect::drift(&*driver, &lowering, Path::new(&dir)).await.map_err(engine_err)?;
+            let d = monorm_engine::introspect::drift(&*driver, &lowering, &layout).await.map_err(engine_err)?;
             Ok(serde_json::json!({"migration": d.migration, "steps": d.steps, "gaps": d.gaps}).to_string())
         })
     }
 
     /// Records the first migration of `dir` as applied without running it; its name.
     #[napi]
-    pub fn migrate_baseline<'env>(&self, env: &'env Env, dir: String) -> napi::Result<PromiseRaw<'env, String>> {
+    pub fn migrate_baseline<'env>(&self, env: &'env Env, layout: &MigrationLayout) -> napi::Result<PromiseRaw<'env, String>> {
         let driver = self.driver.clone();
-        env.spawn_future(async move { Ok(engine_migrate::baseline(&*driver, Path::new(&dir)).await.map_err(engine_err)?.name) })
+        let dir = layout.inner.only_dir("baseline").map_err(schema_err)?.to_path_buf();
+        env.spawn_future(async move { Ok(engine_migrate::baseline(&*driver, &dir).await.map_err(engine_err)?.name) })
     }
 
     /// The work `migrateUp` would do for the TypeScript host: one plan for each migration.
@@ -1752,30 +1756,32 @@ impl Engine {
     pub fn migration_plan_up<'env>(
         &self,
         env: &'env Env,
-        dir: String,
+        layout: &MigrationLayout,
         target: Option<String>,
         allow_destructive: bool,
         ops: Option<String>,
         extensions: Option<std::collections::HashMap<String, String>>,
     ) -> napi::Result<PromiseRaw<'env, Vec<MigrationPlan>>> {
         let driver = self.driver.clone();
+        let layout = layout.inner.clone();
         let mut lowering = self.lowering()?;
         lowering.extensions = installed(None, extensions)?.extensions;
         let slice = ops.as_deref().map(engine_migrate::parse_slice).transpose().map_err(engine_err)?;
         env.spawn_future(async move {
-            let plans = engine_migrate::plan_up(&*driver, &lowering, Path::new(&dir), target.as_deref(), slice, Some(engine_migrate::Host::TypeScript), allow_destructive).await.map_err(engine_err)?;
+            let plans = engine_migrate::plan_up(&*driver, &lowering, &layout, target.as_deref(), slice, Some(engine_migrate::Host::TypeScript), allow_destructive).await.map_err(engine_err)?;
             Ok(plans.into_iter().map(|p| MigrationPlan { inner: Arc::new(p) }).collect())
         })
     }
 
     /// The refresh of the applied state (`engine_migrate::refresh`): the caller runs it after `migrationPlanUp` and before the groups of its plans.
     #[napi]
-    pub fn migration_refresh<'env>(&self, env: &'env Env, dir: String, allow_destructive: bool, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<PromiseRaw<'env, ()>> {
+    pub fn migration_refresh<'env>(&self, env: &'env Env, layout: &MigrationLayout, allow_destructive: bool, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<PromiseRaw<'env, ()>> {
         let driver = self.driver.clone();
+        let layout = layout.inner.clone();
         let mut lowering = self.lowering()?;
         lowering.extensions = installed(None, extensions)?.extensions;
         env.spawn_future(async move {
-            engine_migrate::refresh(&*driver, &lowering, Path::new(&dir), allow_destructive).await.map_err(engine_err)?;
+            engine_migrate::refresh(&*driver, &lowering, &layout, allow_destructive).await.map_err(engine_err)?;
             Ok(())
         })
     }
@@ -1786,7 +1792,7 @@ impl Engine {
     pub fn migration_plan_down<'env>(
         &self,
         env: &'env Env,
-        dir: String,
+        layout: &MigrationLayout,
         steps: u32,
         target: Option<String>,
         force: bool,
@@ -1796,11 +1802,12 @@ impl Engine {
         extensions: Option<std::collections::HashMap<String, String>>,
     ) -> napi::Result<PromiseRaw<'env, Vec<MigrationPlan>>> {
         let driver = self.driver.clone();
+        let layout = layout.inner.clone();
         let (down, slice) = down_args(steps, target, ops_migration, ops)?;
         let mut lowering = self.lowering()?;
         lowering.extensions = installed(None, extensions)?.extensions;
         env.spawn_future(async move {
-            let plans = engine_migrate::plan_down(&*driver, &lowering, Path::new(&dir), down, slice.as_ref().map(|(n, s)| (n.as_str(), *s)), Some(engine_migrate::Host::TypeScript), force, allow_destructive).await.map_err(engine_err)?;
+            let plans = engine_migrate::plan_down(&*driver, &lowering, &layout, down, slice.as_ref().map(|(n, s)| (n.as_str(), *s)), Some(engine_migrate::Host::TypeScript), force, allow_destructive).await.map_err(engine_err)?;
             Ok(plans.into_iter().map(|p| MigrationPlan { inner: Arc::new(p) }).collect())
         })
     }
@@ -1857,7 +1864,7 @@ impl Engine {
     pub fn migrate_down<'env>(
         &self,
         env: &'env Env,
-        dir: String,
+        layout: &MigrationLayout,
         steps: u32,
         target: Option<String>,
         force: bool,
@@ -1866,10 +1873,11 @@ impl Engine {
         ops: Option<String>,
     ) -> napi::Result<PromiseRaw<'env, Vec<String>>> {
         let driver = self.driver.clone();
+        let layout = layout.inner.clone();
         let (down, slice) = down_args(steps, target, ops_migration, ops)?;
         let lowering = self.lowering()?;
         env.spawn_future(async move {
-            let done = engine_migrate::downgrade(&*driver, &lowering, Path::new(&dir), down, slice.as_ref().map(|(n, s)| (n.as_str(), *s)), force, allow_destructive).await.map_err(engine_err)?;
+            let done = engine_migrate::downgrade(&*driver, &lowering, &layout, down, slice.as_ref().map(|(n, s)| (n.as_str(), *s)), force, allow_destructive).await.map_err(engine_err)?;
             Ok(done.into_iter().map(|m| m.name).collect())
         })
     }
@@ -2029,23 +2037,48 @@ pub fn cli_migrate_args(argv: Vec<String>) -> Option<Vec<Option<String>>> {
     })
 }
 
-/// Migration folders of `dir` in order: `[[name, path]]`.
+/// The histories of a project, for the migrations folder `dir` of the schema file `schema` (see `Layout::for_binding`).
 #[napi]
-pub fn list_migrations(dir: String) -> napi::Result<Vec<Vec<String>>> {
-    let all = engine_migrate::list(Path::new(&dir)).map_err(engine_err)?;
+pub struct MigrationLayout {
+    inner: migrate::histories::Layout,
+}
+
+#[napi]
+impl MigrationLayout {
+    /// The one folder of a project with no `[apps]`; an error for a call that cannot work on several histories.
+    #[napi]
+    pub fn only_dir(&self, what: String) -> napi::Result<String> {
+        self.inner.only_dir(&what).map(|d| d.to_string_lossy().into_owned()).map_err(schema_err)
+    }
+}
+
+/// The histories that `new Migrations(dir, schema)` uses: one folder with bare names, or the histories of a project with `[apps]`.
+#[napi]
+pub fn migration_layout(dir: String, schema: Option<String>, apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<MigrationLayout> {
+    let inner = match schema {
+        Some(schema) => migrate::histories::Layout::for_binding(Path::new(&schema), Path::new(&dir), &installed(apps, extensions)?, Path::new(".")).map_err(schema_err)?,
+        None => migrate::histories::Layout::single(Path::new(&dir)),
+    };
+    Ok(MigrationLayout { inner })
+}
+
+/// Migration folders of the layout in order: `[[name, path]]`.
+#[napi]
+pub fn list_migrations(layout: &MigrationLayout) -> napi::Result<Vec<Vec<String>>> {
+    let all = engine_migrate::list(&layout.inner).map_err(engine_err)?;
     Ok(all.into_iter().map(|m| vec![m.name, m.path.to_string_lossy().into_owned()]).collect())
 }
 
 /// The checksum of a migration: its canonical JSON and the `.sql` files it names.
 #[napi]
-pub fn migration_checksum(dir: String, name: String) -> napi::Result<String> {
-    engine_migrate::find(Path::new(&dir), &name).and_then(|m| m.checksum()).map_err(engine_err)
+pub fn migration_checksum(layout: &MigrationLayout, name: String) -> napi::Result<String> {
+    engine_migrate::find(&layout.inner, &name).and_then(|m| m.checksum()).map_err(engine_err)
 }
 
 /// A migration file by name or number: `[name, path]`.
 #[napi]
-pub fn find_migration(dir: String, name: String) -> napi::Result<Vec<String>> {
-    let m = engine_migrate::find(Path::new(&dir), &name).map_err(engine_err)?;
+pub fn find_migration(layout: &MigrationLayout, name: String) -> napi::Result<Vec<String>> {
+    let m = engine_migrate::find(&layout.inner, &name).map_err(engine_err)?;
     Ok(vec![m.name, m.path.to_string_lossy().into_owned()])
 }
 

@@ -72,7 +72,7 @@ test("a data step runs in the migration transaction", async () => {
   const migrator = new Migrator(db, migrations);
   assert.deepEqual((await migrator.upgrade("1")).map((m) => m.name), ["0001_initial"]);
   await db.execute("INSERT INTO author (name) VALUES ('Ann'), ('Bob')");
-  await assert.rejects(db.engine.migrateUp(migrations.directory, null, false), /0002_slug: operation 2 runs code/);
+  await assert.rejects(db.engine.migrateUp(migrations.layout(), null, false), /0002_slug: operation 2 runs code/);
   assert.deepEqual((await migrator.upgrade()).map((m) => m.name), ["0002_slug"]);
   assert.deepEqual(await db.fetchText("SELECT slug FROM author ORDER BY id"), [["ann"], ["bob"]]);
 

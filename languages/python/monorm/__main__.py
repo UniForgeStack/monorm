@@ -67,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
 
             try:
                 # run_code runs in Python, so this migrator applies the directory
-                if has_code(directory):
+                if has_code(directory, schema):
                     return asyncio.run(migrate_command(schema, directory, url, target, allow_destructive, ops))
             except Exception as e:  # the CLI reports errors, not tracebacks
                 print(f"error: {e}", file=sys.stderr)

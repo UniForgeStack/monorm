@@ -374,6 +374,9 @@ An IR in which any model has a non-empty `app` is stamped 5.15. The manifest for
 A model-name argument resolves against the declared models only. A model that a pass makes (history event, join model) cannot be named in such an argument.
 A pass that makes a model needs an `app` on the model that declares it once any model has an app; the made model takes that `app`, and its table takes the app prefix.
 The `scope` extension allows one key name for one type only across apps. The `write_rules` records name the model by identity.
+Schema contract 5.19 adds `table_app` to a model in the IR: the label of the app whose migration history owns the table, when it is not `app`.
+The `inherit` extension sets it on an override model that lives in another app than its base, because the override keeps the table of the base.
+An IR in which any model has a non-empty `table_app` is stamped 5.19, and the `inherit` manifest declares 5.19. An older host fails to read the field, so update the ORM.
 
 A version fits when its major equals the engine major and its minor is at most the engine minor.
 This holds for `schema_contract` and for `abi`, and for the `abi` that the library reports.

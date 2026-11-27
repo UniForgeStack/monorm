@@ -110,6 +110,11 @@ function check() {
       if (!existsSync(join(dir, file))) missing.push(`extensions/${short}/${file}: run \`npm run assemble\``);
     }
   }
+  // the logical history of each bundled app sits beside its schema; `migrate` applies it with the other histories
+  for (const file of Object.values(pkg.monorm.bundled.apps)) {
+    const history = join(pkgRoot, dirname(file), "migrations", "0001_initial.json");
+    if (!existsSync(history)) missing.push(`${join(dirname(file), "migrations", "0001_initial.json")}: the history of a bundled app`);
+  }
   if (missing.length > 0) throw new Error(`the package is not assembled:\n${missing.join("\n")}`);
   const lacking = PLATFORMS.filter((platform) => !present.includes(platform));
   if (lacking.length > 0) {

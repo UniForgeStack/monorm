@@ -93,7 +93,7 @@ async def test_a_data_step_runs_in_the_migration_transaction(tmp_path):
 
         # the engine's own runner (and the standalone binary) refuses a data step
         with pytest.raises(MigrationError, match=r"0002_slug: operation 2 runs code"):
-            await db._engine.migrate_up(str(migrations.directory), None)
+            await db._engine.migrate_up(migrations._layout(), None)
 
         assert [m.name for m in await migrator.upgrade()] == ["0002_slug"]
         assert await db._fetch_text("SELECT slug FROM author ORDER BY id") == [("ann",), ("bob",)]

@@ -26,6 +26,11 @@ def test_the_schema_copies_of_both_packages_match_the_source() -> None:
     assert APP.joinpath("../../languages/js/auth/schema.prisma").read_text() == source
 
 
+def test_the_history_copies_of_both_packages_match() -> None:
+    history = APP.joinpath("python/monorm_auth/migrations/0001_initial.json").read_text()
+    assert APP.joinpath("../../languages/js/auth/migrations/0001_initial.json").read_text() == history
+
+
 async def test_the_models_get_the_methods_and_the_query_set(auth: Auth) -> None:
     assert isinstance(auth.User.objects, monorm_auth.UserQueries)
     users = await auth.seed()
