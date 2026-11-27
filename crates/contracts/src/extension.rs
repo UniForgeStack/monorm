@@ -1134,6 +1134,20 @@ pub fn merge_definition(mut context: SchemaIr, mut incoming: SchemaIr) -> Result
         }
         Ok(())
     }
+    // The database fields come from the settings file, which every batch of one project shares.
+    if context.models.is_empty() && context.behavior.declarations.is_empty() {
+        context.exempt_roles = incoming.exempt_roles.clone();
+        context.bypass_roles = incoming.bypass_roles.clone();
+        context.scope_settings = incoming.scope_settings.clone();
+        context.hard_delete_setting = incoming.hard_delete_setting.clone();
+    } else if context.exempt_roles != incoming.exempt_roles || context.bypass_roles != incoming.bypass_roles
+        || context.scope_settings != incoming.scope_settings || context.hard_delete_setting != incoming.hard_delete_setting {
+        return Err("schemas in one registry must have the same database settings (bypass_roles, exempt_roles, scope settings and hard_delete_setting); run generate for every app".into());
+    }
+    for (label, prefix) in std::mem::take(&mut incoming.app_prefixes) {
+        if context.app_prefixes.get(&label).is_some_and(|known| known != &prefix) { return Err(format!("the app {label} has two table prefixes")); }
+        context.app_prefixes.insert(label, prefix);
+    }
     append(&mut context.extensions, std::mem::take(&mut incoming.extensions))?;
     append(&mut context.functions, std::mem::take(&mut incoming.functions))?;
     append(&mut context.catalog, std::mem::take(&mut incoming.catalog))?;
