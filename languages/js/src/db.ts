@@ -679,6 +679,7 @@ export interface ConnectOptions {
  */
 export async function connect(url: string, options: ConnectOptions = {}): Promise<Database> {
   const reg = options.registry ?? defaultRegistry;
+  await reg.loadApps();
   const schema = reg.native();
   const open = (u: string) =>
     wait(() => call(() => native().connect(u, schema, options.maxConnections ?? 10, [...(options.disable ?? [])])));
@@ -741,6 +742,7 @@ function listify(values: Readonly<Record<string, unknown>>): Record<string, unkn
 
 /** @internal Refuses a scope value that no statement could use: see {@link scope}. */
 export function checkScope(values: Readonly<Record<string, unknown>>): void {
+  defaultRegistry.assertReady("scope()");
   for (const [key, value] of Object.entries(values)) {
     if (value === null || value === undefined) {
       throw new TypeError(`scope({ ${key}: ${value} }): a scope value is never ${value}; leave the key out to set no value`);
@@ -795,6 +797,7 @@ function everyKey(): string[] {
  * a statement throws when the open keys are not all keys. Gives what `fn` gives.
  */
 export async function unscoped<T>(keys: readonly string[], fn: () => Promise<T>): Promise<T> {
+  defaultRegistry.assertReady("unscoped()");
   if (keys.length === 0) keys = everyKey();
   if (declared.size > 0 && ![...declared.values()].includes(null)) {
     const valid = new Set([...declared.values()].flatMap((s) => [...(s ?? [])]));

@@ -48,7 +48,7 @@ import {
 } from "./expr.js";
 import { NotLoaded, QueryError, TransactionRequired, UnfilteredWriteError } from "./errors.js";
 import { irNames, type DefaultNames, type DeleteArgs, type Hop, type HopKind, type In, type ModelSpec, type RelationMeta } from "./meta.js";
-import { DB, IndexRef, columnOf, fieldValue, RELATED, registerQueries, type Instance, type ModelClass, type ModelMeta } from "./model.js";
+import { DB, IndexRef, columnOf, fieldValue, RELATED, registerQueries, shellRegistry, type Instance, type ModelClass, type ModelMeta } from "./model.js";
 import { call, wait, type NativeMany, type NativeInspector, type NativePreparedRead, type NativePreparedWrite, type NativeReturned, type NativeSelect, type NativeTrace, type NativeTransaction } from "./native.js";
 import { adaptedCopyRows, adaptedInsert, adaptedInsertMany, adaptedUpdate, adaptedUpdateMany, FieldAdapterError, prepareValues, splitAdapted, splitBatch } from "./adapters.js";
 import { assignments, lookupValues, prepareRows, prepareUpdateRows, prepareAttach, prepareAttachMany, type RowExprs } from "./write.js";
@@ -1741,7 +1741,7 @@ export class QuerySet<M extends ModelSpec, R = M["row"], S extends string = M["n
     const [filters, scoped] = withScope(JSON.stringify(ir["filters"]), params, "filters");
     const res = await db_wait(db, (tx, allowed, trace) =>
       db.engine.updateMany(this.meta.label, prepared.fields, prepared.rows, filters, scoped, returning, batchSize ?? null, tx, JSON.stringify(this.state.withoutDefaults), allowed, trace, returning ? names ?? null : null, many),
-      ["update_many", this.meta.name, prepared.fields, filters],
+      ["update_many", this.meta.label, prepared.fields, filters],
     );
     return returning ? (new Builder(db.registry, this.state.db).returned(res as NativeReturned) as M["row"][]) : (res as number);
   }
@@ -1810,7 +1810,7 @@ export class QuerySet<M extends ModelSpec, R = M["row"], S extends string = M["n
   async attach(parentId: In<M["pk"]>, values: M extends { readonly attach: infer A extends object } ? A : never): Promise<M["row"]> {
     const prepared = prepareAttach(this.meta, values);
     const db = this.db();
-    const res = await db_wait(db, (tx, allowed, trace) => db.engine.attach(this.meta.label, parentId, prepared.fields, prepared.rows, tx, allowed, trace), ["attach", this.meta.name, prepared.fields]);
+    const res = await db_wait(db, (tx, allowed, trace) => db.engine.attach(this.meta.label, parentId, prepared.fields, prepared.rows, tx, allowed, trace), ["attach", this.meta.label, prepared.fields]);
     return (new Builder(db.registry, this.state.db).returned(res as NativeReturned) as M["row"][])[0]!;
   }
 
@@ -1820,7 +1820,7 @@ export class QuerySet<M extends ModelSpec, R = M["row"], S extends string = M["n
     const prepared = prepareAttachMany(this.meta, items.map(([, values]) => values));
     const ids = items.map(([id]) => [id]);
     const db = this.db();
-    const res = await db_wait(db, (tx, allowed, trace) => db.engine.attachMany(this.meta.label, ids, prepared.fields, prepared.rows, tx, allowed, trace), ["attachMany", this.meta.name, prepared.fields]);
+    const res = await db_wait(db, (tx, allowed, trace) => db.engine.attachMany(this.meta.label, ids, prepared.fields, prepared.rows, tx, allowed, trace), ["attachMany", this.meta.label, prepared.fields]);
     return new Builder(db.registry, this.state.db).returned(res as NativeReturned) as M["row"][];
   }
 
@@ -1870,7 +1870,7 @@ export class QuerySet<M extends ModelSpec, R = M["row"], S extends string = M["n
       return 0;
     }
     const db = this.db();
-    return (await db_wait(db, (tx, allowed, trace) => db.engine.copyInsert(this.meta.label, prepared.fields, prepared.rows, tx, allowed, trace), ["copy", this.meta.name, prepared.fields])) as number;
+    return (await db_wait(db, (tx, allowed, trace) => db.engine.copyInsert(this.meta.label, prepared.fields, prepared.rows, tx, allowed, trace), ["copy", this.meta.label, prepared.fields])) as number;
   }
 
   /**
@@ -1929,7 +1929,7 @@ export class QuerySet<M extends ModelSpec, R = M["row"], S extends string = M["n
           if (!(ref instanceof IndexRef)) {
             throw new TypeError(`onConflict { index } takes ${this.meta.name}.indexes.<name> or a list of them`);
           }
-          if (ref.model !== this.meta.name) {
+          if (ref.model !== this.meta.label) {
             throw new TypeError(`onConflict { index: ${String(ref)} } is not an index of ${this.meta.name}`);
           }
           return ref.name;
@@ -1979,7 +1979,7 @@ export class QuerySet<M extends ModelSpec, R = M["row"], S extends string = M["n
     const db = this.db();
     const res = await db_wait(db, (tx, allowed, trace) =>
       db.engine.insert(this.meta.label, prepared.fields, prepared.rows, conflict, update, set, params, tx, allowed, batchSize, conflictIndexes, trace, returning, JSON.stringify(scope), JSON.stringify(this.state.withoutDefaults), returning ? names ?? null : null),
-      ["insert", this.meta.name, prepared.fields, conflict],
+      ["insert", this.meta.label, prepared.fields, conflict],
     );
     return returning ? (new Builder(db.registry, this.state.db).returned(res as NativeReturned) as M["row"][]) : (res as number);
   }
@@ -3151,10 +3151,16 @@ export function useQuerySet<M extends ModelSpec>(
   model: ModelClass<M>,
   querySet: (new (...args: never[]) => QuerySet<M>) | (() => new (...args: never[]) => QuerySet<M>),
 ): void {
-  const meta = model._meta;
-  // an arrow function (no prototype) gives the class later; anything else must be one
-  if ((querySet as { prototype?: unknown }).prototype !== undefined) checkQuerySet(meta, querySet);
-  meta.resetQuerySet(querySet);
+  const apply = () => {
+    const meta = model._meta;
+    // an arrow function (no prototype) gives the class later; anything else must be one
+    if ((querySet as { prototype?: unknown }).prototype !== undefined) checkQuerySet(meta, querySet);
+    meta.resetQuerySet(querySet);
+  };
+  // a model of an app module exists only when every module of the project is there
+  const pending = shellRegistry(model);
+  if (pending) pending.afterFinish(apply);
+  else apply();
 }
 
 /**
@@ -3164,7 +3170,9 @@ export function useQuerySet<M extends ModelSpec>(
  * an error. Generated `models.ts` modules call this for `@@model_methods` and `--model-methods`.
  */
 export function useModelMethods<M extends ModelSpec>(model: ModelClass<M>, methods: (new (...args: never[]) => object) | (() => new (...args: never[]) => object)): void {
-  model._meta.useModelMethods(methods);
+  const pending = shellRegistry(model);
+  if (pending) pending.afterFinish(() => model._meta.useModelMethods(methods));
+  else model._meta.useModelMethods(methods);
 }
 
 function isQuerySetClass(x: unknown): boolean {

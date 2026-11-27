@@ -13,6 +13,8 @@ import { Column, PATH, RelationPath, and, differs, type Condition, type NullRule
 import { NestedColumn, buildTypes, decodeJsonCell, irIdentity, type IRNested, type IRType, type NestedInfo, type NestedType } from "./nested.js";
 import { camel, type ColType, type FieldMeta, type DeleteArgs, type ModelSpec, type RelationKind, type RelationMeta, type RelationCondition } from "./meta.js";
 
+import { existsSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { resolveApps } from "./apps.js";
 import { hookPackages, resolveExtensions } from "./packages.js";
 import { call, native, type NativeShape, type NativeSchema } from "./native.js";
@@ -74,6 +76,20 @@ export type IRRelation = {
 export type IRModel = { name: string; table: string; fields: IRField[]; relations?: IRRelation[]; [key: string]: unknown };
 export type IREnum = { name: string; app?: string; storage?: string; values: { name: string; value: string | number }[]; [key: string]: unknown };
 export type SchemaIR = { models: IRModel[]; enums?: IREnum[]; types?: IRType[]; [key: string]: unknown };
+
+/** What a generated app module knows of its project. Every module of one project carries the same `hash`, `modules`, `models` and `names`. */
+export interface AppInfo {
+  /** The app label of this module. */
+  readonly label: string;
+  /** The hash of the whole project when the modules were generated: modules of two states do not mix. */
+  readonly hash: string;
+  /** The module of each app label, as an import thunk. `connect()` imports each one. */
+  readonly modules: Readonly<Record<string, () => Promise<unknown>>>;
+  /** The app label of each model identity (`label.Model`). */
+  readonly models: Readonly<Record<string, string>>;
+  /** The identity of each model name that the project resolved. */
+  readonly names: Readonly<Record<string, string>>;
+}
 
 /** A model, as the types see it: the generated `UserModel` adds its columns and
  * relation paths. */
@@ -189,6 +205,8 @@ export class ModelMeta implements Source {
   constructor(
     readonly ir: IRModel,
     readonly registry: Registry,
+    /** The object that an app module already exports for this model: it becomes the model. */
+    shell?: object,
   ) {
     const leaves = new Map<string, FieldMeta[]>();
     const scoped = new Set(registry.behaviorRecords("scoped_fields", this.label).map((r) => r["field"]));
@@ -281,7 +299,8 @@ export class ModelMeta implements Source {
     this.key = order;
     this.pathProto = this.makePathProto();
     this.Row = this.makeRow();
-    const model = Object.create(this.pathProto) as Record<PropertyKey, unknown>;
+    const model = (shell ?? Object.create(this.pathProto)) as Record<PropertyKey, unknown>;
+    if (shell) Object.setPrototypeOf(shell, this.pathProto);
     model[PATH] = { root: this, path: [], names: [], target: this.label } satisfies PathState;
     const name = ir.name;
     model["_meta"] = this;
@@ -850,6 +869,74 @@ export class Registry {
   private packageDirs: Record<string, string> | undefined;
   private readonly types = new Map<string, IRType>();
   private built: Map<string, NestedType> | undefined;
+  /** @internal The project that the app modules came from, set by the first module. */
+  project: AppInfo | undefined;
+  /** @internal The app modules whose batches this registry holds: each waits for the others until all are there. */
+  readonly batches = new Map<string, AppBatch>();
+  private readonly loadedApps = new Set<string>();
+  private readonly later: (() => void)[] = [];
+  private notReadyProto: object | undefined;
+
+  /** The labels of the app modules that have not defined their models yet. */
+  private missingApps(): string[] {
+    return Object.keys(this.project?.modules ?? {}).filter((l) => !this.loadedApps.has(l) && !this.batches.has(l)).sort();
+  }
+
+  /** Whether the models of the project are not all built: an app module waits for another. */
+  private get unfinished(): boolean {
+    return this.project !== undefined && (this.batches.size > 0 || this.missingApps().length > 0);
+  }
+
+  private notReadyMessage(what: string): string {
+    const missing = this.missingApps();
+    return `${what}: the models of the project are not ready` +
+      (missing.length ? `; the app module of ${missing.join(", ")} is not imported (\`await connect()\` imports every app module)` : "; run generate if a module is out of date");
+  }
+
+  /** @internal The prototype of a model that its app module exports before the whole project is there. */
+  notReady(): object {
+    return (this.notReadyProto ??= new Proxy({}, {
+      get: (_t, key) => {
+        if (typeof key === "symbol" || key === "then" || key === "toJSON") return undefined;
+        throw new TypeError(this.notReadyMessage(`model.${key}`));
+      },
+    }));
+  }
+
+  /** @internal Throws when an app module of the project waits for another: `what` needs the whole project. */
+  assertReady(what: string): void {
+    if (this.unfinished) throw new TypeError(this.notReadyMessage(what));
+  }
+
+  /** @internal Runs `fn` when the models are built: at once if they are. */
+  afterFinish(fn: () => void): void {
+    if (this.unfinished) this.later.push(fn);
+    else fn();
+  }
+
+  /** @internal Imports the app modules that are not loaded yet. */
+  async loadApps(): Promise<void> {
+    const project = this.project;
+    if (!project) return;
+    for (const label of this.missingApps()) await project.modules[label]!();
+  }
+
+  /** @internal Adds the batch of one app module. The last one builds the models of all. */
+  addBatch(app: AppInfo, batch: AppBatch, build: () => void): void {
+    if (this.project === undefined) {
+      this.project = app;
+    } else if (this.project.hash !== app.hash) {
+      throw new TypeError(`the app modules of ${this.project.label} and ${app.label} come from different states of the project; run generate`);
+    }
+    if (this.batches.has(app.label) || this.loadedApps.has(app.label)) throw new TypeError(`the app module ${app.label} is defined twice`);
+    this.batches.set(app.label, batch);
+    if (this.missingApps().length === 0) {
+      build();
+      for (const label of this.batches.keys()) this.loadedApps.add(label);
+      this.batches.clear();
+      for (const fn of this.later.splice(0)) fn();
+    }
+  }
 
   /** The nested type `name`, with its value class. */
   nestedType(name: string): NestedType {
@@ -879,11 +966,11 @@ export class Registry {
     }
   }
 
-  /** The model with the identity `label.Name` (the plain name when the model has no app). */
-  get(name: string): ModelMeta {
-    const m = this.models.get(name);
+  get(identity: string): ModelMeta {
+    const m = this.models.get(identity);
     if (!m) {
-      throw new TypeError(`unknown model ${JSON.stringify(name)}; is its module imported?`);
+      if (this.unfinished) throw new TypeError(this.notReadyMessage(`model ${JSON.stringify(identity)}`));
+      throw new TypeError(`unknown model ${JSON.stringify(identity)}; is its module imported?`);
     }
     return m;
   }
@@ -1062,9 +1149,18 @@ export class Registry {
 
   /** The compiled native schema (cached until models change). */
   native(): NativeSchema {
+    if (this.unfinished) throw new TypeError(this.notReadyMessage("schema"));
     this.nativeSchema ??= call(() => new (native().Schema)(JSON.stringify(this.ir()), this.packageDirs));
     return this.nativeSchema;
   }
+}
+
+/** One app module's schema and options, kept until every module of the project is there. */
+export interface AppBatch {
+  readonly schema: string | SchemaIR;
+  readonly options: DefineOptions;
+  /** The object each model of the batch exports before it is built, by identity. */
+  readonly shells: Readonly<Record<string, object>>;
 }
 
 /** A deep copy; `undefined` and empty plain objects skip `structuredClone`. */
@@ -1079,35 +1175,77 @@ function detached<T>(value: T): T {
 /** The default registry. */
 export const registry = new Registry();
 
-/**
- * Builds the models of a compiled schema (the JSON IR `monorm compile` and {@link load}
- * produce). Generated `models.ts` modules call this and type the result.
- */
-export function define(
-  schema: string | SchemaIR,
-  options: {
-    readonly registry?: Registry;
-    /** @internal Discovery origin for load(). */
-    readonly extensionSchema?: string;
-    readonly requiredCapabilities?: readonly string[];
-    /** The generated code of each extension, by extension id. */
-    readonly extensions?: Readonly<Record<string, ExtensionCode>>;
-    /** The extension ids of each model, dependencies first. */
-    readonly members?: Readonly<Record<string, readonly string[]>>;
-  } = {},
-): Record<string, ModelClass<ModelSpec> & Record<string, unknown>> {
-  for (const capability of options.requiredCapabilities ?? []) {
-    if (!capabilities.includes(capability)) throw new TypeError(`generated models require ${capability}; rebuild/select a compatible native artifact`);
-  }
-  const destination = options.registry ?? registry;
-  const context = [...destination].length ? JSON.stringify(destination.ir()) : undefined;
-  let prepared: string;
+const shellRegistries = new WeakMap<object, Registry>();
+
+/** @internal The registry that will build `model`, while `model` is the shell of an app module's model. */
+export function shellRegistry(model: object): Registry | undefined {
+  return shellRegistries.get(model);
+}
+
+/** The options of {@link define}. */
+export interface DefineOptions {
+  readonly registry?: Registry;
+  /** @internal Discovery origin for load(). */
+  readonly extensionSchema?: string;
+  readonly requiredCapabilities?: readonly string[];
+  /** The generated code of each extension, by extension id. */
+  readonly extensions?: Readonly<Record<string, ExtensionCode>>;
+  /** The extension ids of each model, by model identity, dependencies first. */
+  readonly members?: Readonly<Record<string, readonly string[]>>;
+  /** Set by a generated app module: its schema is one batch of the project, and its models are built once every module of the project is there. */
+  readonly app?: AppInfo;
+}
+
+type Models = Record<string, ModelClass<ModelSpec> & Record<string, unknown>>;
+
+/** Prepares `schema` against the models that the registry (or `context`) already holds. */
+function prepareBatch(schema: string | SchemaIR, context: string | undefined): string {
   try {
-    prepared = call(() => native().prepareSchema(typeof schema === "string" ? schema : JSON.stringify(schema), context));
+    return call(() => native().prepareSchema(typeof schema === "string" ? schema : JSON.stringify(schema), context));
   } catch (e) {
     if (typeof schema === "string") JSON.parse(schema); // malformed JSON keeps throwing SyntaxError
     throw e;
   }
+}
+
+/**
+ * Builds the models of a compiled schema (the JSON IR `monorm compile` and {@link load}
+ * produce). Generated `models.ts` modules call this and type the result.
+ */
+export function define(schema: string | SchemaIR, options: DefineOptions = {}): Models {
+  for (const capability of options.requiredCapabilities ?? []) {
+    if (!capabilities.includes(capability)) throw new TypeError(`generated models require ${capability}; rebuild/select a compatible native artifact`);
+  }
+  const destination = options.registry ?? registry;
+  const app = options.app;
+  if (app === undefined) {
+    const context = [...destination].length ? JSON.stringify(destination.ir()) : undefined;
+    return build(destination, prepareBatch(schema, context), options, {});
+  }
+  const ir = (typeof schema === "string" ? JSON.parse(schema) : schema) as SchemaIR;
+  // Nested types and enums are in every batch: the value classes of this module exist now.
+  for (const e of ir.enums ?? []) destination.addEnum(e);
+  for (const t of ir.types ?? []) destination.addType(t);
+  const shells = Object.fromEntries(ir.models.map((m) => [irIdentity(m), Object.create(destination.notReady()) as object]));
+  for (const shell of Object.values(shells)) shellRegistries.set(shell, destination);
+  const out: Models = Object.fromEntries(Object.entries(shells)) as Models;
+  Object.defineProperty(out, "$types", { value: destination.valueClasses() });
+  destination.addBatch(app, { schema, options, shells }, () => {
+    const batches = [...destination.batches].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, b]) => b);
+    let prepared = [...destination].length ? JSON.stringify(destination.ir()) : undefined;
+    for (const b of batches) prepared = prepareBatch(b.schema, prepared);
+    const merged: DefineOptions = {
+      ...(batches.some((b) => b.options.extensionSchema !== undefined) ? { extensionSchema: batches.find((b) => b.options.extensionSchema !== undefined)!.options.extensionSchema! } : {}),
+      extensions: Object.assign({}, ...batches.map((b) => b.options.extensions)),
+      members: Object.assign({}, ...batches.map((b) => b.options.members)),
+    };
+    build(destination, prepared!, merged, Object.assign({}, ...batches.map((b) => b.shells)));
+  });
+  return out;
+}
+
+/** Builds the models of the prepared schema `prepared` into `destination`. `shells` are the objects that app modules already export. */
+function build(destination: Registry, prepared: string, options: DefineOptions, shells: Readonly<Record<string, object>>): Models {
   const ir = JSON.parse(prepared) as SchemaIR;
   const extensions = { ...options.extensions };
   const packaged = packageContracts(ir, extensions, options.extensionSchema);
@@ -1123,15 +1261,14 @@ export function define(
   for (const t of ir.types ?? []) {
     reg.addType(t);
   }
-  const out: Record<string, ModelClass<ModelSpec> & Record<string, unknown>> = {};
-  const labels: [string, string][] = [];
+  const out: Models = {};
   for (const m of ir.models) {
-    const identity = irIdentity(m);
-    if (destination.has(identity)) {
-      if (JSON.stringify(m) !== JSON.stringify(destination.get(identity).ir)) throw new TypeError(`extension changed existing model ${m.name}; define dependent schemas together in a new registry`);
+    const id = irIdentity(m);
+    if (destination.has(id)) {
+      if (JSON.stringify(m) !== JSON.stringify(destination.get(id).ir)) throw new TypeError(`extension changed existing model ${id}; define dependent schemas together in a new registry`);
       continue;
     }
-    const meta = new ModelMeta(m, reg);
+    const meta = new ModelMeta(m, reg, shells[id]);
     const links = (ir.behavior as { owner_links?: { child: string; parent: string }[] } | undefined)?.owner_links ?? [];
     let owner = meta.label;
     for (let i = 0; i < links.length; i++) {
@@ -1150,39 +1287,62 @@ export function define(
       meta.inputFieldList = meta.publicList.filter((f) => !computed.has(f.ir) && !meta.generated.has(f.name));
       meta.inputFields = new Map(meta.inputFieldList.map((f) => [f.name, f]));
     }
-    const ids = members[identity];
+    const ids = members[id];
     if (ids?.length) applyExtensions(meta, ids, extensions, packaged, hostQuerySetMember, hostBoundMember);
     Object.defineProperty(meta.Row, "meta", { value: meta });
     reg.add(meta);
-    out[m.name] = meta.model;
-    labels.push([m.name, identity]);
+    out[id] = meta.model;
   }
   const flags = JSON.parse(reg.prepareFrom(prepared, hookPackages(ir.behavior as Parameters<typeof hookPackages>[0], options.extensionSchema)).readFlags()) as Record<string, { filtered: boolean; indexes?: string[] }>;
-  for (const [name, label] of labels) {
-    const meta = reg.get(label);
-    meta.filtered = flags[label]?.filtered ?? false;
-    meta.indexNames = flags[label]?.indexes ?? [];
+  for (const id of Object.keys(out)) {
+    const meta = reg.get(id);
+    meta.filtered = flags[id]?.filtered ?? false;
+    meta.indexNames = flags[id]?.indexes ?? [];
     // a field named `indexes` keeps its column
     if (!("indexes" in meta.model)) {
-      const refs = Object.fromEntries(meta.indexNames.map((n) => [n, new IndexRef(name, n)]));
+      const refs = Object.fromEntries(meta.indexNames.map((n) => [n, new IndexRef(id, n)]));
       Object.defineProperty(meta.model, "indexes", { value: Object.freeze(refs), enumerable: true });
     }
   }
   destination.publish(reg);
   Object.defineProperty(out, "$types", { value: reg.valueClasses() });
+  // `load()` hands the models to the caller by identity and, where one name is unique in the batch, by that name
+  if (Object.keys(shells).length === 0) {
+    const names = new Map<string, number>();
+    for (const id of Object.keys(out)) names.set(reg.get(id).name, (names.get(reg.get(id).name) ?? 0) + 1);
+    for (const id of Object.keys(out)) {
+      const name = reg.get(id).name;
+      if (names.get(name) === 1 && !(name in out)) Object.defineProperty(out, name, { value: out[id] });
+    }
+  }
   return out;
 }
 
+/** The settings folder that `path` names: a folder, or a settings file (`monorm.toml`, `package.json`, `pyproject.toml`); undefined for a schema file. */
+function settingsFolder(path: string): string | undefined {
+  if (!existsSync(path)) return undefined;
+  if (statSync(path).isDirectory()) return path;
+  return ["monorm.toml", "package.json", "pyproject.toml"].includes(basename(path)) ? dirname(path) : undefined;
+}
+
 /**
- * Compiles a schema file (`schema.prisma`) and builds its models, without generated code
- * (and so without static types: generate `models.ts` for those).
+ * Compiles a project and builds its models, without generated code (and so without static types:
+ * generate the modules for those). `path` is a schema file (a project of that one app), or a settings
+ * file or folder (the project of its `[apps]`). The record holds each model by its `label.Model`
+ * identity, and by its name where that name is unique.
  */
-export function load(path: string, options: { readonly registry?: Registry } = {}): Record<string, ModelClass<ModelSpec> & Record<string, unknown>> {
+export function load(path: string, options: { readonly registry?: Registry } = {}): Models {
+  const folder = settingsFolder(path);
+  if (folder !== undefined) {
+    const apps = resolveApps(folder, call(() => native().projectPackages(folder)));
+    const anchor = join(folder, "monorm.toml");
+    return define(call(() => native().compileProjectDir(folder, apps, resolveExtensions(anchor))), { ...options, extensionSchema: anchor });
+  }
   return define(call(() => native().compileSchemaFile(path, resolveApps(path), resolveExtensions(path))), { ...options, extensionSchema: path });
 }
 
 /** Like {@link load}, for schema source text. `import "app:<name>"` needs a file: use {@link load} or generate the models. */
-export function loads(source: string, options: { readonly registry?: Registry } = {}): Record<string, ModelClass<ModelSpec> & Record<string, unknown>> {
+export function loads(source: string, options: { readonly registry?: Registry } = {}): Models {
   return define(call(() => native().compileSchema(source, null, resolveExtensions())), options);
 }
 
