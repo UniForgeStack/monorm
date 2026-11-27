@@ -1727,11 +1727,14 @@ fn baseline_writes_a_run_sql_that_drops_the_rule_and_creates_the_trigger() {
     let (entry, file) = files::make_baseline_rules(&dir, &rule, &template).unwrap().expect("a rule is replaced");
     assert!(entry.name.ends_with("replace_rules_with_triggers"), "{}", entry.name);
     let [ops::Operation { kind: ops::OpKind::RunSql(run), .. }] = &file.operations[..] else { panic!("one run_sql: {:?}", file.operations) };
-    let text = run.sql.as_deref().unwrap();
+    let Some(ops::Form::PerDialect(forward)) = &run.sql else { panic!("an object keyed by dialect: {:?}", run.sql) };
+    assert_eq!(forward["sqlite"], "noop");
+    let text = forward["postgres"].as_str();
     let (drop, create) = (text.find("DROP RULE IF EXISTS \"posts_soft_delete\" ON \"posts\"").expect("the rule is dropped"), text.find("CREATE TRIGGER \"soft_delete\"").expect("the trigger is created"));
     assert!(drop < create, "{text}");
     assert!(text.contains("DROP TRIGGER IF EXISTS \"soft_delete\" ON \"posts\";\nCREATE TRIGGER \"soft_delete\""), "{text}");
-    let down = run.reverse_sql.as_deref().unwrap();
+    let Some(ops::Form::PerDialect(reverse)) = &run.reverse_sql else { panic!("an object keyed by dialect: {:?}", run.reverse_sql) };
+    let down = reverse["postgres"].as_str();
     assert!(down.contains("DROP TRIGGER") && down.contains("RAISE WARNING"), "{down}");
     assert_eq!(files::list(&dir).unwrap().len(), 1);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -2575,4 +2578,105 @@ fn an_explicit_map_equal_to_the_default_table_stays_in_the_state() {
     let mapped = state(json!({"models": [{"name": "Book", "table": "book", "mapped": true, "fields": [id()]}]}));
     assert_eq!(mapped.models[0]["table"], "book");
     assert_eq!(logical::denormalize(&mapped, &Default::default())["models"][0]["table"], "book");
+}
+
+// ---- run_sql: dialect forms and placeholders ----
+
+fn run_sql_file(body: &str) -> ops::MigrationFile {
+    ops::MigrationFile::parse(&format!(r#"{{"version": 2, "operations": [{{"run_sql": {body}}}]}}"#)).unwrap()
+}
+
+/// The SQL text that the file runs for `dialect`, or the error of the render.
+fn run_sql_text(project: &logical::Project, file: &ops::MigrationFile, dialect: crate::dialect::Dialect, direction: render::Direction) -> std::result::Result<Vec<String>, String> {
+    let lowering = project.lowering.with_dialect(dialect);
+    let rendered = render::render(&lowering, "0002_x", std::path::Path::new("."), file, &project.state, direction, None)?;
+    Ok(rendered.groups.iter().flat_map(|g| &g.items).flat_map(|i| match &i.body {
+        render::Body::Sql(steps) => steps.iter().map(|s| s.sql.clone()).collect(),
+        render::Body::Code(_) => vec![],
+    }).collect())
+}
+
+#[test]
+fn run_sql_takes_the_entry_of_the_dialect_and_noop_runs_nothing() {
+    use crate::dialect::Dialect::{Postgres, Sqlite};
+    use render::Direction::{Down, Up};
+    let project = project_of(blog(vec![], json!({})));
+    let file = run_sql_file(r#"{"sql": {"postgres": "SELECT 'pg'", "sqlite": "SELECT 'lite'"}, "reverse_sql": {"postgres": "noop", "sqlite": "SELECT 'back'"}}"#);
+    assert_eq!(run_sql_text(&project, &file, Postgres, Up).unwrap(), ["SELECT 'pg'"]);
+    assert_eq!(run_sql_text(&project, &file, Sqlite, Up).unwrap(), ["SELECT 'lite'"]);
+    assert!(run_sql_text(&project, &file, Postgres, Down).unwrap().is_empty());
+    assert_eq!(run_sql_text(&project, &file, Sqlite, Down).unwrap(), ["SELECT 'back'"]);
+    let one = run_sql_file(r#"{"sql": {"postgres": "SELECT 1", "sqlite": "noop"}, "reverse_sql": "noop"}"#);
+    assert!(run_sql_text(&project, &one, Sqlite, Up).unwrap().is_empty());
+    let portable = run_sql_file(r#"{"sql": "SELECT 2", "portable": true, "reverse_sql": "SELECT 3", "elidable": true}"#);
+    assert_eq!(run_sql_text(&project, &portable, Sqlite, Up).unwrap(), ["SELECT 2"]);
+    assert_eq!(run_sql_text(&project, &portable, Postgres, Down).unwrap(), ["SELECT 3"]);
+}
+
+#[test]
+fn a_bare_string_without_portable_and_a_foreign_dialect_are_read_errors() {
+    let read = |body: &str| ops::MigrationFile::parse(&format!(r#"{{"version": 2, "operations": [{{"run_sql": {body}}}]}}"#)).unwrap_err();
+    let e = read(r#"{"sql": "SELECT 1"}"#);
+    assert!(e.contains("\"sql\" is one string") && e.contains("\"portable\": true"), "{e}");
+    assert!(read(r#"{"sql": {"postgres": "SELECT 1", "sqlite": "SELECT 1"}, "reverse_sql": "DROP TABLE x"}"#).contains("\"reverse_sql\" is one string"));
+    assert!(read(r#"{"file": "a.sql"}"#).contains("\"file\" is one string"));
+    assert!(read(r#"{"sql": {"mysql": "SELECT 1"}}"#).contains("names the dialect \"mysql\""));
+    assert!(read(r#"{"sql": {}}"#).contains("empty object"));
+}
+
+#[test]
+fn a_missing_dialect_entry_fails_before_anything_runs_and_names_the_dialect() {
+    use crate::dialect::Dialect::{Postgres, Sqlite};
+    use render::Direction::{Down, Up};
+    let project = project_of(blog(vec![], json!({})));
+    let file = run_sql_file(r#"{"sql": {"postgres": "SELECT 1"}, "reverse_sql": {"sqlite": "noop"}}"#);
+    let e = run_sql_text(&project, &file, Sqlite, Up).unwrap_err();
+    assert!(e.contains("0002_x: operation 1") && e.contains("no \"sql\" entry for sqlite"), "{e}");
+    let e = run_sql_text(&project, &file, Postgres, Down).unwrap_err();
+    assert!(e.contains("no \"reverse_sql\" entry for postgres"), "{e}");
+    assert!(run_sql_text(&project, &file, Postgres, Up).is_ok());
+}
+
+#[test]
+fn placeholders_give_the_final_table_and_column_names() {
+    use crate::dialect::Dialect::{Postgres, Sqlite};
+    use render::Direction::{Down, Up};
+    let project = project_of(blog(vec![], json!({})));
+    let file = run_sql_file(r#"{"sql": "UPDATE {{Post}} SET {{Post.title}} = '{{ not }}' FROM {{User}} -- {{User.email}}\n$f$ {{Post}} $f$", "portable": true, "reverse_sql": "DELETE FROM {{Post}}"}"#);
+    for dialect in [Postgres, Sqlite] {
+        let up = run_sql_text(&project, &file, dialect, Up).unwrap();
+        assert_eq!(up, ["UPDATE \"posts\" SET \"title\" = '{{ not }}' FROM \"users\" -- \"email\"\n$f$ \"posts\" $f$"]);
+        assert_eq!(run_sql_text(&project, &file, dialect, Down).unwrap(), ["DELETE FROM \"posts\""]);
+    }
+}
+
+#[test]
+fn an_unknown_placeholder_is_an_error_that_names_it() {
+    use crate::dialect::Dialect::Postgres;
+    use render::Direction::Up;
+    let project = project_of(blog(vec![], json!({})));
+    let model = run_sql_text(&project, &run_sql_file(r#"{"sql": "SELECT * FROM {{Nope}}", "portable": true, "reverse_sql": "noop"}"#), Postgres, Up).unwrap_err();
+    assert!(model.contains("{{Nope}}: unknown model Nope"), "{model}");
+    let field = run_sql_text(&project, &run_sql_file(r#"{"sql": "SELECT {{Post.nope}}", "portable": true, "reverse_sql": "noop"}"#), Postgres, Up).unwrap_err();
+    assert!(field.contains("model Post has no field nope"), "{field}");
+}
+
+#[test]
+fn a_placeholder_uses_the_state_at_its_operation_so_a_deleted_model_still_resolves() {
+    use crate::dialect::Dialect::Postgres;
+    use render::Direction::Up;
+    let project = project_of(blog(vec![], json!({})));
+    let file = ops::MigrationFile::parse(r#"{"version": 2, "operations": [
+        {"run_sql": {"sql": "INSERT INTO {{Post}} (title) VALUES ('x')", "portable": true, "reverse_sql": "noop"}},
+        {"delete_model": {"name": "Post"}},
+        {"run_sql": {"sql": "SELECT {{Post}}", "portable": true, "reverse_sql": "noop"}}
+    ]}"#).unwrap();
+    let e = run_sql_text(&project, &file, Postgres, Up).unwrap_err();
+    assert!(e.contains("operation 3") && e.contains("{{Post}}: unknown model Post"), "{e}");
+    let first = ops::MigrationFile::parse(r#"{"version": 2, "operations": [
+        {"run_sql": {"sql": "INSERT INTO {{Post}} (title) VALUES ('x')", "portable": true, "reverse_sql": "noop"}},
+        {"delete_model": {"name": "Post"}}
+    ]}"#).unwrap();
+    let text = run_sql_text(&project, &first, Postgres, Up).unwrap();
+    assert_eq!(text[0], "INSERT INTO \"posts\" (title) VALUES ('x')");
 }

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use super::logical::{self, Project, State};
-use super::ops::{FORMAT_VERSION, MigrationFile, OpKind, Operation, RunSql, NOOP};
+use super::ops::{FORMAT_VERSION, Form, MigrationFile, OpKind, Operation, RunSql, NOOP};
 use crate::dialect::Dialect;
 use super::generate;
 use crate::schema::Result;
@@ -309,7 +309,9 @@ pub fn make_baseline_rules(dir: &Path, project: &Project, template: &NameTemplat
     if sql.is_empty() { return Ok(None); }
     // the down drops what the up creates and warns that it does not bring the rules back
     let down: Vec<String> = plan.down.iter().map(|s| format!("{};", s.sql.trim_end_matches(';'))).collect();
-    let run = RunSql { sql: Some(sql.join("\n")), reverse_sql: Some(if down.is_empty() { NOOP.to_owned() } else { down.join("\n") }), ..Default::default() };
+    // rules exist on PostgreSQL only
+    let per = |text: String| Form::PerDialect([("postgres".to_owned(), text), ("sqlite".to_owned(), NOOP.to_owned())].into());
+    let run = RunSql { sql: Some(per(sql.join("\n"))), reverse_sql: Some(per(if down.is_empty() { NOOP.to_owned() } else { down.join("\n") })), ..Default::default() };
     let name = template.render(template.next_key(&list(dir)?), "replace_rules_with_triggers");
     let file = MigrationFile::new(vec![Operation::new(OpKind::RunSql(run))]);
     let path = dir.join(format!("{name}.json"));
@@ -408,7 +410,7 @@ pub fn squash(dir: &Path, to: &str, name: Option<&str>, template: &NameTemplate)
 fn sql_files(ops: &[Operation], out: &mut Vec<String>) {
     for op in ops {
         match &op.kind {
-            OpKind::RunSql(r) => out.extend(r.file.iter().chain(r.reverse_file.iter()).cloned()),
+            OpKind::RunSql(r) => out.extend(r.files()),
             OpKind::Separate { database, state } => { sql_files(database, out); sql_files(state, out); }
             _ => {}
         }
@@ -597,13 +599,13 @@ mod tests {
     fn a_squash_drops_an_elidable_operation_and_refuses_another() {
         let dir = temp();
         put(&dir, "0001_a", &file(CREATE));
-        put(&dir, "0002_b", &file(r#"{"run_sql": {"sql": "UPDATE t SET id = id", "reverse_sql": "noop", "elidable": true}}"#));
+        put(&dir, "0002_b", &file(r#"{"run_sql": {"sql": "UPDATE t SET id = id", "portable": true, "reverse_sql": "noop", "elidable": true}}"#));
         let (_, squashed) = squash_default(&dir, "0002").unwrap();
         assert!(!squashed.render().contains("run_sql"));
 
         let dir = temp();
         put(&dir, "0001_a", &file(CREATE));
-        put(&dir, "0002_b", &file(r#"{"run_sql": {"sql": "UPDATE t SET id = id", "reverse_sql": "noop"}}"#));
+        put(&dir, "0002_b", &file(r#"{"run_sql": {"sql": "UPDATE t SET id = id", "portable": true, "reverse_sql": "noop"}}"#));
         let e = squash_default(&dir, "0002").unwrap_err();
         assert!(e.contains("0002_b") && e.contains("not elidable"), "{e}");
         assert_eq!(list(&dir).unwrap().len(), 2, "a refused squash writes nothing");

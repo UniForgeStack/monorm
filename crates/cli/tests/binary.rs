@@ -619,7 +619,7 @@ fn destructive_gate_flag_on_migrate_rollback_and_makemigrations() {
     let seed = dir.join("migrations/0002_seed.json");
     std::fs::write(
         &seed,
-        r#"{"version": 2, "operations": [{"run_sql": {"sql": "INSERT INTO book (title) VALUES ('a'); INSERT INTO note (body) VALUES ('a')", "reverse_sql": "noop"}}]}"#,
+        r#"{"version": 2, "operations": [{"run_sql": {"portable": true, "sql": "INSERT INTO book (title) VALUES ('a'); INSERT INTO note (body) VALUES ('a')", "reverse_sql": "noop"}}]}"#,
     )
     .unwrap();
     assert!(run(&["migrate"]).status.success());
@@ -673,7 +673,7 @@ fn an_atomic_false_migration_runs_and_rolls_back_on_postgres() {
         assert!(run(&["makemigrations", "--empty", "--name", "book_title_idx"]).status.success());
         std::fs::write(
             dir.join("migrations/0002_book_title_idx.json"),
-            r#"{"version": 2, "operations": [{"run_sql": {"sql": "CREATE INDEX CONCURRENTLY book_title_idx ON book (title)", "reverse_sql": "DROP INDEX CONCURRENTLY IF EXISTS book_title_idx"}, "atomic": false}]}"#,
+            r#"{"version": 2, "operations": [{"run_sql": {"portable": true, "sql": "CREATE INDEX CONCURRENTLY book_title_idx ON book (title)", "reverse_sql": "DROP INDEX CONCURRENTLY IF EXISTS book_title_idx"}, "atomic": false}]}"#,
         )
         .unwrap();
         let done = run(&["migrate"]);
@@ -705,7 +705,7 @@ fn an_atomic_false_migration_runs_and_rolls_back_on_sqlite() {
         dir.join("migrations/0002_indexes.json"),
         r#"{"version": 2, "operations": [
             {"add_index": {"model": "Book", "index": {"name": "book_title_idx", "columns": [{"field": "title"}]}}, "atomic": false},
-            {"run_sql": {"sql": "UPDATE book SET title = title", "reverse_sql": "noop"}, "atomic": false}
+            {"run_sql": {"portable": true, "sql": "UPDATE book SET title = title", "reverse_sql": "noop"}, "atomic": false}
         ]}"#,
     )
     .unwrap();

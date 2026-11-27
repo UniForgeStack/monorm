@@ -1836,7 +1836,7 @@ mod failure_tests {
             std::fs::create_dir_all(&path).unwrap();
             std::fs::write(
                 path.join("0001_concurrent.json"),
-                r#"{"version": 2, "operations": [{"run_sql": {"sql": "SELECT 1"}, "atomic": false}]}"#,
+                r#"{"version": 2, "operations": [{"run_sql": {"portable": true, "sql": "SELECT 1"}, "atomic": false}]}"#,
             )
             .unwrap();
             let db = PgDriver::connect(&flagged(&test_url()), 1).await.unwrap();

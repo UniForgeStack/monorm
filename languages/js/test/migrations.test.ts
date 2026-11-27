@@ -386,7 +386,7 @@ test("an edited applied migration is refused", async () => {
   const m = migs.make()!;
   const migrator = new Migrator(db, migs);
   await migrator.upgrade();
-  appendOp(m, { run_sql: { sql: "SELECT 1", reverse_sql: "noop" } });
+  appendOp(m, { run_sql: { portable: true, sql: "SELECT 1", reverse_sql: "noop" } });
   new Migrations(dir, models(V2)).make();
   await assert.rejects(migrator.upgrade(), (e: unknown) => e instanceof MigrationError && /changed after it was applied/.test(e.message));
 });
@@ -396,7 +396,7 @@ test("a failed migration rolls back", async () => {
   const db = await database(models(V1));
   const migs = new Migrations(dir, models(V1));
   const m = migs.make()!;
-  appendOp(m, { run_sql: { sql: "SELECT no_such_function()", reverse_sql: "noop" } });
+  appendOp(m, { run_sql: { portable: true, sql: "SELECT no_such_function()", reverse_sql: "noop" } });
   await assert.rejects(new Migrator(db, migs).upgrade(), DatabaseError);
   assert.equal(await scalar(db, "SELECT to_regclass('authors')::text"), null);
   assert.deepEqual((await new Migrator(db, migs).status()).map((s) => s.applied), [false]);
@@ -577,7 +577,7 @@ test("destructive gate waits for a concurrent insert on postgres", async () => {
 // -- no-transaction migrations ----------------------------------------------------------------------
 
 const NO_TX_INDEX = { add_index: { model: "Shop", index: { name: "shop_name_idx", unique: true, columns: [{ field: "name" }] } }, atomic: false };
-const AFTER_TX = { run_sql: { sql: "CREATE TABLE after_tx (id integer)", reverse_sql: "DROP TABLE after_tx" } };
+const AFTER_TX = { run_sql: { portable: true, sql: "CREATE TABLE after_tx (id integer)", reverse_sql: "DROP TABLE after_tx" } };
 
 /** Writes a migration file by hand; its index operation runs outside a transaction. */
 function noTxFolder(dir: string, name = "0002_shop_name_idx", ops: Record<string, unknown>[] = [NO_TX_INDEX]): Migrations {
@@ -741,8 +741,8 @@ test("a no-transaction migration runs between normal migrations in order", async
   assert.equal(await gateRows(db, "monorm_migrations"), 3);
   assert.equal(await indexValid(db), "t");
   writeMigration(dir, "0004_bad", [
-    { run_sql: { sql: "CREATE TABLE half (id integer)", reverse_sql: "DROP TABLE half" } },
-    { run_sql: { sql: "SELECT 1 / 0", reverse_sql: "noop" } },
+    { run_sql: { portable: true, sql: "CREATE TABLE half (id integer)", reverse_sql: "DROP TABLE half" } },
+    { run_sql: { portable: true, sql: "SELECT 1 / 0", reverse_sql: "noop" } },
   ]);
   await assert.rejects(new Migrator(db, new Migrations(dir, models(GATE_KEEP + GATE_SHOP))).upgrade(), (e) => e instanceof DatabaseError && e.message.includes("division by zero"));
   assert.equal(await scalar(db, "SELECT to_regclass('half')"), null); // the normal migration rolls back whole
@@ -998,7 +998,7 @@ for (const dialect of GATE_DIALECTS) {
     const migs = squashHistory(dir, dialect === "sqlite" ? GATE_SQLITE : "");
     const before = migs.all().map((m) => m.name);
     const second = migs.all()[1]!;
-    appendOp(second, { run_sql: { sql: "UPDATE shop SET name = 'x'", reverse_sql: "noop" } });
+    appendOp(second, { run_sql: { portable: true, sql: "UPDATE shop SET name = 'x'", reverse_sql: "noop" } });
     assert.throws(() => migs.squash({ to: "3" }), (e: unknown) => e instanceof MigrationError && e.message.includes("not elidable"));
     assert.deepEqual(migs.all().map((m) => m.name), before);
     const data = JSON.parse(readFileSync(second.path, "utf8")) as { operations: { run_sql?: { elidable?: boolean } }[] };
@@ -1094,9 +1094,9 @@ for (const dialect of GATE_DIALECTS) {
     const dir = tmp();
     const { db, prefix } = await gateDatabase(dialect);
     const migs = groupMigrations(dir, prefix, [
-      { run_sql: { sql: "CREATE TABLE shop_a (id integer)", reverse_sql: "DROP TABLE shop_a" } },
+      { run_sql: { portable: true, sql: "CREATE TABLE shop_a (id integer)", reverse_sql: "DROP TABLE shop_a" } },
       { commit: {} },
-      { run_sql: { sql: "SELECT no_such_function()", reverse_sql: "noop" } },
+      { run_sql: { portable: true, sql: "SELECT no_such_function()", reverse_sql: "noop" } },
     ]);
     try {
       await assert.rejects(new Migrator(db, migs).upgrade(), (e) => e instanceof DatabaseError);
@@ -1113,7 +1113,7 @@ for (const dialect of GATE_DIALECTS) {
   test(`rollback refuses an operation with no reverse (${dialect})`, async () => {
     const dir = tmp();
     const { db, prefix } = await gateDatabase(dialect);
-    const migs = groupMigrations(dir, prefix, [{ run_sql: { sql: "CREATE TABLE shop_b (id integer)" } }]);
+    const migs = groupMigrations(dir, prefix, [{ run_sql: { portable: true, sql: "CREATE TABLE shop_b (id integer)" } }]);
     try {
       await new Migrator(db, migs).upgrade();
       await assert.rejects(new Migrator(db, migs).downgrade(), (e) => e instanceof MigrationError && e.message.includes("operation 1 (run_sql) has no reverse"));
@@ -1127,8 +1127,8 @@ for (const dialect of GATE_DIALECTS) {
     const dir = tmp();
     const { db, prefix } = await gateDatabase(dialect);
     const migs = groupMigrations(dir, prefix, [
-      { run_sql: { sql: "SELECT 1", reverse_sql: "noop" } },
-      { run_sql: { sql: "SELECT 2", reverse_sql: "noop" } },
+      { run_sql: { portable: true, sql: "SELECT 1", reverse_sql: "noop" } },
+      { run_sql: { portable: true, sql: "SELECT 2", reverse_sql: "noop" } },
     ]);
     await new Migrator(db, migs).upgrade("0001_base");
     await assert.rejects(new Migrator(db, migs).upgrade(GROUP_NAME, { ops: "2-2" }), (e) => e instanceof MigrationError && e.message.includes("the next slice starts at 1 (--ops 1-)"));
@@ -1142,8 +1142,8 @@ for (const dialect of GATE_DIALECTS) {
   test(`migrations with numbers and timestamps run in order of the leading number (${dialect})`, async () => {
     const dir = tmp();
     const { db, prefix } = await gateDatabase(dialect);
-    writeMigration(dir, "2500_first", [{ run_sql: { sql: "SELECT 1", reverse_sql: "noop" } }]);
-    writeMigration(dir, "20261101120000_second", [{ run_sql: { sql: "SELECT 2", reverse_sql: "noop" } }]);
+    writeMigration(dir, "2500_first", [{ run_sql: { portable: true, sql: "SELECT 1", reverse_sql: "noop" } }]);
+    writeMigration(dir, "20261101120000_second", [{ run_sql: { portable: true, sql: "SELECT 2", reverse_sql: "noop" } }]);
     const migrator = new Migrator(db, new Migrations(dir, models(prefix + GATE_KEEP)));
     assert.deepEqual((await migrator.upgrade("2500_first")).map((m) => m.name), ["2500_first"]);
     assert.deepEqual((await migrator.upgrade()).map((m) => m.name), ["20261101120000_second"]);

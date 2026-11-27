@@ -21,6 +21,7 @@ pub mod json_util;
 pub mod migrate;
 pub mod model_ref;
 pub mod partition;
+pub mod placeholder;
 pub mod password;
 pub mod schema;
 pub mod settings;

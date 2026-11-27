@@ -10,7 +10,7 @@ use std::path::Path;
 
 use super::diff::Op;
 use super::logical::{self, LOp, Lowering, State};
-use super::ops::{CodeReverse, MigrationFile, OpKind, Operation, Reverse, RunCode, RunSql};
+use super::ops::{CodeReverse, Forward, MigrationFile, OpKind, Operation, Reverse, RunCode, RunSql};
 use super::{pg, sqlite, steps_with, Step};
 use crate::dialect::Dialect;
 
@@ -106,7 +106,8 @@ impl Rendered {
 enum Unit {
     /// Schema operations that run as one unit; `atomic` is false for one operation of its own.
     Schema { ops: Vec<LOp>, before: State, after: State, first: usize, last: usize, atomic: bool },
-    Sql { sql: RunSql, number: usize, atomic: bool },
+    /// `state` is the project state at the operation: the names of `{{Model}}` come from it.
+    Sql { sql: RunSql, number: usize, atomic: bool, state: State },
     Code { code: RunCode, number: usize, atomic: bool },
     Commit,
 }
@@ -147,7 +148,7 @@ fn build(ops: &[Operation], number: &dyn Fn(usize) -> usize, state: &mut State, 
             }
             OpKind::RunSql(r) => {
                 flush(&mut units, &mut pending, state);
-                units.push(Unit::Sql { sql: r.clone(), number: n, atomic: op.atomic });
+                units.push(Unit::Sql { sql: r.clone(), number: n, atomic: op.atomic, state: state.clone() });
             }
             OpKind::RunCode(r) => {
                 if !op.atomic {
@@ -218,6 +219,12 @@ fn read_sql(dir: &Path, file: &str, name: &str, number: usize) -> Result<String,
     std::fs::read_to_string(&path).map_err(|e| format!("{name}: operation {number}: {}: {e}", path.display()))
 }
 
+/// `text` with each `{{Model}}` and `{{Model.field}}` replaced by the final table or column name of `state` under `lowering`.
+fn with_names(lowering: &Lowering, state: &State, text: &str) -> Result<String, String> {
+    if !text.contains("{{") { return Ok(text.to_owned()); }
+    crate::placeholder::Names::of(&lowering.ir(state)?.models).substitute(text)
+}
+
 fn sql_step(number: usize, text: String) -> Step {
     Step::new(format!("Run SQL (operation {number})"), text, None, vec![])
 }
@@ -229,20 +236,23 @@ fn item(lowering: &Lowering, unit: &Unit, direction: Direction, dir: &Path, name
             let steps = schema_steps(lowering, ops, before, after, direction, *atomic, (name, *first))?;
             (!steps.is_empty()).then_some(Item { first: *first, last: *last, body: Body::Sql(steps) })
         }
-        Unit::Sql { sql, number, .. } => {
+        Unit::Sql { sql, number, state, .. } => {
+            let at = |e: String| format!("{name}: operation {number}: {e}");
+            let dialect = lowering.dialect.name();
             let text = match direction {
-                Direction::Up => Some(match (&sql.sql, &sql.file) {
-                    (Some(s), _) => s.clone(),
-                    (None, Some(f)) => read_sql(dir, f, name, *number)?,
-                    (None, None) => unreachable!("run_sql is checked when the file is read"),
-                }),
-                Direction::Down => match sql.reverse() {
+                Direction::Up => match sql.forward(dialect).map_err(at)? {
+                    Forward::Noop => None,
+                    Forward::Sql(s) => Some(s),
+                    Forward::File(f) => Some(read_sql(dir, &f, name, *number)?),
+                },
+                Direction::Down => match sql.reverse(dialect).map_err(at)? {
                     Reverse::Noop => None,
                     Reverse::Sql(s) => Some(s),
                     Reverse::File(f) => Some(read_sql(dir, &f, name, *number)?),
                     Reverse::Missing => return Err(format!("{name}: operation {number} (run_sql) has no reverse; add \"reverse_sql\" (or \"reverse_file\"), or \"noop\" if there is nothing to undo")),
                 },
             };
+            let text = text.map(|t| with_names(lowering, state, &t).map_err(at)).transpose()?;
             text.map(|t| Item { first: *number, last: *number, body: Body::Sql(vec![sql_step(*number, t)]) })
         }
         Unit::Code { code, number, .. } => {

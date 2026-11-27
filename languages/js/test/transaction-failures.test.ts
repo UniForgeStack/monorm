@@ -201,7 +201,7 @@ for (const applicationError of [false, true]) {
       const original = new TypeError("data migration failed");
       writeFileSync(join(dir, "0001_failure.ts"), "export async function run(db) {}\n");
       writeMigration(dir, "0001_failure", [
-        { run_sql: { sql: "CREATE TABLE migration_probe (id INTEGER)", reverse_sql: "DROP TABLE migration_probe" } },
+        { run_sql: { portable: true, sql: "CREATE TABLE migration_probe (id INTEGER)", reverse_sql: "DROP TABLE migration_probe" } },
         { run_code: { typescript: "0001_failure.ts:run", reverse: "noop" } },
       ]);
       const seen: string[] = [];

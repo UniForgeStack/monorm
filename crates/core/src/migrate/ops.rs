@@ -3,11 +3,17 @@
 //! ```json
 //! { "version": 2, "operations": [ { "add_field": { "model": "Post", "field": { … } } },
 //!                                  { "commit": {} },
-//!                                  { "run_sql": { "sql": "…", "reverse_sql": "…" } } ] }
+//!                                  { "run_sql": { "sql": { "postgres": "…", "sqlite": "…" }, "reverse_sql": "noop" } } ] }
 //! ```
 //!
 //! A schema operation is a [`LOp`] (a logical operation: `create_model`, `add_field`, …). The other kinds are
 //! `run_sql`, `run_code`, `separate` and `commit`. `atomic` and `source` sit beside the kind key.
+//!
+//! The text of `run_sql` (`sql`, `file`, `reverse_sql`, `reverse_file`) is an object keyed by dialect (`postgres`, `sqlite`),
+//! or one string with `"portable": true`. The value `"noop"` runs nothing for that dialect.
+//! `{{Model}}` and `{{Model.field}}` in the text give the final table and column names ([`crate::placeholder`]).
+
+use std::collections::BTreeMap;
 
 use serde::de::Error as _;
 use serde::ser::SerializeMap;
@@ -131,31 +137,103 @@ pub enum Reverse {
     File(String),
 }
 
+/// What one dialect runs for the forward side of `run_sql`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Forward {
+    Noop,
+    Sql(String),
+    File(String),
+}
+
+/// The text of a `run_sql` field: one string (with `"portable": true`) or one string for each dialect.
+/// The value `"noop"` runs nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Form {
+    Text(String),
+    PerDialect(BTreeMap<String, String>),
+}
+
+impl From<&str> for Form {
+    fn from(text: &str) -> Form { Form::Text(text.to_owned()) }
+}
+
+impl Form {
+    /// The text for `dialect`; `None` when a map has no entry for it.
+    fn pick(&self, dialect: &str) -> Option<&str> {
+        match self {
+            Form::Text(t) => Some(t),
+            Form::PerDialect(m) => m.get(dialect).map(String::as_str),
+        }
+    }
+
+    fn check(&self, field: &str, portable: bool) -> Result<(), String> {
+        match self {
+            Form::Text(t) if !portable && t != NOOP => Err(format!("run_sql \"{field}\" is one string; write an object keyed by dialect ({}) or add \"portable\": true", dialect_names())),
+            Form::Text(_) => Ok(()),
+            Form::PerDialect(m) => match m.keys().find(|k| !DIALECT_NAMES.contains(&k.as_str())) {
+                Some(k) => Err(format!("run_sql \"{field}\" names the dialect {k:?}; the dialects are {}", dialect_names())),
+                None if m.is_empty() => Err(format!("run_sql \"{field}\" is an empty object; name a dialect ({})", dialect_names())),
+                None => Ok(()),
+            },
+        }
+    }
+}
+
+const DIALECT_NAMES: [&str; 2] = ["postgres", "sqlite"];
+
+fn dialect_names() -> String {
+    DIALECT_NAMES.join(", ")
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunSql {
     /// Inline SQL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sql: Option<String>,
+    pub sql: Option<Form>,
     /// A `.sql` file, relative to the migrations directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file: Option<String>,
+    pub file: Option<Form>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reverse_sql: Option<String>,
+    pub reverse_sql: Option<Form>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reverse_file: Option<String>,
+    pub reverse_file: Option<Form>,
+    /// One text (or file) that is valid for every dialect.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub portable: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub elidable: bool,
 }
 
 impl RunSql {
-    pub fn reverse(&self) -> Reverse {
-        match (&self.reverse_sql, &self.reverse_file) {
-            (Some(s), _) if s == NOOP => Reverse::Noop,
-            (Some(s), _) => Reverse::Sql(s.clone()),
-            (None, Some(f)) => Reverse::File(f.clone()),
-            (None, None) => Reverse::Missing,
-        }
+    /// What `dialect` runs going forward. An entry that the object lacks for `dialect` is an error.
+    pub fn forward(&self, dialect: &str) -> Result<Forward, String> {
+        let (form, file) = match (&self.sql, &self.file) {
+            (Some(f), _) => (f, false),
+            (None, Some(f)) => (f, true),
+            (None, None) => unreachable!("run_sql is checked when the file is read"),
+        };
+        let text = form.pick(dialect).ok_or_else(|| format!("run_sql has no \"{}\" entry for {dialect}; add one, or \"noop\" if {dialect} needs nothing", if file { "file" } else { "sql" }))?;
+        Ok(if text == NOOP { Forward::Noop } else if file { Forward::File(text.to_owned()) } else { Forward::Sql(text.to_owned()) })
+    }
+
+    pub fn reverse(&self, dialect: &str) -> Result<Reverse, String> {
+        let (form, file) = match (&self.reverse_sql, &self.reverse_file) {
+            (Some(f), _) => (f, false),
+            (None, Some(f)) => (f, true),
+            (None, None) => return Ok(Reverse::Missing),
+        };
+        let text = form.pick(dialect).ok_or_else(|| format!("run_sql has no \"{}\" entry for {dialect}; add one, or \"noop\" if there is nothing to undo on {dialect}", if file { "reverse_file" } else { "reverse_sql" }))?;
+        Ok(if text == NOOP { Reverse::Noop } else if file { Reverse::File(text.to_owned()) } else { Reverse::Sql(text.to_owned()) })
+    }
+
+    /// Every file the step names, for every dialect.
+    pub fn files(&self) -> Vec<String> {
+        [&self.file, &self.reverse_file].into_iter().flatten().flat_map(|f| match f {
+            Form::Text(t) => vec![t.clone()],
+            Form::PerDialect(m) => m.values().cloned().collect(),
+        }).filter(|f| f != NOOP).collect()
     }
 
     fn check(&self) -> Result<(), String> {
@@ -164,6 +242,9 @@ impl RunSql {
         }
         if self.reverse_sql.is_some() && self.reverse_file.is_some() {
             return Err("run_sql takes only one of \"reverse_sql\" and \"reverse_file\"".to_owned());
+        }
+        for (field, form) in [("sql", &self.sql), ("file", &self.file), ("reverse_sql", &self.reverse_sql), ("reverse_file", &self.reverse_file)] {
+            if let Some(f) = form { f.check(field, self.portable)?; }
         }
         Ok(())
     }

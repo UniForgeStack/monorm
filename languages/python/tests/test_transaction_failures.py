@@ -184,7 +184,7 @@ async def test_a_caught_data_migration_failure_rolls_back_sql_data_history_and_c
         tmp_path,
         "0001_failure",
         [
-            {"run_sql": {"sql": "CREATE TABLE migration_probe (id INTEGER)", "reverse_sql": "DROP TABLE migration_probe"}},
+            {"run_sql": {"portable": True, "sql": "CREATE TABLE migration_probe (id INTEGER)", "reverse_sql": "DROP TABLE migration_probe"}},
             {"run_code": {"python": "0001_failure.py:run", "reverse": "noop"}},
         ],
     )

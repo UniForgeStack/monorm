@@ -128,7 +128,7 @@ async def test_edited_applied_migration_is_refused(tmp_path):
         m = migs.make()
         migrator = Migrator(db, migs)
         await migrator.upgrade()
-        append_op(m, {"run_sql": {"sql": "SELECT 1", "reverse_sql": "noop"}})
+        append_op(m, {"run_sql": {"portable": True, "sql": "SELECT 1", "reverse_sql": "noop"}})
         Migrations(tmp_path, v2()).make()
         with pytest.raises(MigrationError, match="changed after it was applied"):
             await migrator.upgrade()
@@ -144,7 +144,7 @@ async def test_failed_migration_rolls_back(tmp_path):
     try:
         migs = Migrations(tmp_path, v1())
         m = migs.make()
-        append_op(m, {"run_sql": {"sql": "SELECT no_such_function()", "reverse_sql": "noop"}})
+        append_op(m, {"run_sql": {"portable": True, "sql": "SELECT no_such_function()", "reverse_sql": "noop"}})
         with pytest.raises(monorm.DatabaseError):
             await Migrator(db, migs).upgrade()
         assert await scalar(db, "SELECT to_regclass('authors')::text") is None
@@ -419,7 +419,7 @@ NO_TX_INDEX = {
     "add_index": {"model": "main.Shop", "index": {"name": "shop_name_idx", "unique": True, "columns": [{"field": "name"}]}},
     "atomic": False,
 }
-AFTER_TX = {"run_sql": {"sql": "CREATE TABLE after_tx (id integer)", "reverse_sql": "DROP TABLE after_tx"}}
+AFTER_TX = {"run_sql": {"portable": True, "sql": "CREATE TABLE after_tx (id integer)", "reverse_sql": "DROP TABLE after_tx"}}
 
 
 def no_tx_folder(tmp_path, name="0002_shop_name_idx", ops=(NO_TX_INDEX,)):
@@ -565,8 +565,8 @@ async def test_a_no_transaction_migration_runs_between_normal_migrations_in_orde
         assert await gate_rows(db, "monorm_migrations") == 3
         assert await index_valid(db) == "t"
         bad = [
-            {"run_sql": {"sql": "CREATE TABLE half (id integer)", "reverse_sql": "DROP TABLE half"}},
-            {"run_sql": {"sql": "SELECT 1 / 0", "reverse_sql": "noop"}},
+            {"run_sql": {"portable": True, "sql": "CREATE TABLE half (id integer)", "reverse_sql": "DROP TABLE half"}},
+            {"run_sql": {"portable": True, "sql": "SELECT 1 / 0", "reverse_sql": "noop"}},
         ]
         write_migration(tmp_path, "0004_bad", bad)
         with pytest.raises(monorm.DatabaseError, match="division by zero"):
@@ -749,7 +749,7 @@ async def test_squash_refuses_a_partly_applied_database(tmp_path, dialect):
 async def test_squash_refuses_a_data_step_in_the_range(tmp_path, dialect):
     migs = squash_history(tmp_path, GATE_SQLITE if dialect == "sqlite" else "")
     before = [m.name for m in migs.all()]
-    append_op(migs.all()[1], {"run_sql": {"sql": "UPDATE shop SET name = 'x'", "reverse_sql": "noop"}})
+    append_op(migs.all()[1], {"run_sql": {"portable": True, "sql": "UPDATE shop SET name = 'x'", "reverse_sql": "noop"}})
     with pytest.raises(MigrationError, match="not elidable"):
         migs.squash(to="3")
     assert [m.name for m in migs.all()] == before
@@ -821,9 +821,9 @@ def group_migrations(tmp_path, prefix, operations):
 async def test_a_commit_ends_a_group_and_a_failure_keeps_the_earlier_groups(tmp_path, dialect):
     async with gate_database(dialect) as (db, prefix):
         migs = group_migrations(tmp_path, prefix, [
-            {"run_sql": {"sql": "CREATE TABLE shop_a (id integer)", "reverse_sql": "DROP TABLE shop_a"}},
+            {"run_sql": {"portable": True, "sql": "CREATE TABLE shop_a (id integer)", "reverse_sql": "DROP TABLE shop_a"}},
             {"commit": {}},
-            {"run_sql": {"sql": "SELECT no_such_function()", "reverse_sql": "noop"}},
+            {"run_sql": {"portable": True, "sql": "SELECT no_such_function()", "reverse_sql": "noop"}},
         ])
         try:
             with pytest.raises(monorm.DatabaseError):
@@ -839,7 +839,7 @@ async def test_a_commit_ends_a_group_and_a_failure_keeps_the_earlier_groups(tmp_
 @pytest.mark.parametrize("dialect", DIALECTS)
 async def test_rollback_refuses_an_operation_with_no_reverse(tmp_path, dialect):
     async with gate_database(dialect) as (db, prefix):
-        migs = group_migrations(tmp_path, prefix, [{"run_sql": {"sql": "CREATE TABLE shop_b (id integer)"}}])
+        migs = group_migrations(tmp_path, prefix, [{"run_sql": {"portable": True, "sql": "CREATE TABLE shop_b (id integer)"}}])
         try:
             await Migrator(db, migs).upgrade()
             with pytest.raises(MigrationError, match="operation 1 \\(run_sql\\) has no reverse"):
@@ -854,8 +854,8 @@ async def test_rollback_refuses_an_operation_with_no_reverse(tmp_path, dialect):
 async def test_a_slice_must_start_after_the_operations_done(tmp_path, dialect):
     async with gate_database(dialect) as (db, prefix):
         migs = group_migrations(tmp_path, prefix, [
-            {"run_sql": {"sql": "SELECT 1", "reverse_sql": "noop"}},
-            {"run_sql": {"sql": "SELECT 2", "reverse_sql": "noop"}},
+            {"run_sql": {"portable": True, "sql": "SELECT 1", "reverse_sql": "noop"}},
+            {"run_sql": {"portable": True, "sql": "SELECT 2", "reverse_sql": "noop"}},
         ])
         await Migrator(db, migs).upgrade(target="0001_base")
         with pytest.raises(MigrationError, match=re.escape("the next slice starts at 1 (--ops 1-)")):
@@ -870,8 +870,8 @@ async def test_a_slice_must_start_after_the_operations_done(tmp_path, dialect):
 @pytest.mark.parametrize("dialect", DIALECTS)
 async def test_migrations_with_numbers_and_timestamps_run_in_order_of_the_leading_number(tmp_path, dialect):
     async with gate_database(dialect) as (db, prefix):
-        write_migration(tmp_path, "2500_first", [{"run_sql": {"sql": "SELECT 1", "reverse_sql": "noop"}}])
-        write_migration(tmp_path, "20261101120000_second", [{"run_sql": {"sql": "SELECT 2", "reverse_sql": "noop"}}])
+        write_migration(tmp_path, "2500_first", [{"run_sql": {"portable": True, "sql": "SELECT 1", "reverse_sql": "noop"}}])
+        write_migration(tmp_path, "20261101120000_second", [{"run_sql": {"portable": True, "sql": "SELECT 2", "reverse_sql": "noop"}}])
         migs = Migrations(tmp_path, models(prefix + GATE_KEEP))
         migrator = Migrator(db, migs)
         assert [m.name for m in await migrator.upgrade(target="2500_first")] == ["2500_first"]

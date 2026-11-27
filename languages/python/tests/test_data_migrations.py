@@ -221,7 +221,7 @@ def data_migration(migrations: Migrations, name: str, file: str, text: str, sql:
     script.write_text(text)
     language = {".py": "python", ".ts": "typescript"}[suffix]
     code = {"run_code": {language: f"{script.name}:run", "reverse": "noop"}}
-    write_migration(migrations.directory, name, [{"run_sql": {"sql": sql, "reverse_sql": "noop"}}, code])
+    write_migration(migrations.directory, name, [{"run_sql": {"portable": True, "sql": sql, "reverse_sql": "noop"}}, code])
     return script
 
 

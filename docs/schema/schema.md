@@ -1041,7 +1041,7 @@ One migration is one file, `migrations/NNNN_name.json`:
   "operations": [
     { "create_model": { "model": { "name": "Shop", "table": "shop", "fields": [{ "name": "id", "column": "id", "type": "big_int", "primary_key": true }] } } },
     { "add_field": { "model": "Shop", "field": { "name": "note", "column": "note", "type": "text", "nullable": true } } },
-    { "run_sql": { "sql": "UPDATE shop SET note = ''", "reverse_sql": "noop" } }
+    { "run_sql": { "sql": "UPDATE {{Shop}} SET {{Shop.note}} = ''", "portable": true, "reverse_sql": "noop" } }
   ]
 }
 ```
@@ -1068,7 +1068,7 @@ the same number is refused, unless a squash file lists the other one in `replace
 | Operation | What it does |
 |---|---|
 | `create_model`, `delete_model`, `rename_model`, `move_model`, `alter_model`, `add_field`, `remove_field`, `rename_field`, `alter_field`, `create_enum`, `alter_enum`, `delete_enum`, `add_index`, `remove_index`, `rename_index`, `add_constraint`, `remove_constraint`, `rename_constraint`, `add_trigger`, `alter_trigger`, `remove_trigger`, `add_policy`, `alter_policy`, `remove_policy`, `create_function`, `alter_function`, `delete_function`, `add_attribute`, `alter_attribute`, `remove_attribute`, `create_extension`, `drop_extension`, `set_identities`, `set_extension_state` | The schema operations that `makemigrations` writes. Each one has a rule that changes the logical state. `move_model` changes the state only and runs no SQL. A model keeps `table` in the state when the schema writes `@@map`, even when the name equals the default. A migration names a model by its identity, `label.Model` (`orders.Invoice`), and a model that no app owns by its plain name. The state holds no app table prefix: the prefix of an app joins the table when the schema is built for a database. |
-| `run_sql` | `sql` (inline) or `file`, and `reverse_sql` or `reverse_file`. `"elidable": true` lets a squash drop the step. |
+| `run_sql` | `sql` (inline) or `file`, and `reverse_sql` or `reverse_file`. `"elidable": true` lets a squash drop the step. See "SQL operations". |
 | `run_code` | `python` and/or `typescript` as `file:function`, `reverse`, `elidable`. See "Code operations". |
 | `separate` | `{ "database": [...], "state": [...] }`: the database list runs, the state list only changes the logical state. An empty `database` list records state with no SQL. |
 | `commit` | Ends the transaction group (see "Applying"). |
@@ -1183,6 +1183,24 @@ The default is `false`; the Python and TypeScript `Migrations` take `online=True
   A blocked wait would hold a snapshot that the index build waits for, and the two would hang.
 * The destructive gate applies as for other operations, but its check takes no table lock:
   it does not wait for a concurrent writer.
+
+### SQL operations
+
+The text of a `run_sql` (`sql`, `file`, `reverse_sql`, `reverse_file`) is one of:
+
+* an object keyed by dialect: `"sql": { "postgres": "…", "sqlite": "…" }`;
+* one string, with `"portable": true` on the operation, when the text is valid on every dialect;
+* the value `"noop"`, which runs nothing for that dialect (`"sqlite": "noop"`, or `"reverse_sql": "noop"`).
+
+One string without `"portable": true` is an error, and so is a dialect other than `postgres` and `sqlite`.
+An object that has no entry for the dialect of the database fails before any change, in `migrate`, `rollback` and `sqlmigrate`.
+The check runs when `migrate` renders every pending migration, before the first one runs.
+
+`{{Model}}` in the text gives the quoted final table name, and `{{Model.field}}` the quoted final column name.
+The name is the name of the model in the logical state at that operation, so a model that a later migration deletes still resolves.
+Text with `{{` that is not a placeholder (for example `{{ x }}` or `{{a.b.c.d}}`) stays as it is.
+A name that no model has gives an error that names the placeholder.
+The placeholder works inside string literals, comments and dollar-quoted bodies.
 
 ### Code operations
 

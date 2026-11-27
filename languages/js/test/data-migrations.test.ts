@@ -137,7 +137,7 @@ function dataMigration(migrations: Migrations, name: string, file: string, text:
   writeFileSync(script, text);
   const language = extension === ".py" ? "python" : "typescript";
   writeMigration(migrations.directory, name, [
-    { run_sql: { sql: "SELECT 1", reverse_sql: "noop" } },
+    { run_sql: { portable: true, sql: "SELECT 1", reverse_sql: "noop" } },
     { run_code: { [language]: `${name}${extension}:run`, reverse: "noop" } },
   ]);
   return script;
