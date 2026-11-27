@@ -166,7 +166,7 @@ pub fn lower_specs(ir: &mut SchemaIr, specs: &[ProxyModel]) -> Result<(), String
             let field = source.fields.iter().find(|f| f.name == *key).ok_or("unknown partition key field")?;
             if declared.values.is_empty() { return Err(format!("{}.{key}: partition values cannot be empty", spec.model)); }
             let values = declared.values.iter().map(|value| {
-                let value = if let Some(e) = field.enum_name.as_ref().and_then(|n| ir.enums.iter().find(|e| e.name == *n)) {
+                let value = if let Some(e) = field.enum_name.as_ref().and_then(|n| ir.enums.iter().find(|e| e.identity() == *n)) {
                     e.values.iter().find(|m| value.as_str() == Some(m.name.as_str())).map(|m| m.value.clone())
                         .ok_or_else(|| format!("{}.{key}: {value} is not a member of enum {}", spec.model, e.name))?
                 } else { value.clone() };
@@ -237,7 +237,7 @@ pub fn lower_specs(ir: &mut SchemaIr, specs: &[ProxyModel]) -> Result<(), String
             f.nullable = declared.nullable;
             if declared.client_default.is_some() { f.client_default = declared.client_default.clone(); }
             if let Some(members) = &declared.enum_subset {
-                let e = f.enum_name.as_ref().and_then(|n| ir.enums.iter().find(|e| e.name == *n))
+                let e = f.enum_name.as_ref().and_then(|n| ir.enums.iter().find(|e| e.identity() == *n))
                     .ok_or_else(|| format!("{}.{}: subset requires a parent enum", spec.model, f.name))?;
                 if members.is_empty() || members.iter().collect::<BTreeSet<_>>().len() != members.len()
                     || members.iter().any(|n| !e.values.iter().any(|v| v.name == *n)) {
@@ -262,7 +262,7 @@ pub fn lower_specs(ir: &mut SchemaIr, specs: &[ProxyModel]) -> Result<(), String
             let Some(ClientDefaultIr::Value(value)) = &f.client_default else { continue };
             validate_default(f, value).map_err(|e| format!("{}.{}: {e}", spec.model, f.name))?;
             if let Some(name) = &f.enum_name {
-                let e = ir.enums.iter().find(|e| e.name == *name).ok_or("unknown enum")?;
+                let e = ir.enums.iter().find(|e| e.identity() == *name).ok_or("unknown enum")?;
                 let values: Vec<&serde_json::Value> = if f.array { value.as_array().map(|a| a.iter().collect()).unwrap_or_default() } else { vec![value] };
                 if values.iter().any(|v| !v.is_null() && !e.values.iter().any(|m| m.value == **v)) {
                     return Err(format!("{}.{}: client default must use physical parent enum values", spec.model, f.name));

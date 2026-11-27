@@ -1,5 +1,6 @@
 //! A big export streams: the peak of Rust memory over the baseline does not grow with the number of rows.
 //! One test in its own file, because the allocator counts the whole process.
+mod common;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -64,8 +65,8 @@ model Item {
 "#;
 
 fn schema() -> Arc<Schema> {
-    let source = format!("{SOURCE}\n{}", include_str!("../../../apps/admin/schema.prisma"));
-    Arc::new(dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1)
+    let source = format!("{SOURCE}\n{}", common::ADMIN);
+    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
 }
 
 async fn insert(conn: &Arc<dyn Executor>, from: u32, to: u32) {

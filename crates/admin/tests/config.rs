@@ -1,4 +1,5 @@
 //! The error of a wrong config and wrong settings: the code, the path, and the spelling of an option key.
+mod common;
 use std::sync::Arc;
 
 use monorm_admin::config::{security_options, Config};
@@ -6,11 +7,11 @@ use monorm_admin::{code, AdminConfigBuilder, AdminError, PathPart, Site, Spellin
 use monorm_core::{dsl, schema::Schema};
 use serde_json::{json, Value};
 
-const ADMIN: &str = include_str!("../../../apps/admin/schema.prisma");
+const ADMIN: &str = common::ADMIN;
 
 fn schema() -> Arc<Schema> {
     let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n\nmodel Author {{\n  id Int @id @default(autoincrement())\n  name String\n  books Book[]\n}}\n\nmodel Book {{\n  id Int @id @default(autoincrement())\n  author_id Int\n  title String\n  author Author @relation(fields: [author_id], references: [id])\n}}\n{ADMIN}");
-    Arc::new(dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1)
+    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
 }
 
 fn build(config: Value) -> AdminError {
@@ -443,10 +444,10 @@ fn an_action_variant_icon_and_menu_are_checked() {
 fn the_audit_list_always_filters_on_resource_and_record_key() {
     let names = |resources: Value| {
         let site = Site::build(schema(), &json!({"resources": resources}).to_string()).unwrap_or_else(|e| panic!("{e}"));
-        site.resource("AdminLogEntry").unwrap().filters.iter().map(|f| f.name.clone()).collect::<Vec<_>>()
+        site.resource("admin.AdminLogEntry").unwrap().filters.iter().map(|f| f.name.clone()).collect::<Vec<_>>()
     };
     assert_eq!(names(json!([{"model": "Note"}])), ["resource", "record_key"]);
-    assert_eq!(names(json!([{"model": "AdminLogEntry", "list": {"filters": ["action", "resource"]}}])), ["action", "resource", "record_key"]);
+    assert_eq!(names(json!([{"model": "admin.AdminLogEntry", "list": {"filters": ["action", "resource"]}}])), ["action", "resource", "record_key"]);
 }
 
 #[test]

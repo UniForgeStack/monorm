@@ -1,4 +1,4 @@
-//! Back relations that the schema leaves out (D6): a foreign key with no relation back on its target gets one.
+//! Back relations that the schema leaves out: a foreign key with no relation back on its target gets one.
 //! It runs after the `logical` phase and before the `storage` phase, so the engine and `related:` paths see the field.
 
 use crate::ir::{ConstraintIr, ModelIr, RelKind, RelationIr, SchemaIr};
@@ -31,9 +31,6 @@ fn unique_key(model: &ModelIr, columns: &[String]) -> bool {
 /// Adds the missing back relations. Fails when two added names clash, or when an added name equals a member of the model.
 pub fn add(ir: &mut SchemaIr) -> Result<(), String> {
     let views: BTreeSet<String> = ir.behavior.model_views.iter().map(|v| v.model.clone()).collect();
-    // A key of a join model that a many-to-many relation uses already has the relation as its way back.
-    let joined: BTreeSet<(&str, &str)> = ir.models.iter().flat_map(|m| &m.relations).filter_map(|r| r.through.as_ref())
-        .flat_map(|t| [(t.model.as_str(), t.source.as_str()), (t.model.as_str(), t.target.as_str())]).collect();
     // (target index, back relation, the foreign key that asks for it)
     let mut added: Vec<(usize, RelationIr, String)> = vec![];
     for source in &ir.models {
@@ -42,9 +39,6 @@ pub fn add(ir: &mut SchemaIr) -> Result<(), String> {
             continue;
         }
         for r in source.relations.iter().filter(|r| r.foreign_key && !r.from.is_empty() && r.through.is_none() && r.path.is_empty()) {
-            if r.from.len() == 1 && joined.contains(&(id.as_str(), r.from[0].as_str())) {
-                continue;
-            }
             let Some(t) = ir.models.iter().position(|m| m.identity() == r.target) else { continue };
             let target = &ir.models[t];
             let present = target.relations.iter().any(|o| !o.foreign_key && o.target == id && o.from == r.to && o.to == r.from)
@@ -144,8 +138,19 @@ mod tests {
     }
 
     #[test]
-    fn the_keys_of_a_join_model_that_a_many_to_many_uses_add_no_back_field() {
-        let ir = compile("model Person {\n id Int @id\n following Person[] @relation(through: Follow, through_fields: [follower, followee])\n followers Person[] @relation(through: Follow, through_fields: [followee, follower])\n}\nmodel Follow {\n id Int @id\n follower_id Int\n followee_id Int\n follower Person @relation(\"a\", fields: [follower_id], references: [id])\n followee Person @relation(\"b\", fields: [followee_id], references: [id])\n}").unwrap();
-        assert!(back(&ir, "Person").iter().all(|(n, _, _)| n == "following" || n == "followers"), "{:?}", back(&ir, "Person"));
+    fn the_keys_of_a_join_model_get_back_fields_like_any_foreign_key() {
+        let ir = compile("model Person {\n id Int @id\n following Person[] @relation(through: Follow, through_fields: [follower, followee])\n followers Person[] @relation(through: Follow, through_fields: [followee, follower])\n}\nmodel Follow {\n id Int @id\n follower_id Int\n followee_id Int\n follower Person @relation(\"a\", fields: [follower_id], references: [id])\n followee Person @relation(\"b\", fields: [followee_id], references: [id])\n}");
+        assert!(ir.unwrap_err().contains("Follow.follower and Follow.followee both add the back field Person.follow_set"));
+        let one = compile("model Tag {\n id Int @id\n posts Post[] @relation(through: PostTag)\n}\nmodel Post {\n id Int @id\n tags Tag[] @relation(through: PostTag)\n}\nmodel PostTag {\n id Int @id\n post_id Int\n tag_id Int\n post Post @relation(fields: [post_id], references: [id])\n tag Tag @relation(fields: [tag_id], references: [id])\n}").unwrap();
+        assert!(back(&one, "Post").iter().any(|(n, _, _)| n == "posttag_set"), "{:?}", back(&one, "Post"));
+    }
+
+    #[test]
+    fn a_second_run_adds_nothing_so_both_modes_give_one_result() {
+        let mut ir = compile("model Shop {\n id Int @id\n}\nmodel Item {\n id Int @id\n shop_id Int\n shop Shop @relation(fields: [shop_id], references: [id])\n}").unwrap();
+        let once = back(&ir, "Shop");
+        assert!(once.iter().any(|(n, _, _)| n == "item_set"), "{once:?}");
+        crate::backfields::add(&mut ir).unwrap();
+        assert_eq!(back(&ir, "Shop"), once);
     }
 }

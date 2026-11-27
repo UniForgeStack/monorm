@@ -25,7 +25,7 @@ pub async fn record(site: &Site, conn: &dyn Executor, entry: Entry<'_>) -> Resul
 
 /// Inserts the row like `record` and returns its id.
 pub async fn insert(schema: &Schema, conn: &dyn Executor, entry: Entry<'_>) -> Result<i64, String> {
-    let table = Table::in_schema(schema, "AdminLogEntry")?;
+    let table = Table::in_schema(schema, crate::tables::LOG)?;
     let names = ["user_key", "action", "resource", "record_key", "record_label", "changes"];
     let mut columns = Vec::new();
     for name in names {
@@ -54,7 +54,7 @@ pub async fn insert(schema: &Schema, conn: &dyn Executor, entry: Entry<'_>) -> R
 
 /// Sets the label of the rows of one record that a host wrote with no label (`ctx.audit()`). Rows with a label stay.
 pub async fn fill_label(site: &Site, conn: &dyn Executor, resource: &str, record_key: &str, label: &str) -> Result<(), String> {
-    let table = Table::of(site, "AdminLogEntry")?;
+    let table = Table::of(site, crate::tables::LOG)?;
     let (set, by_resource, by_key, blank) = (table.column("record_label")?, table.column("resource")?, table.column("record_key")?, table.column("record_label")?);
     let d = conn.dialect();
     let sql = format!("UPDATE {} SET {set} = {} WHERE {by_resource} = {} AND {by_key} = {} AND {blank} = ''", table.quoted(), mark(d, 1), mark(d, 2), mark(d, 3));
@@ -66,7 +66,7 @@ pub async fn fill_label(site: &Site, conn: &dyn Executor, resource: &str, record
 /// The binding writes no key text: only `key::encode` builds one. A row with `key: null` keeps a blank key text; a bad entry is an error, not a blank.
 pub async fn set_keys(site: &Site, conn: &dyn Executor, answer: &Json) -> Result<(), String> {
     let Some(rows) = answer.get("audit_keys").and_then(Json::as_array) else { return Ok(()) };
-    let table = Table::of(site, "AdminLogEntry")?;
+    let table = Table::of(site, crate::tables::LOG)?;
     let (key_col, id_col) = (table.column("record_key")?, table.column("id")?);
     let d = conn.dialect();
     let sql = format!("UPDATE {} SET {key_col} = {} WHERE {id_col} = {}", table.quoted(), mark(d, 1), mark(d, 2));
@@ -86,7 +86,7 @@ pub async fn set_keys(site: &Site, conn: &dyn Executor, answer: &Json) -> Result
 /// Completes the row that the default host writer wrote in the write transaction, found by its id: the key text, the label and the full `changes`
 /// (the key of a create and the diff are known only after the write and the read of the stored record).
 pub async fn complete(site: &Site, conn: &dyn Executor, id: i64, record_key: &str, label: &str, changes: Json) -> Result<(), String> {
-    let table = Table::of(site, "AdminLogEntry")?;
+    let table = Table::of(site, crate::tables::LOG)?;
     let (key_col, label_col, changes_col, id_col) = (table.column("record_key")?, table.column("record_label")?, table.column("changes")?, table.column("id")?);
     let d = conn.dialect();
     let sql = format!("UPDATE {} SET {key_col} = {}, {label_col} = {}, {changes_col} = {} WHERE {id_col} = {}", table.quoted(), mark(d, 1), mark(d, 2), mark(d, 3), mark(d, 4));

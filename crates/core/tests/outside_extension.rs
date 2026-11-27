@@ -476,7 +476,7 @@ fn a_no_table_attribute_keeps_its_model_out_of_the_identity_manifest() {
     let manifest = installed("", "0.2");
     let path = scratch("schema-no-table").join("schema.prisma");
     fs::write(&path, "model Post {\n id Int @id\n}\nmodel Template {\n id Int @id\n @@outside.template\n}\nmodel Tag {\n id Int @id\n kind ContentType\n}\n").unwrap();
-    let _ = fs::remove_file(monorm_core::identity::manifest_path(&path));
+    let _ = fs::remove_file(monorm_core::identity::manifest_path(&path, None));
     let installed = Installed { extensions: [(ID.to_owned(), manifest)].into(), ..Installed::new() };
     let identities = monorm_core::dsl::generate_identities_with(&path, &[], &[], &installed).unwrap();
     let models: Vec<&str> = identities.active().map(|e| e.model.as_str()).collect();
@@ -488,12 +488,13 @@ fn an_outside_attribute_owns_a_field_type_and_takes_a_field_out_of_the_model() {
     let manifest = installed("", "0.2");
     let path = scratch("schema-fields").join("schema.prisma");
     fs::write(&path, FIELDS).unwrap();
-    let _ = fs::remove_file(monorm_core::identity::manifest_path(&path));
+    let _ = fs::remove_file(monorm_core::identity::manifest_path(&path, None));
+    let _ = fs::remove_file(monorm_core::identity::legacy_manifest_path(&path));
     let installed = Installed { extensions: [(ID.to_owned(), manifest)].into(), ..Installed::new() };
     let error = compile_file_with(&path, &installed).unwrap_err();
     assert!(error.contains("monorm identities"), "an attribute with identities = true needs the identity file: {error}");
     monorm_core::dsl::generate_identities_with(&path, &[], &[], &installed).unwrap();
-    assert!(monorm_core::identity::manifest_path(&path).is_file());
+    assert!(monorm_core::identity::manifest_path(&path, None).is_file());
 
     let ir = compile_file_with(&path, &installed).unwrap();
     assert!(ir.identities.is_some());

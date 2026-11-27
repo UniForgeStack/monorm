@@ -293,6 +293,13 @@ fn merge(ir: &mut SchemaIr, child: &str, bases: &[String], override_base: Option
     Ok(waiting)
 }
 
+/// Two children generate one back relation on a target. Children of one name in two apps (`auth.User`, `accounts.User`) get the app hint.
+fn clash(other: &str, child: &str, member: &str, target: &str, back: &str) -> String {
+    let plain = |identity: &str| identity.rsplit('.').next().unwrap_or(identity).to_owned();
+    let hint = if other != child && plain(other) == plain(child) { "; rename one child or override the auth `User`" } else { "" };
+    format!("{other}.{member} and {child}.{member} both generate {target}.{back}; put {{model}} in the relation name{hint}")
+}
+
 /// Give each inherited to-many relation its owning relation and foreign key field on the target model, or its join model.
 fn resolve(ir: &mut SchemaIr, child: &str, waiting: &[String], d: &Declaration, generated: &mut BTreeMap<(String, String), String>, touched: &mut BTreeSet<String>) -> Result<(), String> {
     for member in waiting {
@@ -315,7 +322,7 @@ fn resolve(ir: &mut SchemaIr, child: &str, waiting: &[String], d: &Declaration, 
         }
         let ti = index(ir, &rel.target)?;
         if let Some(other) = generated.get(&(rel.target.clone(), back.clone())) {
-            return Err(error(d, format!("{other}.{member} and {child}.{member} both generate {}.{back}; put {{model}} in the relation name", rel.target)));
+            return Err(error(d, clash(other, child, member, &rel.target, &back)));
         }
         check_member(&ir.models[ti], &back)?;
         check_member(&ir.models[ti], &fk)?;
@@ -352,7 +359,7 @@ fn join_model(
         return Err(error(d, format!("{child}.{member}: the join model {join_name} already exists; name it differently with {{model}} in through:")));
     }
     if let Some(other) = generated.get(&(rel.target.clone(), back.to_owned())) {
-        return Err(error(d, format!("{other}.{member} and {child}.{member} both generate {}.{back}; put {{model}} in the relation name", rel.target)));
+        return Err(error(d, clash(other, child, member, &rel.target, back)));
     }
     check_member(&ir.models[ti], back)?;
     let one_key = |m: &ModelIr| -> Result<FieldIr, String> {

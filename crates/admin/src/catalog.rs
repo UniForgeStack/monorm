@@ -36,7 +36,7 @@ pub async fn prefix_warnings(site: &Site, conn: &dyn Executor) -> Result<Vec<Str
     let mut fields: Vec<(String, String, String, String)> = Vec::new();
     for resource in &site.resources {
         let model = site.schema.model(resource.model);
-        let table = Table::of(site, &model.ir.name)?;
+        let table = Table::of(site, &model.ir.identity())?;
         for s in resource.search.iter().filter(|s| s.text && s.indexed && s.default == Mode::Prefix) {
             let column = table.column(&s.column.field)?.trim_matches('"').replace("\"\"", "\"");
             fields.push((resource.name.clone(), s.column.field.clone(), table.name.clone(), column));

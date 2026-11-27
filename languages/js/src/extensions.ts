@@ -174,11 +174,12 @@ export function packageContracts(ir: { behavior?: unknown; [key: string]: unknow
   return found;
 }
 
-export function packageMembers(ir: { models: readonly { name: string }[]; behavior?: unknown }, packaged: ReadonlyMap<string, LanguageRecord>): Record<string, readonly string[]> {
+export function packageMembers(ir: { models: readonly { name: string; app?: string }[]; behavior?: unknown }, packaged: ReadonlyMap<string, LanguageRecord>): Record<string, readonly string[]> {
   const b = ir.behavior as { packages?: Record<string, PackageStamp>; declarations?: { model: string; attribute: string }[] } & Record<string, unknown> | undefined;
-  return Object.fromEntries(ir.models.map((m) => [m.name, [...packaged.keys()].filter((id) =>
-    b?.declarations?.some((d) => d.model === m.name && b.packages?.[id]?.attributes.includes(d.attribute)) ||
+  const identity = (m: { name: string; app?: string }) => (m.app ? `${m.app}.${m.name}` : m.name);
+  return Object.fromEntries(ir.models.map((m) => [identity(m), [...packaged.keys()].filter((id) =>
+    b?.declarations?.some((d) => d.model === identity(m) && b.packages?.[id]?.attributes.includes(d.attribute)) ||
     ["read_defaults", "delete_rewrites", "write_assignments", "instance_guards"].some((key) =>
-      (b?.[key] as { model: string; source: string }[] | undefined)?.some((r) => r.model === m.name && r.source === id)))
+      (b?.[key] as { model: string; source: string }[] | undefined)?.some((r) => r.model === identity(m) && r.source === id)))
   ]));
 }

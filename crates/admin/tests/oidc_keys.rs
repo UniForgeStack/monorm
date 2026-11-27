@@ -1,5 +1,6 @@
 //! OIDC login through the served router against a fake identity provider on a loopback port:
 //! RS256 and ES256 tokens, a forged signature, and a key set that rotates.
+mod common;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,7 +22,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 
-const APP: &str = include_str!("../../../apps/admin/schema.prisma");
+const APP: &str = common::ADMIN;
 const SECRET: &[u8] = b"0123456789abcdef0123456789abcdef";
 /// An RSA-2048 key (PKCS#8, base64) made for these tests only.
 const RSA_KEY_A: &str = "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCzmW3eEFBi+lW3KQ7ZPYwRcUQTuZkVL7PQzTSZIaFnBVGU0ZNw6pWmdYtgRdfvDmbsF+ioQrBrz5FwJuABEj4nNOJf56GCwy48gLIVYkITEDHiGF+/rqYv6FfktyXfIUHtrYNwbQQUE6iMqbQ2SRpUO6Wn9pI2Gf0eUlcF8bM4YnUd5AnnGT26dFiW523q54TAyAo7P2IB5paSPxifSR61bzO5nNdGOQ1JtEUS5OPdqMADMOV9Q67x7E2AEBvXXDPq/HnLw2jL9UtYneGYTF+cP3JxilZ31ZhbcaJ02ut6KCYmVwWiHu3MxjPIUwOwHGDuky6Kfxa5FHTEfVir9G6VAgMBAAECggEAEcfijmCpGhN/Vvcz/CKmx7dMrnM/36QYYQIKmg/aoztt50Dpyv0T5yYDWtBaCisv2gydQRimehX+Z88W0E8BDkVNwCxLhjRSqIoel2q3RfHi2RKMBYssnYOa6A7l1fW8nuOrJqn0Wb8p1GXyFzRyQd1Mj5jOwu0cbTBpDd1EXr7dzHTofAnmsfQGCTVNldekkfGIF9PJlSirLtSG08ADwOPca3hdUHeCvZR79+FfdkVVkEzzCJ1V7ZOMcPFzsIHMqHLoCM8Y4nxHLMo6A9qKYgP5CU7h/ci4DjvOc5aruafhcXjciM091mAVDVlXT78k1171zt6jJ1F04T3zKch6BQKBgQD2S06LCvs/0FpiDKCFE3RKwVTSIB8DWG4xvTf5zNwOGlei0Zcs8CKtNHRTVISm5ow7hfjAVRCMWsaB29PRdJhkuN3tzI5msOhPdC85UoZtt4HnUYi6VGLLwl+Tkg/iRFoZ2b6BkBExacA5vO1fNO/htKLeNM/K2YvqSezkBc6kXwKBgQC6rUiqPJIKcNOWj+6acBt5fByxJB0lAa7GuknaYdbxgWv5rHqvf5n201L0DqDCtPqeYuU8cJX9MK0dH7jaS2awInJHTZYvloN0qad0W/OZQTJec0zGGxvEUGzloFGr/Ys4Q9MbYdrCs57tt6g3m2QUYxKAXzBoI19k7di8NJUxiwKBgQCwY86klgDK+xVAE3sC06P9xehRdN/BLZv90147cRRIpWUOHrz+Whz7nw2QgH9gaM0V9CTq2gE4A+sXJbDV2YMq35tRq6ZwtVIrVTJdA1VzTnGikSozCCyZcWOx9HGbwwgka2WctOkbUnlw4HXAMdF6/DuImJoY1ST3bmpSBDayUQKBgAS7MZVG9biYBXTSbwyw/LFGiP+gV7DBaymUPRzwz97NFex9B5r9E+zijD6tRDvLFHMBNKgkflitbCXJ0QiPUqnyJY1TFRRdrzU8u4bCcdkXguxL5c07kKeYFjp3prpCMc4aQfZ2s3Gt1cBWoEfQg2fU3vor73EkPF21fYG/n2xjAoGBAMTNJliLnUar5qGJ3KGA04stfdWP12p9QXBR0OWVNjKsSWS8yQlndqPeJsYNnXP4gM6LRiHp7z8OueOXtx0h/1McnxVTPZhye9gZ+SfxnUHGvQzCvVbp+kcxxBQ5VnZcUHJOQI8cZo0/gzkWpGK3r50fOS+Y8oEU3OWUcuWSZ6jk";
@@ -182,7 +183,7 @@ async fn rig(first: &Key) -> Rig {
 
     let driver = db::connect("sqlite://:memory:", 1).await.unwrap();
     let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n{APP}");
-    let schema: Arc<Schema> = Arc::new(dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1);
+    let schema: Arc<Schema> = Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1);
     for step in migrate::plan(&schema, &Default::default()).unwrap().up {
         driver.batch(step.sql).await.unwrap();
     }

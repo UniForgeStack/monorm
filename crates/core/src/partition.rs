@@ -62,7 +62,7 @@ pub fn validate(ir: &SchemaIr) -> Result<(), String> {
             if key.strategy == "list" {
                 for v in split_sql(child.bound.strip_prefix(prefix).unwrap().trim_end_matches(')')) {
                     if !values.insert(v.to_owned()) { return Err(format!("{}: overlapping list value {v}", child.objects.name)); }
-                    if let Some(e) = key.keys[0].field.as_ref().and_then(|n| m.fields.iter().find(|f| &f.name == n)).and_then(|f| f.enum_name.as_ref()).and_then(|n| ir.enums.iter().find(|e| &e.name == n)) {
+                    if let Some(e) = key.keys[0].field.as_ref().and_then(|n| m.fields.iter().find(|f| &f.name == n)).and_then(|f| f.enum_name.as_ref()).and_then(|n| ir.enums.iter().find(|e| &e.identity() == n)) {
                         if !e.values.iter().any(|m| match &m.value { serde_json::Value::String(s) => crate::migrate::model::quote_literal(s) == v, v2 => serde_json::from_str::<serde_json::Value>(v).ok().as_ref() == Some(v2) }) { return Err(format!("{}: {v} is not a member of enum {}", child.objects.name, e.name)); }
                     }
                 }
@@ -105,7 +105,7 @@ pub fn warnings(ir: &SchemaIr) -> Vec<String> {
         if key.strategy != "list" || key.keys.len() != 1 { continue; }
         let parts: Vec<_> = ir.partitions.iter().filter(|p| p.of == m.identity()).collect();
         if parts.iter().any(|p| p.bound == "DEFAULT") { continue; }
-        let Some(e) = key.keys[0].field.as_ref().and_then(|n| m.fields.iter().find(|f| &f.name == n)).and_then(|f| f.enum_name.as_ref()).and_then(|n| ir.enums.iter().find(|e| &e.name == n)) else { continue };
+        let Some(e) = key.keys[0].field.as_ref().and_then(|n| m.fields.iter().find(|f| &f.name == n)).and_then(|f| f.enum_name.as_ref()).and_then(|n| ir.enums.iter().find(|e| &e.identity() == n)) else { continue };
         let values: HashSet<_> = parts.iter().flat_map(|p| p.bound.strip_prefix("FOR VALUES IN (").and_then(|s| s.strip_suffix(')')).map(split_sql).unwrap_or_default()).collect();
         for member in &e.values {
             let value = match &member.value { serde_json::Value::String(s) => crate::migrate::model::quote_literal(s), v => v.to_string() };

@@ -12,7 +12,7 @@ import { connect, load, Registry, useModelMethods, useQuerySet, type Database } 
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 const PROVIDERS = ["sqlite", "postgres"] as const;
-const ROLES = "/admin/api/resources/Role";
+const ROLES = "/admin/api/resources/auth.Role";
 const LIST = "/admin/api/resources";
 
 type Loose = any;
@@ -160,10 +160,10 @@ for (const provider of PROVIDERS) {
     const ann = await grant(db, models, "ann", ["admin.access", "admin.read_role"]);
     const bob = await grant(db, models, "bob", ["admin.read_role"]);
     assert.equal((await site.testClient(db, { user: { key: ann } }).get(ROLES)).status, 200);
-    assert.equal((await site.testClient(db, { user: { key: ann } }).get("/admin/api/resources/Permission")).status, 403);
+    assert.equal((await site.testClient(db, { user: { key: ann } }).get("/admin/api/resources/auth.Permission")).status, 403);
     assert.equal((await site.testClient(db, { user: { key: bob } }).get(ROLES)).status, 403);
     assert.deepEqual(await audit(db, models), [
-      [String(ann), "permission_denied", "Permission"],
+      [String(ann), "permission_denied", "auth.Permission"],
       [String(bob), "permission_denied", ""],
     ]);
   }));
@@ -189,7 +189,7 @@ for (const provider of PROVIDERS) {
     limited.register(models["Permission"]);
     assert.equal((await limited.testClient(db, { user: su }).get(ROLES)).status, 403);
     const names = (await limited.testClient(db, { user: su }).get(LIST)).json().resources.map((r: Loose) => r.name);
-    assert.deepEqual(names, ["Permission", "AdminLogEntry", "UserRole"]);
+    assert.deepEqual(names, ["auth.Permission", "admin.AdminLogEntry", "auth.UserRole"]);
   }));
 
   test(`the grants cost one statement for a user and none for a superuser (${provider})`, () => world(provider, async ({ site, db, models }) => {
@@ -204,11 +204,11 @@ for (const provider of PROVIDERS) {
     await site.syncPermissions(db);
     const ann = await grant(db, models, "ann", ["admin.access", "admin.read_role", "admin.manage_permission"]);
     let body = (await site.testClient(db, { user: { key: ann } }).get(LIST)).json();
-    assert.deepEqual(body.resources.map((r: Loose) => r.name), ["Role", "Permission"]);
+    assert.deepEqual(body.resources.map((r: Loose) => r.name), ["auth.Role", "auth.Permission"]);
     assert.deepEqual(body.permissions, ["admin.access", "admin.read_role", "admin.manage_permission"]);
     const bob = await grant(db, models, "bob", ["admin.access", "admin.read_role"]);
     body = (await site.testClient(db, { user: { key: bob } }).get(LIST)).json();
-    assert.deepEqual(body.resources.map((r: Loose) => r.name), ["Role"]);
+    assert.deepEqual(body.resources.map((r: Loose) => r.name), ["auth.Role"]);
     assert.equal((await site.testClient(db, { user: { key: 999 } }).get(LIST)).status, 403);
   }));
 

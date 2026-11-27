@@ -424,7 +424,7 @@ fn plan(site: &Site) -> Result<Option<Plan>, String> {
         let m = schema.model(idx);
         ["roles", "permissions"].iter().all(|n| matches!(m.relation(n), Ok((r, _)) if r.kind == RelKind::Many && r.through.is_some()))
     };
-    let user = schema.model_idx("User").ok().filter(|&i| has_both(i)).or_else(|| (0..schema.models.len()).find(|&i| has_both(i)));
+    let user = schema.model_idx("auth.User").ok().filter(|&i| has_both(i)).or_else(|| (0..schema.models.len()).find(|&i| has_both(i)));
     let Some(user) = user else {
         return Ok(None);
     };
@@ -442,7 +442,7 @@ fn plan(site: &Site) -> Result<Option<Plan>, String> {
         Ok(Link { table: t.quoted(), source: t.column(&through.source)?, target: t.column(&through.target)? })
     };
     let permission_model = schema.model(perm_idx);
-    let permission = Table::of(site, &permission_model.ir.name)?;
+    let permission = Table::of(site, &permission_model.ir.identity())?;
     let permission_key = permission.column(perms.to.first().ok_or("the permission model has no key")?)?;
     Ok(Some(Plan {
         key_type: um.field(key_field)?.ty,

@@ -399,11 +399,11 @@ impl Lowering<'_> {
 
         for item in &items {
             if let Item::Enum(e) = item {
-                if models.iter().any(|m| m.name == e.name) || ctx.enums.contains_key(&e.name) {
+                if model_names.contains_key(e.identity().as_str()) || ctx.enums.contains_key(&e.identity()) {
                     return err(e.pos, format!("{} is declared twice", e.name));
                 }
                 let lowered = enum_block(e)?;
-                ctx.enums.insert(e.name.clone(), lowered.clone());
+                ctx.enums.insert(e.identity(), lowered.clone());
                 ir.enums.push(lowered);
             }
         }
@@ -411,7 +411,7 @@ impl Lowering<'_> {
         let mut db_names = HashSet::new();
         for e in ir.enums.iter().filter(|e| e.storage == EnumStorage::Native) {
             if !db_names.insert(e.db_name.as_str()) {
-                return err(Pos::default(), format!("two enums use the database type {:?}", e.db_name));
+                return err(Pos::default(), format!("two enums use the database type {:?}; give one of them @@map(\"...\")", e.db_name));
             }
         }
 
@@ -570,6 +570,7 @@ fn enum_block(e: &EnumDecl) -> Result<EnumIr> {
     let what = format!("enum {}", e.name);
     let mut out = EnumIr {
         name: e.name.clone(),
+        app: e.app.clone(),
         db_name: e.name.to_lowercase(),
         storage: EnumStorage::Native,
         values: vec![],
@@ -1060,7 +1061,7 @@ fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pending
             }
             f.enum_subset = Some(members);
         }
-        f.enum_name = Some(e.name.clone());
+        f.enum_name = Some(e.identity());
         match e.storage {
             EnumStorage::Native => {
                 f.ty = ColType::String;
@@ -2574,7 +2575,7 @@ pub(super) fn generator_extensions(items: &[Item]) -> Result<Vec<String>> {
 /// What each app declares: its models, and its enums and types.
 pub(super) struct Scopes {
     pub models: crate::model_ref::Scope,
-    /// Enums and types. Their IR names stay plain, so one name is declared once in a project (checked by the loader).
+    /// Enums and types.
     pub named: crate::model_ref::Scope,
 }
 
@@ -2582,7 +2583,7 @@ impl Scopes {
     pub(super) fn of(items: &[Item]) -> Self {
         let models = items.iter().filter_map(|i| match i { Item::Model(m) => Some((m.app.as_str(), m.name.as_str())), _ => None });
         let named = items.iter().filter_map(|i| match i { Item::Enum(e) => Some((e.app.as_str(), e.name.as_str())), Item::Type(t) => Some((t.app.as_str(), t.name.as_str())), _ => None });
-        Self { models: crate::model_ref::Scope::new(models), named: crate::model_ref::Scope::new(named) }
+        Self { models: crate::model_ref::Scope::new(models), named: crate::model_ref::Scope::of_kind("enum or type", named) }
     }
 }
 
@@ -2592,7 +2593,7 @@ fn is_model_kind(kind: Option<ArgumentKind>) -> bool {
 }
 
 /// Resolve every model name that a field type or a `through:` writes into the model identity, in the scope of the app that writes it.
-/// A type that is an enum or a type keeps its plain name, also when it is written `label.Name`.
+/// An enum or a type becomes its identity the same way.
 /// The lowering after this reads identities only.
 pub(super) fn resolve_references(items: &mut [Item], scopes: &Scopes) -> Result<()> {
     for item in items {
@@ -2607,9 +2608,9 @@ pub(super) fn resolve_references(items: &mut [Item], scopes: &Scopes) -> Result<
             let named = scopes.named.find(&m.app, &written);
             match (model, named) {
                 (Ok(Some(identity)), _) => member.ty.name = identity,
-                (_, Ok(Some(identity))) => member.ty.name = identity.split_once('.').map_or_else(|| identity.clone(), |(_, name)| name.to_owned()),
+                (_, Ok(Some(identity))) => member.ty.name = identity,
                 (Err(msg), _) => return err(member.ty.pos, format!("{}.{}: {msg}", m.name, member.name)),
-                (_, Err(msg)) if written.contains('.') => return err(member.ty.pos, format!("{}.{}: {msg}", m.name, member.name)),
+                (_, Err(msg)) => return err(member.ty.pos, format!("{}.{}: {msg}", m.name, member.name)),
                 _ => {}
             }
             for attr in member.attrs.iter_mut().filter(|a| a.name == "relation") {
@@ -2761,7 +2762,7 @@ fn lower_partitions(items: &[Item], ir: &mut SchemaIr) -> Result<()> {
                     Value::Path(p, None) if p.len() == 1 && (p[0] == "MINVALUE" || p[0] == "MAXVALUE") => p[0].clone(),
                     Value::Path(p, None) if p.len() == 1 => {
                         let s = &p[0];
-                        let member = field.and_then(|f| f.enum_name.as_ref()).and_then(|n| ir.enums.iter().find(|e| &e.name == n))
+                        let member = field.and_then(|f| f.enum_name.as_ref()).and_then(|n| ir.enums.iter().find(|e| &e.identity() == n))
                             .and_then(|e| e.values.iter().find(|v| &v.name == s));
                         match member {
                             Some(m) => match &m.value { serde_json::Value::String(s) => crate::migrate::model::quote_literal(s), v => v.to_string() },

@@ -349,7 +349,7 @@ fn json_default(ty: crate::ir::ColType, v: &serde_json::Value) -> serde_json::Va
 }
 
 fn shape_of(types: &[crate::ir::TypeIr], ty: &str, path: &mut Vec<String>, out: &mut Vec<ShapeEntry>) {
-    let Some(ty) = types.iter().find(|t| t.name == ty) else { return };
+    let Some(ty) = types.iter().find(|t| t.identity() == ty) else { return };
     for f in &ty.fields {
         path.push(f.name.clone());
         out.push(ShapeEntry {
@@ -369,7 +369,7 @@ fn shape_of(types: &[crate::ir::TypeIr], ty: &str, path: &mut Vec<String>, out: 
 
 /// The `@renamed_from` hints inside a nested type: (path of the subfield, old key).
 fn key_hints(types: &[crate::ir::TypeIr], ty: &str, path: &mut Vec<String>, out: &mut Vec<(Vec<String>, String)>) {
-    let Some(ty) = types.iter().find(|t| t.name == ty) else { return };
+    let Some(ty) = types.iter().find(|t| t.identity() == ty) else { return };
     for f in &ty.fields {
         path.push(f.name.clone());
         if let Some(old) = f.leaf.as_ref().and_then(|l| l.renamed_from.clone()).or_else(|| f.renamed_from.clone()) {

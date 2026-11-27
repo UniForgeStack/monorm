@@ -118,12 +118,12 @@ fn fits(widget: &str, ty: ValueType) -> bool {
 
 /// The type of the subfield at `path` (`geo.lat`) of a nested type: a leaf, or None for another nested type.
 fn path_type(schema: &Schema, ty: &str, path: &str) -> Option<Option<ValueType>> {
-    let mut cur = schema.types.iter().find(|t| t.name == ty)?;
+    let mut cur = schema.types.iter().find(|t| t.identity() == ty)?;
     let mut parts = path.split('.').peekable();
     while let Some(part) = parts.next() {
         let field = cur.fields.iter().find(|f| f.name == part)?;
         match (&field.type_name, parts.peek()) {
-            (Some(next), Some(_)) => cur = schema.types.iter().find(|t| &t.name == next)?,
+            (Some(next), Some(_)) => cur = schema.types.iter().find(|t| &t.identity() == next)?,
             (Some(_), None) => return Some(None),
             (None, None) => {
                 let leaf = field.leaf.as_ref()?;
@@ -143,7 +143,7 @@ fn path_keys(schema: &Schema, ty: &str, path: &[String]) -> Vec<(String, String)
     let mut cur = ty;
     for (i, part) in path.iter().enumerate() {
         out.push((cur.to_owned(), path[i..].join(".")));
-        let next = schema.types.iter().find(|t| t.name == cur).and_then(|t| t.fields.iter().find(|f| &f.name == part)).and_then(|f| f.type_name.as_deref());
+        let next = schema.types.iter().find(|t| t.identity() == cur).and_then(|t| t.fields.iter().find(|f| &f.name == part)).and_then(|f| f.type_name.as_deref());
         match next {
             Some(next) => cur = next,
             None => break,
@@ -154,21 +154,24 @@ fn path_keys(schema: &Schema, ty: &str, path: &[String]) -> Vec<(String, String)
 
 /// What the key names and the type that its widget has to fit: None when the widget is a nested type.
 fn classify(schema: &Schema, own: Option<(&str, &[&Column])>, key: &str) -> Result<(Key, Option<ValueType>), String> {
-    if let Some((left, right)) = key.split_once('.') {
+    // An identity has a dot (`orders.Order`), so the left part is the longest prefix that names a model or a nested type.
+    let is_named = |left: &str| own.is_some_and(|(model, _)| model == left) || schema.model_idx(left).is_ok() || schema.types.iter().any(|t| t.identity() == left);
+    let split = key.match_indices('.').rev().map(|(i, _)| (&key[..i], &key[i + 1..])).find(|(left, _)| is_named(left)).or_else(|| key.split_once('.'));
+    if let Some((left, right)) = split {
         if let Some((model, fields)) = own {
             if left == model {
                 let c = fields.iter().find(|c| c.label == right).ok_or_else(|| format!("{left}.{right} is not a field of the form"))?;
                 return Ok((Key::Field(left.to_owned(), right.to_owned()), Some(c.ty)));
             }
-            if schema.models.iter().any(|m| m.ir.name == left) {
+            if schema.model_idx(left).is_ok() {
                 return Err(format!("names a field of {left}, and a resource names only its own fields"));
             }
         }
-        if let Some(m) = schema.models.iter().find(|m| m.ir.name == left) {
-            let f = m.ir.fields.iter().find(|f| f.name == right).ok_or_else(|| format!("{left} has no field {right:?}"))?;
+        if let Ok(i) = schema.model_idx(left) {
+            let f = schema.model(i).ir.fields.iter().find(|f| f.name == right).ok_or_else(|| format!("{left} has no field {right:?}"))?;
             return Ok((Key::Field(left.to_owned(), right.to_owned()), Some(value_type(f))));
         }
-        if schema.types.iter().any(|t| t.name == left) {
+        if schema.types.iter().any(|t| t.identity() == left) {
             let ty = path_type(schema, left, right).ok_or_else(|| format!("the nested type {left} has no subfield {right:?}"))?;
             return Ok((Key::Path(left.to_owned(), right.to_owned()), ty));
         }
@@ -179,10 +182,10 @@ fn classify(schema: &Schema, own: Option<(&str, &[&Column])>, key: &str) -> Resu
             return Ok((Key::Field(model.to_owned(), key.to_owned()), Some(c.ty)));
         }
     }
-    if let Some(i) = schema.enums.iter().position(|e| e.name == key) {
+    if let Some(i) = schema.enums.iter().position(|e| e.identity() == key) {
         return Ok((Key::Enum(key.to_owned()), Some(ValueType { ty: ColType::String, array: false, enum_idx: Some(i as u32) })));
     }
-    if schema.types.iter().any(|t| t.name == key) {
+    if schema.types.iter().any(|t| t.identity() == key) {
         return Ok((Key::Nested(key.to_owned()), None));
     }
     scalar(key).map(|t| (Key::Scalar(t), Some(ValueType::scalar(t)))).ok_or_else(|| "names no field or type".into())
@@ -299,7 +302,7 @@ pub fn build(schema: &Schema, idx: usize, name: &str, detail: &[Column], allow: 
         let by_field = |k: &Key| matches!(k, Key::Field(m, l) if m == name && *l == c.label);
         let by_type = |k: &Key| match k {
             Key::Scalar(t) => *t == c.ty.ty && !c.ty.array && c.ty.enum_idx.is_none() && f.nested.is_none(),
-            Key::Enum(e) => !c.ty.array && c.ty.enum_idx.and_then(|i| schema.enums.get(i as usize)).is_some_and(|x| &x.name == e),
+            Key::Enum(e) => !c.ty.array && c.ty.enum_idx.and_then(|i| schema.enums.get(i as usize)).is_some_and(|x| &x.identity() == e),
             Key::Nested(t) => f.nested.as_ref().is_some_and(|n| &n.ty == t && n.path.is_empty()),
             _ => false,
         };

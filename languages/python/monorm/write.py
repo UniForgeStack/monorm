@@ -495,7 +495,7 @@ class _Insert:
         options_json, params = _with_scope(json.dumps(options), self._set[1] if self._set else [])
         return QueryInspection._from_json(
             _inspection_native(self._qs).inspect_insert(
-                self._qs.model._meta.name,
+                self._qs.model._meta.label,
                 self._fields,
                 self._rows,
                 options_json,
@@ -513,7 +513,7 @@ class _Insert:
             return [] if returning else 0
         db = resolve(self._qs._db)
         return await db._insert(
-            self._qs.model._meta.name,
+            self._qs.model._meta.label,
             self._fields,
             self._rows,
             self._conflict,
@@ -761,7 +761,7 @@ class CopyInsert(Generic[M]):
 
         if not self._rows:
             return 0
-        n: int = await resolve(self._qs._db)._copy(self._qs.model._meta.name, self._fields, self._rows)
+        n: int = await resolve(self._qs._db)._copy(self._qs.model._meta.label, self._fields, self._rows)
         return n
 
     def __await__(self) -> Generator[Any, None, int]:
@@ -989,7 +989,7 @@ class UpdateMany(Generic[M]):
         filters, params = _with_scope(json.dumps(ir["filters"]), params, key="filters")
         return QueryInspection._from_json(
             _inspection_native(self._qs).inspect_update_many(
-                self._qs.model._meta.name,
+                self._qs.model._meta.label,
                 self._fields,
                 self._rows,
                 filters,
@@ -1015,7 +1015,7 @@ class UpdateMany(Generic[M]):
         many = self._many(params)
         db = resolve(self._qs._db)
         return await db._update_many(
-            self._qs.model._meta.name,
+            self._qs.model._meta.label,
             self._fields,
             self._rows,
             ir["filters"],

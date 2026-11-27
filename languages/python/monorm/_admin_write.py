@@ -182,9 +182,9 @@ class Context:
             extra.update(changes)
         act = action or self.op or "service"
         if model is not None and model is not self._model:
-            resource = model.__name__
+            resource = model._meta.label
         else:
-            resource = self.resource or (model.__name__ if model is not None else "")
+            resource = self.resource or (model._meta.label if model is not None else "")
         parts = None if not key else [_key_scalar(v) for v in key.values()]
         entry: dict[str, Any] = {"action": act, "resource": resource, "key": parts, "changes": extra}
         self.audits.append(entry)
@@ -265,7 +265,7 @@ async def log(
 async def _write_log(db: Any, user_key: str, action: str, resource: str, record_key: str, label: str, changes: Mapping[str, Any] | None) -> int:
     """Writes one audit row through Rust (``hostwrite::log_entry``) on the current transaction. Answers its id."""
     try:
-        db._registry.get("AdminLogEntry")
+        db._registry.get("admin.AdminLogEntry")
     except Exception:
         raise RuntimeError("the admin log needs the AdminLogEntry model: import the admin app schema") from None
     entry = {"user_key": user_key, "action": action, "resource": resource, "record_key": record_key, "record_label": label, "changes": None if changes is None else dict(changes)}
@@ -410,7 +410,7 @@ def _context(database: Any, args: Mapping[str, Any], model: Any, models: Mapping
         audit_inputs=args.get("audit_inputs"),
         database=database,
         key=args.get("key"),
-        resource=args.get("resource") or model.__name__,
+        resource=args.get("resource") or model._meta.label,
         op=args.get("op") or "",
         ip=args.get("ip"),
         user_agent=args.get("user_agent"),
@@ -458,7 +458,7 @@ async def _write_audit(database: Any, model: Any, args: Mapping[str, Any]) -> in
     for name in ("ip", "user_agent"):
         if args.get(name) is not None:
             changes[name] = args[name]
-    return await _write_log(database, _user_key(args.get("user") or {}), args["op"], args.get("resource") or model.__name__, args.get("key_text") or "", "", changes)
+    return await _write_log(database, _user_key(args.get("user") or {}), args["op"], args.get("resource") or model._meta.label, args.get("key_text") or "", "", changes)
 
 
 class _RowFailed(Exception):

@@ -225,6 +225,7 @@ impl Args {
         // `--schema FILE` is a one-app project: the flag answers `[apps]`.
         if self.opt(&["--schema"]).is_none() {
             installed.project = settings.apps().map_err(Failure::Setup)?;
+            if !installed.project.is_empty() { installed.settings_dir = Some(PathBuf::from(".")); }
         }
         Ok(installed)
     }
@@ -476,9 +477,11 @@ async fn command(argv: &[String], host: Host) -> Result<i32> {
                     _ => {}
                 }
             }
-            let path = monorm_core::identity::manifest_path(&schema);
-            let previous = if path.exists() { monorm_core::identity::read(&path).map_err(Failure::Failed)? } else { Default::default() };
-            let manifest = dsl::generate_identities_with(&schema, &renames, &restores, &args.installed()?).map_err(Failure::Failed)?;
+            let installed = args.installed()?;
+            let path = monorm_core::identity::manifest_path(&schema, installed.settings_dir.as_deref());
+            let legacy = monorm_core::identity::legacy_manifest_path(&schema);
+            let previous = if path.exists() || legacy.is_file() { monorm_core::identity::read_project(&path, &[legacy]).map_err(Failure::Failed)? } else { Default::default() };
+            let manifest = dsl::generate_identities_with(&schema, &renames, &restores, &installed).map_err(Failure::Failed)?;
             let changes = monorm_core::identity::changes(&previous, &manifest);
             if changes.is_empty() { println!("no identity changes"); }
             for change in changes { println!("{change}"); }

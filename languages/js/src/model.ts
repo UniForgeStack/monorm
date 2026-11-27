@@ -10,7 +10,7 @@
 import { isAbsent } from "./reference-absence.js";
 import { DoesNotExist, MultipleObjectsReturned, NotLoaded, VersionConflict } from "./errors.js";
 import { Column, PATH, RelationPath, and, differs, type Condition, type NullRule, type PathState, type Source } from "./expr.js";
-import { NestedColumn, buildTypes, decodeJsonCell, type IRNested, type IRType, type NestedInfo, type NestedType } from "./nested.js";
+import { NestedColumn, buildTypes, decodeJsonCell, irIdentity, type IRNested, type IRType, type NestedInfo, type NestedType } from "./nested.js";
 import { camel, type ColType, type FieldMeta, type DeleteArgs, type ModelSpec, type RelationKind, type RelationMeta, type RelationCondition } from "./meta.js";
 
 import { resolveApps } from "./apps.js";
@@ -72,7 +72,7 @@ export type IRRelation = {
 };
 
 export type IRModel = { name: string; table: string; fields: IRField[]; relations?: IRRelation[]; [key: string]: unknown };
-export type IREnum = { name: string; storage?: string; values: { name: string; value: string | number }[]; [key: string]: unknown };
+export type IREnum = { name: string; app?: string; storage?: string; values: { name: string; value: string | number }[]; [key: string]: unknown };
 export type SchemaIR = { models: IRModel[]; enums?: IREnum[]; types?: IRType[]; [key: string]: unknown };
 
 /** A model, as the types see it: the generated `UserModel` adds its columns and
@@ -236,7 +236,7 @@ export class ModelMeta implements Source {
       const members = leaves.get(n.field)!;
       const nullable = !members[0]!.leaf!.rootRequired && members.every((m) => m.leaf!.underNull);
       const info: NestedInfo = {
-        model: ir.name,
+        model: this.label,
         field: n.field,
         type: registry.nestedType(n.type),
         storage: "columns",
@@ -282,7 +282,7 @@ export class ModelMeta implements Source {
     this.pathProto = this.makePathProto();
     this.Row = this.makeRow();
     const model = Object.create(this.pathProto) as Record<PropertyKey, unknown>;
-    model[PATH] = { root: this, path: [], names: [], target: ir.name } satisfies PathState;
+    model[PATH] = { root: this, path: [], names: [], target: this.label } satisfies PathState;
     const name = ir.name;
     model["_meta"] = this;
     model["DoesNotExist"] = { [`${name}.DoesNotExist`]: class extends DoesNotExist {} }[`${name}.DoesNotExist`];
@@ -364,7 +364,7 @@ export class ModelMeta implements Source {
 
   /** The identity `label.Name` that the behavior records of the IR use; the plain name when there is no app. */
   get label(): string {
-    return this.appLabel === "" ? this.ir.name : `${this.appLabel}.${this.ir.name}`;
+    return irIdentity(this.ir);
   }
 
   get table(): string {
@@ -862,24 +862,26 @@ export class Registry {
   /** The value classes of the nested types, by name. */
   valueClasses(): Record<string, unknown> {
     this.built ??= buildTypes([...this.types.values()], (n) => this.enumValues.get(n));
-    return Object.fromEntries([...this.built].map(([k, t]) => [k, t.cls]));
+    return Object.fromEntries([...this.built.values()].map((t) => [t.name, t.cls]));
   }
 
   /** @internal */
   addType(t: IRType): void {
-    const known = this.types.get(t.name);
+    const identity = irIdentity(t);
+    const known = this.types.get(identity);
     if (known && JSON.stringify(known) !== JSON.stringify(t)) {
-      throw new TypeError(`a type named ${t.name} is already registered`);
+      throw new TypeError(`a type named ${identity} is already registered`);
     }
     if (!known) {
-      this.types.set(t.name, t);
+      this.types.set(identity, t);
       this.built = undefined;
       this.nativeSchema = undefined;
     }
   }
 
+  /** The model with the identity `label.Name` (the plain name when the model has no app). */
   get(name: string): ModelMeta {
-    const m = this.models.get(name) ?? [...this.models.values()].find((x) => x.label === name);
+    const m = this.models.get(name);
     if (!m) {
       throw new TypeError(`unknown model ${JSON.stringify(name)}; is its module imported?`);
     }
@@ -896,10 +898,10 @@ export class Registry {
 
   /** @internal */
   add(meta: ModelMeta): void {
-    if (this.models.has(meta.name)) {
-      throw new TypeError(`a model named ${meta.name} is already registered`);
+    if (this.models.has(meta.label)) {
+      throw new TypeError(`a model named ${meta.label} is already registered`);
     }
-    this.models.set(meta.name, meta);
+    this.models.set(meta.label, meta);
     this.nativeSchema = undefined;
   }
 
@@ -912,12 +914,13 @@ export class Registry {
 
   /** @internal */
   addEnum(e: IREnum): void {
-    const known = this.enums.get(e.name);
+    const identity = irIdentity(e);
+    const known = this.enums.get(identity);
     if (known && JSON.stringify(known) !== JSON.stringify(e)) {
-      throw new TypeError(`an enum named ${e.name} is already registered`);
+      throw new TypeError(`an enum named ${identity} is already registered`);
     }
-    this.enums.set(e.name, e);
-    if (!this.enumValues.has(e.name)) this.enumValues.set(e.name, Object.freeze(Object.fromEntries(e.values.map((v) => [v.name, v.value]))));
+    this.enums.set(identity, e);
+    if (!this.enumValues.has(identity)) this.enumValues.set(identity, Object.freeze(Object.fromEntries(e.values.map((v) => [v.name, v.value]))));
     this.nativeSchema = undefined;
   }
 
@@ -1121,9 +1124,11 @@ export function define(
     reg.addType(t);
   }
   const out: Record<string, ModelClass<ModelSpec> & Record<string, unknown>> = {};
+  const labels: [string, string][] = [];
   for (const m of ir.models) {
-    if (destination.has(m.name)) {
-      if (JSON.stringify(m) !== JSON.stringify(destination.get(m.name).ir)) throw new TypeError(`extension changed existing model ${m.name}; define dependent schemas together in a new registry`);
+    const identity = irIdentity(m);
+    if (destination.has(identity)) {
+      if (JSON.stringify(m) !== JSON.stringify(destination.get(identity).ir)) throw new TypeError(`extension changed existing model ${m.name}; define dependent schemas together in a new registry`);
       continue;
     }
     const meta = new ModelMeta(m, reg);
@@ -1145,17 +1150,18 @@ export function define(
       meta.inputFieldList = meta.publicList.filter((f) => !computed.has(f.ir) && !meta.generated.has(f.name));
       meta.inputFields = new Map(meta.inputFieldList.map((f) => [f.name, f]));
     }
-    const ids = members[m.name];
+    const ids = members[identity];
     if (ids?.length) applyExtensions(meta, ids, extensions, packaged, hostQuerySetMember, hostBoundMember);
     Object.defineProperty(meta.Row, "meta", { value: meta });
     reg.add(meta);
     out[m.name] = meta.model;
+    labels.push([m.name, identity]);
   }
   const flags = JSON.parse(reg.prepareFrom(prepared, hookPackages(ir.behavior as Parameters<typeof hookPackages>[0], options.extensionSchema)).readFlags()) as Record<string, { filtered: boolean; indexes?: string[] }>;
-  for (const name of Object.keys(out)) {
-    const meta = reg.get(name);
-    meta.filtered = flags[name]?.filtered ?? false;
-    meta.indexNames = flags[name]?.indexes ?? [];
+  for (const [name, label] of labels) {
+    const meta = reg.get(label);
+    meta.filtered = flags[label]?.filtered ?? false;
+    meta.indexNames = flags[label]?.indexes ?? [];
     // a field named `indexes` keeps its column
     if (!("indexes" in meta.model)) {
       const refs = Object.fromEntries(meta.indexNames.map((n) => [n, new IndexRef(name, n)]));

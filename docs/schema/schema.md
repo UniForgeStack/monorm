@@ -648,6 +648,9 @@ followers User[]  @relation(through: Follow, through_fields: [followee, follower
   query it directly too. Filters, aggregates and `load()` go through it in one
   hop (see [`python-api.md`](../api/python-api.md)). Prisma's implicit many-to-many (no join
   model) isn't supported.
+  A join model gets a back relation for each key like any foreign key. When both keys point at
+  one model (followers), name a back relation for each, such as `follows_out Follow[] @relation("follower")`:
+  two default back names (`follow_set`) clash and the build fails.
 
 #### Linked relations
 

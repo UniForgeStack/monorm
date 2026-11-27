@@ -119,7 +119,7 @@ ALTER TABLE app_employee DROP CONSTRAINT app_employee_person_ptr_id_fkey,
 | Composed models | A composed model has one row in the root table and one row in each level table. | Make the Django models read-only in the Django admin. The ORM runs the writes of several tables. |
 | File fields | A `Json` column (`jsonb` on PostgreSQL) that holds a storage reference. Django does not upload. | Map it with `JSONField`, and make it read-only in the Django admin. |
 | Proto fields | A `bytea` column that holds an encoded message. | Map it with `BinaryField`, and make it read-only in the Django admin. |
-| Generic relations | monorm has no content-type table. The type column is an integer enum from `schema.identities.json`, not a `django_content_type` id. | Do not use `GenericForeignKey` on these tables. Read the two columns as plain fields. |
+| Generic relations | monorm has no content-type table. The type column is an integer enum from `monorm.identities.json`, not a `django_content_type` id. | Do not use `GenericForeignKey` on these tables. Read the two columns as plain fields. |
 
 ### Django tests
 

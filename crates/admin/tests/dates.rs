@@ -1,4 +1,5 @@
 //! The `dates` route of the date drill-down: range, counts per period, filters, row scope, field permissions and the statement count.
+mod common;
 use std::sync::Arc;
 
 use monorm_admin::{call, Site};
@@ -7,61 +8,13 @@ use monorm_engine::db::{self, Executor};
 use monorm_engine::trace::{self, Trace};
 use serde_json::{json, Value};
 
-const ADMIN: &str = include_str!("../../../apps/admin/schema.prisma");
-const AUTH: &str = r#"
-model User {
-  id           Int          @id @default(autoincrement())
-  username     String       @unique
-  is_active    Boolean      @default(true)
-  is_superuser Boolean      @default(false)
-  roles        Role[]       @relation(through: UserRole)
-  permissions  Permission[] @relation(through: UserPermission)
-}
-
-model Role {
-  id          Int          @id @default(autoincrement())
-  name        String       @unique
-  permissions Permission[] @relation(through: RolePermission)
-}
-
-model Permission {
-  id       Int    @id @default(autoincrement())
-  label    String
-  codename String
-  name     String
-  @@unique([label, codename])
-}
-
-model RolePermission {
-  id            Int        @id @default(autoincrement())
-  role_id       Int
-  permission_id Int
-  role          Role       @relation(fields: [role_id], references: [id], onDelete: Cascade)
-  permission    Permission @relation(fields: [permission_id], references: [id], onDelete: Cascade)
-}
-
-model UserRole {
-  id      Int  @id @default(autoincrement())
-  user_id Int
-  role_id Int
-  user    User @relation(fields: [user_id], references: [id], onDelete: Cascade)
-  role    Role @relation(fields: [role_id], references: [id], onDelete: Cascade)
-}
-
-model UserPermission {
-  id            Int        @id @default(autoincrement())
-  user_id       Int
-  permission_id Int
-  user          User       @relation(fields: [user_id], references: [id], onDelete: Cascade)
-  permission    Permission @relation(fields: [permission_id], references: [id], onDelete: Cascade)
-}
-"#;
+const ADMIN: &str = common::ADMIN_AUTH;
 
 fn schema() -> Arc<Schema> {
     let source = format!(
-        "datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Event {{\n  id       Int       @id\n  title    String\n  owner_id Int\n  at       DateTime\n  day      DateTime? @db.Date\n  seen     DateTime?\n  @@index([at])\n  @@map(\"events\")\n}}\n{AUTH}\n{ADMIN}"
+        "datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Event {{\n  id       Int       @id\n  title    String\n  owner_id Int\n  at       DateTime\n  day      DateTime? @db.Date\n  seen     DateTime?\n  @@index([at])\n  @@map(\"events\")\n}}\n{ADMIN}"
     );
-    Arc::new(dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1)
+    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
 }
 
 async fn database() -> Arc<dyn Executor> {

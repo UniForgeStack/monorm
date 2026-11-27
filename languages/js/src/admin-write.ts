@@ -178,7 +178,7 @@ export class Context {
     if (this.userAgent !== null) extra["user_agent"] = this.userAgent;
     Object.assign(extra, options.changes ?? {});
     const action = options.action ?? (this.op || "service");
-    const resource = meta !== null && meta.name !== this.meta?.name ? meta.name : this.resource || meta?.name || "";
+    const resource = meta !== null && meta.label !== this.meta?.label ? meta.label : this.resource || meta?.label || "";
     const scalars = key === null || Object.keys(key).length === 0 ? null : Object.values(meta === null ? key : keyScalars(meta, key)).map((v) => String(v));
     this.audits.push({ action, resource, key: scalars, changes: extra });
     this.audited = true;
@@ -259,7 +259,7 @@ function scalarKey(value: unknown): unknown {
 
 async function writeLog(db: Database, user: string, action: string, resource: string, recordKey: string, label: string, changes: Readonly<Record<string, unknown>> | null): Promise<number> {
   try {
-    db.registry.get("AdminLogEntry");
+    db.registry.get("admin.AdminLogEntry");
   } catch {
     throw new Error("the admin log needs the AdminLogEntry model: import the admin app schema");
   }
@@ -420,7 +420,7 @@ function contextOf(database: Database, args: Loose, meta: ModelMeta, models: Rea
     auditInputs: args.audit_inputs ?? null,
     database,
     key: args.key,
-    resource: args.resource ?? meta.name,
+    resource: args.resource ?? meta.label,
     op: args.op ?? "",
     ip: args.ip,
     userAgent: args.user_agent,
@@ -484,7 +484,7 @@ async function writeAudit(database: Database, meta: ModelMeta, args: Loose): Pro
   const changes: Record<string, unknown> = { request_id: args.request_id ?? "", inputs: { ...(args.audit_inputs ?? {}) }, service: false };
   if (args.ip !== undefined && args.ip !== null) changes["ip"] = args.ip;
   if (args.user_agent !== undefined && args.user_agent !== null) changes["user_agent"] = args.user_agent;
-  return writeLog(database, userKey(args.user ?? {}), args.op, args.resource || meta.name, args.key_text ?? "", "", changes);
+  return writeLog(database, userKey(args.user ?? {}), args.op, args.resource || meta.label, args.key_text ?? "", "", changes);
 }
 
 /** A row of an `update_rows` call answered a failure: it ends the loop and rolls the transaction back. */

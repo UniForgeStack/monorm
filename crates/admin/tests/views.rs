@@ -1,5 +1,6 @@
 //! A view field: the host shows stored bytes as JSON (or as text) in the list and the detail, and the admin
 //! carries the JSON of a write and of a conflict. SQLite in memory with a fake host that stores JSON as bytes.
+mod common;
 use std::sync::{Arc, Mutex};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -8,7 +9,7 @@ use monorm_core::{dsl, migrate, schema::Schema};
 use monorm_engine::db::{self, Executor};
 use serde_json::{json, Value};
 
-const ADMIN: &str = include_str!("../../../apps/admin/schema.prisma");
+const ADMIN: &str = common::ADMIN;
 const MODELS: &str = r#"
 datasource db {
   provider = "sqlite"
@@ -63,7 +64,7 @@ struct World {
 }
 
 fn schema() -> Arc<Schema> {
-    Arc::new(dsl::check(dsl::compile(&format!("{MODELS}\n{ADMIN}"), None).unwrap()).unwrap().1)
+    Arc::new(dsl::check(common::compile(&format!("{MODELS}\n{ADMIN}")).unwrap()).unwrap().1)
 }
 
 fn config(views: Value) -> Value {

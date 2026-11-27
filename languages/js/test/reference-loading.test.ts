@@ -365,6 +365,9 @@ model KParent {
  at DateTime @unique
  amount Decimal @unique
  num Int @unique
+ byDateChildren KChild[] @relation("byDate")
+ byDecimalChildren KChild[] @relation("byDecimal")
+ byIntChildren KChild[] @relation("byInt")
  @@map("ref04k_parents")
 }
 model KChild {
@@ -372,9 +375,9 @@ model KChild {
  at DateTime
  amount Decimal
  num Int
- byDate KParent @relation(fields: [at], references: [at])
- byDecimal KParent @relation(fields: [amount], references: [amount])
- byInt KParent @relation(fields: [num], references: [num])
+ byDate KParent @relation("byDate", fields: [at], references: [at])
+ byDecimal KParent @relation("byDecimal", fields: [amount], references: [amount])
+ byInt KParent @relation("byInt", fields: [num], references: [num])
  @@map("ref04k_children")
 }`;
 for (const name of ["byDate", "byDecimal", "byInt"]) {

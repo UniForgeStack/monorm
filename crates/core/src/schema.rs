@@ -1,6 +1,6 @@
 //! Validated, indexed form of [`SchemaIr`] used by the planner.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::ir::{ColType, EnumIr, EnumStorage, ExtensionIr, FieldIr, FunctionIr, ModelIr, RelKind, RelationIr, RelationSide, SchemaIr};
 
@@ -183,7 +183,7 @@ pub struct Schema {
     pub functions: Vec<FunctionIr>,
     pub partitions: Vec<crate::ir::PartitionIr>,
     pub catalog: Vec<ExtensionIr>,
-    /// Model position by identity, and by plain name for a name that one model owns.
+    /// Model position by identity.
     model_index: HashMap<String, usize>,
     storage: Option<Box<Schema>>,
     pub owner_links: Vec<crate::behavior::PreparedOwnerLink>,
@@ -369,8 +369,8 @@ impl Schema {
 
     /// Rules on the table a logical model writes, including a proxy's root table.
     pub fn rules_for_model(&self, index: usize) -> impl Iterator<Item = &monorm::writes::WriteRule> {
-        let owner = &self.physical().models[self.model(index).owner.0].ir.name;
-        self.write_rules.iter().filter(move |rule| rule.model == *owner)
+        let owner = self.physical().models[self.model(index).owner.0].ir.identity();
+        self.write_rules.iter().filter(move |rule| rule.model == owner)
     }
 
     /// The physical table rules that a scope for these logical models may skip.
@@ -421,7 +421,7 @@ impl Schema {
             None => None,
         };
         crate::features::validate(&ir)?;
-        let mut model_index: HashMap<String, usize> = ir
+        let model_index: HashMap<String, usize> = ir
             .models
             .iter()
             .enumerate()
@@ -429,15 +429,6 @@ impl Schema {
             .collect();
         if model_index.len() != ir.models.len() {
             return Err("duplicate model identity in schema".into());
-        }
-        // A plain name finds the one model of that name: a lookup by a plain name keeps working while only one app has it.
-        let mut shared: HashSet<&str> = HashSet::new();
-        let mut plain: HashMap<&str, usize> = HashMap::new();
-        for (i, m) in ir.models.iter().enumerate() {
-            if plain.insert(&m.name, i).is_some() { shared.insert(&m.name); }
-        }
-        for (name, i) in plain {
-            if !shared.contains(name) { model_index.entry(name.to_owned()).or_insert(i); }
         }
         let mut field_adapters = crate::field_adapters::prepare(&ir)?.into_iter();
         let enums = ir.enums;
@@ -631,6 +622,11 @@ impl Schema {
 
     pub fn model_idx(&self, name: &str) -> Result<usize> {
         self.model_index.get(name).copied().ok_or_else(|| format!("unknown model {name:?}"))
+    }
+
+    /// The name that the engine and a user see for the model: its identity.
+    pub fn model_label(&self, idx: usize) -> String {
+        self.models[idx].ir.identity()
     }
 
     pub fn model(&self, idx: usize) -> &Model {

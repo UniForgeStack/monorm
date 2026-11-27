@@ -1,5 +1,6 @@
 //! Custom routes: the match, the 401 / 403 / 404 / 405, the audit row of a denial, the request the host sees,
 //! the JSON and the stream answers, and the build errors, on SQLite in memory with a fake host.
+mod common;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
@@ -17,59 +18,11 @@ use monorm_engine::db::{self, Executor};
 use monorm_engine::trace::{wrap, Trace};
 use serde_json::{json, Value};
 
-const ADMIN: &str = include_str!("../../../apps/admin/schema.prisma");
-const AUTH: &str = r#"
-model User {
-  id           Int          @id @default(autoincrement())
-  username     String       @unique
-  is_active    Boolean      @default(true)
-  is_superuser Boolean      @default(false)
-  roles        Role[]       @relation(through: UserRole)
-  permissions  Permission[] @relation(through: UserPermission)
-}
-
-model Role {
-  id          Int          @id @default(autoincrement())
-  name        String       @unique
-  permissions Permission[] @relation(through: RolePermission)
-}
-
-model Permission {
-  id       Int    @id @default(autoincrement())
-  label    String
-  codename String
-  name     String
-  @@unique([label, codename])
-}
-
-model RolePermission {
-  id            Int        @id @default(autoincrement())
-  role_id       Int
-  permission_id Int
-  role          Role       @relation(fields: [role_id], references: [id], onDelete: Cascade)
-  permission    Permission @relation(fields: [permission_id], references: [id], onDelete: Cascade)
-}
-
-model UserRole {
-  id      Int  @id @default(autoincrement())
-  user_id Int
-  role_id Int
-  user    User @relation(fields: [user_id], references: [id], onDelete: Cascade)
-  role    Role @relation(fields: [role_id], references: [id], onDelete: Cascade)
-}
-
-model UserPermission {
-  id            Int        @id @default(autoincrement())
-  user_id       Int
-  permission_id Int
-  user          User       @relation(fields: [user_id], references: [id], onDelete: Cascade)
-  permission    Permission @relation(fields: [permission_id], references: [id], onDelete: Cascade)
-}
-"#;
+const ADMIN: &str = common::ADMIN_AUTH;
 
 fn schema() -> Arc<Schema> {
-    let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n{AUTH}\n{ADMIN}");
-    Arc::new(dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1)
+    let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n{ADMIN}");
+    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
 }
 
 /// Answers each route function with a canned envelope, and holds the streams that it opened.
@@ -360,23 +313,23 @@ fn a_route_under_a_second_label_is_allowed_when_a_resource_uses_it() {
 
 #[test]
 fn the_built_in_pages_sit_in_one_group_that_a_site_with_its_own_groups_need_not_list() {
-    let all = ["Note", "User", "Role", "Permission", "UserRole", "AdminLogEntry"];
+    let all = ["Note", "auth.User", "auth.Role", "auth.Permission", "auth.UserRole", "admin.AdminLogEntry"];
     let group_of = |site: &Site| {
         let names: Vec<String> = site.resources.iter().filter(|r| r.group.as_deref() == Some("Users and access")).map(|r| r.name.clone()).collect();
         names
     };
-    let plain = Site::build(schema(), &json!({"resources": [{"model": "Note"}, {"model": "User"}]}).to_string()).unwrap();
+    let plain = Site::build(schema(), &json!({"resources": [{"model": "Note"}, {"model": "auth.User"}]}).to_string()).unwrap();
     let in_group = group_of(&plain);
-    assert!(in_group.contains(&"AdminLogEntry".to_owned()) && in_group.contains(&"Role".to_owned()) && in_group.contains(&"Permission".to_owned()) && in_group.contains(&"User".to_owned()), "{in_group:?}");
+    assert!(in_group.contains(&"admin.AdminLogEntry".to_owned()) && in_group.contains(&"auth.Role".to_owned()) && in_group.contains(&"auth.Permission".to_owned()) && in_group.contains(&"auth.User".to_owned()), "{in_group:?}");
     assert!(!in_group.contains(&"Note".to_owned()));
     let nav = plain.nav(&all);
     assert_eq!(nav[0]["group"], Value::Null);
     assert_eq!(nav[1]["group"], "Users and access");
-    let own = Site::build(schema(), &json!({"groups": ["Content"], "resources": [{"model": "Note", "group": "Content"}, {"model": "User"}]}).to_string()).unwrap();
+    let own = Site::build(schema(), &json!({"groups": ["Content"], "resources": [{"model": "Note", "group": "Content"}, {"model": "auth.User"}]}).to_string()).unwrap();
     let nav = own.nav(&all);
     assert_eq!((nav[0]["group"].as_str(), nav[1]["group"].as_str()), (Some("Content"), Some("Users and access")));
-    let moved = Site::build(schema(), &json!({"groups": ["Content"], "resources": [{"model": "Note", "group": "Content"}, {"model": "Role", "group": "Content"}]}).to_string()).unwrap();
-    assert_eq!(moved.resource("Role").unwrap().group.as_deref(), Some("Content"));
+    let moved = Site::build(schema(), &json!({"groups": ["Content"], "resources": [{"model": "Note", "group": "Content"}, {"model": "auth.Role", "group": "Content"}]}).to_string()).unwrap();
+    assert_eq!(moved.resource("auth.Role").unwrap().group.as_deref(), Some("Content"));
 }
 
 // The grants read is the only statement of a served route; a denial adds the audit write.

@@ -1,4 +1,5 @@
 //! Inlines: a to-many relation edited in place on the detail page of its parent, with the page of the child, on SQLite in memory.
+mod common;
 use std::sync::{Arc, Mutex};
 
 use monorm_admin::{call_body, call_full, AuthConfig, BoxFuture, BridgeError, CallContext, HostBridge, Security, SecurityOptions, Site};
@@ -6,56 +7,8 @@ use monorm_core::{dsl, migrate, schema::Schema};
 use monorm_engine::db::{self, Executor};
 use serde_json::{json, Value};
 
-const ADMIN: &str = include_str!("../../../apps/admin/schema.prisma");
+const ADMIN: &str = common::ADMIN_AUTH;
 // The shape of apps/auth without its extension attributes.
-const AUTH: &str = r#"
-model User {
-  id           Int          @id @default(autoincrement())
-  username     String       @unique
-  is_active    Boolean      @default(true)
-  is_superuser Boolean      @default(false)
-  roles        Role[]       @relation(through: UserRole)
-  permissions  Permission[] @relation(through: UserPermission)
-}
-
-model Role {
-  id          Int          @id @default(autoincrement())
-  name        String       @unique
-  permissions Permission[] @relation(through: RolePermission)
-}
-
-model Permission {
-  id       Int    @id @default(autoincrement())
-  label    String
-  codename String
-  name     String
-  @@unique([label, codename])
-}
-
-model RolePermission {
-  id            Int        @id @default(autoincrement())
-  role_id       Int
-  permission_id Int
-  role          Role       @relation(fields: [role_id], references: [id], onDelete: Cascade)
-  permission    Permission @relation(fields: [permission_id], references: [id], onDelete: Cascade)
-}
-
-model UserRole {
-  id      Int  @id @default(autoincrement())
-  user_id Int
-  role_id Int
-  user    User @relation(fields: [user_id], references: [id], onDelete: Cascade)
-  role    Role @relation(fields: [role_id], references: [id], onDelete: Cascade)
-}
-
-model UserPermission {
-  id            Int        @id @default(autoincrement())
-  user_id       Int
-  permission_id Int
-  user          User       @relation(fields: [user_id], references: [id], onDelete: Cascade)
-  permission    Permission @relation(fields: [permission_id], references: [id], onDelete: Cascade)
-}
-"#;
 const MODELS: &str = r#"
 datasource db {
   provider = "sqlite"
@@ -103,8 +56,8 @@ model Book {
 "#;
 
 fn schema() -> Arc<Schema> {
-    let source = format!("{MODELS}\n{AUTH}\n{ADMIN}");
-    Arc::new(dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1)
+    let source = format!("{MODELS}\n{ADMIN}");
+    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
 }
 
 fn build(config: Value) -> Result<Site, String> {

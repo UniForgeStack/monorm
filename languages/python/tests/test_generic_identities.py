@@ -35,7 +35,7 @@ async def test_runtime_and_generated_identities_roundtrip(tmp_path, url, provide
         f'datasource db {{\nprovider = "{provider}"\n}}\nmodel Post {{\nid Int @id\n@@map("identity08_posts")\n}}\nmodel Tag {{\nid Int @id\nkind ContentType\nobject_id Int\n@@map("identity08_tags")\n}}'
     )
     generate(schema)
-    frozen = schema.with_suffix(".identities.json").read_bytes()
+    frozen = schema.with_name("monorm.identities.json").read_bytes()
     registry = monorm.Registry()
     models = monorm.load(schema, registry=registry)
     assert registry.ir()["identities"] == json.loads(frozen)
@@ -62,7 +62,7 @@ async def test_runtime_and_generated_identities_roundtrip(tmp_path, url, provide
         generated = monorm.define(payload, registry=copied)
         assert copied.ir()["identities"] == registry.ir()["identities"]
         assert generated["ContentType"].Post == models["ContentType"].Post
-        assert schema.with_suffix(".identities.json").read_bytes() == frozen
+        assert schema.with_name("monorm.identities.json").read_bytes() == frozen
     finally:
         await db.drop_tables()
         await db.close()
@@ -75,7 +75,7 @@ def test_missing_stale_or_conflicting_manifest_fails_before_definition(tmp_path)
     with pytest.raises(monorm.SchemaError, match="monorm identities"):
         monorm.load(schema, registry=monorm.Registry())
     generate(schema)
-    manifest_path = schema.with_suffix(".identities.json")
+    manifest_path = schema.with_name("monorm.identities.json")
     manifest = json.loads(manifest_path.read_text())
     manifest["entries"][1]["id"] = manifest["entries"][0]["id"]
     manifest_path.write_text(json.dumps(manifest))

@@ -1,4 +1,5 @@
 //! Login, sessions and HTTP security through the served router, with a mock host behind the bridge.
+mod common;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -14,7 +15,7 @@ use monorm_engine::db::{self, Driver};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-const APP: &str = include_str!("../../../apps/admin/schema.prisma");
+const APP: &str = common::ADMIN;
 const SECRET: &[u8] = b"0123456789abcdef0123456789abcdef";
 const LOGIN: &str = "/admin/api/login";
 
@@ -117,7 +118,7 @@ async fn sibling(first: &Rig, provider: &str) -> Rig {
 
 async fn build(driver: Arc<dyn Driver>, provider: &str, options: SecurityOptions, fresh: bool, mut config: Value) -> Rig {
     let source = format!("datasource db {{\n  provider = \"{provider}\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n{APP}");
-    let schema: Arc<Schema> = Arc::new(dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1);
+    let schema: Arc<Schema> = Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1);
     if fresh {
         for step in migrate::plan(&schema, &Default::default()).unwrap().up {
             driver.batch(step.sql).await.unwrap();
@@ -745,7 +746,7 @@ async fn a_host_failure_answers_500_and_leaves_no_audit_row() {
     opts.log = monorm_admin::service::Logger::new(|_| {});
     opts.auth = Some(AuthConfig { security: rig.security.clone(), bridge: Arc::new(Broken) });
     let site = Arc::new(Site::build(
-        Arc::new(dsl::check(dsl::compile(&format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n{APP}"), None).unwrap()).unwrap().1),
+        Arc::new(dsl::check(common::compile(&format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n{APP}")).unwrap()).unwrap().1),
         &json!({"resources": [{"model": "Note"}]}).to_string(),
     ).unwrap());
     let router = service(site, rig.driver.clone(), opts);

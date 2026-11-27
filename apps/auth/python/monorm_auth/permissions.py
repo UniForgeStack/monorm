@@ -20,7 +20,7 @@ def split_perm(perm: str) -> tuple[str, str]:
 
 
 def _active_model(name: str, registry: Registry | None = None) -> Any:
-    """The model class for `name`: the model that overrides it (`@@inherit.override`), else `name` itself.
+    """The model class for the auth model `name`: the model that overrides it (`@@inherit.override`), else `auth.<name>`.
 
     The app does not depend on the `monorm-inherit` package, so it reads `model_overrides` itself.
     """
@@ -28,8 +28,8 @@ def _active_model(name: str, registry: Registry | None = None) -> Any:
 
     reg = registry if registry is not None else default_registry
     overrides: dict[str, str] = behavior_value("model_overrides", reg) or {}
-    # the auth models have the identity `auth.<name>`; an app of the project without a label keeps the plain name
-    return reg.get(overrides.get(f"auth.{name}") or overrides.get(name) or name)
+    identity = f"auth.{name}"
+    return reg.get(overrides.get(identity) or identity)
 
 
 def model_permission_names(models: Iterable[type[Any]], label: str) -> list[str]:

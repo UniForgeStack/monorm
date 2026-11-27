@@ -153,7 +153,7 @@ fn has_replace(children: &[(String, Node)]) -> bool {
 
 impl<'s> Planner<'s> {
     fn type_named(&self, name: &str) -> Result<&'s TypeIr> {
-        self.schema.types.iter().find(|t| t.name == name).ok_or_else(|| Error::query(format!("unknown nested type {name}")))
+        self.schema.types.iter().find(|t| t.identity() == name).ok_or_else(|| Error::query(format!("unknown nested type {name}")))
     }
 
     /// The nested type at `sub` below `nested`, if the path names one (not a list).

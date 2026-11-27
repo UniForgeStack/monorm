@@ -5,8 +5,12 @@ use monorm_engine::db::Executor;
 
 use crate::sql::quote;
 
-/// The models of the `app:admin` schema.
-pub const MODELS: [&str; 3] = ["AdminLogEntry", "UserPreference", "AdminSessionRevocation"];
+/// The identities of the models of the `app:admin` schema; the schema declares the label `admin`.
+pub const MODELS: [&str; 3] = [LOG, "admin.UserPreference", REVOCATION];
+/// The identity of the admin log model.
+pub const LOG: &str = "admin.AdminLogEntry";
+/// The identity of the model of revoked admin sessions.
+pub const REVOCATION: &str = "admin.AdminSessionRevocation";
 
 /// Fails with a clear message when the schema lacks an admin model or the database lacks its table.
 pub async fn check(schema: &Schema, conn: &dyn Executor) -> Result<(), String> {

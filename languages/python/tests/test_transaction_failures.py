@@ -230,6 +230,8 @@ model Person {
   id        BigInt   @id @default(autoincrement())
   name      String
   following Person[] @relation(through: Follow, through_fields: [follower, followee])
+  follows_out Follow[] @relation("follower")
+  follows_in  Follow[] @relation("followee")
 }
 
 model Follow {

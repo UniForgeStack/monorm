@@ -65,6 +65,7 @@ class NestedType:
 
     def __init__(self, ir: dict[str, Any], types: dict[str, NestedType], enums: Mapping[str, type[enum.Enum]]) -> None:
         self.name: str = ir["name"]
+        self.identity: str = f"{ir['app']}.{ir['name']}" if ir.get("app") else ir["name"]
         self.subs: tuple[_Sub, ...] = tuple(_Sub(f) for f in ir["fields"])
         self.by_name = {s.name: s for s in self.subs}
         self.types = types
@@ -449,7 +450,7 @@ def build_types(
     types: dict[str, NestedType] = {}
     for ir in irs:
         t = NestedType(ir, types, enums)
-        types[t.name] = t
+        types[t.identity] = t
         ns: dict[str, Any] = {"__slots__": tuple(s.name for s in t.subs), "_type": t, "__match_args__": ()}
         if module is not None:
             ns["__module__"] = module

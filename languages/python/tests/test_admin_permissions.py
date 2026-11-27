@@ -15,7 +15,7 @@ SCHEMA = """datasource db {
 import "app:monorm-auth" (prefix: "auth_")
 import "app:monorm-admin" (prefix: "admin_")
 """
-ROLES = "/admin/api/resources/Role"
+ROLES = "/admin/api/resources/auth.Role"
 LIST = "/admin/api/resources"
 
 
@@ -146,9 +146,9 @@ async def test_a_role_grant_reads_and_a_missing_grant_is_a_403_with_an_audit_row
     ann = await grant(db, models, "ann", ["admin.access", "admin.read_role"])
     bob = await grant(db, models, "bob", ["admin.read_role"])
     assert (await site.test_client(db, user={"key": ann}).get(ROLES)).status == 200
-    assert (await site.test_client(db, user={"key": ann}).get("/admin/api/resources/Permission")).status == 403
+    assert (await site.test_client(db, user={"key": ann}).get("/admin/api/resources/auth.Permission")).status == 403
     assert (await site.test_client(db, user={"key": bob}).get(ROLES)).status == 403
-    assert await audit(db, models) == [(str(ann), "permission_denied", "Permission"), (str(bob), "permission_denied", "")]
+    assert await audit(db, models) == [(str(ann), "permission_denied", "auth.Permission"), (str(bob), "permission_denied", "")]
 
 
 async def test_manage_includes_read_and_model_view_or_change_reads(world):
@@ -174,7 +174,7 @@ async def test_a_superuser_has_everything_but_allow_limits_it_and_an_inactive_us
     limited.register(models["Permission"])
     assert (await limited.test_client(db, user=su).get(ROLES)).status == 403
     names = [r["name"] for r in (await limited.test_client(db, user=su).get(LIST)).json()["resources"]]
-    assert names == ["Permission", "AdminLogEntry", "UserRole"]
+    assert names == ["auth.Permission", "admin.AdminLogEntry", "auth.UserRole"]
 
 
 async def test_the_grants_cost_one_statement_for_a_user_and_none_for_a_superuser(world):
@@ -191,11 +191,11 @@ async def test_metadata_has_only_what_the_user_can_use_and_the_filtered_names(wo
     await site.sync_permissions(db)
     ann = await grant(db, models, "ann", ["admin.access", "admin.read_role", "admin.manage_permission"])
     body = (await site.test_client(db, user={"key": ann}).get(LIST)).json()
-    assert [r["name"] for r in body["resources"]] == ["Role", "Permission"]
+    assert [r["name"] for r in body["resources"]] == ["auth.Role", "auth.Permission"]
     assert body["permissions"] == ["admin.access", "admin.read_role", "admin.manage_permission"]
     bob = await grant(db, models, "bob", ["admin.access", "admin.read_role"])
     body = (await site.test_client(db, user={"key": bob}).get(LIST)).json()
-    assert [r["name"] for r in body["resources"]] == ["Role"]
+    assert [r["name"] for r in body["resources"]] == ["auth.Role"]
     assert (await site.test_client(db, user={"key": 999}).get(LIST)).status == 403
 
 

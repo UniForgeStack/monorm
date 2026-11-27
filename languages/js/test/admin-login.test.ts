@@ -398,7 +398,7 @@ for (const provider of PROVIDERS) {
       let queries = 0;
       const stop = db.onQuery(() => { queries++; });
       try {
-        const reply = await actor.post("/admin/api/actions/User/set_password", {
+        const reply = await actor.post("/admin/api/actions/auth.User/set_password", {
           json: { keys, inputs: { new_password: first, new_password_again: second } },
         });
         assert.equal(queries, statements);
@@ -428,7 +428,7 @@ for (const provider of PROVIDERS) {
     assert.ok((await getActor()).checkPassword(password));
     const rows: Loose[] = await entry.objects.using(db).filter(entry.action.in(["password_set", "password_set_failed"])).orderBy(entry.id);
     assert.deepEqual(rows.map((r) => [r.action, r.userKey, r.resource, r.recordKey]), [
-      ["password_set_failed", "1", "User", "1"], ["password_set", "1", "User", "1"],
+      ["password_set_failed", "1", "auth.User", "1"], ["password_set", "1", "auth.User", "1"],
     ]);
     assert.deepEqual(rows[0].changes.codes, weak.json().error.errors.map((e: Loose) => e.code));
     assert.ok(rows.every((r) => Object.keys(r.changes).every((name) => ["ip", "request_id", "codes"].includes(name))));
@@ -465,7 +465,7 @@ for (const provider of PROVIDERS) {
       let queries = 0;
       const stop = db.onQuery(() => { queries++; });
       try {
-        const reply = await staff.post("/admin/api/actions/User/set_password", {
+        const reply = await staff.post("/admin/api/actions/auth.User/set_password", {
           json: { keys: [String(key)], inputs: { new_password: password, new_password_again: password } },
         });
         assert.equal(reply.status, status, reply.text);
@@ -506,7 +506,7 @@ for (const provider of PROVIDERS) {
     site.register(user, { setPassword: true, actions: [reset] });
     const client = site.testClient(db, { user: { key: 1, is_superuser: true } });
     const password = "bounded-query-password";
-    const run = (key: string) => client.post("/admin/api/actions/User/set_password", {
+    const run = (key: string) => client.post("/admin/api/actions/auth.User/set_password", {
       json: { keys: [key], inputs: { new_password: password, new_password_again: password } },
     });
     const preamble = (await client.get("/admin/api/resources")).queries;

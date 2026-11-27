@@ -119,7 +119,7 @@ def inline(
     (``"edit_lines"`` becomes ``<label>.edit_lines``) that replaces the write permission of the parent. ``max`` is the row cap (1 to 200). ``page`` overrides page keys of the child:
     ``queryset``, ``can``, ``list``, ``form``, ``readonly``, ``widgets``, ``relations``, ``inputs`` and ``check_messages``.
     """
-    _admin_call(_native.AdminConfigBuilder.check_inline, model.__name__, save, style)
+    _admin_call(_native.AdminConfigBuilder.check_inline, model._meta.label, save, style)
     return InlineDef(model, via, save, permission, style, max, label, collapsed, delete, page)
 
 
@@ -170,9 +170,9 @@ def _ref(ref: Any) -> Any:
     if isinstance(ref, str):
         return ref
     if isinstance(ref, RelationPath):
-        return {"$ref": {"model": ref._root.__name__, "path": ".".join(ref._path)}}
+        return {"$ref": {"model": ref._root._meta.label, "path": ".".join(ref._path)}}
     if isinstance(ref, ColumnRef):
-        return {"$ref": {"model": ref._root.__name__, "path": ".".join((*ref._path, ref._field.name))}}
+        return {"$ref": {"model": ref._root._meta.label, "path": ".".join((*ref._path, ref._field.name))}}
     return {"$host": type(ref).__name__}
 
 
@@ -316,7 +316,7 @@ def _queryset(model: type[Model], config: Any, fns: _Fns) -> dict[str, Any]:
         return {"$host": type(config).__name__}
     qs = config._qs
     body: dict[str, Any] = {
-        "model": qs.model.__name__,
+        "model": qs.model._meta.label,
         "load": bool(qs._loads or qs._model_fields is not None or qs._related or qs._prefetch),
         "slice": qs._limit is not None or qs._offset is not None,
         "join": qs._from is not None or bool(qs._joins),
@@ -817,8 +817,8 @@ class Admin:
     def register(self, model: type[Model], config: ResourceConfig | None = None) -> None:
         """Makes ``model`` a resource. Once any model is registered, only registered models are resources."""
         config = config or {}
-        _admin_call(self._builder.register, model.__name__, list(config))
-        self._resources[model.__name__] = (model, config)
+        _admin_call(self._builder.register, model._meta.label, list(config))
+        self._resources[model._meta.label] = (model, config)
         self._planned = None
 
     def _fn_entry(self, fns: _Fns, fn: Any, top: bool, maker: Callable[[], Any]) -> dict[str, Any]:
@@ -895,7 +895,7 @@ class Admin:
         return resource
 
     def _inline_json(self, parent: str, d: InlineDef, fns: _Fns) -> dict[str, Any]:
-        child = d.model.__name__
+        child = d.model._meta.label
         out: dict[str, Any] = {"model": child, "save": d.save, "style": d.style, "max": d.max, "collapsed": d.collapsed, "delete": d.delete}
         for key in ("via", "permission", "label"):
             if (value := getattr(d, key)) is not None:
@@ -908,7 +908,7 @@ class Admin:
         return out
 
     def _inline_models(self) -> dict[str, type[Model]]:
-        return {d.model.__name__: d.model for parent, (_, config) in self._resources.items() for d in _inline_defs(parent, config.get("inlines", ()))}
+        return {d.model._meta.label: d.model for parent, (_, config) in self._resources.items() for d in _inline_defs(parent, config.get("inlines", ()))}
 
     def _config_json(self, registry: Registry | None = None) -> str:
         self._fns = fns = _Fns()
@@ -944,8 +944,8 @@ class Admin:
         host.update(self._fns.host(handles))
         models = self._inline_models()
         host["admin.write"] = writer_host(self._resources, models)
-        host["admin.view"] = view_host({**models, **{m.__name__: m for m, _ in self._resources.values()}})
-        files = {(model.__name__, field): storage for model, config in self._resources.values() for field, storage in _files(model.__name__, config.get("files", {})).items()}
+        host["admin.view"] = view_host({**models, **{m._meta.label: m for m, _ in self._resources.values()}})
+        files = {(model._meta.label, field): storage for model, config in self._resources.values() for field, storage in _files(model._meta.label, config.get("files", {})).items()}
         if files:
             host.update(_file_host(self._storage, files))
         if self._routes:
@@ -975,7 +975,7 @@ class Admin:
         if self._planned is None or self._planned[0] is not schema:
             self._planned = (schema, self._site(self._registry))
         try:
-            return self._planned[1].url(model.__name__, json.dumps(_key_json(key)))
+            return self._planned[1].url(model._meta.label, json.dumps(_key_json(key)))
         except ValueError as e:
             if "is not an admin resource" in str(e):
                 raise _admin_error(e) from None

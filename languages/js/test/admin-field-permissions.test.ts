@@ -415,7 +415,7 @@ for (const provider of PROVIDERS) {
     const edited = await bob.patch(`${PRODUCTS}/1`, { json: { set: { name: "lamp2", cost: 8 }, loaded: { name: "lamp", cost: 7 } } });
     assert.equal(edited.status, 200, edited.text);
     const diff = async (client: Loose): Promise<Loose> => {
-      const reply = await client.get(`${API}/resources/AdminLogEntry`);
+      const reply = await client.get(`${API}/resources/admin.AdminLogEntry`);
       assert.equal(reply.status, 200, reply.text);
       const body = reply.json();
       const cell = body.rows[0][labels(body.columns).indexOf("changes")];
@@ -424,10 +424,10 @@ for (const provider of PROVIDERS) {
     assert.deepEqual((await diff(readers.ann)).diff, { name: { from: "lamp", to: "lamp2" } });
     assert.deepEqual((await diff(readers.cy)).diff.cost, { from: 7, to: 8 });
     for (const [username, sees] of [["ann", false], ["cy", true]] as const) {
-      const detail = await readers[username].get(`${API}/resources/AdminLogEntry/1`);
+      const detail = await readers[username].get(`${API}/resources/admin.AdminLogEntry/1`);
       assert.equal(detail.status, 200, detail.text);
       assert.equal(JSON.stringify(detail.json()).includes("cost"), sees);
-      const exported = await readers[username].get(`${API}/export/AdminLogEntry`);
+      const exported = await readers[username].get(`${API}/export/admin.AdminLogEntry`);
       assert.equal(exported.status, 200, exported.text);
       assert.equal(exported.text.includes("cost"), sees);
     }

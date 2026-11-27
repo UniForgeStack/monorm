@@ -1,4 +1,5 @@
 //! Form layout and widgets: sections, read-only fields, widgets by field, type and path, and the custom form module.
+mod common;
 use std::sync::Arc;
 
 use monorm_admin::{call_body, Site};
@@ -6,7 +7,7 @@ use monorm_core::{dsl, migrate, schema::Schema};
 use monorm_engine::db::{self, Executor};
 use serde_json::{json, Value};
 
-const ADMIN: &str = include_str!("../../../apps/admin/schema.prisma");
+const ADMIN: &str = common::ADMIN;
 const MODELS: &str = r#"
 datasource db {
   provider = "sqlite"
@@ -55,7 +56,7 @@ model Stamp {
 
 fn schema() -> Arc<Schema> {
     let source = format!("{MODELS}\n{ADMIN}");
-    Arc::new(dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1)
+    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
 }
 
 struct World {

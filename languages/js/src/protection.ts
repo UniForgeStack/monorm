@@ -22,7 +22,7 @@ export function allowWrites<T>(models: readonly { readonly _meta: ModelMeta }[],
   for (const m of models as readonly unknown[]) {
     const meta = (typeof m === "object" || typeof m === "function") && m !== null ? (m as { _meta?: ModelMeta })._meta : undefined;
     if (!meta) return Promise.reject(new TypeError(`allowWrites() takes models, got ${String(m)}`));
-    names.push(meta.name);
+    names.push(meta.label);
   }
   return scope.run([...allowedWrites(), ...names], async () => await fn());
 }

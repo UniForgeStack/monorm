@@ -214,7 +214,7 @@ def load_generic(provider: str, registry: monorm.Registry) -> dict[str, Any]:
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "schema.prisma"
         path.write_text(schema("generic-relations", provider))
-        shutil.copy(HERE / "generic-relations.identities.json", Path(directory) / "schema.identities.json")
+        shutil.copy(HERE / "generic-relations.identities.json", Path(directory) / "monorm.identities.json")
         return monorm.load(path, registry=registry)
 
 

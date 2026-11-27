@@ -23,7 +23,7 @@ for (const [provider, url] of [
     const path = join(dir, "schema.prisma");
     writeFileSync(path, `datasource db {\nprovider = "${provider}"\n}\nmodel Post {\nid Int @id\n@@map("identity08_node_posts")\n}\nmodel Tag {\nid Int @id\nkind ContentType\nobject_id Int\n@@map("identity08_node_tags")\n}`);
     assert.equal(await cli(["--schema", path, "identities"]), 0);
-    const frozen = readFileSync(join(dir, "schema.identities.json"), "utf8");
+    const frozen = readFileSync(join(dir, "monorm.identities.json"), "utf8");
     const registry = new Registry();
     const models = load(path, { registry });
     const Post = models["Post"]!;
@@ -45,7 +45,7 @@ for (const [provider, url] of [
       assert.equal(((await Tag.objects.using(db).get()) as unknown as Record<string, unknown>)["objectId"], 7);
       assert.equal(await cli(["--schema", path, "generate", "typescript", "-o", join(dir, "models.ts")]), 0);
       assert.match(readFileSync(join(dir, "models.ts"), "utf8"), /Post: 1/);
-      assert.equal(readFileSync(join(dir, "schema.identities.json"), "utf8"), frozen);
+      assert.equal(readFileSync(join(dir, "monorm.identities.json"), "utf8"), frozen);
     } finally {
       await db.dropTables();
       await db.close();
@@ -61,7 +61,7 @@ test("missing or conflicting manifest fails during schema definition", async () 
     writeFileSync(path, "model Post {\nid Int @id\n}\nmodel Tag {\nid Int @id\nkind ContentType\n}");
     assert.throws(() => load(path, { registry: new Registry() }), SchemaError);
     assert.equal(await cli(["--schema", path, "identities"]), 0);
-    const file = join(dir, "schema.identities.json");
+    const file = join(dir, "monorm.identities.json");
     const value = JSON.parse(readFileSync(file, "utf8")) as { entries: { id: number }[] };
     value.entries[1]!.id = value.entries[0]!.id;
     writeFileSync(file, JSON.stringify(value));

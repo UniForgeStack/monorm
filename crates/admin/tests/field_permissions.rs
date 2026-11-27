@@ -1,4 +1,5 @@
 //! Field permissions: a view of a resource is built once per granted set, and the cost is measured.
+mod common;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
@@ -9,61 +10,13 @@ use monorm_core::{dsl, migrate, schema::Schema};
 use monorm_engine::db::{self, Driver, Executor};
 use serde_json::{json, Value};
 
-const ADMIN: &str = include_str!("../../../apps/admin/schema.prisma");
-const AUTH: &str = r#"
-model User {
-  id           Int          @id @default(autoincrement())
-  username     String       @unique
-  is_active    Boolean      @default(true)
-  is_superuser Boolean      @default(false)
-  roles        Role[]       @relation(through: UserRole)
-  permissions  Permission[] @relation(through: UserPermission)
-}
-
-model Role {
-  id          Int          @id @default(autoincrement())
-  name        String       @unique
-  permissions Permission[] @relation(through: RolePermission)
-}
-
-model Permission {
-  id       Int    @id @default(autoincrement())
-  label    String
-  codename String
-  name     String
-  @@unique([label, codename])
-}
-
-model RolePermission {
-  id            Int        @id @default(autoincrement())
-  role_id       Int
-  permission_id Int
-  role          Role       @relation(fields: [role_id], references: [id], onDelete: Cascade)
-  permission    Permission @relation(fields: [permission_id], references: [id], onDelete: Cascade)
-}
-
-model UserRole {
-  id      Int  @id @default(autoincrement())
-  user_id Int
-  role_id Int
-  user    User @relation(fields: [user_id], references: [id], onDelete: Cascade)
-  role    Role @relation(fields: [role_id], references: [id], onDelete: Cascade)
-}
-
-model UserPermission {
-  id            Int        @id @default(autoincrement())
-  user_id       Int
-  permission_id Int
-  user          User       @relation(fields: [user_id], references: [id], onDelete: Cascade)
-  permission    Permission @relation(fields: [permission_id], references: [id], onDelete: Cascade)
-}
-"#;
+const ADMIN: &str = common::ADMIN_AUTH;
 
 fn schema() -> Arc<Schema> {
     let source = format!(
-        "datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Product {{\n  id    Int    @id\n  name  String\n  code  String\n  cost  Int\n}}\n\nmodel Note {{\n  id Int @id\n}}\n{AUTH}\n{ADMIN}"
+        "datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Product {{\n  id    Int    @id\n  name  String\n  code  String\n  cost  Int\n}}\n\nmodel Note {{\n  id Int @id\n}}\n{ADMIN}"
     );
-    Arc::new(dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1)
+    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
 }
 
 fn site(schema: &Arc<Schema>) -> Arc<Site> {
@@ -169,12 +122,12 @@ async fn the_audit_log_drops_the_values_of_fields_the_reader_cannot_see() {
         let at = body["columns"].as_array().unwrap().iter().position(|c| c["field"] == "changes" || c["label"] == "changes").expect("a changes column");
         body["rows"][0][at].clone()
     };
-    let (status, ann) = list(&site, &conn, "AdminLogEntry", 1).await;
+    let (status, ann) = list(&site, &conn, "admin.AdminLogEntry", 1).await;
     assert_eq!(status, 200, "{ann}");
     assert_eq!(changes_of(&ann)["diff"], json!({"name": {"from": "a", "to": "bolt"}}), "ann may not see cost");
-    let (_, cy) = list(&site, &conn, "AdminLogEntry", 3).await;
+    let (_, cy) = list(&site, &conn, "admin.AdminLogEntry", 3).await;
     assert_eq!(changes_of(&cy)["diff"]["cost"], json!({"from": 1, "to": 5}), "cy holds see_cost");
-    let (_, di) = list(&site, &conn, "AdminLogEntry", 4).await;
+    let (_, di) = list(&site, &conn, "admin.AdminLogEntry", 4).await;
     assert_eq!(changes_of(&di)["diff"]["cost"], json!({"from": 1, "to": 5}), "a superuser sees every field");
 }
 

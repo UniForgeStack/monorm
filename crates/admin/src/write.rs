@@ -72,7 +72,7 @@ pub(crate) fn write_reason(schema: &Schema, r: &Resource, op: Op) -> Option<Stri
     let table = schema.model(r.model).table();
     schema.storage_chain(r.model).find_map(|owner| {
         schema.write_rules.iter()
-            .find(|rule| rule.model == owner.ir.name && rule.operations.contains(&event) && rule.condition.is_none()
+            .find(|rule| rule.model == owner.ir.identity() && rule.operations.contains(&event) && rule.condition.is_none()
                 && (event != ir::TriggerEvent::Update || rule.fields.is_empty())
                 && blocked_rule(schema, rule, r.allow_protected && owner.table() == table))
             .map(|rule| format!("this model is write-protected by rule {}", rule.name))
@@ -92,7 +92,7 @@ fn field_protected(schema: &Schema, r: &Resource, field: &FieldIr) -> bool {
     let storage = model.resolved_fields[position].storage;
     let table = schema.physical().model(storage.owner.0);
     let stored = &table.fields()[storage.column].name;
-    schema.write_rules.iter().any(|rule| rule.model == table.ir.name
+    schema.write_rules.iter().any(|rule| rule.model == table.ir.identity()
         && rule.operations.contains(&ir::TriggerEvent::Update)
         && rule.condition.is_none() && blocked_rule(schema, rule, r.allow_protected && table.table() == model.table())
         && rule.fields.contains(stored))
@@ -516,7 +516,7 @@ fn shape(schema: &Schema, type_name: &str, list: bool, v: &Value) -> Result<(), 
         return items.iter().enumerate().try_for_each(|(i, item)| shape(schema, type_name, false, item).map_err(|e| format!("[{i}] {e}")));
     }
     let obj = v.as_object().ok_or("must be an object")?;
-    let ty = schema.types.iter().find(|t| t.name == type_name).ok_or_else(|| format!("unknown type {type_name}"))?;
+    let ty = schema.types.iter().find(|t| t.identity() == type_name).ok_or_else(|| format!("unknown type {type_name}"))?;
     if let Some(k) = obj.keys().find(|k| !ty.fields.iter().any(|f| &f.name == *k)) {
         return Err(format!("{k}: unknown subfield"));
     }
@@ -857,7 +857,7 @@ pub(crate) async fn plain_insert(s: &State_, c: &Call<'_>, resource: &Resource, 
         row.push(Some(json::bind(col.ty.ty, v).map_err(|m| server_error(&c.meta, &m))?));
     }
     let bypass = if resource.scope_defaults.is_empty() { ir::Bypass::default() } else { ir::Bypass::Names(resource.scope_defaults.clone()) };
-    let planned = exec::plan_inserts(&site.schema, s.target, &model.ir.name, &fields, vec![row], None, &NoParams, None, true, None, &bypass);
+    let planned = exec::plan_inserts(&site.schema, s.target, &model.ir.identity(), &fields, vec![row], None, &NoParams, None, true, None, &bypass);
     let outcome = match planned {
         Ok(plans) => exec::run_inserts(c.scope.executor(), s.target, plans, false, true).await,
         Err(e) => Err(e),
@@ -1300,7 +1300,7 @@ pub(crate) async fn delete_row(s: &State_, c: &Call<'_>, resource: &Resource, re
     let filter = list::key_filter(resource, key, &mut binds).map_err(|e| list_failure(&c.meta, e))?;
     let mut filters = vec![filter];
     filters.extend(reach.rows.push(&mut binds));
-    let mut op = json!({"op": "delete", "model": site.schema.model(resource.model).ir.name, "filters": filters});
+    let mut op = json!({"op": "delete", "model": site.schema.model(resource.model).ir.identity(), "filters": filters});
     reach.rows.apply(&mut op);
     match run_mutation(site, c, s.target, op, binds).await {
         Ok(Outcome::Affected(1)) => Ok(()),
@@ -1343,7 +1343,7 @@ pub(crate) async fn update_row(s: &State_, c: &Call<'_>, resource: &Resource, re
         written.push(field);
     }
     filters.extend(reach.rows.push(&mut binds));
-    let mut op = json!({"op": "update", "model": model.ir.name, "filters": filters, "set": assignments});
+    let mut op = json!({"op": "update", "model": model.ir.identity(), "filters": filters, "set": assignments});
     reach.rows.apply(&mut op);
     match run_mutation(site, c, s.target, op, binds).await {
         Ok(Outcome::Affected(1)) => Ok(()),

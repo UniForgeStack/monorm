@@ -961,7 +961,7 @@ class QuerySet(Generic[M]):
         return ctx
 
     def _root_name(self) -> str:
-        name: str = self._model._meta.name
+        name: str = self._model._meta.label
         return name
 
     def _query_ir(
@@ -1078,7 +1078,7 @@ class QuerySet(Generic[M]):
             if not resolve(self._db)._allow_unfiltered_writes:
                 raise UnfilteredWriteError(op, self._model._meta.name)
         ctx = IRContext(self._model, params)
-        ir: dict[str, Any] = {"op": op, "model": self._model._meta.name, "filters": [f._ir(ctx) for f in self._filters]}
+        ir: dict[str, Any] = {"op": op, "model": self._model._meta.label, "filters": [f._ir(ctx) for f in self._filters]}
         if self._joins:
             ir["joins"] = []
             for cte, on, is_outer in self._joins:
@@ -1159,7 +1159,7 @@ class QuerySet(Generic[M]):
         """The select IR the engine needs to answer a defaults question: the model and the bypass."""
         return json.dumps(
             {
-                "model": self._model._meta.name,
+                "model": self._model._meta.label,
                 "without_defaults": self._without_defaults,
                 "without_root_filter": self._without_root_filter,
                 "from": None if self._from is None else "cte",

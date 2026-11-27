@@ -1,4 +1,5 @@
 //! Read-only links: a union relation and a relation with fixed conditions show as links to the related rows, on SQLite in memory.
+mod common;
 use std::sync::Arc;
 
 use monorm_admin::Site;
@@ -7,7 +8,7 @@ use monorm_core::{dsl, migrate};
 use monorm_engine::db::{self, Executor};
 use serde_json::{json, Value};
 
-const ADMIN: &str = include_str!("../../../apps/admin/schema.prisma");
+const ADMIN: &str = common::ADMIN;
 const MODELS: &str = r#"
 datasource db {
   provider = "sqlite"
@@ -37,7 +38,7 @@ fn condition(side: &str, field: &str, value: i64) -> RelationCondition {
 
 /// `Tag.target` as the union of Post (type 1) and Photo (type 2), and `Post.tags` as the tags of type 1.
 fn schema() -> Arc<monorm_core::schema::Schema> {
-    let mut ir: SchemaIr = dsl::compile(&format!("{MODELS}\n{ADMIN}"), None).unwrap();
+    let mut ir: SchemaIr = common::compile(&format!("{MODELS}\n{ADMIN}")).unwrap();
     let mut union = RelationIr::one("target", "Post", "target_id", "id");
     for (model, value) in [("Post", 1), ("Photo", 2)] {
         let mut member = RelationIr::one(&format!("target#{model}"), model, "target_id", "id");

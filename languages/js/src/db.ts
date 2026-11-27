@@ -613,7 +613,7 @@ export class Database {
    * model, and SQLite. Runs in the current transaction.
    */
   refresh(model: { readonly _meta: ModelMeta }, options: { concurrently?: boolean } = {}): Promise<void> {
-    return wait(() => this.engine.refresh(model._meta.name, options.concurrently ?? false, this.tx()));
+    return wait(() => this.engine.refresh(model._meta.label, options.concurrently ?? false, this.tx()));
   }
 
   /** `DROP TABLE ... CASCADE` every model table and drop generated functions;

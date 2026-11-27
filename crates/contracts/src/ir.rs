@@ -120,6 +120,9 @@ pub struct EnumValueIr {
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 pub struct EnumIr {
     pub name: String,
+    /// The label of the app that declares the enum; empty for an enum no app declares.
+    #[serde(skip_serializing_if = "String::is_empty", default)]
+    pub app: String,
     /// The database type name (`native` storage).
     pub db_name: String,
     #[serde(default)]
@@ -144,6 +147,9 @@ pub enum NestedStorage {
 #[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct TypeIr {
     pub name: String,
+    /// The label of the app that declares the type; empty for a type no app declares.
+    #[serde(skip_serializing_if = "String::is_empty", default)]
+    pub app: String,
     /// Default storage of every model field of this type (`@@storage`).
     #[serde(default)]
     pub storage: NestedStorage,
@@ -302,18 +308,14 @@ impl ScopeSettingsIr {
 
 impl SchemaIr {
     /// The model called `name` in the logical list, then in the storage snapshot.
-    /// `name` is an identity (`orders.Order`), or a plain name when no model has it as an identity.
-    pub fn models_named_mut<'a>(&'a mut self, name: &'a str) -> impl Iterator<Item = &'a mut ModelIr> + 'a {
-        let exact = self.models.iter().any(|m| m.identity() == name);
-        self.models.iter_mut().chain(self.behavior.storage.iter_mut().flat_map(|s| s.models.iter_mut())).filter(move |m| if exact { m.identity() == name } else { m.name == name })
+    /// `identity` is a model identity (`orders.Order`; the plain name for a model with no app).
+    pub fn models_named_mut<'a>(&'a mut self, identity: &'a str) -> impl Iterator<Item = &'a mut ModelIr> + 'a {
+        self.models.iter_mut().chain(self.behavior.storage.iter_mut().flat_map(|s| s.models.iter_mut())).filter(move |m| m.identity() == identity)
     }
 
-    /// The model with the identity `key`; else the one model with the plain name `key`.
-    pub fn find_model(&self, key: &str) -> Option<&ModelIr> {
-        self.models.iter().find(|m| m.identity() == key).or_else(|| {
-            let mut named = self.models.iter().filter(|m| m.name == key);
-            named.next().filter(|_| named.next().is_none())
-        })
+    /// The model with the identity `identity`.
+    pub fn find_model(&self, identity: &str) -> Option<&ModelIr> {
+        self.models.iter().find(|m| m.identity() == identity)
     }
 
     /// Stamps the schema contract that the IR needs, so that an older engine refuses the IR with both
@@ -563,16 +565,27 @@ pub enum NewMemberError {
     Collides,
 }
 
+/// The identity `label.Name` of the model `name` that the app `app` owns; the plain name when the app is empty.
+pub fn model_identity(app: &str, name: &str) -> String {
+    if app.is_empty() { name.to_owned() } else { format!("{app}.{name}") }
+}
+
+impl EnumIr {
+    /// `label.Name`; the plain name for an enum with no app.
+    pub fn identity(&self) -> String { model_identity(&self.app, &self.name) }
+}
+
+impl TypeIr {
+    /// `label.Name`; the plain name for a type with no app.
+    pub fn identity(&self) -> String { model_identity(&self.app, &self.name) }
+}
+
 impl ModelIr {
     /// `label.Name`; the plain name for a model with no app.
-    pub fn identity(&self) -> String {
-        if self.app.is_empty() { self.name.clone() } else { format!("{}.{}", self.app, self.name) }
-    }
+    pub fn identity(&self) -> String { model_identity(&self.app, &self.name) }
 
     /// The identity of a model `name` in the app of this model.
-    pub fn app_identity(&self, name: &str) -> String {
-        if self.app.is_empty() { name.to_owned() } else { format!("{}.{name}", self.app) }
-    }
+    pub fn app_identity(&self, name: &str) -> String { model_identity(&self.app, name) }
 
     /// Add `policy`; a policy of the same name is an error.
     pub fn push_policy(&mut self, policy: PolicyIr) -> Result<(), String> {

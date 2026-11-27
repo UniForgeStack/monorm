@@ -578,6 +578,8 @@ model Person {
   name      String
   following Person[] @relation(through: Follow, through_fields: [follower, followee])
   followers Person[] @relation(through: Follow, through_fields: [followee, follower])
+  follows_out Follow[] @relation("follower")
+  follows_in  Follow[] @relation("followee")
 }
 
 model Follow {

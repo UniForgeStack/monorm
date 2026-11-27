@@ -445,7 +445,7 @@ async def test_an_outside_attribute_owns_a_field_type_and_takes_a_field_out_of_t
     assert "monorm identities" in capfd.readouterr().err
     assert cli(["identities"]) == 0
     assert cli(["generate"]) == 0
-    assert json.loads(schema.with_suffix(".identities.json").read_text())["entries"][0]["model"] == "Order"
+    assert json.loads(schema.with_name("monorm.identities.json").read_text())["entries"][0]["model"] == "Order"
     Order = monorm.load(schema, registry=(registry := monorm.Registry()))["Order"]
     assert list(Order._meta.fields) == ["id", "price_amount", "price_currency"]
     assert registry.ir()["behavior"]["extension_data"]["acme.outside"]["notes"]["Order.memo"] == "remember"

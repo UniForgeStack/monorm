@@ -64,6 +64,8 @@ pub struct Installed {
     pub project: Vec<crate::settings::AppEntry>,
     /// Compiles for this dialect whatever the datasource says.
     pub dialect: Option<crate::dialect::Dialect>,
+    /// The folder of the settings file of a project of `[apps]`: the identity file sits beside it. A one-file compile keeps it beside the entry file.
+    pub settings_dir: Option<PathBuf>,
 }
 
 impl Installed {
@@ -84,7 +86,7 @@ impl Installed {
 }
 
 impl From<std::collections::BTreeMap<String, PathBuf>> for Installed {
-    fn from(apps: std::collections::BTreeMap<String, PathBuf>) -> Self { Self { apps, extensions: vec![], database: None, project: vec![], dialect: None } }
+    fn from(apps: std::collections::BTreeMap<String, PathBuf>) -> Self { Self { apps, extensions: vec![], database: None, settings_dir: None, project: vec![], dialect: None } }
 }
 
 impl<const N: usize> From<[(String, PathBuf); N]> for Installed {
@@ -524,23 +526,32 @@ fn compile_project_overlay(source: &str, origin: Option<&Path>, update: Option<I
     compile_project_inner(source, origin, update, installed, overrides, false)
 }
 
-/// `apps`: compile the apps of `installed.project` (the entry files) and not `source`. `origin` is then the anchor path of the project.
-/// Two models of one table are an error, except a view or an override that shares the table of its source on purpose.
+/// Two models of one table, or of two tables that differ only in case, are an error.
+/// Only a proxy and an override share the table of their source by design; a partition has a table of its own.
 fn table_clashes(ir: &crate::ir::SchemaIr) -> Result<(), String> {
-    let shares = |m: &crate::ir::ModelIr| m.sql_view.is_some()
-        || ir.behavior.model_views.iter().any(|v| v.model == m.identity())
-        || ir.behavior.model_overrides.iter().any(|(base, child)| *base == m.identity() || *child == m.identity());
-    let mut seen: std::collections::HashMap<&str, &crate::ir::ModelIr> = Default::default();
-    for model in ir.models.iter().filter(|m| !shares(m)) {
-        if let Some(first) = seen.insert(model.table.as_str(), model) {
-            return Err(format!(
-                "{} and {} both use the table `{}`; set `prefix` on a project app, or `@@map` on one of the models (an installed app's tables take `<label>_`)",
-                first.identity(), model.identity(), model.table));
+    let source = |model: &crate::ir::ModelIr| {
+        let mut id = model.identity();
+        for _ in 0..=ir.models.len() {
+            let next = ir.behavior.model_views.iter().find(|v| v.model == id).map(|v| v.source.clone())
+                .or_else(|| ir.behavior.model_overrides.iter().find(|(_, child)| **child == id).map(|(base, _)| base.clone()));
+            match next { Some(next) => id = next, None => break }
         }
+        id
+    };
+    let mut seen: std::collections::HashMap<String, (String, &crate::ir::ModelIr)> = Default::default();
+    for model in ir.models.iter().chain(ir.partitions.iter().map(|p| &p.objects)) {
+        let root = source(model);
+        let Some((first_root, first)) = seen.insert(model.table.to_lowercase(), (root.clone(), model)) else { continue };
+        if first_root == root { seen.insert(model.table.to_lowercase(), (first_root, first)); continue; }
+        let case = if first.table == model.table { String::new() } else { format!(" (`{}` and `{}` differ only in case)", first.table, model.table) };
+        return Err(format!(
+            "{} and {} both use the table `{}`{case}; set `prefix` on a project app, or `@@map` on one of the models (an installed app's tables take `<label>_`)",
+            first.identity(), model.identity(), model.table));
     }
     Ok(())
 }
 
+/// `apps`: compile the apps of `installed.project` (the entry files) and not `source`. `origin` is then the anchor path of the project.
 fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<IdentityUpdate<'_>>, installed: &Installed, overrides: &std::collections::BTreeMap<PathBuf, String>, apps: bool) -> Result<CompiledProject, String> {
     let mut loader = Loader { overrides, apps: &installed.apps, units: vec![], seen: Default::default(), active: vec![], locations: vec![], lines: 0, sourceless: origin.is_none(),
         app: None, owners: Default::default(), definitions: Default::default(), root_block: None, current_label: String::new() };
@@ -594,20 +605,21 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
     }
     let views = lower::view_models(manifests, &declarations);
     let tableless = lower::tableless_models(manifests, &declarations);
-    let path = crate::identity::manifest_path(origin);
+    let path = if loader.sourceless { origin.with_extension("identities.json") } else { crate::identity::manifest_path(origin, installed.settings_dir.as_deref()) };
+    let legacy: Vec<PathBuf> = std::iter::once(origin).chain(app_units.iter().map(|a| a.entry.as_path())).map(crate::identity::legacy_manifest_path).collect();
     // A handwritten ContentType enum stays ordinary unless generation or an attribute that needs identities asks for them.
     let handwritten = items.iter().any(|i| matches!(i, syntax::Item::Enum(e) if e.name == "ContentType"));
-    let needs_identities = update.is_some() || declarations.iter().any(|d| lower::declared(manifests, &d.attribute, d.field.is_some()).is_some_and(|a| a.identities)) || !handwritten && (path.is_file()
+    let needs_identities = update.is_some() || declarations.iter().any(|d| lower::declared(manifests, &d.attribute, d.field.is_some()).is_some_and(|a| a.identities)) || !handwritten && (path.is_file() || legacy.iter().any(|l| l.is_file())
         || items.iter().any(|item| matches!(item, syntax::Item::Model(m) if m.members.iter().any(|f| f.ty.name == "ContentType"))));
     let identities = if needs_identities {
         if handwritten {
             return Err("ContentType is generated from the identity manifest; remove the handwritten enum".into());
         }
         let manifest = if let Some((renames, restores)) = update {
-            let prior = if path.exists() { crate::identity::read(&path)? } else { Default::default() };
+            let prior = if path.exists() || legacy.iter().any(|l| l.is_file()) { crate::identity::read_project(&path, &legacy)? } else { Default::default() };
             let names = items.iter().filter_map(|i| if let syntax::Item::Model(m) = i { if views.contains(&m.identity()) || tableless.contains(&m.identity()) { None } else { Some(m.identity()) } } else { None }).collect::<Vec<_>>();
             crate::identity::reconcile(&prior, &names, renames, restores)?
-        } else { crate::identity::read(&path)? };
+        } else { crate::identity::read_project(&path, &legacy)? };
         let e = crate::identity::content_type(&manifest)?;
         let members = e.values.iter().map(|v| format!("{} @value({})", v.name, v.value)).collect::<Vec<_>>().join("\n");
         let generated = format!("enum ContentType {{\n{members}\n@@storage(int)\n}}");
@@ -651,9 +663,14 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
     if update.is_none() {
         crate::behavior::prepare_staged(&mut ir, None, plan.as_ref(), &mut warnings, Some(&mut logical))?;
         if let Some(stage) = &mut logical { deferred.portable(stage); }
+    } else if ir.behavior.declarations.is_empty() {
+        // Update mode runs no pass; with no declaration no pass would change the schema, so the back fields are the same as in a full build.
+        crate::backfields::add(&mut ir)?;
     }
-    // A pass-made model belongs to the app of the model that made it. In a labeled project, a missing app is a pass bug.
-    if ir.models[..declared.min(ir.models.len())].iter().all(|m| !m.app.is_empty()) {
+    // A pass-made model belongs to the app of the model that made it. In a project of `[apps]`, a missing app is a pass bug.
+    // An entry file that imports an app also has models with no app, and a pass may make a model from one of them.
+    let declared_models = &ir.models[..declared.min(ir.models.len())];
+    if apps || !declared_models.is_empty() && declared_models.iter().all(|m| !m.app.is_empty()) {
         if let Some(model) = ir.models.iter().skip(declared).find(|m| m.app.is_empty()) {
             return Err(format!("{}: a pass added this model with no app; a pass-made model takes the app of the model that made it", model.name));
         }
@@ -768,6 +785,11 @@ pub fn generate_identities_with(path: &Path, renames: &[(String, String)], resto
     };
     let manifest = project.ir.identities.clone().ok_or("missing generated identities")?;
     if project.ir.behavior.declarations.is_empty() { check(project.ir)?; }
-    crate::identity::write(&crate::identity::manifest_path(path), &manifest)?;
+    let target = crate::identity::manifest_path(path, installed.settings_dir.as_deref());
+    crate::identity::write(&target, &manifest)?;
+    // The new file holds what the old per-entry files held.
+    for old in std::iter::once(path).chain(project.apps.iter().map(|a| a.entry.as_path())).map(crate::identity::legacy_manifest_path) {
+        if old != target && old.is_file() { std::fs::remove_file(&old).map_err(|e| format!("{}: {e}", old.display()))?; }
+    }
     Ok(manifest)
 }

@@ -1,5 +1,6 @@
 //! Actions: the placements, the query set, `applies_to`, the second confirmation, bulk delete, the four
 //! results and the summary row of the admin log, on SQLite in memory with a fake host.
+mod common;
 use std::sync::{Arc, Mutex};
 
 use monorm_admin::{call_full, AuthConfig, BoxFuture, BridgeError, CallContext, HostBridge, Security, SecurityOptions, Site};
@@ -7,7 +8,7 @@ use monorm_core::{dsl, migrate, schema::Schema};
 use monorm_engine::db::{self, Executor};
 use serde_json::{json, Value};
 
-const ADMIN: &str = include_str!("../../../apps/admin/schema.prisma");
+const ADMIN: &str = common::ADMIN;
 const MODELS: &str = r#"
 datasource db {
   provider = "sqlite"
@@ -38,7 +39,7 @@ model Vault {
 fn schema() -> Arc<Schema> {
     let source = format!("{MODELS}\n{ADMIN}");
     Arc::new({
-        let mut ir = dsl::compile(&source, None).unwrap();
+        let mut ir = common::compile(&source).unwrap();
         ir.behavior.write_rules.push(serde_json::from_value(serde_json::json!({
             "source": "test", "model": "Vault", "name": "protect",
             "operations": ["insert", "update", "delete"], "layer": "app"

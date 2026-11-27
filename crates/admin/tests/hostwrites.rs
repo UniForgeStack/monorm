@@ -1,5 +1,6 @@
 //! Writes through the host bridge: a protected model that the resource opens, services, inputs, and the
 //! 404, 409, 422 and 500 answers of the host, on SQLite in memory with a fake host.
+mod common;
 use std::sync::{Arc, Mutex};
 
 use monorm_admin::{call_full, AuthConfig, BoxFuture, BridgeError, CallContext, HostBridge, Security, SecurityOptions, Site};
@@ -7,7 +8,7 @@ use monorm_core::{dsl, migrate, schema::Schema};
 use monorm_engine::db::{self, Executor};
 use serde_json::{json, Value};
 
-const ADMIN: &str = include_str!("../../../apps/admin/schema.prisma");
+const ADMIN: &str = common::ADMIN;
 const MODELS: &str = r#"
 datasource db {
   provider = "sqlite"
@@ -41,7 +42,7 @@ model Slot {
 fn schema() -> Arc<Schema> {
     let source = format!("{MODELS}\n{ADMIN}");
     Arc::new({
-        let mut ir = dsl::compile(&source, None).unwrap();
+        let mut ir = common::compile(&source).unwrap();
         ir.behavior.write_rules.push(serde_json::from_value(serde_json::json!({
             "source": "test", "model": "Locked", "name": "protect",
             "operations": ["insert", "update", "delete"], "layer": "app"
@@ -498,7 +499,7 @@ async fn the_version_check_of_a_host_write_waits_for_a_row_lock_on_postgres() {
         return;
     };
     let source = format!("{}\n{ADMIN}", MODELS.replace("\"sqlite\"", "\"postgresql\""));
-    let schema = Arc::new(dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1);
+    let schema = Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1);
     let conn = db::connect(&url, 4).await.unwrap();
     conn.batch("DROP TABLE IF EXISTS book, locked, shelf, slot, adminlogentry, userpreference, adminsessionrevocation".into()).await.unwrap();
     for step in migrate::plan(&schema, &Default::default()).unwrap().up {

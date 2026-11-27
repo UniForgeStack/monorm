@@ -1,5 +1,6 @@
 //! A route stream reaches the client chunk by chunk: the peak of Rust memory over the baseline does not grow with the size of the stream.
 //! One test in its own file, because the allocator counts the whole process.
+mod common;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -67,8 +68,8 @@ model Item {
 const CHUNK: usize = 16 * 1024;
 
 fn schema() -> Arc<Schema> {
-    let source = format!("{SOURCE}\n{}", include_str!("../../../apps/admin/schema.prisma"));
-    Arc::new(dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1)
+    let source = format!("{SOURCE}\n{}", common::ADMIN);
+    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
 }
 
 /// A host that makes each chunk when asked, so that it holds no stream itself.

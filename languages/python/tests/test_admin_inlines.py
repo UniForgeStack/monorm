@@ -225,9 +225,9 @@ async def test_a_page_key_that_cannot_be_shared_is_refused_by_name_and_a_wrong_w
         with pytest.raises(admin.AdminConfigError, match=key):
             site.check()
     with pytest.raises(admin.AdminConfigError, match="save"):
-        admin.inline(object, save="later")  # type: ignore[arg-type]
+        admin.inline(models["IOrderLine"], save="later")  # type: ignore[arg-type]
     with pytest.raises(admin.AdminConfigError, match="style"):
-        admin.inline(object, style="grid")  # type: ignore[arg-type]
+        admin.inline(models["IOrderLine"], style="grid")  # type: ignore[arg-type]
 
 
 # -- permissions -------------------------------------------------------------------------------------------------------

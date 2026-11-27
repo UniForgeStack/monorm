@@ -48,7 +48,7 @@ async def world(request, tmp_path):
 
 def build(world, **options):
     registry, db, models, package = world
-    site = admin.Admin(registry, widgets={"Role.name": "rating.stars"})
+    site = admin.Admin(registry, widgets={"auth.Role.name": "rating.stars"})
     site.register(models["Role"], {"detail_tabs": ["rating.reviews"]})
     site.package("rating", package, widgets={"stars": "stars.js"}, forms={"edit": "lib/form.mjs"}, tabs={"reviews": "lib/reviews.js"}, styles=["stars.css"], **options)
     return site, db
@@ -78,7 +78,7 @@ async def test_the_resources_route_lists_the_package_and_the_admin_major(world):
     site, db = build(world)
     body = (await site.test_client(db, user=ROOT).get(f"{BASE}/resources")).json()
     assert body["admin_major"] == 1
-    role = next(r for r in body["resources"] if r["name"] == "Role")
+    role = next(r for r in body["resources"] if r["name"] == "auth.Role")
     assert role["package_tabs"] == [{"name": "rating.reviews", "title": "Reviews", "module": "packages/rating/lib/reviews.js"}]
     assert body["packages"] == [
         {"name": "rating", "admin_major": 1, "widgets": {"stars": "packages/rating/stars.js"}, "forms": {"edit": "packages/rating/lib/form.mjs"}, "tabs": {"reviews": "packages/rating/lib/reviews.js"}, "styles": ["packages/rating/stars.css"]}
@@ -120,7 +120,7 @@ async def test_a_detail_tab_of_no_package_is_a_build_error(world):
 
 async def test_a_widget_of_no_package_is_a_build_error(world):
     registry, _, models, package = world
-    site = admin.Admin(registry, widgets={"Role.name": "rating.nothing"})
+    site = admin.Admin(registry, widgets={"auth.Role.name": "rating.nothing"})
     site.register(models["Role"])
     site.package("rating", package, widgets={"stars": "stars.js"})
     with pytest.raises(admin.AdminConfigError, match="rating.nothing"):

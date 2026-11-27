@@ -321,7 +321,7 @@ fn filter(schema: &Schema, r: &Resource, f: &Filter) -> wire::FilterMeta {
 fn prefill(schema: &Schema, parent: &Resource, tab: &crate::site::Tab) -> Vec<wire::PrefillMeta> {
     let model = schema.model(parent.model);
     let Some(rel) = model.ir.relations.iter().find(|x| x.name == tab.name) else { return Vec::new() };
-    let Some(child) = schema.models.iter().position(|m| m.ir.name == tab.target) else { return Vec::new() };
+    let Some(child) = (0..schema.models.len()).find(|&i| schema.model_label(i) == tab.target) else { return Vec::new() };
     let name_of = |m: usize, n: &String| schema.model(m).ir.fields.iter().find(|f| f.name == *n || f.column == *n).map(|f| f.name.clone());
     rel.from.iter().zip(&rel.to).filter_map(|(from, to)| Some(wire::PrefillMeta { parent: name_of(parent.model, from)?, child: name_of(child, to)? })).collect()
 }

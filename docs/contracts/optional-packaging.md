@@ -372,6 +372,8 @@ An older host fails to read a manifest with these kinds; install an older releas
 Schema contract 5.15 fills `app` in the IR. A model has the identity `label.Name`, and every model name in an IR record (relation targets, `through.model`, `classes_from`, `PartitionIr.of`, behavior records) is an identity.
 An IR in which any model has a non-empty `app` is stamped 5.15. The manifest format does not change, and no extension declares 5.15.
 A model-name argument resolves against the declared models only. A model that a pass makes (history event, join model) cannot be named in such an argument.
+A pass that makes a model needs an `app` on the model that declares it once any model has an app; the made model takes that `app`, and its table takes the app prefix.
+The `scope` extension allows one key name for one type only across apps. The `write_rules` records name the model by identity.
 
 A version fits when its major equals the engine major and its minor is at most the engine minor.
 This holds for `schema_contract` and for `abi`, and for the `abi` that the library reports.

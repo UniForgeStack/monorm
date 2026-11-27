@@ -1,5 +1,6 @@
 //! List edit: `PATCH /resources/<name>` saves the changed cells of several rows in one transaction.
 //! The plain path and the host path (a fake host), on SQLite in memory.
+mod common;
 use std::sync::{Arc, Mutex};
 
 use monorm_admin::{call_full, AuthConfig, BoxFuture, BridgeError, CallContext, HostBridge, Security, SecurityOptions, Site};
@@ -7,7 +8,7 @@ use monorm_core::{behavior::SCHEMA_CONTRACT, dsl, migrate, schema::Schema};
 use monorm_engine::db::{self, Executor};
 use serde_json::{json, Value};
 
-const ADMIN: &str = include_str!("../../../apps/admin/schema.prisma");
+const ADMIN: &str = common::ADMIN;
 const MODELS: &str = r#"
 datasource db {
   provider = "sqlite"
@@ -32,12 +33,12 @@ model Book {
 
 fn schema() -> Arc<Schema> {
     let source = format!("{MODELS}\n{ADMIN}");
-    Arc::new(dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1)
+    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
 }
 
 /// The schema with `Book.pages` as an instance guard, as an extension (a version counter) would add it.
 fn guarded() -> Arc<Schema> {
-    let mut ir = serde_json::to_value(dsl::compile(&format!("{MODELS}\n{ADMIN}"), None).unwrap()).unwrap();
+    let mut ir = serde_json::to_value(common::compile(&format!("{MODELS}\n{ADMIN}")).unwrap()).unwrap();
     ir["behavior"]["schema_contract"] = json!(SCHEMA_CONTRACT);
     ir["behavior"]["instance_guards"] = json!([{"source": "test-ext", "model": "Book", "field": "pages"}]);
     Arc::new(Schema::from_ir(serde_json::from_value(ir).unwrap()).unwrap())

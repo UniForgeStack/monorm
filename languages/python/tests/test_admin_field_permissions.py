@@ -403,7 +403,7 @@ async def test_the_audit_log_drops_the_values_of_a_field_the_reader_cannot_see(w
     assert edited.status == 200, edited.text
 
     async def diff(client):
-        reply = await client.get(f"{API}/resources/AdminLogEntry")
+        reply = await client.get(f"{API}/resources/admin.AdminLogEntry")
         assert reply.status == 200, reply.text
         body = reply.json()
         column = labels(body["columns"]).index("changes")
@@ -414,9 +414,9 @@ async def test_the_audit_log_drops_the_values_of_a_field_the_reader_cannot_see(w
     cy = await diff(readers["cy"])
     assert cy["diff"]["cost"] == {"from": 7, "to": 8}
     for username, sees in (("ann", False), ("cy", True)):
-        detail = await readers[username].get(f"{API}/resources/AdminLogEntry/1")
+        detail = await readers[username].get(f"{API}/resources/admin.AdminLogEntry/1")
         assert detail.status == 200, detail.text
         assert ("cost" in json.dumps(detail.json())) is sees
-        export = await readers[username].get(f"{API}/export/AdminLogEntry")
+        export = await readers[username].get(f"{API}/export/admin.AdminLogEntry")
         assert export.status == 200, export.text
         assert ("cost" in export.text) is sees

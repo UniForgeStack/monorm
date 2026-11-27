@@ -1,4 +1,5 @@
 //! The served form: timeout and rollback, request ids, health, graceful stop, the table check.
+mod common;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,11 +14,11 @@ use monorm_engine::db::{self, Executor, Transaction};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-const APP: &str = include_str!("../../../apps/admin/schema.prisma");
+const APP: &str = common::ADMIN;
 
 fn schema(extra: &str) -> Arc<Schema> {
     let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n{extra}");
-    Arc::new(dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1)
+    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
 }
 
 async fn sqlite(schema: &Schema) -> Arc<dyn db::Driver> {
@@ -216,7 +217,7 @@ async fn db_settings_reach_row_level_security_policies_on_postgres() {
         return;
     };
     let source = "datasource db {\n  provider = \"postgresql\"\n}\n\nmodel RlsNote {\n  id     Int    @id\n  tenant String\n}\n";
-    let schema = Arc::new(dsl::check(dsl::compile(source, None).unwrap()).unwrap().1);
+    let schema = Arc::new(dsl::check(common::compile(source).unwrap()).unwrap().1);
     let owner = db::connect(&url, 2).await.unwrap();
     owner
         .batch(

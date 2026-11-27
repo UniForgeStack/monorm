@@ -1,6 +1,7 @@
 //! OIDC single sign-on through the served router against a fake provider in this file:
 //! discovery, the authorization-code callback with state, nonce and PKCE, the ID-token checks,
 //! the roles of the claim, the `login` and `login_failed` audit rows and the `sso_error` redirects.
+mod common;
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -23,7 +24,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 
-const APP: &str = include_str!("../../../apps/admin/schema.prisma");
+const APP: &str = common::ADMIN;
 const SECRET: &[u8] = b"0123456789abcdef0123456789abcdef";
 const CLIENT_ID: &str = "monorm-admin";
 const CLIENT_SECRET: &str = "idp-client-secret";
@@ -252,7 +253,7 @@ async fn rig_with(extra: Value) -> Rig {
     let idp = Idp::start().await;
     let driver = db::connect("sqlite://:memory:", 1).await.unwrap();
     let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n{APP}");
-    let schema: Arc<Schema> = Arc::new(dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1);
+    let schema: Arc<Schema> = Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1);
     for step in migrate::plan(&schema, &Default::default()).unwrap().up {
         driver.batch(step.sql).await.unwrap();
     }

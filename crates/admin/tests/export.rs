@@ -1,5 +1,6 @@
 //! CSV export: the list state, the `queryset` filter, the cells, the keyset batches, the audit row, the idle timeout
 //! and the request timeout, on SQLite in memory.
+mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use monorm_engine::db::{self, Executor};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-const ADMIN: &str = include_str!("../../../apps/admin/schema.prisma");
+const ADMIN: &str = common::ADMIN;
 const MODELS: &str = r#"
 datasource db {
   provider = "sqlite"
@@ -39,7 +40,7 @@ model Item {
 
 fn schema() -> Arc<Schema> {
     let source = format!("{MODELS}\n{ADMIN}");
-    Arc::new(dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1)
+    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
 }
 
 fn length() -> Value {

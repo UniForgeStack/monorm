@@ -30,7 +30,7 @@ import type { Database } from "./db.js";
 import { ORMError } from "./errors.js";
 import { asCondition, Column, Condition, Expression, IRContext, Ordering, PATH, RelationPath, resolveNullRule, Slot, SlotParams } from "./expr.js";
 import type { ModelSpec } from "./meta.js";
-import { registry as defaultRegistry, type ModelClass, type Registry } from "./model.js";
+import { registry as defaultRegistry, type ModelClass, type ModelMeta, type Registry } from "./model.js";
 import { Prepared } from "./query.js";
 import { call, native, wait, type NativeAdminConfigBuilder, type NativeAdminRouter, type NativeAdminServer, type NativeAdminSite } from "./native.js";
 
@@ -228,9 +228,9 @@ function hostType(value: unknown): string {
 /** A column or relation of a model on the wire: a name stays, a column or relation is `$ref`, any other value is `$host`. Rust checks the model and the name. */
 function refJson(ref: unknown): unknown {
   if (typeof ref === "string") return ref;
-  if (ref instanceof Column) return { $ref: { model: ref.root.name, path: [...ref.path, ref.field.ir].join(".") } };
+  if (ref instanceof Column) return { $ref: { model: (ref.root as ModelMeta).label, path: [...ref.path, ref.field.ir].join(".") } };
   const state = (ref as AnyRelation | undefined)?.[PATH];
-  if (state !== undefined) return { $ref: { model: state.root.name, path: state.path.join(".") } };
+  if (state !== undefined) return { $ref: { model: (state.root as ModelMeta).label, path: state.path.join(".") } };
   return { $host: hostType(ref) };
 }
 
@@ -358,13 +358,13 @@ function namedJson(model: AnyModel, items: readonly NamedFilter[]): unknown[] {
 
 /** The queryset on the wire: `$fn` for a function, `$qs` for a prepared query set. Rust checks both. */
 function querysetJson(model: AnyModel, queryset: NonNullable<ResourceConfig["queryset"]>, fns: Fns): unknown {
-  const name = model._meta.name;
+  const name = model._meta.label;
   if (typeof queryset === "function") return fns.register(() => querysetHost(model, queryset));
   if (!(queryset instanceof Prepared)) return { $host: hostType(queryset) };
   const qs = (queryset as any)["qs"];
   const state = qs.state;
   const body: Record<string, unknown> = {
-    model: qs.meta.name,
+    model: qs.meta.label,
     load: Boolean(state.loads?.length) || state.modelFields !== undefined || state.related.length > 0 || state.prefetch.length > 0,
     slice: state.limit !== undefined || state.offset !== undefined,
     join: state.from !== undefined || state.joins.length > 0,
@@ -372,7 +372,7 @@ function querysetJson(model: AnyModel, queryset: NonNullable<ResourceConfig["que
     without_defaults: state.withoutDefaults !== false,
   };
   // Rust refuses these with its code; building the filter first would raise a binding text before it.
-  if (qs.meta.name !== name || state.filters.length === 0 || ["load", "slice", "join", "lock", "without_defaults"].some((flag) => body[flag])) return { $qs: body };
+  if (qs.meta.label !== name || state.filters.length === 0 || ["load", "slice", "join", "lock", "without_defaults"].some((flag) => body[flag])) return { $qs: body };
   const where = `${name}: queryset`;
   const params = new SlotParams();
   let irs: unknown[];
@@ -732,7 +732,7 @@ export class InlineDef {
     readonly model: AnyModel,
     options: InlineOptions = {},
   ) {
-    const name = model._meta.name;
+    const name = model._meta.label;
     this.save = options.save ?? "with_parent";
     this.style = options.style ?? "table";
     adminCall(() => native().AdminConfigBuilder.checkInline(name, this.save, this.style));
@@ -811,7 +811,7 @@ export class Admin {
 
   /** Makes `model` a resource. Once any model is registered, only registered models are resources. */
   register(model: AnyModel, config: ResourceConfig = {}): void {
-    const name = model._meta.name;
+    const name = model._meta.label;
     adminCall(() => this.#builder.register(name, Object.keys(config)));
     this.#resources.set(name, { model, config });
     this.#planned = null;
@@ -908,7 +908,7 @@ export class Admin {
   }
 
   #inlineJson(parent: string, d: InlineDef, registry: Registry, fns: Fns): Record<string, unknown> {
-    const child = d.model._meta.name;
+    const child = d.model._meta.label;
     const out: Record<string, unknown> = { model: child, save: d.save, style: d.style, max: d.max, collapsed: d.collapsed, delete: d.delete };
     if (d.via !== undefined) out["via"] = d.via;
     if (d.permission !== undefined) out["permission"] = d.permission;
@@ -923,7 +923,7 @@ export class Admin {
   #inlineModels(): Map<string, AnyModel> {
     const out = new Map<string, AnyModel>();
     for (const [parent, { config }] of this.#resources) {
-      for (const d of inlineDefs(parent, config.inlines ?? [])) out.set(d.model._meta.name, d.model);
+      for (const d of inlineDefs(parent, config.inlines ?? [])) out.set(d.model._meta.label, d.model);
     }
     return out;
   }
@@ -961,7 +961,7 @@ export class Admin {
     const host: Record<string, HostFunction> = { ...HOST, ...this.#fns.host(handles) };
     const models = this.#inlineModels();
     host["admin.write"] = writerHost(this.#resources, models);
-    host["admin.view"] = viewHost(new Map([...models, ...[...this.#resources.values()].map(({ model }) => [model._meta.name, model] as const)]));
+    host["admin.view"] = viewHost(new Map([...models, ...[...this.#resources.values()].map(({ model }) => [model._meta.label, model] as const)]));
     const files = new Map<string, string>();
     for (const [name, { config }] of this.#resources) {
       for (const [field, storage] of Object.entries(filesJson(name, config.files ?? {}))) files.set(`${name}.${field}`, storage);
@@ -997,7 +997,7 @@ export class Admin {
     const schema = this.registry.native();
     if (this.#planned === null || this.#planned.schema !== schema) this.#planned = { schema, site: this.#site(this.registry) };
     try {
-      return call(() => this.#planned!.site.url(model._meta.name, JSON.stringify(keyJson(key))));
+      return call(() => this.#planned!.site.url(model._meta.label, JSON.stringify(keyJson(key))));
     } catch (e) {
       if (e instanceof Error && e.message.includes("is not an admin resource")) throw adminError(e);
       throw e;

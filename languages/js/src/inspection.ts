@@ -51,7 +51,7 @@ export function inspector(meta: ModelMeta, using?: Database): NativeInspector {
   if (using) return using.engine;
   try {
     const db = getDatabase();
-    if (db.registry.has(meta.name) && db.registry.get(meta.name).model === meta.model) return db.engine;
+    if (db.registry.has(meta.label) && db.registry.get(meta.label).model === meta.model) return db.engine;
   } catch (error) {
     if (!(error instanceof NotConnected)) throw error;
   }

@@ -517,7 +517,7 @@ test("an outside attribute owns a field type and takes a field out of the model"
   const runtime = new URL(`../src/index.${CLI.endsWith(".ts") ? "ts" : "js"}`, import.meta.url).href;
   const generated = run("generate", "--import", runtime);
   assert.equal(generated.status, 0, generated.stderr);
-  const entries = JSON.parse(readFileSync(join(root, "schema.identities.json"), "utf8")) as { entries: { model: string }[] };
+  const entries = JSON.parse(readFileSync(join(root, "monorm.identities.json"), "utf8")) as { entries: { model: string }[] };
   assert.equal(entries.entries[0]!.model, "Order");
   const registry = new Registry();
   const { Order } = load(schema, { registry }) as Record<string, any>;

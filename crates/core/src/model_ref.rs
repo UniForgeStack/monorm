@@ -8,18 +8,24 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The identity of the model `name` that the app `app` owns.
 pub fn identity(app: &str, name: &str) -> String {
-    if app.is_empty() { name.to_owned() } else { format!("{app}.{name}") }
+    crate::ir::model_identity(app, name)
 }
 
 /// The names that each app declares, for one kind of name (models, or enums and types).
 #[derive(Debug, Default, Clone)]
 pub struct Scope {
     apps: BTreeMap<String, BTreeSet<String>>,
+    kind: &'static str,
 }
 
 impl Scope {
     pub fn new<'a>(declared: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
-        let mut scope = Self::default();
+        Self::of_kind("model", declared)
+    }
+
+    /// A scope of `kind` (`model`, or `enum or type`), the word that an error names.
+    pub fn of_kind<'a>(kind: &'static str, declared: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        let mut scope = Self { kind, ..Self::default() };
         for (app, name) in declared {
             scope.apps.entry(app.to_owned()).or_default().insert(name.to_owned());
         }
@@ -37,7 +43,7 @@ impl Scope {
             let Some(names) = self.apps.get(label) else {
                 return Err(format!("unknown app `{label}` in {written}; is it in [apps]?"));
             };
-            return if names.contains(name) { Ok(Some(identity(label, name))) } else { Err(format!("unknown model {name} in app `{label}`")) };
+            return if names.contains(name) { Ok(Some(identity(label, name))) } else { Err(format!("unknown {} {name} in app `{label}`", self.kind)) };
         }
         if self.apps.get(writer_app).is_some_and(|names| names.contains(written)) {
             return Ok(Some(identity(writer_app, written)));
@@ -52,10 +58,8 @@ impl Scope {
 
     /// [`Scope::find`] where an unknown name is an error.
     pub fn resolve(&self, writer_app: &str, written: &str) -> Result<String, String> {
-        self.find(writer_app, written)?.ok_or_else(|| format!("unknown model {written}; is its app in [apps]?"))
+        self.find(writer_app, written)?.ok_or_else(|| format!("unknown {} {written}; is its app in [apps]?", self.kind))
     }
-
-    pub fn has_app(&self, label: &str) -> bool { self.apps.contains_key(label) }
 }
 
 #[cfg(test)]

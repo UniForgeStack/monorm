@@ -50,7 +50,7 @@ pub(super) fn indexes_free(m: &Model, name: impl Fn(&str) -> String) -> bool {
 
 #[cfg(any(feature = "generate-python", feature = "generate-typescript"))]
 pub(super) fn type_of<'a>(ir: &'a SchemaIr, name: &str) -> Option<&'a TypeIr> {
-    ir.types.iter().find(|t| t.name == name)
+    ir.types.iter().find(|t| t.identity() == name)
 }
 
 #[cfg(any(feature = "generate-python", feature = "generate-typescript"))]
@@ -269,17 +269,16 @@ fn is_js_ident(s: &str) -> bool {
         && chars.all(|c| c == '$' || c == '_' || c.is_ascii_alphanumeric())
 }
 
-/// Schema payload for self-contained generated modules in every language.
-/// Compilation and validation stay in Rust; runtimes receive the same schema IR.
-/// Containers down to depth 4 take one line per child, so a schema change shows as a short diff.
-/// One generated module holds one class per model name. Per-app modules come with the Python and TypeScript app jobs.
+/// One generated module holds one class per model name; two apps that share a model name need one module each.
 pub fn one_name_per_module(ir: &crate::ir::SchemaIr) -> Result<(), String> {
-    let mut seen: std::collections::HashMap<&str, &crate::ir::ModelIr> = Default::default();
-    for model in &ir.models {
-        if let Some(first) = seen.insert(model.name.as_str(), model) {
+    let mut seen: std::collections::HashMap<&str, String> = Default::default();
+    let named = ir.models.iter().map(|m| (m.name.as_str(), m.identity()))
+        .chain(ir.enums.iter().map(|e| (e.name.as_str(), e.identity())))
+        .chain(ir.types.iter().map(|t| (t.name.as_str(), t.identity())));
+    for (name, identity) in named {
+        if let Some(first) = seen.insert(name, identity.clone()) {
             return Err(format!(
-                "{} and {} have one name; generate writes one module, so rename one of them (per-app modules come in a later release)",
-                first.identity(), model.identity()));
+                "{first} and {identity} have one name; generate writes one module, so rename one of them"));
         }
     }
     Ok(())
@@ -294,6 +293,8 @@ pub fn plain_view(ir: &crate::ir::SchemaIr) -> Result<Option<(crate::ir::SchemaI
         return Ok(None);
     }
     let mut names: std::collections::HashMap<String, String> = ir.models.iter().filter(|m| !m.app.is_empty()).map(|m| (m.identity(), m.name.clone())).collect();
+    names.extend(ir.enums.iter().filter(|e| !e.app.is_empty()).map(|e| (e.identity(), e.name.clone())));
+    names.extend(ir.types.iter().filter(|t| !t.app.is_empty()).map(|t| (t.identity(), t.name.clone())));
     // an abstract model is no model of the IR; its type model keeps the identity
     for t in &ir.behavior.type_models {
         if let Some((_, plain)) = t.name.rsplit_once('.') {
@@ -316,11 +317,24 @@ pub fn plain_view(ir: &crate::ir::SchemaIr) -> Result<Option<(crate::ir::SchemaI
     }
     let mut json = serde_json::to_value(ir).map_err(|e| e.to_string())?;
     walk(&mut json, &names);
-    let plain: crate::ir::SchemaIr = serde_json::from_value(json).map_err(|e| e.to_string())?;
+    let mut plain: crate::ir::SchemaIr = serde_json::from_value(json).map_err(|e| e.to_string())?;
+    drop_apps(&mut plain);
     let schema = crate::schema::Schema::from_ir_unbound(plain.clone()).map_err(|e| e.to_string())?;
     Ok(Some((plain, schema)))
 }
 
+/// Clear the app of every model, enum and type: in a view that writes identities as plain names, the plain name is the identity.
+#[cfg(any(feature = "generate-python", feature = "generate-typescript", feature = "generate-rust"))]
+pub(crate) fn drop_apps(ir: &mut crate::ir::SchemaIr) {
+    let storage = ir.behavior.storage.iter_mut().flat_map(|s| s.models.iter_mut());
+    for m in ir.models.iter_mut().chain(ir.partitions.iter_mut().map(|p| &mut p.objects)).chain(storage) { m.app.clear(); }
+    ir.enums.iter_mut().for_each(|e| e.app.clear());
+    ir.types.iter_mut().for_each(|t| t.app.clear());
+}
+
+/// Schema payload for self-contained generated modules in every language.
+/// Compilation and validation stay in Rust; runtimes receive the same schema IR.
+/// Containers down to depth 4 take one line per child, so a schema change shows as a short diff.
 pub fn embedded_schema_json(ir: &crate::ir::SchemaIr) -> Result<String, String> {
     use serde::Serialize;
     let mut out = Vec::new();

@@ -14,7 +14,7 @@ use crate::site::{field_columns, Column, FilterKind, Resource, Site};
 use serde_json::Value;
 
 /// The model of the admin log: its `changes` hold the values of the audited resources.
-const LOG: &str = "AdminLogEntry";
+const LOG: &str = crate::tables::LOG;
 
 /// The resource as one user may use it.
 #[derive(Debug, Clone)]

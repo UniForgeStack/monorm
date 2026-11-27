@@ -1,13 +1,14 @@
 //! Row scope, `can=` rules, the bypass of a read default and a tenant read default that the admin ignores, on SQLite in memory.
+mod common;
 use std::sync::{Arc, Mutex};
 
 use monorm_admin::permissions::Grants;
 use monorm_admin::{AuthConfig, BoxFuture, BridgeError, CallContext, HostBridge, Security, SecurityOptions, Site};
-use monorm_core::{behavior::SCHEMA_CONTRACT, dsl, migrate, schema::Schema};
+use monorm_core::{behavior::SCHEMA_CONTRACT, migrate, schema::Schema};
 use monorm_engine::db::{self, Executor};
 use serde_json::{json, Value};
 
-const ADMIN: &str = include_str!("../../../apps/admin/schema.prisma");
+const ADMIN: &str = common::ADMIN;
 const SOURCE: &str = r#"
 datasource db {
   provider = "sqlite"
@@ -34,7 +35,7 @@ model Item {
 /// The schema with two named read defaults on `Item`: `visible` hides the hidden rows, and `tenant` keeps the rows of `scope.tenant`.
 /// The extensions that normally add them are not needed.
 fn schema() -> Arc<Schema> {
-    let mut ir = serde_json::to_value(dsl::compile(&format!("{SOURCE}\n{ADMIN}"), None).unwrap()).unwrap();
+    let mut ir = serde_json::to_value(common::compile(&format!("{SOURCE}\n{ADMIN}")).unwrap()).unwrap();
     ir["behavior"]["schema_contract"] = json!(SCHEMA_CONTRACT);
     ir["behavior"]["read_defaults"] = json!([
         {

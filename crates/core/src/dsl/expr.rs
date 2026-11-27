@@ -641,7 +641,7 @@ impl Checker<'_> {
                 continue;
             }
             if let (1, Some(Ty::Enum(enum_name))) = (path.len(), hint) {
-                let value = ir.enums.iter().find(|e| e.name == *enum_name).and_then(|e| e.values.iter().find(|v| v.name == *step));
+                let value = ir.enums.iter().find(|e| e.identity() == *enum_name).and_then(|e| e.values.iter().find(|v| v.name == *step));
                 return match value {
                     Some(v) => Ok(Node {
                         ty: Ty::Enum(enum_name.clone()),

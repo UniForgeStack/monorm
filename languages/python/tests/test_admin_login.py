@@ -418,7 +418,7 @@ async def test_set_password_keeps_the_current_session_and_ends_the_other_session
     other = site.test_client(db, secret=SECRET)
     assert (await actor.login("ann", "pw")).status == 200
     assert (await other.login("ann", "pw")).status == 200
-    path = "/admin/api/actions/User/set_password"
+    path = "/admin/api/actions/auth.User/set_password"
     entry = models["AdminLogEntry"]
     users = models["User"].objects.using(db)
     old_hash = (await users.filter(models["User"].id == 1).first()).password
@@ -450,7 +450,7 @@ async def test_set_password_keeps_the_current_session_and_ends_the_other_session
     assert (await users.filter(models["User"].id == 1).first()).check_password(new)
     rows = await entry.objects.using(db).filter(entry.action.in_(["password_set", "password_set_failed"])).order_by(entry.id)
     assert [(r.action, r.user_key, r.resource, r.record_key) for r in rows] == [
-        ("password_set_failed", "1", "User", "1"), ("password_set", "1", "User", "1")
+        ("password_set_failed", "1", "auth.User", "1"), ("password_set", "1", "auth.User", "1")
     ]
     assert rows[0].changes["codes"] == [e["code"] for e in weak.json()["error"]["errors"]]
     assert all(set(r.changes) <= {"ip", "request_id", "codes"} for r in rows)
@@ -491,7 +491,7 @@ async def test_set_password_requires_change_and_row_scope_and_guards_superusers(
         queries = []
         stop = db.on_query(queries.append)
         try:
-            reply = await staff.post("/admin/api/actions/User/set_password", json={
+            reply = await staff.post("/admin/api/actions/auth.User/set_password", json={
                 "keys": [str(key)], "inputs": {"new_password": password, "new_password_again": password},
             })
         finally:
@@ -535,7 +535,7 @@ async def test_set_password_applies_the_action_rule_and_counts_the_transaction_q
     site.register(user, {"set_password": True, "actions": [set_password]})
     client = site.test_client(db, user={"key": 1, "is_superuser": True})
     password = "bounded-query-password"
-    path = "/admin/api/actions/User/set_password"
+    path = "/admin/api/actions/auth.User/set_password"
 
     async def reset(key):
         return await client.post(path, json={

@@ -27,7 +27,7 @@ def allow_writes(*models: Any) -> Generator[None]:
         meta = getattr(model, "_meta", None) if isinstance(model, type) else None
         if meta is None:
             raise TypeError(f"allow_writes() takes model classes, got {model!r}")
-        names.append(meta.name)
+        names.append(meta.label)
     token = _allowed.set(_allowed.get() + tuple(names))
     try:
         yield

@@ -381,6 +381,11 @@ impl ModelDecl {
     pub fn identity(&self) -> String { crate::model_ref::identity(&self.app, &self.name) }
 }
 
+impl EnumDecl {
+    /// `label.Name`, the key of the enum in the lowering.
+    pub fn identity(&self) -> String { crate::model_ref::identity(&self.app, &self.name) }
+}
+
 pub type Props = Vec<(String, Pos, Value)>;
 
 #[derive(Debug, Default)]
@@ -644,12 +649,13 @@ impl<'a> Parser<'a> {
                 if self.is(".") {
                     // `orders.Order`: a label and a name, joined with no space.
                     let dot = self.pos;
+                    let spaced = format!("{kind} {name}: write a qualified type as `label.Name`, with no space around the `.`");
                     if dot.line != self.prev_end.line || dot.col != self.prev_end.col {
-                        return err(dot, format!("{kind} {name}: write a qualified type as `label.Name`, with no space around the `.`"));
+                        return err(dot, spaced);
                     }
                     self.advance()?;
                     if self.pos.line != self.prev_end.line || self.pos.col != self.prev_end.col {
-                        return err(dot, format!("{kind} {name}: write a qualified type as `label.Name`, with no space around the `.`"));
+                        return err(dot, spaced);
                     }
                     let (_, rest) = self.ident("a name after `.`")?;
                     tname = format!("{tname}.{rest}");

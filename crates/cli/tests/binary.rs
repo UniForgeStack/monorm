@@ -108,11 +108,11 @@ fn identity_cli_allocates_explicitly_and_compile_never_mutates() {
     let generated = monorm(&dir, &["identities"]);
     assert!(generated.status.success(), "{}", text(&generated.stderr));
     assert!(text(&generated.stdout).contains("added Post = 1\nadded Tag = 2\n"), "{}", text(&generated.stdout));
-    let before = std::fs::read(dir.join("schema.identities.json")).unwrap();
+    let before = std::fs::read(dir.join("monorm.identities.json")).unwrap();
     for args in [&["compile"][..], &["check"][..], &["generate", "python"][..], &["generate", "typescript"][..]] {
         let out = monorm(&dir, args); assert!(out.status.success(), "{}", text(&out.stderr));
     }
-    assert_eq!(std::fs::read(dir.join("schema.identities.json")).unwrap(), before);
+    assert_eq!(std::fs::read(dir.join("monorm.identities.json")).unwrap(), before);
     let py = std::fs::read_to_string(dir.join("models.pyi")).unwrap();
     let ts = std::fs::read_to_string(dir.join("models.ts")).unwrap();
     assert!(py.contains("class ContentType(IntEnum)"));

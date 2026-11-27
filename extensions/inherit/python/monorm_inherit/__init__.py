@@ -19,14 +19,9 @@ class InheritInstance:
 
 
 def model_for(name: str, registry: Registry | None = None) -> Any:
-    """The model class that is active for ``name``: the model that overrides it, else ``name`` itself."""
+    """The model class that is active for the identity ``name``: the model that overrides it, else ``name`` itself."""
     from monorm import registry as default
 
     reg = registry if registry is not None else default
     overrides: dict[str, str] = behavior_value("model_overrides", reg) or {}
-    if name not in overrides:
-        # a plain name finds the one overridden model of that name
-        tails = [target for key, target in overrides.items() if key.rpartition(".")[2] == name]
-        if len(tails) == 1:
-            return reg.get(tails[0])
     return reg.get(overrides.get(name, name))

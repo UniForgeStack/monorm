@@ -249,7 +249,7 @@ pub(crate) fn payload_of(s: &State_, resource: &Resource, user: &User, meta: &cr
     let protected = s.site.schema.rules_for_model(resource.model).any(|rule| rule.layer.app() || rule.skippable);
     json!({
         "resource": resource.name,
-        "model": s.site.schema.model(resource.model).ir.name,
+        "model": s.site.schema.model_label(resource.model),
         "op": op_name(p.op),
         "key": p.key.as_ref().map(|k| key_object(resource, k)),
         "key_text": p.key.as_ref().map(|k| key::encode(k)),

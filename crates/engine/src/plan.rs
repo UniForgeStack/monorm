@@ -3045,7 +3045,7 @@ impl<'s> Planner<'s> {
         if nested.list {
             return Err(Error::query(format!("{dotted}: {name} is a list; a subfield path can't go through one yet")));
         }
-        let find = |t: &str| self.schema.types.iter().find(|ty| ty.name == t);
+        let find = |t: &str| self.schema.types.iter().find(|ty| ty.identity() == t);
         let mut ty = find(&nested.ty).ok_or_else(|| Error::query(format!("{dotted}: unknown type {}", nested.ty)))?;
         for (i, k) in sub.iter().enumerate() {
             let tf = ty.fields.iter().find(|f| &f.name == k).ok_or_else(|| Error::query(format!("{dotted}: {} has no subfield {k}", ty.name)))?;
@@ -3266,7 +3266,7 @@ impl<'s> Planner<'s> {
         }
         for source in &self.schema.models {
             for r in &source.ir.relations {
-                for relation in r.with_members().filter(|rel| rel.target == m.ir.name) {
+                for relation in r.with_members().filter(|rel| rel.target == m.ir.identity()) {
                     for f in &relation.to { helpers.push(m.field_pos(f).map_err(query_err)?); }
                 }
             }
@@ -3979,7 +3979,7 @@ pub fn current_filter_json(schema: &Schema, select_json: &str) -> Result<serde_j
 /// The static read flags of each model, `{model: {filtered, fields, related, indexes}}`, for
 /// bindings. `indexes` are the names of its unique indexes.
 pub fn read_flags_json(schema: &Schema) -> serde_json::Value {
-    schema.models.iter().map(|m| (m.ir.name.clone(), serde_json::json!({
+    schema.models.iter().map(|m| (m.ir.identity(), serde_json::json!({
         "filtered": m.read_flags.filtered,
         "fields": m.read_flags.fields,
         "related": m.read_flags.related,
@@ -4082,10 +4082,10 @@ fn plan_prefetch(
     let pm = schema.model(parent);
     let (rel, child) = pm.relation(&node.relation).map_err(query_err)?;
     let cm = schema.model(child);
-    if node.query.model != cm.ir.name {
+    if node.query.model != cm.ir.identity() {
         return Err(Error::query(format!(
             "the query prefetching {}.{} must be over {}, not {}",
-            pm.ir.name, node.relation, cm.ir.name, node.query.model
+            pm.ir.identity(), node.relation, cm.ir.identity(), node.query.model
         )));
     }
     let selected = node.query.columns.is_some();

@@ -45,9 +45,10 @@ fn storage_of(pos: Pos, v: &Value, what: &str) -> Result<NestedStorage> {
 /// Collects and checks the `type` blocks. `models` holds the model names; a type name must not repeat a model, enum or type.
 pub(super) fn declare(items: &[Item], models: &HashMap<&str, &ModelDecl>, ctx: &mut Ctx<'_>) -> Result<Vec<TypeIr>> {
     let decls: Vec<&ModelDecl> = items.iter().filter_map(|i| if let Item::Type(t) = i { Some(t) } else { None }).collect();
+    let identities: Vec<String> = decls.iter().map(|t| t.identity()).collect();
     let mut names: HashSet<&str> = HashSet::new();
-    for t in &decls {
-        if models.contains_key(t.name.as_str()) || ctx.enums.contains_key(&t.name) || ctx.types.contains_key(&t.name) || !names.insert(t.name.as_str()) {
+    for (t, identity) in decls.iter().zip(&identities) {
+        if models.contains_key(identity.as_str()) || ctx.enums.contains_key(identity) || ctx.types.contains_key(&t.name) || !names.insert(identity.as_str()) {
             return err(t.pos, format!("{} is declared twice", t.name));
         }
     }
@@ -90,11 +91,11 @@ pub(super) fn declare(items: &[Item], models: &HashMap<&str, &ModelDecl>, ctx: &
                         _ => return err(a.pos, format!("{what}: a nested type takes only @map and @renamed_from; put @@storage on {name}")),
                     }
                 }
-                ctx.members.insert((t.name.clone(), member.name.clone()), TypeMember { pos: member.pos, map, renamed_from: renamed_from.clone() });
+                ctx.members.insert((t.identity(), member.name.clone()), TypeMember { pos: member.pos, map, renamed_from: renamed_from.clone() });
                 fields.push(TypeFieldIr { name: member.name.clone(), nullable: *optional, list: *list, type_name: Some(name.clone()), leaf: None, renamed_from });
                 continue;
             }
-            ctx.members.insert((t.name.clone(), member.name.clone()), TypeMember { pos: member.pos, map: None, renamed_from: None });
+            ctx.members.insert((t.identity(), member.name.clone()), TypeMember { pos: member.pos, map: None, renamed_from: None });
             if models.contains_key(name.as_str()) {
                 return err(*pos, format!("{what}: a type holds no relation; {name} is a model"));
             }
@@ -113,17 +114,18 @@ pub(super) fn declare(items: &[Item], models: &HashMap<&str, &ModelDecl>, ctx: &
             }
             fields.push(TypeFieldIr { name: member.name.clone(), nullable: *optional, list: *list, type_name: None, leaf: Some(leaf), renamed_from: None });
         }
-        out.push(TypeIr { name: t.name.clone(), storage, fields, comment });
+        out.push(TypeIr { name: t.name.clone(), app: t.app.clone(), storage, fields, comment });
     }
-    for t in &out {
-        let mut stack = vec![t.name.as_str()];
+    let out_identities: Vec<String> = out.iter().map(|t| t.identity()).collect();
+    for (t, identity) in out.iter().zip(&out_identities) {
+        let mut stack = vec![identity.as_str()];
         if let Err(chain) = cycle(&out, t, &mut stack) {
-            let pos = decls.iter().find(|d| d.name == t.name).map(|d| d.pos).unwrap_or_default();
+            let pos = decls.iter().find(|d| d.identity() == *identity).map(|d| d.pos).unwrap_or_default();
             return err(pos, format!("type {} contains itself: {}", t.name, chain.join(" -> ")));
         }
     }
     for t in &out {
-        ctx.nested.insert(t.name.clone(), t.clone());
+        ctx.nested.insert(t.identity(), t.clone());
     }
     Ok(out)
 }
@@ -140,7 +142,7 @@ fn cycle<'t>(all: &'t [TypeIr], t: &'t TypeIr, stack: &mut Vec<&'t str>) -> std:
             continue;
         }
         stack.push(n);
-        if let Some(inner) = all.iter().find(|x| x.name == n) {
+        if let Some(inner) = all.iter().find(|x| x.identity() == n) {
             cycle(all, inner, stack)?;
         }
         stack.pop();
@@ -177,6 +179,7 @@ pub(super) fn is_nested(ctx: &Ctx<'_>, member: &Member) -> bool {
 pub(super) fn expand(m: &ModelDecl, member: &Member, items: &[Item], ctx: &Ctx<'_>) -> Result<Expansion> {
     let what = format!("{}.{}", m.name, member.name);
     let ty = &ctx.nested[&member.ty.name];
+    let identity = ty.identity();
     if !member.ty.args.positional.is_empty() || !member.ty.args.named.is_empty() {
         return err(member.ty.args.pos, format!("{what}: {} takes no arguments", ty.name));
     }
@@ -214,13 +217,13 @@ pub(super) fn expand(m: &ModelDecl, member: &Member, items: &[Item], ctx: &Ctx<'
         let mut f = FieldIr::plain(&member.name, ColType::Json);
         f.nullable = optional;
         f.renamed_from = renamed_from;
-        f.nested = Some(NestedIr { ty: ty.name.clone(), storage, field: member.name.clone(), path: vec![], list: member.ty.list, under_null: false, root_required: false, present_with: vec![] });
+        f.nested = Some(NestedIr { ty: ty.identity(), storage, field: member.name.clone(), path: vec![], list: member.ty.list, under_null: false, root_required: false, present_with: vec![] });
         return Ok(Expansion { fields: vec![f], checks: vec![], paths });
     }
     if member.ty.list {
         return err(member.pos, format!("{what}: a list of {} needs @storage(json); columns storage holds no list of a type", ty.name));
     }
-    let mut cx = Columns { ctx, items, what: &what, pos: member.pos, field: &member.name, ty: &ty.name, prefix, old_field: renamed_from, old: vec![], root_required: !optional, out: Expansion { fields: vec![], checks: vec![], paths }, claimed: vec![] };
+    let mut cx = Columns { ctx, items, what: &what, pos: member.pos, field: &member.name, ty: &identity, prefix, old_field: renamed_from, old: vec![], root_required: !optional, out: Expansion { fields: vec![], checks: vec![], paths }, claimed: vec![] };
     cx.level(ty, &mut vec![], &mut vec![], false, optional, member.pos)?;
     Ok(cx.out)
 }
@@ -304,7 +307,7 @@ impl Columns<'_> {
     /// One level of the tree. `names` are the subfield names down to here, `segments` the
     /// column name parts; `under_null` says a nullable level is above.
     fn level(&mut self, ty: &TypeIr, names: &mut Vec<String>, segments: &mut Vec<String>, under_null: bool, nullable: bool, at_pos: Pos) -> Result<()> {
-        if nullable && !required_bearing(self.ctx, &ty.name) {
+        if nullable && !required_bearing(self.ctx, &ty.identity()) {
             let at = if names.is_empty() { self.what.to_owned() } else { format!("{}.{}", self.what, names.join(".")) };
             return err(
                 at_pos,
@@ -312,7 +315,7 @@ impl Columns<'_> {
                     "{at}: {t} has no required subfield, so a null value and an object with every subfield null are the same row; \
                      used by {users}. Make a subfield of {t} required, make the field non-null, or use @storage(json) on the field",
                     t = ty.name,
-                    users = uses(self.items, &ty.name),
+                    users = uses(self.items, &ty.identity()),
                 ),
             );
         }
@@ -327,7 +330,7 @@ impl Columns<'_> {
                         return err(self.pos, format!("{}.{}: a list of {n} needs @storage(json); columns storage holds no list of a type", self.what, names.join(".")));
                     }
                     self.out.paths.insert(dotted, PathTarget::Group);
-                    let member = &self.ctx.members[&(ty.name.clone(), f.name.clone())];
+                    let member = &self.ctx.members[&(ty.identity(), f.name.clone())];
                     let (sub_pos, segment) = (member.pos, member.map.clone().unwrap_or_else(|| f.name.clone()));
                     segments.push(segment);
                     self.old.push(member.renamed_from.clone().unwrap_or_else(|| segments.last().cloned().unwrap_or_default()));
@@ -352,7 +355,7 @@ impl Columns<'_> {
                     l.nullable = leaf.nullable || under_null;
                     if let Some(c) = &l.check {
                         if !c.contains("{}") {
-                            let at = self.ctx.members[&(ty.name.clone(), f.name.clone())].pos;
+                            let at = self.ctx.members[&(ty.identity(), f.name.clone())].pos;
                             return err(at, format!("{}.{}: a @check on a subfield names its column with {{}}, as in @check({{}} > 0); the joined column name changes with prefix: and @map", self.what, names.join(".")));
                         }
                         l.check = Some(c.replace("{}", &ident(&l.column)));

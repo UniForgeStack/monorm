@@ -203,7 +203,7 @@ function loadGeneric(provider: string, registry: Registry): Models {
   try {
     const path = join(directory, "schema.prisma");
     writeFileSync(path, schema("generic-relations", provider));
-    writeFileSync(join(directory, "schema.identities.json"), readFileSync(join(HERE, "generic-relations.identities.json"), "utf8"));
+    writeFileSync(join(directory, "monorm.identities.json"), readFileSync(join(HERE, "generic-relations.identities.json"), "utf8"));
     // Enums are values of the registry: ContentType holds the frozen model IDs.
     return { ...load(path, { registry }), ContentType: registry.getEnum("ContentType") };
   } finally {

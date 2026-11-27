@@ -703,7 +703,7 @@ impl Site {
         let mut configs: Vec<ResourceConfig> = if explicit {
             std::mem::take(&mut config.resources)
         } else {
-            schema.models.iter().filter(|m| concrete(m)).map(|m| ResourceConfig::of(&m.ir.name)).collect()
+            (0..schema.models.len()).filter(|&i| concrete(schema.model(i))).map(|i| ResourceConfig::of(&schema.model_label(i))).collect()
         };
         if explicit {
             let mut seen = BTreeSet::new();
@@ -997,7 +997,7 @@ fn merge_inline_pages(config: &mut Value) -> Result<(), Fault> {
 /// The to-many relation of `parent` that an inline named: `via`, or the only one that leads to the child model.
 fn inline_relation<'a>(schema: &'a Schema, parent: &Resource, child: usize, via: Option<&str>, at: &str) -> Result<&'a monorm_core::ir::RelationIr, Fault> {
     let pm = schema.model(parent.model);
-    let child_name = &schema.model(child).ir.name;
+    let child_name = &schema.model_label(child);
     let leads = |rel: &monorm_core::ir::RelationIr| rel.kind == RelKind::Many && rel.through.is_none() && rel.path.is_empty() && !rel.is_conditioned() && matches!(pm.relation(&rel.name), Ok((_, t)) if t == child);
     match via {
         Some(v) => {
@@ -1263,7 +1263,7 @@ fn permission_options(name: &str, config: &ResourceConfig, field_names: &[String
 fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Strategy, site_label: &str, global: &crate::form::Global, warnings: &mut Vec<String>) -> Result<Resource, Fault> {
     let list = &config.list;
     let model = schema.model(idx);
-    let name = model.ir.name.clone();
+    let name = schema.model_label(idx);
     let mut field_names = config.field_permissions.clone();
     for n in config.see.values().chain(config.change.values()) {
         if !field_names.contains(n) {
@@ -1318,7 +1318,7 @@ fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Stra
     if page_size == 0 || page_size > MAX_PAGE_SIZE {
         return invalid_in(&name, format!("\u{1}list.page_size\u{2} is {page_size}, between 1 and {MAX_PAGE_SIZE}"));
     }
-    let key = name.to_lowercase();
+    let key = schema.model(idx).ir.name.to_lowercase();
     let mut key_columns = Vec::new();
     let mut key_positions = Vec::new();
     for k in model.key_fields() {
@@ -1616,7 +1616,7 @@ fn apply_views(name: &str, model: &monorm_core::schema::Model, views: &BTreeMap<
 
 /// A column from `author.name`: each name before the last is a to-one relation.
 pub(crate) fn column(schema: &Schema, root: usize, spec: &str) -> Result<Column, Fault> {
-    let model_name = &schema.model(root).ir.name;
+    let model_name = &schema.model_label(root);
     let mut parts: Vec<&str> = spec.split('.').collect();
     let field_name = parts.pop().unwrap_or_default();
     let mut cur = root;
@@ -1624,7 +1624,7 @@ pub(crate) fn column(schema: &Schema, root: usize, spec: &str) -> Result<Column,
     for hop in parts {
         let m = schema.model(cur);
         let Ok((rel, target)) = m.relation(hop) else {
-            return err_code_in(model_name, code::UNKNOWN_FIELD, format!("unknown field {spec:?}: {} has no relation {hop:?}", m.ir.name));
+            return err_code_in(model_name, code::UNKNOWN_FIELD, format!("unknown field {spec:?}: {} has no relation {hop:?}", m.ir.identity()));
         };
         if rel.kind == RelKind::Many {
             return invalid_in(model_name, format!("list column {spec:?} goes through the to-many relation {hop:?}; a column reads one value per row"));
@@ -1958,7 +1958,7 @@ fn extra_columns(schema: &Schema, idx: usize, name: &str, list: &ListConfig) -> 
                 if has_binding(expr) {
                     return invalid_in(name, format!("computed {:?}: an expression has no parameters or scope values", c.name));
                 }
-                let found = probe_type(schema, &model.ir.name, expr).map_err(|e| invalid_fault(format!("{name}: computed {:?}: {e}", c.name)))?;
+                let found = probe_type(schema, &model.ir.identity(), expr).map_err(|e| invalid_fault(format!("{name}: computed {:?}: {e}", c.name)))?;
                 if found.array || found.enum_idx.is_some() || !same_type(declared, found.ty) {
                     return invalid_in(name, format!("computed {:?}: declared {declared:?}, but the expression is {:?}{}", c.name, found.ty, if found.array { " array" } else { "" }));
                 }
@@ -1988,7 +1988,7 @@ fn extra_columns(schema: &Schema, idx: usize, name: &str, list: &ListConfig) -> 
     for a in &list.aggregates {
         taken(&columns, &a.name)?;
         let Ok((rel, target)) = model.relation(&a.relation) else {
-            return err_code_in(name, code::RELATION_UNKNOWN, format!("aggregate {:?}: {} has no relation {:?}", a.name, model.ir.name, a.relation));
+            return err_code_in(name, code::RELATION_UNKNOWN, format!("aggregate {:?}: {} has no relation {:?}", a.name, model.ir.identity(), a.relation));
         };
         if rel.kind != RelKind::Many {
             return invalid_in(name, format!("aggregate {:?}: {:?} is a to-one relation; an aggregate reads a to-many relation", a.name, a.relation));
@@ -1998,14 +1998,14 @@ fn extra_columns(schema: &Schema, idx: usize, name: &str, list: &ListConfig) -> 
             ("count", Some(_)) => return invalid_in(name, format!("aggregate {:?}: count takes no field", a.name)),
             ("sum" | "min" | "max" | "avg", Some(field)) => {
                 if schema.model(target).field(field).is_err() {
-                    return invalid_in(name, format!("aggregate {:?}: {} has no field {field:?}", a.name, schema.model(target).ir.name));
+                    return invalid_in(name, format!("aggregate {:?}: {} has no field {field:?}", a.name, schema.model(target).ir.identity()));
                 }
                 serde_json::json!({"t": "func", "name": a.function, "args": [{"t": "col", "path": [a.relation], "name": field}]})
             }
             ("sum" | "min" | "max" | "avg", None) => return invalid_in(name, format!("aggregate {:?}: {} needs a field", a.name, a.function)),
             (other, _) => return invalid_in(name, format!("aggregate {:?}: function {other:?} is not count, sum, min, max or avg", a.name)),
         };
-        let found = probe_type(schema, &model.ir.name, &expr).map_err(|e| invalid_fault(format!("{name}: aggregate {:?}: {e}", a.name)))?;
+        let found = probe_type(schema, &model.ir.identity(), &expr).map_err(|e| invalid_fault(format!("{name}: aggregate {:?}: {e}", a.name)))?;
         columns.push(Column { label: a.name.clone(), path: Vec::new(), field: a.name.clone(), ty: found, nullable: a.function != "count", source: Source::Expr(expr), view: None, sort: None });
     }
     for (c, label) in list.computed.iter().map(|c| (&c.name, &c.label)).chain(list.aggregates.iter().map(|a| (&a.name, &a.label))) {
@@ -2057,7 +2057,7 @@ fn order_by_column(schema: &Schema, idx: usize, name: &str, computed: &str, by: 
             if nullable {
                 return invalid(format!("{who}: an expression needs a column that declares nullable: false"));
             }
-            let found = probe_type(schema, &schema.model(idx).ir.name, by).map_err(|e| invalid_fault(format!("{who}: {e}")))?;
+            let found = probe_type(schema, &schema.model(idx).ir.identity(), by).map_err(|e| invalid_fault(format!("{who}: {e}")))?;
             if !orderable(found) {
                 return invalid(format!("{who}: an expression of this type cannot order a list"));
             }
@@ -2138,12 +2138,12 @@ fn relation_filter(schema: &Schema, idx: usize, name: &str, spec: &str) -> Resul
     let target = schema.model(target_idx);
     let keys = target.key_fields();
     if rel.to.len() != keys.len() {
-        return invalid_in(name, format!("filter {spec:?}: the relation does not lead to the key of {}", target.ir.name));
+        return invalid_in(name, format!("filter {spec:?}: the relation does not lead to the key of {}", target.ir.identity()));
     }
     let (mut from, mut key) = (Vec::new(), Vec::new());
     for k in &keys {
         let Some(n) = rel.to.iter().position(|t| *t == k.column || *t == k.name) else {
-            return invalid_in(name, format!("filter {spec:?}: the relation does not lead to the key of {}", target.ir.name));
+            return invalid_in(name, format!("filter {spec:?}: the relation does not lead to the key of {}", target.ir.identity()));
         };
         let Some(f) = model.ir.fields.iter().find(|f| f.column == rel.from[n] || f.name == rel.from[n]) else {
             return err_code_in(name, code::UNKNOWN_FIELD, format!("filter {spec:?}: the foreign key field {:?} is not a field", rel.from[n]));
@@ -2151,7 +2151,7 @@ fn relation_filter(schema: &Schema, idx: usize, name: &str, spec: &str) -> Resul
         from.push(column(schema, idx, &f.name)?);
         key.push(column(schema, target_idx, &k.name)?);
     }
-    Ok(FilterKind::Relation { target: target.ir.name.clone(), from, key })
+    Ok(FilterKind::Relation { target: schema.model_label(target_idx), from, key })
 }
 
 fn named_filters(schema: &Schema, idx: usize, name: &str, list: &ListConfig) -> Result<Vec<NamedFilter>, Fault> {
@@ -2173,7 +2173,7 @@ fn named_filters(schema: &Schema, idx: usize, name: &str, list: &ListConfig) -> 
                 return invalid_in(name, format!("named filter {:?}: choice {:?}: an expression has no parameters or scope values", f.name, c.name));
             }
             let key = model.key_fields().first().map(|k| serde_json::json!({"t": "col", "path": [], "name": k.name}));
-            probe(schema, json_select(&model.ir.name, key.as_ref(), Some(&c.condition))).map_err(|e| invalid_fault(format!("{name}: named filter {:?}: choice {:?}: {e}", f.name, c.name)))?;
+            probe(schema, json_select(&model.ir.identity(), key.as_ref(), Some(&c.condition))).map_err(|e| invalid_fault(format!("{name}: named filter {:?}: choice {:?}: {e}", f.name, c.name)))?;
             choices.push(NamedChoice { name: c.name.clone(), label: c.label.clone().unwrap_or_else(|| meta::humanize(&c.name)), expr: c.condition.clone() });
         }
         if let Some(d) = &f.default {
@@ -2221,7 +2221,7 @@ pub(crate) fn queryset_of(schema: &Schema, idx: usize, name: &str, config: Optio
             }
         }
         (Some(f), None) => {
-            let model = &schema.model(idx).ir.name;
+            let model = &schema.model(idx).ir.identity();
             let key = schema.model(idx).key_fields().first().map(|k| serde_json::json!({"t": "col", "path": [], "name": k.name}));
             probe_with(schema, json_select(model, key.as_ref(), Some(f)), &ProbeParams(slots.len())).map_err(|e| invalid_fault(format!("{name}: queryset filter: {e}")))?;
             if has_scope(f) {

@@ -62,11 +62,11 @@ async function world(provider: (typeof PROVIDERS)[number], run: (w: World) => Pr
 for (const provider of PROVIDERS) {
   test(`the built-in resources are listed without any registration (${provider})`, () => world(provider, async ({ site, db }) => {
     const body = (await site.testClient(db, { user: SU }).get(`${API}/resources`)).json();
-    assert.deepEqual(body.resources.map((r: Loose) => r.name), ["User", "AdminLogEntry", "Permission", "Role", "UserRole"]);
+    assert.deepEqual(body.resources.map((r: Loose) => r.name), ["auth.User", "admin.AdminLogEntry", "auth.Permission", "auth.Role", "auth.UserRole"]);
   }));
 
   test(`the role form offers only the permission names of the site (${provider})`, () => world(provider, async ({ site, db }) => {
-    const items = (await site.testClient(db, { user: SU }).get(`${API}/autocomplete/Role/permissions?limit=50`)).json().items;
+    const items = (await site.testClient(db, { user: SU }).get(`${API}/autocomplete/auth.Role/permissions?limit=50`)).json().items;
     const labels = items.map((i: Loose) => i.label);
     assert.equal(labels.length, site.permissions.length);
     assert.ok(!labels.includes("Can x"));
@@ -75,11 +75,11 @@ for (const provider of PROVIDERS) {
 
   test(`the audit log is read-only even for a superuser (${provider})`, () => world(provider, async ({ site, db }) => {
     const client = site.testClient(db, { user: SU });
-    assert.equal((await client.get(`${API}/resources/AdminLogEntry`)).status, 200);
+    assert.equal((await client.get(`${API}/resources/admin.AdminLogEntry`)).status, 200);
     for (const reply of [
-      await client.post(`${API}/resources/AdminLogEntry`, { json: { set: { action: "login" } } }),
-      await client.patch(`${API}/resources/AdminLogEntry/1`, { json: { set: { action: "x" } } }),
-      await client.delete(`${API}/resources/AdminLogEntry/1`),
+      await client.post(`${API}/resources/admin.AdminLogEntry`, { json: { set: { action: "login" } } }),
+      await client.patch(`${API}/resources/admin.AdminLogEntry/1`, { json: { set: { action: "x" } } }),
+      await client.delete(`${API}/resources/admin.AdminLogEntry/1`),
     ]) {
       assert.equal(reply.status, 403, reply.text);
     }
@@ -89,9 +89,9 @@ for (const provider of PROVIDERS) {
     const client = site.testClient(db, { user: SU });
     const user = await models["User"].objects.using(db).filter(models["User"].username.eq("ann")).first();
     const role = await models["Role"].objects.using(db).filter(models["Role"].name.eq("editor")).first();
-    const made = await client.post(`${API}/resources/UserRole`, { json: { set: { user_id: user.id, role_id: role.id } } });
+    const made = await client.post(`${API}/resources/auth.UserRole`, { json: { set: { user_id: user.id, role_id: role.id } } });
     assert.equal(made.status, 201, made.text);
-    const listed = (await client.get(`${API}/resources/UserRole`)).json();
+    const listed = (await client.get(`${API}/resources/auth.UserRole`)).json();
     const names = listed.columns.map((c: Loose) => c.label);
     const rows = listed.rows.map((row: unknown[]) => Object.fromEntries(names.map((n: string, i: number) => [n, row[i]])));
     assert.deepEqual(rows.map((r: Loose) => [r.user_id, r.role_id]), [[Number(user.id), Number(role.id)]]);

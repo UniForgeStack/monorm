@@ -116,11 +116,14 @@ def packages(ir: dict[str, Any], extensions: dict[str, ModuleType]) -> dict[str,
 def package_members(ir: dict[str, Any], records: dict[str, dict[str, Any]]) -> dict[str, tuple[str, ...]]:
     behavior = ir.get("behavior", {})
     stamps = behavior.get("packages", {})
+    def identity(model: dict[str, Any]) -> str:
+        return f"{model['app']}.{model['name']}" if model.get("app") else str(model["name"])
+
     return {
-        model["name"]: tuple(ident for ident in records if any(
-            d["model"] == model["name"] and d["attribute"] in stamps[ident]["attributes"]
+        identity(model): tuple(ident for ident in records if any(
+            d["model"] == identity(model) and d["attribute"] in stamps[ident]["attributes"]
             for d in behavior.get("declarations", [])
-        ) or any(r.get("model") == model["name"] and r.get("source") == ident
+        ) or any(r.get("model") == identity(model) and r.get("source") == ident
                  for key in ("read_defaults", "delete_rewrites", "write_assignments", "instance_guards") for r in behavior.get(key, [])))
         for model in ir["models"]
     }

@@ -76,7 +76,7 @@ impl Writable {
             for rule in schema
                 .write_rules
                 .iter()
-                .filter(|rule| rule.model == table.ir.name && rule.layer.app())
+                .filter(|rule| rule.model == table.ir.identity() && rule.layer.app())
             {
                 let regular = rule.operations.contains(&event)
                     && (event != Update

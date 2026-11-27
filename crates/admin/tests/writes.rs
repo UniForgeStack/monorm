@@ -1,4 +1,5 @@
 //! Plain writes: create, change and delete, the 409 and 422 answers, the read-only reason and the audit row, on SQLite in memory.
+mod common;
 use std::sync::Arc;
 
 use monorm_admin::{call_body, Site};
@@ -6,7 +7,7 @@ use monorm_core::{dsl, migrate, schema::Schema};
 use monorm_engine::db::{self, Executor};
 use serde_json::{json, Value};
 
-const ADMIN: &str = include_str!("../../../apps/admin/schema.prisma");
+const ADMIN: &str = common::ADMIN;
 const MODELS: &str = r#"
 datasource db {
   provider = "sqlite"
@@ -71,7 +72,7 @@ model Gated {
 fn schema() -> Arc<Schema> {
     let source = format!("{MODELS}\n{ADMIN}");
     Arc::new({
-        let mut ir = dsl::compile(&source, None).unwrap();
+        let mut ir = common::compile(&source).unwrap();
         ir.behavior.write_rules.push(serde_json::from_value(serde_json::json!({
             "source": "test", "model": "Locked", "name": "protect",
             "operations": ["insert", "update", "delete"], "layer": "app"
@@ -362,7 +363,7 @@ async fn a_duration_writes_and_filters_on_postgres() {
         return;
     };
     let models = "datasource db {\n  provider = \"postgresql\"\n}\n\nmodel PChore {\n  id Int @id @default(autoincrement())\n  every Duration?\n  @@map(\"p_chores\")\n}\n";
-    let schema = Arc::new(dsl::check(dsl::compile(&format!("{models}\n{ADMIN}"), None).unwrap()).unwrap().1);
+    let schema = Arc::new(dsl::check(common::compile(&format!("{models}\n{ADMIN}")).unwrap()).unwrap().1);
     let conn = db::connect(&url, 2).await.unwrap();
     conn.batch("DROP TABLE IF EXISTS p_chores; DROP TABLE IF EXISTS adminlogentry, userpreference, adminsessionrevocation".into()).await.unwrap();
     for step in migrate::plan(&schema, &Default::default()).unwrap().up {

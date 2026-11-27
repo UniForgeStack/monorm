@@ -87,15 +87,21 @@ def key_match(model: type[Model], path: tuple[str, ...], fields: Sequence[Field[
     return and_(*(ColumnRef(model, path, f) == items[f.name] for f in fields))
 
 
+def _identity(app: str, name: str) -> str:
+    return f"{app}.{name}" if app else name
+
+
 class ModelMeta:
     """Schema information about one model (``User._meta``)."""
 
-    def __init__(self, model: type[Model], table: str, registry: Registry, key: Sequence[str] | None = None) -> None:
+    def __init__(
+        self, model: type[Model], table: str, registry: Registry, key: Sequence[str] | None = None, app: str = ""
+    ) -> None:
         self.model = model
         self.name = model.__name__
         # The app label and the identity (`label.Name`) of the model; the build writes them into the IR.
-        self.app_label = ""
-        self.label = self.name
+        self.app_label = app
+        self.label = _identity(app, self.name)
         self.table = table
         self.registry = registry
         # The model's schema IR when it was built from a compiled schema: it carries
@@ -235,19 +241,18 @@ class Registry:
         self._native: _native.Schema | None = None
 
     def register(self, model: type[Model]) -> None:
-        name = model.__name__
-        if name in self._models and self._models[name] is not model:
-            raise TypeError(f"a model named {name} is already registered")
-        self._models[name] = model
+        label = model._meta.label
+        if label in self._models and self._models[label] is not model:
+            raise TypeError(f"a model named {label} is already registered")
+        self._models[label] = model
         self._native = None
 
-    def get(self, name: str) -> type[Model]:
-        if name in self._models:
-            return self._models[name]
-        for model in self._models.values():
-            if model._meta.label == name:
-                return model
-        raise LookupError(f"unknown model {name!r}; is its module imported?")
+    def get(self, label: str) -> type[Model]:
+        """The model with the identity ``label.Name`` (the plain name when the model has no app)."""
+        try:
+            return self._models[label]
+        except KeyError:
+            raise LookupError(f"unknown model {label!r}; is its module imported?") from None
 
     def get_enum(self, name: str) -> type[enum.Enum]:
         try:
@@ -256,7 +261,7 @@ class Registry:
             raise LookupError(f"unknown enum {name!r}; is its module imported?") from None
 
     def register_enum(self, ir: dict[str, Any], cls: type[enum.Enum]) -> None:
-        name = ir["name"]
+        name = _identity(ir.get("app", ""), ir["name"])
         if name in self._enum_ir and self._enum_ir[name] != ir:
             raise TypeError(f"an enum named {name} is already registered")
         self._enums[name] = cls
@@ -308,11 +313,11 @@ class Registry:
                 root = parents[root]
             scoped |= {(child, field) for model, field in scoped if model == root}
         for ir in prepared["models"]:
-            if ir["name"] not in snapshot._models:
+            if _identity(ir.get("app", ""), ir["name"]) not in snapshot._models:
                 raise TypeError(
                     "class preparation cannot add or rename models; use define() for transformed model identities"
                 )
-            model = snapshot._models[ir["name"]]
+            model = snapshot._models[_identity(ir.get("app", ""), ir["name"])]
             if model._meta.registry is not self:
                 continue
             fields: dict[str, Field[Any]] = {}
@@ -331,7 +336,7 @@ class Registry:
                     if original is not None and callable(original.default):
                         field.default = original.default
                     field.__set_name__(model, name)
-                field.scope_filled = (ir["name"], name) in scoped
+                field.scope_filled = (_identity(ir.get("app", ""), ir["name"]), name) in scoped
                 fields[name] = field
             for old in model._meta.fields.keys() - fields.keys():
                 if old not in vars(model):
@@ -378,14 +383,12 @@ class Registry:
             meta.table = ir["table"]
             meta.key = _key_fields(meta.name, fields, ir.get("primary_key"))
             meta.schema_ir = ir
-            meta.app_label = ir.get("app", "")
-            meta.label = f"{meta.app_label}.{meta.name}" if meta.app_label else meta.name
-            meta.filtered = read_flags[meta.name]["filtered"]
-            meta.index_names = tuple(read_flags[meta.name]["indexes"])
+            meta.filtered = read_flags[meta.label]["filtered"]
+            meta.index_names = tuple(read_flags[meta.label]["indexes"])
             if isinstance(getattr(model, "indexes", None), (_Indexes, type(None))):
                 setattr(model, "indexes", _Indexes(model, meta.index_names))
             behavior = prepared.get("behavior", {})
-            owner = _record_owner(behavior, meta.name)
+            owner = _record_owner(behavior, meta.label)
             meta.guards = tuple(
                 dict.fromkeys(d["field"] for d in behavior.get("instance_guards", ()) if d["model"] == owner)
             )
@@ -397,14 +400,14 @@ class Registry:
             meta.narrowed = frozenset(
                 c["field"]
                 for c in prepared.get("behavior", {}).get("result_checks", ())
-                if c["model"] == meta.name and c.get("non_null")
+                if c["model"] == meta.label and c.get("non_null")
             )
             meta.field_names = tuple(fields)
             meta.index_nested()
             meta.attach_fields = (
-                {name: fields[name] for name in multi_table[meta.name][0]} if meta.name in multi_table else None
+                {name: fields[name] for name in multi_table[meta.label][0]} if meta.label in multi_table else None
             )
-            computed = {f["field"] for f in snapshot._behavior.get("result_fields", ()) if f["model"] == meta.name}
+            computed = {f["field"] for f in snapshot._behavior.get("result_fields", ()) if f["model"] == meta.label}
             meta.hide_computed(computed, ir["fields"])
             meta.registry = snapshot
             if _reference_adapter is not None:
@@ -459,12 +462,12 @@ def _multi_table(models: Sequence[dict[str, Any]], behavior: dict[str, Any]) -> 
     if not parents:
         return {}
     stored = {(s["model"], s["field"]): s["owner"] for s in behavior.get("field_storage", ())}
-    tables = {p["table"]: p["name"] for p in (behavior.get("storage") or {}).get("models", ())}
-    owner_of = {m["name"]: tables.get(m["table"], m["name"]) for m in models}
-    by_owner = {owner_of[m["name"]]: m for m in reversed(models)}
+    tables = {p["table"]: _identity(p.get("app", ""), p["name"]) for p in (behavior.get("storage") or {}).get("models", ())}
+    owner_of = {(i := _identity(m.get("app", ""), m["name"])): tables.get(m["table"], i) for m in models}
+    by_owner = {owner_of[_identity(m.get("app", ""), m["name"])]: m for m in reversed(models)}
     out: dict[str, tuple[tuple[str, ...], bool]] = {}
     for model in models:
-        name = model["name"]
+        name = _identity(model.get("app", ""), model["name"])
         owner = owner_of[name]
         if owner not in parents:
             continue
@@ -481,7 +484,7 @@ def _multi_table(models: Sequence[dict[str, Any]], behavior: dict[str, Any]) -> 
 
 
 def _key_default(multi_table: dict[str, tuple[tuple[str, ...], bool]], model: dict[str, Any], field: dict[str, Any]) -> bool:
-    return bool(field.get("primary_key")) and multi_table.get(model["name"], ((), False))[1]
+    return bool(field.get("primary_key")) and multi_table.get(_identity(model.get("app", ""), model["name"]), ((), False))[1]
 
 
 def _field(ir: dict[str, Any], nested_types: dict[str, NestedType] | None = None, *, key_default: bool = False) -> Field[Any]:
@@ -617,17 +620,18 @@ def define(
     reg._dialect = dialect
     out: dict[str, Any] = {}
     for e in ir.get("enums", ()):
-        cls_e = reg._enums.get(e["name"]) if reg._enum_ir.get(e["name"]) == e else None
+        key = _identity(e.get("app", ""), e["name"])
+        cls_e = reg._enums.get(key) if reg._enum_ir.get(key) == e else None
         cls_e = cls_e or _enum(e, module)
         reg.register_enum(e, cls_e)
         out[e["name"]] = cls_e
     if ir.get("types"):
         nested_types = build_types(ir["types"], reg._enums, module)
-        out.update({n: t.cls for n, t in nested_types.items()})
+        out.update({t.name: t.cls for t in nested_types.values()})
     multi_table = _multi_table(ir["models"], ir.get("behavior", {}))
     for m in ir["models"]:
-        if m["name"] in destination._models:
-            if m != destination._models[m["name"]]._meta.ir():
+        if _identity(m.get("app", ""), m["name"]) in destination._models:
+            if m != destination._models[_identity(m.get("app", ""), m["name"])]._meta.ir():
                 raise TypeError(
                     f"extension changed existing model {m['name']}; define dependent schemas together in a new registry"
                 )
@@ -645,7 +649,7 @@ def define(
         ns.update({r["name"]: _relation(r) for r in m.get("relations", ())})
         if module is not None:
             ns["__module__"] = module
-        chain = chains.get(m["name"], [])
+        chain = chains.get(_identity(m.get("app", ""), m["name"]), [])
         classes = [(getattr(extensions[i], r["query_set"]), getattr(extensions[i], r["instance"])) for i, r in chain if r.get("query_set")]
         if chain:
             _extensions.members(
@@ -662,7 +666,7 @@ def define(
         cls: type[Model] = types.new_class(
             m["name"],
             (*(c[1] for c in reversed(classes)), *((methods,) if methods is not None else ()), Model),
-            {"table": m["table"], "registry": reg, "key": m.get("primary_key")},
+            {"table": m["table"], "registry": reg, "key": m.get("primary_key"), "app": m.get("app", "")},
             lambda body: body.update(ns),
         )
         if classes:
@@ -673,10 +677,8 @@ def define(
             )
             use_extensions(cls, tuple(c[0] for c in reversed(classes)), bound)
         cls._meta.schema_ir = m
-        cls._meta.app_label = m.get("app", "")
-        cls._meta.label = f"{cls._meta.app_label}.{m['name']}" if cls._meta.app_label else m["name"]
         cls._meta.key = tuple(cls._meta.fields[f.name] for f in cls._meta.key)
-        computed = {f["field"] for f in ir.get("behavior", {}).get("result_fields", ()) if f["model"] == m["name"]}
+        computed = {f["field"] for f in ir.get("behavior", {}).get("result_fields", ()) if f["model"] == cls._meta.label}
         cls._meta.hide_computed(computed, m["fields"])
         out[m["name"]] = cls
     for key in ("types", "extensions", "functions", "catalog", "partitions", "native_expression_slots"):
@@ -732,13 +734,14 @@ class Model:
         table: str | None = None,
         registry: Registry | None = None,
         key: Sequence[str] | None = None,
+        app: str = "",
         **kwargs: Any,
     ) -> None:
         super().__init_subclass__(**kwargs)
         from .query import QuerySet
 
         reg = registry if registry is not None else _default_registry()
-        cls._meta = ModelMeta(cls, table or cls.__name__.lower(), reg, key)
+        cls._meta = ModelMeta(cls, table or cls.__name__.lower(), reg, key, app)
         cls.objects = QuerySet(cls)
         for base in (DoesNotExist, MultipleObjectsReturned):
             ns = {"__qualname__": f"{cls.__qualname__}.{base.__name__}", "__module__": cls.__module__}

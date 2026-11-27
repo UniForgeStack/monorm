@@ -3,13 +3,49 @@ pub use monorm::identity::*;
 use std::{collections::{BTreeSet, HashMap}, path::{Path, PathBuf}};
 use crate::ir::{EnumIr, EnumStorage, EnumValueIr, SchemaIr};
 
-pub fn manifest_path(schema: &Path) -> PathBuf { schema.with_extension("identities.json") }
+/// The one identity file of a project, for the models of every app.
+pub const MANIFEST_FILE: &str = "monorm.identities.json";
+
+/// The identity file of a project: beside the settings file, or beside the entry file when the project has no settings file.
+pub fn manifest_path(schema: &Path, settings_dir: Option<&Path>) -> PathBuf {
+    let dir = settings_dir.or_else(|| schema.parent()).unwrap_or(Path::new(""));
+    dir.join(MANIFEST_FILE)
+}
+
+/// The identity file that an entry file had before the project had one file.
+pub fn legacy_manifest_path(entry: &Path) -> PathBuf { entry.with_extension("identities.json") }
+
+/// Reads the identity file of the project. When it does not exist yet, the old files of the entries are read instead:
+/// one file as it is, several files merged. Two files that give one model or one ID two meanings are an error.
+pub fn read_project(path: &Path, legacy: &[PathBuf]) -> Result<IdentityManifest, String> {
+    if path.exists() { return read(path); }
+    let mut found: Vec<(&PathBuf, IdentityManifest)> = vec![];
+    for old in legacy {
+        if old.is_file() && !found.iter().any(|(p, _)| *p == old) { found.push((old, read(old)?)); }
+    }
+    let mut it = found.into_iter();
+    let Some((_, mut merged)) = it.next() else { return read(path) };
+    for (file, next) in it {
+        for entry in next.entries {
+            if let Some(same) = merged.entries.iter().find(|e| e.id == entry.id || e.model == entry.model) {
+                if same.id == entry.id && same.model == entry.model { continue; }
+                return Err(format!(
+                    "{} gives {} the ID {}, but another identity file has {} with the ID {}; keep one of them, then run monorm identities",
+                    file.display(), entry.model, entry.id, same.model, same.id));
+            }
+            merged.entries.push(entry);
+        }
+    }
+    merged.validate()?;
+    Ok(merged)
+}
 
 pub fn reconcile(previous: &IdentityManifest, models: &[String], renames: &[(String, String)], restores: &[String]) -> Result<IdentityManifest, String> {
     previous.validate()?;
     let names: BTreeSet<_> = models.iter().cloned().collect();
     if names.len() != models.len() { return Err("duplicate model names in application schema".into()); }
     let mut next = previous.clone();
+    rekey(&mut next, &names, renames)?;
     let mut used = BTreeSet::new();
     for (old, new) in renames {
         if old == new || !names.contains(new) || !used.insert(old) || !used.insert(new) {
@@ -45,6 +81,29 @@ pub fn reconcile(previous: &IdentityManifest, models: &[String], renames: &[(Str
     Ok(next)
 }
 
+/// An active entry of the old form (a plain name) becomes the `label.Name` of the one model that has this name, with its ID kept.
+/// A plain name that two apps declare needs an explicit rename, so the build never guesses which model owns the ID.
+fn rekey(next: &mut IdentityManifest, names: &BTreeSet<String>, renames: &[(String, String)]) -> Result<(), String> {
+    for index in 0..next.entries.len() {
+        let entry = &next.entries[index];
+        if entry.retired || entry.model.contains('.') || names.contains(&entry.model) || renames.iter().any(|(old, _)| old == &entry.model) { continue; }
+        let matches: Vec<_> = names.iter().filter(|n| n.rsplit_once('.').is_some_and(|(_, tail)| tail == entry.model)).collect();
+        match matches.as_slice() {
+            [] => {}
+            [one] if !next.active().any(|e| &e.model == *one) => {
+                let entry = &mut next.entries[index];
+                let old = std::mem::replace(&mut entry.model, (*one).clone());
+                entry.previous_names.push(old);
+            }
+            [one] => return Err(format!("the identity {} already exists, so the entry {} cannot move to it", one, entry.model)),
+            many => return Err(format!(
+                "the identity entry {} (ID {}) fits {}; run monorm identities --rename {}={}",
+                entry.model, entry.id, many.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(" and "), entry.model, many[0])),
+        }
+    }
+    Ok(())
+}
+
 /// One line per allocation, rename, retirement, or restoration from `previous` to `next`.
 pub fn changes(previous: &IdentityManifest, next: &IdentityManifest) -> Vec<String> {
     let mut out = vec![];
@@ -62,22 +121,23 @@ pub fn changes(previous: &IdentityManifest, next: &IdentityManifest) -> Vec<Stri
 
 pub fn content_type(manifest: &IdentityManifest) -> Result<EnumIr, String> {
     manifest.validate()?;
-    let mut values: Vec<_> = manifest.active().map(|e| EnumValueIr { name: e.model.clone(), value: e.id.into() }).collect();
+    let mut values: Vec<_> = manifest.active().map(|e| EnumValueIr { name: e.model.replace('.', "_"), value: e.id.into() }).collect();
     values.sort_by_key(|v| v.value.as_i64());
     if values.is_empty() { return Err("ContentType needs at least one concrete stored model".into()); }
-    Ok(EnumIr { name: "ContentType".into(), db_name: "contenttype".into(), storage: EnumStorage::Int, values, comment: None })
+    Ok(EnumIr { name: "ContentType".into(), app: String::new(), db_name: "contenttype".into(), storage: EnumStorage::Int, values, comment: None })
 }
 
 pub fn validate(ir: &SchemaIr, manifests: &[crate::behavior::Manifest]) -> Result<(), String> {
     let Some(manifest) = &ir.identities else { return Ok(()); };
     manifest.validate()?;
     let proxies = view_models(ir, manifests);
-    let actual: BTreeSet<_> = ir.models.iter().filter(|m| !proxies.contains(m.name.as_str())).map(|m| m.name.as_str()).collect();
+    let identities: Vec<String> = ir.models.iter().map(|m| m.identity()).collect();
+    let actual: BTreeSet<_> = ir.models.iter().zip(&identities).filter(|(_, id)| !proxies.contains(id.as_str())).map(|(_, id)| id.as_str()).collect();
     let expected: BTreeSet<_> = manifest.active().map(|e| e.model.as_str()).collect();
     if actual != expected { return Err("stale identity manifest: active models differ from the application schema; run monorm identities".into()); }
     for v in &ir.behavior.model_views {
-        let view = ir.models.iter().find(|m| m.name == v.model).ok_or_else(|| format!("unknown view identity {}", v.model))?;
-        let root = ir.models.iter().find(|m| m.name == v.root && expected.contains(m.name.as_str()))
+        let view = ir.models.iter().find(|m| m.identity() == v.model).ok_or_else(|| format!("unknown view identity {}", v.model))?;
+        let root = ir.models.iter().find(|m| m.identity() == v.root && expected.contains(m.identity().as_str()))
             .ok_or_else(|| format!("view {} needs a resolved concrete storage identity", v.model))?;
         if view.table != root.table { return Err(format!("view {} does not share storage identity {}", v.model, v.root)); }
     }
@@ -113,16 +173,17 @@ fn validate_names(ir: &SchemaIr, proxies: &BTreeSet<&str>) -> Result<(), String>
             while !model.table.is_char_boundary(end) { end -= 1; }
             model.table[..end].to_owned()
         };
-        if let Some(old) = if proxies.contains(model.name.as_str()) { None } else { tables.insert(table, &model.name) } {
-            return Err(format!("models {old} and {} share a physical table identity", model.name));
+        if let Some(old) = if proxies.contains(model.identity().as_str()) { None } else { tables.insert(table, model.identity()) } {
+            return Err(format!("models {old} and {} share a physical table identity", model.identity()));
         }
         for name in [model.name.clone(), format!("{}Insert", model.name), format!("{}Update", model.name), format!("{}UpdateRow", model.name), format!("{}QuerySet", model.name), format!("{}Model", model.name), format!("{}Spec", model.name), format!("{}Fields", model.name), format!("{}Path", model.name), format!("{}Data", model.name)] {
-            if let Some(old) = symbols.insert(name.clone(), model.name.clone()) {
-                return Err(format!("model {} generated name {name} collides with {old}", model.name));
+            // One name in two apps is not a collision here: `generate` refuses it until every app has its own module.
+            if let Some(old) = symbols.insert(name.clone(), model.identity()).filter(|old| old.rsplit('.').next() != Some(model.name.as_str())) {
+                return Err(format!("model {} generated name {name} collides with {old}", model.identity()));
             }
         }
         // Python Enum reserves sunder names and mro; names must work in both bindings.
-        if !proxies.contains(model.name.as_str()) && (model.name.starts_with('_') || model.name == "mro") {
+        if !proxies.contains(model.identity().as_str()) && (model.name.starts_with('_') || model.name == "mro") {
             return Err(format!("model {} cannot be a ContentType member", model.name));
         }
     }
@@ -197,6 +258,31 @@ mod tests {
         assert!(first.validate_successor(&forged).unwrap_err().contains("reassigned"));
     }
     #[test]
+    fn a_plain_name_entry_moves_to_the_one_label_identity_and_keeps_its_id() {
+        let first = reconcile(&Default::default(), &names(&["Post", "Tag"]), &[], &[]).unwrap();
+        let moved = reconcile(&first, &names(&["blog.Post", "blog.Tag"]), &[], &[]).unwrap();
+        let ids: Vec<_> = moved.active().map(|e| (e.model.as_str(), e.id)).collect();
+        assert_eq!(ids, vec![("blog.Post", 1), ("blog.Tag", 2)].into_iter().collect::<Vec<_>>(), "{ids:?}");
+        assert_eq!(moved.entries.iter().find(|e| e.model == "blog.Post").unwrap().previous_names, names(&["Post"]));
+        first.validate_successor(&moved).unwrap();
+        assert_eq!(reconcile(&moved, &names(&["blog.Post", "blog.Tag"]), &[], &[]).unwrap().entries, moved.entries);
+    }
+    #[test]
+    fn a_plain_name_entry_that_two_apps_fit_needs_an_explicit_rename() {
+        let first = reconcile(&Default::default(), &names(&["Order"]), &[], &[]).unwrap();
+        let e = reconcile(&first, &names(&["orders.Order", "sales.Order"]), &[], &[]).unwrap_err();
+        assert!(e.contains("fits orders.Order and sales.Order") && e.contains("monorm identities --rename Order=orders.Order"), "{e}");
+        let chosen = reconcile(&first, &names(&["orders.Order", "sales.Order"]), &[("Order".into(), "orders.Order".into())], &[]).unwrap();
+        assert_eq!(chosen.active().find(|e| e.model == "orders.Order").unwrap().id, 1);
+        assert_eq!(chosen.active().find(|e| e.model == "sales.Order").unwrap().id, 2);
+    }
+    #[test]
+    fn content_type_values_of_a_label_identity_use_an_underscore() {
+        let m = reconcile(&Default::default(), &names(&["orders.Order"]), &[], &[]).unwrap();
+        let e = content_type(&m).unwrap();
+        assert_eq!(e.values.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), vec!["orders_Order"]);
+    }
+    #[test]
     fn rename_chain_can_return_to_original_name() {
         let original = reconcile(&Default::default(), &names(&["Post"]), &[], &[]).unwrap();
         let article = reconcile(&original, &names(&["Article"]), &[("Post".into(), "Article".into())], &[]).unwrap();
@@ -231,18 +317,18 @@ mod tests {
         std::fs::write(&path, format!("{post}\n{tag}")).unwrap();
         assert!(crate::dsl::compile_file(&path).unwrap_err().contains("monorm identities"));
         let manifest = crate::dsl::generate_identities(&path, &[], &[]).unwrap();
-        let before = std::fs::read(manifest_path(&path)).unwrap();
+        let before = std::fs::read(manifest_path(&path, None)).unwrap();
         let one = crate::dsl::compile_file(&path).unwrap();
         crate::dsl::check(one).unwrap();
         std::fs::write(root.join("post.prisma"), post).unwrap();
         std::fs::write(&path, format!("import \"post.prisma\"\n{tag}")).unwrap();
         let split = crate::dsl::compile_project_file(&path).unwrap();
         assert_eq!(split.ir.identities.as_ref(), Some(&manifest));
-        assert!(split.inputs.contains(&manifest_path(&path)));
+        assert!(split.inputs.contains(&manifest_path(&path, None)));
         assert!(split.units.iter().all(|u| u.enums.contains(&"ContentType".into())));
         let (_, schema) = crate::dsl::check(split.ir).unwrap();
         assert_eq!(crate::migrate::snapshot(&schema).unwrap().identities, Some(manifest));
-        assert_eq!(std::fs::read(manifest_path(&path)).unwrap(), before);
+        assert_eq!(std::fs::read(manifest_path(&path, None)).unwrap(), before);
         std::fs::write(&path, format!("{tag}\nmodel Account {{\nid Int @id\n}}\n{post}")).unwrap();
         assert!(crate::dsl::compile_file(&path).unwrap_err().contains("stale"));
         std::fs::remove_dir_all(&root).unwrap();
@@ -262,7 +348,7 @@ mod tests {
             std::fs::write(&path, format!("{tag}{models}")).unwrap();
             let err = crate::dsl::generate_identities(&path, &[], &[]).unwrap_err();
             assert!(err.contains(error), "{models}: {err}");
-            assert!(!manifest_path(&path).exists());
+            assert!(!manifest_path(&path, None).exists());
         }
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -274,11 +360,11 @@ mod tests {
         let invalid = "model Tag {\nid Int @id\nkind ContentType\n}\nmodel Note {\nid Int @id\nother Int @id\n}\n";
         std::fs::write(&path, invalid).unwrap();
         assert!(crate::dsl::generate_identities(&path, &[], &[]).unwrap_err().contains("exactly one primary key"));
-        assert!(!manifest_path(&path).exists());
+        assert!(!manifest_path(&path, None).exists());
         // Lowering needs the compiled extension, so compilation reports the error later.
         std::fs::write(&path, invalid.replace("model Note {\n", "model Note {\n@@app.audit\n")).unwrap();
         crate::dsl::generate_identities(&path, &[], &[]).unwrap();
-        assert!(manifest_path(&path).exists());
+        assert!(manifest_path(&path, None).exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
     #[test]
@@ -290,7 +376,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("schema.prisma");
         std::fs::write(&path, source).unwrap();
-        write(&manifest_path(&path), &reconcile(&Default::default(), &names(&["Post"]), &[], &[]).unwrap()).unwrap();
+        write(&manifest_path(&path, None), &reconcile(&Default::default(), &names(&["Post"]), &[], &[]).unwrap()).unwrap();
         crate::dsl::check(crate::dsl::compile_file(&path).unwrap()).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
     }

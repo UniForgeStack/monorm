@@ -271,8 +271,8 @@ fn params(env: &Env, values: Unknown<'_>) -> napi::Result<JsParams> {
 
 // -- results ----------------------------------------------------------------------------------
 
-fn model_name(schema: &schema::Schema, idx: usize) -> Option<&str> {
-    (idx < schema.models.len()).then(|| schema.model(idx).ir.name.as_str())
+fn model_name(schema: &schema::Schema, idx: usize) -> Option<String> {
+    (idx < schema.models.len()).then(|| schema.model(idx).ir.identity())
 }
 
 /// `{n, width, packed}`: the cells of `rows` in one `Buffer` (see `pack`).
@@ -292,7 +292,7 @@ fn output_js(js: Js, schema: &schema::Schema, output: &Output) -> napi::Result<V
     let obj = js.object()?;
     let name = |idx: usize| -> napi::Result<V> {
         match model_name(schema, idx) {
-            Some(n) => js.str(n),
+            Some(n) => js.str(&n),
             None => js.null(),
         }
     };
@@ -382,7 +382,7 @@ fn outcome_js(env: &Env, schema: &schema::Schema, out: Outcome) -> napi::Result<
         Outcome::Rows { model, rows, types, shape } => {
             let o = js.object()?;
             js.set(o, "model", match model_name(schema, model) {
-                Some(n) => js.str(n)?,
+                Some(n) => js.str(&n)?,
                 None => js.null()?,
             })?;
             js.set(o, "rows", rows_js(js, rows.as_ref(), &types)?)?;

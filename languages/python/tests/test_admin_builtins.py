@@ -47,13 +47,13 @@ async def world(request, tmp_path):
 async def test_the_built_in_resources_are_listed_without_any_registration(world):
     site, db, _ = world
     body = (await site.test_client(db, user=SU).get(f"{API}/resources")).json()
-    assert [r["name"] for r in body["resources"]] == ["User", "AdminLogEntry", "Permission", "Role", "UserRole"]
+    assert [r["name"] for r in body["resources"]] == ["auth.User", "admin.AdminLogEntry", "auth.Permission", "auth.Role", "auth.UserRole"]
 
 
 async def test_the_role_form_offers_only_the_permission_names_of_the_site(world):
     site, db, _ = world
     client = site.test_client(db, user=SU)
-    items = (await client.get(f"{API}/autocomplete/Role/permissions?limit=50")).json()["items"]
+    items = (await client.get(f"{API}/autocomplete/auth.Role/permissions?limit=50")).json()["items"]
     labels = [i["label"] for i in items]
     assert len(labels) == len(site.permissions) and "Can x" not in labels
     assert "Can read role" in labels
@@ -62,11 +62,11 @@ async def test_the_role_form_offers_only_the_permission_names_of_the_site(world)
 async def test_the_audit_log_is_read_only_even_for_a_superuser(world):
     site, db, _ = world
     client = site.test_client(db, user=SU)
-    assert (await client.get(f"{API}/resources/AdminLogEntry")).status == 200
+    assert (await client.get(f"{API}/resources/admin.AdminLogEntry")).status == 200
     for reply in (
-        await client.post(f"{API}/resources/AdminLogEntry", json={"set": {"action": "login"}}),
-        await client.patch(f"{API}/resources/AdminLogEntry/1", json={"set": {"action": "x"}}),
-        await client.delete(f"{API}/resources/AdminLogEntry/1"),
+        await client.post(f"{API}/resources/admin.AdminLogEntry", json={"set": {"action": "login"}}),
+        await client.patch(f"{API}/resources/admin.AdminLogEntry/1", json={"set": {"action": "x"}}),
+        await client.delete(f"{API}/resources/admin.AdminLogEntry/1"),
     ):
         assert reply.status == 403, reply.text
 
@@ -76,9 +76,9 @@ async def test_the_role_membership_of_a_user_is_a_resource(world):
     client = site.test_client(db, user=SU)
     user = await models["User"].objects.using(db).filter(models["User"].username == "ann").first()
     role = await models["Role"].objects.using(db).filter(models["Role"].name == "editor").first()
-    made = await client.post(f"{API}/resources/UserRole", json={"set": {"user_id": user.id, "role_id": role.id}})
+    made = await client.post(f"{API}/resources/auth.UserRole", json={"set": {"user_id": user.id, "role_id": role.id}})
     assert made.status == 201, made.text
-    listed = (await client.get(f"{API}/resources/UserRole")).json()
+    listed = (await client.get(f"{API}/resources/auth.UserRole")).json()
     names = [c["label"] for c in listed["columns"]]
     rows = [dict(zip(names, row)) for row in listed["rows"]]
     assert [(r["user_id"], r["role_id"]) for r in rows] == [(user.id, role.id)]

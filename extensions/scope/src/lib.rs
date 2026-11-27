@@ -163,7 +163,7 @@ pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {
     let mut scoped = vec![];
     let mut secured: BTreeMap<String, BTreeMap<String, Key>> = BTreeMap::new();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-    // One key has one type in the project (D10): the first model that uses a key sets it.
+    // One key has one type in the project: the first model that uses a key sets it.
     let mut key_types: BTreeMap<String, (String, String)> = BTreeMap::new();
     let proxies: BTreeSet<String> = ir.behavior.model_views.iter().map(|v| v.model.clone()).collect();
     for d in ir.behavior.declarations.iter().filter(|d| d.attribute == "scope.by" && !d.lowered) {

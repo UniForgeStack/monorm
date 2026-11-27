@@ -39,7 +39,7 @@ class PreparedInsert(Generic[M]):
 
         fields, rows, _ = prepare_rows(self._qs.model, [self._values if values is None else values])
         objs: list[M] = await resolve(self._qs._db)._insert(
-            self._qs.model._meta.name, fields, rows, db=self._qs._db, model_fields=names
+            self._qs.model._meta.label, fields, rows, db=self._qs._db, model_fields=names
         )
         return objs[0]
 
@@ -72,7 +72,7 @@ def prepare_insert(qs: QuerySet[M], values: Mapping[str, Any]) -> PreparedInsert
 
     resolve(qs._db)
     fields, rows, _ = prepare_rows(qs.model, [values])
-    qs.model._meta.registry.native().validate_insert(qs.model._meta.name, fields, rows, list(allowed_writes()))
+    qs.model._meta.registry.native().validate_insert(qs.model._meta.label, fields, rows, list(allowed_writes()))
     return PreparedInsert(qs, values)
 
 

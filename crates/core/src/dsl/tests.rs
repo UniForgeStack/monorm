@@ -574,6 +574,8 @@ model Person {
   id        BigInt   @id
   following Person[] @relation(through: Follow, through_fields: [follower, followee])
   followers Person[] @relation(through: Follow, through_fields: [followee, follower])
+  follows_out Follow[] @relation("a")
+  follows_in  Follow[] @relation("b")
 }
 
 model Follow {
@@ -2811,4 +2813,59 @@ fn two_tables_of_one_name_fail_the_build_and_a_project_app_prefix_changes_tables
     assert_eq!(project.ir.find_model("orders.Order").unwrap().table, "o_order");
     assert_eq!(project.ir.find_model("orders.Order").unwrap().name, "Order");
     assert_eq!(project.ir.find_model("sales.Order").unwrap().table, "s_order");
+}
+
+#[test]
+fn an_enum_and_a_composite_type_of_one_name_in_two_apps_resolve_own_app_first() {
+    let files = [
+        ("orders.prisma", "enum Status {\n open\n shut\n @@storage(text)\n}\ntype Geo {\n lat Float\n}\nmodel Order {\n id Int @id\n status Status\n geo Geo\n}\n"),
+        ("sales.prisma", "enum Status {\n won\n lost\n @@storage(text)\n}\ntype Geo {\n lng Float\n}\nmodel Sale {\n id Int @id\n status Status\n geo Geo\n kind orders.Status\n}\n"),
+    ];
+    let project = two_apps("own-first-enum", &files).unwrap();
+    let identities = |what: Vec<String>| what;
+    assert_eq!(identities(project.ir.enums.iter().map(|e| e.identity()).collect()), ["orders.Status", "sales.Status"]);
+    assert_eq!(identities(project.ir.types.iter().map(|t| t.identity()).collect()), ["orders.Geo", "sales.Geo"]);
+    let member = |model: &str, name: &str| project.ir.find_model(model).unwrap().fields.iter().find(|f| f.name == name).unwrap().clone();
+    assert_eq!(member("orders.Order", "status").enum_name.as_deref(), Some("orders.Status"));
+    assert_eq!(member("sales.Sale", "status").enum_name.as_deref(), Some("sales.Status"));
+    assert_eq!(member("sales.Sale", "kind").enum_name.as_deref(), Some("orders.Status"));
+}
+
+#[test]
+fn an_enum_name_two_other_apps_share_is_ambiguous_and_a_database_type_clash_names_the_fix() {
+    let toml = format!("{DATABASE}[apps]\nbilling = \"billing.prisma\"\norders = \"orders.prisma\"\nsales = \"sales.prisma\"\n");
+    let (installed, anchor, dir) = apps_project("enum-ambiguous", &toml, &[
+        ("orders.prisma", "enum Status {\n open\n @@storage(text)\n}\n"),
+        ("sales.prisma", "enum Status {\n won\n @@storage(text)\n}\n"),
+        ("billing.prisma", "enum Kind {\n a\n @@storage(text)\n}\nmodel Invoice {\n id Int @id\n status Status\n}\n"),
+    ]);
+    let error = apps_error(&installed, &anchor);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(error.contains("orders.Status") && error.contains("sales.Status"), "{error}");
+
+    let toml = "[database]\nprovider = \"postgresql\"\n[apps]\norders = \"orders.prisma\"\nsales = \"sales.prisma\"\n";
+    let (installed, anchor, dir) = apps_project("enum-db-clash", toml, &[
+        ("orders.prisma", "enum Status {\n open\n}\n"),
+        ("sales.prisma", "enum Status {\n won\n}\n"),
+    ]);
+    let error = apps_error(&installed, &anchor);
+    std::fs::write(dir.join("sales.prisma"), "enum Status {\n won\n @@map(\"sales_status\")\n}\n").unwrap();
+    let fixed = compile_project_file_with(&anchor, &installed);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(error.contains("database type") && error.contains("@@map"), "{error}");
+    assert!(fixed.is_ok(), "{:?}", fixed.err());
+}
+
+#[test]
+fn tables_that_differ_only_in_case_clash_and_two_plain_models_cannot_share_a_table() {
+    let error = two_apps("case-clash", &[
+        ("orders.prisma", "model Order {\n id Int @id\n @@map(\"Items\")\n}\n"),
+        ("sales.prisma", "model Sale {\n id Int @id\n @@map(\"items\")\n}\n"),
+    ]).err().unwrap();
+    assert!(error.contains("differ only in case") && error.contains("orders.Order") && error.contains("sales.Sale"), "{error}");
+    let error = two_apps("shared-table", &[
+        ("orders.prisma", "model Order {\n id Int @id\n @@map(\"items\")\n}\nmodel Line {\n id Int @id\n @@map(\"items\")\n}\n"),
+        ("sales.prisma", "model Sale {\n id Int @id\n}\n"),
+    ]).err().unwrap();
+    assert!(error.contains("orders.Order") && error.contains("orders.Line") && error.contains("both use the table `items`"), "{error}");
 }

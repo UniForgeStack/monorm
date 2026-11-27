@@ -20,6 +20,29 @@ def test_an_installed_app_gives_its_models_the_identity_label_name(tmp_path: Pat
     post = models["Post"]
     assert (post._meta.name, post._meta.app_label, post._meta.label) == ("Post", "", "Post")
     assert registry.get("auth.User") is user
-    assert registry.get("User") is user
+    assert registry.get("Post") is post
+    with pytest.raises(LookupError):
+        registry.get("User")
     with pytest.raises(LookupError):
         registry.get("blog.User")
+
+
+async def test_a_labelled_model_reads_and_writes_through_its_identity(tmp_path: Path) -> None:
+    schema = tmp_path / "schema.prisma"
+    schema.write_text(PROJECT)
+    registry = Registry()
+    models = monorm.load(schema, registry=registry)
+    db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
+    try:
+        await db.create_tables()
+        role, permission, link = models["Role"], models["Permission"], models["RolePermission"]
+        await role.objects.using(db).insert_many([{"id": 1, "name": "editor"}, {"id": 2, "name": "viewer"}])
+        await permission.objects.using(db).insert_many([{"id": 1, "label": "blog", "codename": "edit", "name": "Edit"}])
+        await link.objects.using(db).insert_many([{"role_id": 1, "permission_id": 1}])
+        names = [r.name async for r in role.objects.using(db).filter(role.name != "viewer").order_by(role.id)]
+        assert names == ["editor"]
+        loaded = [r async for r in role.objects.using(db).load(role.permissions).order_by(role.id)]
+        assert [[p.codename for p in r.permissions.cached] for r in loaded] == [["edit"], []]
+        assert await models["Post"].objects.using(db).count() == 0
+    finally:
+        await db.close()

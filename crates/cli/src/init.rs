@@ -79,7 +79,7 @@ pub struct Ext {
     user_attrs: &'static str,
     post_attrs: &'static str,
     model: Option<Model>,
-    /// Whether the extension needs `schema.identities.json`: it stores the id of a model.
+    /// Whether the extension needs `monorm.identities.json`: it stores the id of a model.
     needs_identities: bool,
 }
 
@@ -426,7 +426,7 @@ impl Plan {
             out.push_str(&format!("\nThe schema uses these built-in extensions: {}.\n", names.join(", ")));
         }
         if self.identities().is_some() {
-            out.push_str("\n`schema.identities.json` holds the frozen model ids that `generic` needs.\nAfter you add or rename a model, run `monorm identities`.\n");
+            out.push_str("\n`monorm.identities.json` holds the frozen model ids that `generic` needs.\nAfter you add or rename a model, run `monorm identities`.\n");
         }
         out
     }
@@ -443,7 +443,7 @@ impl Plan {
             ("README.md", self.readme()),
         ];
         if let Some(text) = self.identities() {
-            files.push(("schema.identities.json", text));
+            files.push(("monorm.identities.json", text));
         }
         files
     }

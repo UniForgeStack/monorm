@@ -458,7 +458,7 @@ function held<R, P>(
 ): PreparedWrite<R, P> {
   const returning = shape !== "count";
   const without_defaults = qs.state.withoutDefaults;
-  const model = qs.meta.name;
+  const model = qs.meta.label;
   let compiled: RowsCompiled;
   let key: unknown[];
   if (kind === "insert") {

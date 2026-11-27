@@ -696,7 +696,7 @@ export class QuerySet<M extends ModelSpec, R = M["row"], S extends string = M["n
 
   /** @internal */
   protected rootName(): string {
-    return this.meta.name;
+    return this.meta.label;
   }
 
   // -- building -------------------------------------------------------------------------------
@@ -1248,7 +1248,7 @@ export class QuerySet<M extends ModelSpec, R = M["row"], S extends string = M["n
       throw new UnfilteredWriteError(op, this.meta.name);
     }
     const ctx = new IRContext(this.meta, params);
-    const ir: IR = { op, model: this.meta.name, filters: s.filters.map((f) => f.ir(ctx)) };
+    const ir: IR = { op, model: this.meta.label, filters: s.filters.map((f) => f.ir(ctx)) };
     if (s.joins.length) {
       ir["joins"] = s.joins.map(([cte, on, isOuter]) => {
         ctx.useCte(cte as unknown as CteLike);
@@ -1383,7 +1383,7 @@ export class QuerySet<M extends ModelSpec, R = M["row"], S extends string = M["n
   }
 
   private defaultsSelect(): string {
-    return JSON.stringify({ model: this.meta.name, without_defaults: this.state.withoutDefaults, without_root_filter: this.state.withoutRootFilter ?? false, from: this.state.from ? "cte" : null });
+    return JSON.stringify({ model: this.meta.label, without_defaults: this.state.withoutDefaults, without_root_filter: this.state.withoutRootFilter ?? false, from: this.state.from ? "cte" : null });
   }
 
   /**
@@ -1689,7 +1689,7 @@ export class QuerySet<M extends ModelSpec, R = M["row"], S extends string = M["n
     const { prepared, batchSize, params, ir, many } = this.updateManyPlan(rows, options);
     if (ir === null) return emptyInspection();
     const [filters, scoped] = withScope(JSON.stringify(ir["filters"]), params, "filters");
-    return call(() => inspection(inspector(this.meta, this.state.db).inspectUpdateMany(this.meta.name, prepared.fields, prepared.rows, filters, scoped, batchSize ?? null, returning, JSON.stringify(this.state.withoutDefaults), returning ? names ?? null : null, many)));
+    return call(() => inspection(inspector(this.meta, this.state.db).inspectUpdateMany(this.meta.label, prepared.fields, prepared.rows, filters, scoped, batchSize ?? null, returning, JSON.stringify(this.state.withoutDefaults), returning ? names ?? null : null, many)));
   }
 
   /** @internal Checks `updateMany(rows)`, write protection too, before a `prepare` call. */
@@ -1740,7 +1740,7 @@ export class QuerySet<M extends ModelSpec, R = M["row"], S extends string = M["n
     const db = this.db();
     const [filters, scoped] = withScope(JSON.stringify(ir["filters"]), params, "filters");
     const res = await db_wait(db, (tx, allowed, trace) =>
-      db.engine.updateMany(this.meta.name, prepared.fields, prepared.rows, filters, scoped, returning, batchSize ?? null, tx, JSON.stringify(this.state.withoutDefaults), allowed, trace, returning ? names ?? null : null, many),
+      db.engine.updateMany(this.meta.label, prepared.fields, prepared.rows, filters, scoped, returning, batchSize ?? null, tx, JSON.stringify(this.state.withoutDefaults), allowed, trace, returning ? names ?? null : null, many),
       ["update_many", this.meta.name, prepared.fields, filters],
     );
     return returning ? (new Builder(db.registry, this.state.db).returned(res as NativeReturned) as M["row"][]) : (res as number);
@@ -1810,7 +1810,7 @@ export class QuerySet<M extends ModelSpec, R = M["row"], S extends string = M["n
   async attach(parentId: In<M["pk"]>, values: M extends { readonly attach: infer A extends object } ? A : never): Promise<M["row"]> {
     const prepared = prepareAttach(this.meta, values);
     const db = this.db();
-    const res = await db_wait(db, (tx, allowed, trace) => db.engine.attach(this.meta.name, parentId, prepared.fields, prepared.rows, tx, allowed, trace), ["attach", this.meta.name, prepared.fields]);
+    const res = await db_wait(db, (tx, allowed, trace) => db.engine.attach(this.meta.label, parentId, prepared.fields, prepared.rows, tx, allowed, trace), ["attach", this.meta.name, prepared.fields]);
     return (new Builder(db.registry, this.state.db).returned(res as NativeReturned) as M["row"][])[0]!;
   }
 
@@ -1820,7 +1820,7 @@ export class QuerySet<M extends ModelSpec, R = M["row"], S extends string = M["n
     const prepared = prepareAttachMany(this.meta, items.map(([, values]) => values));
     const ids = items.map(([id]) => [id]);
     const db = this.db();
-    const res = await db_wait(db, (tx, allowed, trace) => db.engine.attachMany(this.meta.name, ids, prepared.fields, prepared.rows, tx, allowed, trace), ["attachMany", this.meta.name, prepared.fields]);
+    const res = await db_wait(db, (tx, allowed, trace) => db.engine.attachMany(this.meta.label, ids, prepared.fields, prepared.rows, tx, allowed, trace), ["attachMany", this.meta.name, prepared.fields]);
     return new Builder(db.registry, this.state.db).returned(res as NativeReturned) as M["row"][];
   }
 
@@ -1870,7 +1870,7 @@ export class QuerySet<M extends ModelSpec, R = M["row"], S extends string = M["n
       return 0;
     }
     const db = this.db();
-    return (await db_wait(db, (tx, allowed, trace) => db.engine.copyInsert(this.meta.name, prepared.fields, prepared.rows, tx, allowed, trace), ["copy", this.meta.name, prepared.fields])) as number;
+    return (await db_wait(db, (tx, allowed, trace) => db.engine.copyInsert(this.meta.label, prepared.fields, prepared.rows, tx, allowed, trace), ["copy", this.meta.name, prepared.fields])) as number;
   }
 
   /**
@@ -1880,7 +1880,7 @@ export class QuerySet<M extends ModelSpec, R = M["row"], S extends string = M["n
   prepareInsert(values: M["insert"]): PreparedInsert<M> {
     this.db();
     const prepared = prepareRows(this.meta, [values]);
-    call(() => this.meta.registry.native().validateInsert(this.meta.name, prepared.fields, prepared.rows, allowedWrites()));
+    call(() => this.meta.registry.native().validateInsert(this.meta.label, prepared.fields, prepared.rows, allowedWrites()));
     return { execute: async (data = values, fields) => ((await this.insertRows([data], undefined, true, null, fields)) as M["row"][])[0]! };
   }
 
@@ -1889,7 +1889,7 @@ export class QuerySet<M extends ModelSpec, R = M["row"], S extends string = M["n
     this.db();
     this.checkBatchSize(batchSize);
     const prepared = prepareRows(this.meta, rows);
-    call(() => this.meta.registry.native().validateInsert(this.meta.name, prepared.fields, prepared.rows, allowedWrites()));
+    call(() => this.meta.registry.native().validateInsert(this.meta.label, prepared.fields, prepared.rows, allowedWrites()));
   }
 
   private checkBatchSize(batchSize: number | null): void {
@@ -1969,7 +1969,7 @@ export class QuerySet<M extends ModelSpec, R = M["row"], S extends string = M["n
     const { prepared, conflict, update, set, params, conflictIndexes, scope } = this.insertPlan(rows, onConflict, batchSize);
     if (!prepared.rows.length) return emptyInspection();
     const options = JSON.stringify({ conflict, update, set: set ? JSON.parse(set) : [], indexes: conflictIndexes, scope, without_defaults: this.state.withoutDefaults, model_fields: returning ? names : undefined });
-    return call(() => inspection(inspector(this.meta, this.state.db).inspectInsert(this.meta.name, prepared.fields, prepared.rows, options, params, batchSize, returning)));
+    return call(() => inspection(inspector(this.meta, this.state.db).inspectInsert(this.meta.label, prepared.fields, prepared.rows, options, params, batchSize, returning)));
   }
 
   /** @internal */
@@ -1978,7 +1978,7 @@ export class QuerySet<M extends ModelSpec, R = M["row"], S extends string = M["n
     if (!prepared.rows.length) return returning ? [] : 0;
     const db = this.db();
     const res = await db_wait(db, (tx, allowed, trace) =>
-      db.engine.insert(this.meta.name, prepared.fields, prepared.rows, conflict, update, set, params, tx, allowed, batchSize, conflictIndexes, trace, returning, JSON.stringify(scope), JSON.stringify(this.state.withoutDefaults), returning ? names ?? null : null),
+      db.engine.insert(this.meta.label, prepared.fields, prepared.rows, conflict, update, set, params, tx, allowed, batchSize, conflictIndexes, trace, returning, JSON.stringify(scope), JSON.stringify(this.state.withoutDefaults), returning ? names ?? null : null),
       ["insert", this.meta.name, prepared.fields, conflict],
     );
     return returning ? (new Builder(db.registry, this.state.db).returned(res as NativeReturned) as M["row"][]) : (res as number);

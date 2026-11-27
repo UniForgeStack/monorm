@@ -1,6 +1,6 @@
 # Frozen model identities
 
-`monorm identities` explicitly generates `schema.identities.json` beside the root
+`monorm identities` explicitly generates `monorm.identities.json` beside the root
 schema. It collects the root and its explicit `.prisma` imports, preserving table
 prefixes and the separate extension catalog import mechanism. It never scans
 neighboring schemas. Commit the manifest with the schema.
@@ -15,6 +15,10 @@ manifest that reactivates a tombstone without it is rejected. Renames use
 including a return to an original name, retain the original ID and history.
 The command prints each added, renamed, retired, and restored entry.
 Moving a declaration between files or changing its table mapping preserves its ID.
+
+With apps, an entry is keyed by the identity `label.Name`, and the `ContentType` member is `label_Name`.
+An old manifest with plain names keeps each ID: the entry moves to the one `label.Name` that has that tail.
+When two apps have that name, the command fails and says to use `monorm identities --rename Old=New`.
 
 Compilation, generation, runtime definition and migration planning only read
 identities. Missing/stale mappings fail with a generation instruction. Compilation

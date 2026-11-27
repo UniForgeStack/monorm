@@ -1,4 +1,5 @@
 //! Permission strategies: the names, the grants of one user, the 403 with its audit row, and the metadata.
+mod common;
 use std::sync::Arc;
 
 use monorm_admin::permissions::{Grants, Op};
@@ -8,60 +9,12 @@ use monorm_engine::db::{self, Driver, Executor};
 use monorm_engine::trace::{wrap, Trace};
 use serde_json::{json, Value};
 
-const ADMIN: &str = include_str!("../../../apps/admin/schema.prisma");
+const ADMIN: &str = common::ADMIN_AUTH;
 // The shape of apps/auth without its extension attributes: a user with roles and permissions through join models.
-const AUTH: &str = r#"
-model User {
-  id           Int          @id @default(autoincrement())
-  username     String       @unique
-  is_active    Boolean      @default(true)
-  is_superuser Boolean      @default(false)
-  roles        Role[]       @relation(through: UserRole)
-  permissions  Permission[] @relation(through: UserPermission)
-}
-
-model Role {
-  id          Int          @id @default(autoincrement())
-  name        String       @unique
-  permissions Permission[] @relation(through: RolePermission)
-}
-
-model Permission {
-  id       Int    @id @default(autoincrement())
-  label    String
-  codename String
-  name     String
-  @@unique([label, codename])
-}
-
-model RolePermission {
-  id            Int        @id @default(autoincrement())
-  role_id       Int
-  permission_id Int
-  role          Role       @relation(fields: [role_id], references: [id], onDelete: Cascade)
-  permission    Permission @relation(fields: [permission_id], references: [id], onDelete: Cascade)
-}
-
-model UserRole {
-  id      Int  @id @default(autoincrement())
-  user_id Int
-  role_id Int
-  user    User @relation(fields: [user_id], references: [id], onDelete: Cascade)
-  role    Role @relation(fields: [role_id], references: [id], onDelete: Cascade)
-}
-
-model UserPermission {
-  id            Int        @id @default(autoincrement())
-  user_id       Int
-  permission_id Int
-  user          User       @relation(fields: [user_id], references: [id], onDelete: Cascade)
-  permission    Permission @relation(fields: [permission_id], references: [id], onDelete: Cascade)
-}
-"#;
 
 fn schema() -> Arc<Schema> {
-    let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n\nmodel Order {{\n  id Int @id\n}}\n{AUTH}\n{ADMIN}");
-    Arc::new(dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1)
+    let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n\nmodel Order {{\n  id Int @id\n}}\n{ADMIN}");
+    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
 }
 
 /// Users 1 (reads Note through the role `reader`), 2 (a direct `admin.access` and `admin.manage_order`), 3 (no grant).
@@ -184,7 +137,7 @@ async fn allow_limits_a_resource_for_a_superuser_too() {
     assert_eq!(changes, json!({"reason": "allow"}));
     let (_, body) = get(&site, conn, "/admin/api/resources", json!({"is_superuser": true})).await;
     let names: Vec<&str> = body["resources"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["Order", "AdminLogEntry", "Permission", "Role", "UserRole"], "Note allows create only, so a superuser sees no page of it; the built-in pages follow");
+    assert_eq!(names, ["Order", "admin.AdminLogEntry", "auth.Permission", "auth.Role", "auth.UserRole"], "Note allows create only, so a superuser sees no page of it; the built-in pages follow");
 }
 
 #[tokio::test]

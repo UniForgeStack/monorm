@@ -78,7 +78,7 @@ def _native(qs: QuerySet[Any]) -> Any:
             pass
         else:
             try:
-                registered = default._registry.get(qs.model._meta.name)
+                registered = default._registry.get(qs.model._meta.label)
             except LookupError:
                 pass
             else:

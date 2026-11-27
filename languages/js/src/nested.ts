@@ -29,7 +29,12 @@ export type IRSub = {
     client_default?: unknown;
   };
 };
-export type IRType = { name: string; storage: string; fields: IRSub[] };
+export type IRType = { name: string; app?: string; storage: string; fields: IRSub[] };
+
+/** The identity `label.Name` of a model, enum or type of the IR; the plain name when it has no app. */
+export function irIdentity(ir: { name: string; app?: unknown }): string {
+  return typeof ir.app === "string" && ir.app !== "" ? `${ir.app}.${ir.name}` : ir.name;
+}
 /** On a model field of a nested type: the group it belongs to. */
 export type IRNested = { type: string; storage: "columns" | "json"; field: string; path?: string[]; under_null?: boolean; root_required?: boolean; list?: boolean; present_with?: string[] };
 
@@ -470,7 +475,7 @@ export function buildTypes(irs: readonly IRType[], enumValues?: (name: string) =
   const types = new Map<string, NestedType>();
   for (const ir of irs) {
     const t = new NestedType(ir, types, enumValues);
-    types.set(t.name, t);
+    types.set(irIdentity(ir), t);
     const cls = {
       [t.name]: class extends NestedValue {
         static readonly nestedType = t;

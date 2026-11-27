@@ -122,7 +122,7 @@ pub(crate) fn build(schema: &Schema, resources: &[Resource], r: &Resource, confi
         if rel.is_conditioned() {
             return invalid(format!("{at} is one member of a union relation; name the union relation"));
         }
-        let Some(target) = resources.iter().find(|o| o.model == target_idx) else { return invalid(format!("{at} leads to {}, which is not a resource", schema.model(target_idx).ir.name)) };
+        let Some(target) = resources.iter().find(|o| o.model == target_idx) else { return invalid(format!("{at} leads to {}, which is not a resource", schema.model(target_idx).ir.identity())) };
         let label = match &c.label {
             Some(l) => {
                 let col = column(schema, target.model, l)?;
@@ -239,7 +239,7 @@ fn link(schema: &Schema, resources: &[Resource], r: &Resource, at: &str, rel: &m
     if rel.kind != RelKind::Many || rel.through.is_some() || !rel.path.is_empty() || rel.from.len() != 1 || rel.to.len() != 1 || rel.conditions.iter().any(|x| x.side != RelationSide::Target) {
         return invalid(format!("{at} has fixed conditions the admin cannot show as a link: it takes a to-one union or a to-many relation with conditions on the target"));
     }
-    let Some(target) = resources.iter().find(|o| o.model == target_idx) else { return invalid(format!("{at} leads to {}, which is not a resource", schema.model(target_idx).ir.name)) };
+    let Some(target) = resources.iter().find(|o| o.model == target_idx) else { return invalid(format!("{at} leads to {}, which is not a resource", schema.model(target_idx).ir.identity())) };
     if !(rel.from[0] == source_key.field) {
         return invalid(format!("{at}: the relation must start at the key of {}", r.name));
     }
@@ -318,7 +318,7 @@ pub(crate) async fn offered(s: &State_, conn: &dyn Executor, relation: &Relation
     filters.extend(rows.push(&mut binds));
     let mut op = json!({
         "op": "select",
-        "model": s.site.schema.model(target.model).ir.name,
+        "model": s.site.schema.model(target.model).ir.identity(),
         "columns": [{"t": "expr", "expr": list::col(key)}, {"t": "expr", "expr": list::col(label)}],
         "filters": filters,
         "limit": keys.len(),
@@ -555,7 +555,7 @@ async fn linked_rows(s: &State_, o: Opened<'_>, uri: &axum::http::Uri) -> Respon
                 let param = binds.push(json::bind(resource.key_columns[0].ty.ty, &key[0]).map_err(ListError::Bad)?);
                 let op = json!({
                     "op": "select",
-                    "model": s.site.schema.model(resource.model).ir.name,
+                    "model": s.site.schema.model(resource.model).ir.identity(),
                     "columns": [{"t": "expr", "expr": list::col(type_column)}, {"t": "expr", "expr": list::col(key_column)}],
                     "filters": [{"t": "cmp", "op": "eq", "l": list::col(&resource.key_columns[0]), "r": param}],
                     "limit": 1,
@@ -621,7 +621,7 @@ async fn read_target(s: &State_, user: &User, scope: &Scoped, _grants: &Grants, 
     let label = label.filter(|l| !target.hidden.contains(&l.label)).unwrap_or(key);
     let mut op = json!({
         "op": "select",
-        "model": s.site.schema.model(target.model).ir.name,
+        "model": s.site.schema.model(target.model).ir.identity(),
         "columns": [{"t": "expr", "expr": list::col(key)}, {"t": "expr", "expr": list::col(label)}],
         "filters": filters,
         "order": [{"expr": list::col(key), "desc": false}],

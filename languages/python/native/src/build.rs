@@ -65,12 +65,12 @@ impl Classes {
             checks: vec![] }
     }
 
-    /// `classes` maps model names to their classes, and enum names to their enum
+    /// `classes` maps model identities to their classes, and enum identities to their enum
     /// classes (iterating one gives its members, `member.value` is what is stored).
     pub fn new(py: Python<'_>, schema: &Schema, classes: &Bound<'_, PyDict>) -> PyResult<Self> {
         let mut enums = Vec::with_capacity(schema.enums.len());
         for e in &schema.enums {
-            enums.push(match classes.get_item(&e.name)? {
+            enums.push(match classes.get_item(e.identity())? {
                 None => None,
                 Some(cls) => {
                     let members = PyDict::new(py);
@@ -84,7 +84,7 @@ impl Classes {
         }
         let mut out = Vec::with_capacity(schema.models.len());
         for m in &schema.models {
-            out.push(match classes.get_item(&m.ir.name)? {
+            out.push(match classes.get_item(m.ir.identity())? {
                 None => None,
                 Some(cls) => Some(ModelClass {
                     decoders: decoders(py, &cls)?,

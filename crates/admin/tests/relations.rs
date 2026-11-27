@@ -1,4 +1,5 @@
 //! Relation fields and files: the keyset autocomplete, `choices`, many-to-many chips in one save, upload and download, on SQLite in memory.
+mod common;
 use std::sync::{Arc, Mutex};
 
 use monorm_admin::{call_body, call_full, AuthConfig, BoxFuture, BridgeError, CallContext, HostBridge, Security, SecurityOptions, Site};
@@ -6,7 +7,7 @@ use monorm_core::{dsl, migrate, schema::Schema};
 use monorm_engine::db::{self, Executor};
 use serde_json::{json, Value};
 
-const ADMIN: &str = include_str!("../../../apps/admin/schema.prisma");
+const ADMIN: &str = common::ADMIN;
 const MODELS: &str = r#"
 datasource db {
   provider = "sqlite"
@@ -48,7 +49,7 @@ model BookTag {
 
 fn schema() -> Arc<Schema> {
     let source = format!("{MODELS}\n{ADMIN}");
-    Arc::new(dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1)
+    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
 }
 
 async fn database(schema: &Schema) -> Arc<dyn Executor> {

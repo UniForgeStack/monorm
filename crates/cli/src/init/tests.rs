@@ -69,7 +69,7 @@ fn every_combination_writes_its_files_and_passes_check() {
         let mut expected = vec![".gitignore", "README.md", "monorm.toml", "schema.prisma"];
         expected.push(if lang == "python" { "main.py" } else { "index.ts" });
         expected.push(if lang == "python" { "pyproject.toml" } else { "package.json" });
-        if ext == "all" { expected.push("schema.identities.json"); }
+        if ext == "all" { expected.push("monorm.identities.json"); }
         let mut found: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         found.sort();
         expected.sort();
@@ -192,7 +192,7 @@ fn monorm_identities_keeps_the_project_valid_and_the_manifest_the_same() {
     let request = Request { dir: Some(dir.to_str().unwrap()), ..request("python", "sqlite", "all") };
     assert_eq!(run(&request, Host::Binary, &Env::default()).unwrap(), 0);
     let schema = dir.join("schema.prisma");
-    let manifest = dir.join("schema.identities.json");
+    let manifest = dir.join("monorm.identities.json");
     let written = std::fs::read_to_string(&manifest).unwrap();
     assert!(std::fs::read_to_string(&schema).unwrap().contains("@@inherit.abstract"), "the abstract model stays in the schema");
     assert_eq!(command(&["identities", "--schema", schema.to_str().unwrap()]).unwrap(), 0);

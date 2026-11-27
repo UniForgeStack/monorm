@@ -374,9 +374,9 @@ def prepare_insert(qs: QuerySet[Any], insert: Any, shape: str) -> PreparedRows[A
     }
     params = insert._set[1] if insert._set else SlotParams()
     compiled = _CompiledRows(
-        "insert", model._meta.name, fields, options, None, params, shape != "count", insert._batch_size
+        "insert", model._meta.label, fields, options, None, params, shape != "count", insert._batch_size
     )
-    return PreparedRows(qs, plan, compiled, shape, ("insert", model._meta.name, fields, insert._conflict))
+    return PreparedRows(qs, plan, compiled, shape, ("insert", model._meta.label, fields, insert._conflict))
 
 
 def prepare_update_many(stmt: Any, shape: str) -> PreparedRows[Any]:
@@ -393,6 +393,6 @@ def prepare_update_many(stmt: Any, shape: str) -> PreparedRows[Any]:
     if stmt._set_values:
         options["update_values"] = assignments(qs.model, stmt._set_values, IRContext(qs.model, params))
     compiled = _CompiledRows(
-        "update_many", qs.model._meta.name, list(stmt._fields), options, ir["filters"], params, shape != "count", stmt._batch_size
+        "update_many", qs.model._meta.label, list(stmt._fields), options, ir["filters"], params, shape != "count", stmt._batch_size
     )
-    return PreparedRows(qs, plan, compiled, shape, ("update_many", qs.model._meta.name, list(stmt._fields)))
+    return PreparedRows(qs, plan, compiled, shape, ("update_many", qs.model._meta.label, list(stmt._fields)))

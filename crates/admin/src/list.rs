@@ -662,7 +662,7 @@ pub(crate) async fn run_count(site: &Site, conn: &dyn Executor, target: Target, 
 pub async fn count(site: &Site, resource: &Resource, conn: &dyn Executor, target: Target, request: &ListRequest, exact: bool) -> Result<Total, ListError> {
     let mut binds = Binds::default();
     let Some(filters) = where_filters(site, resource, request, &mut binds)? else { return Ok(Total { count: 0, capped: false }) };
-    let model = &site.schema.model(resource.model).ir.name;
+    let model = &site.schema.model(resource.model).ir.identity();
     let mut op = json!({"op": "count", "model": model, "filters": filters});
     request.scope.apply(&mut op);
     if !exact {
@@ -730,7 +730,7 @@ pub async fn dates(site: &Site, resource: &Resource, conn: &dyn Executor, target
             })
             .collect()
     };
-    let model = &site.schema.model(resource.model).ir.name;
+    let model = &site.schema.model(resource.model).ir.identity();
     let mut op = json!({"op": "select", "model": model, "columns": columns.into_iter().map(|e| json!({"t": "expr", "expr": e})).collect::<Vec<_>>(), "filters": filters});
     request.scope.apply(&mut op);
     let selected = run_select(site, conn, target, op, binds).await?;
@@ -750,7 +750,7 @@ pub async fn dates(site: &Site, resource: &Resource, conn: &dyn Executor, target
 /// Without a row scope the answer is the table size, and the resource caches it.
 /// A scope changes the rows, so a scoped answer is a capped count of those rows and no cache holds it.
 async fn is_large(site: &Site, resource: &Resource, conn: &dyn Executor, target: Target, scope: &RowScope) -> Result<bool, ListError> {
-    let model = &site.schema.model(resource.model).ir.name;
+    let model = &site.schema.model(resource.model).ir.identity();
     let measure = || async {
         let mut binds = Binds::default();
         let mut op = json!({"op": "count", "model": model, "limit": LARGE_TABLE_ROWS + 1});
@@ -843,7 +843,7 @@ pub async fn list(site: &Site, resource: &Resource, conn: &dyn Executor, target:
         return Ok(Page { rows: vec![], keys: vec![], next: None, prev: None, batch, flags: vec![], labels: vec![] });
     };
     filters.extend(search);
-    let model = &site.schema.model(resource.model).ir.name;
+    let model = &site.schema.model(resource.model).ir.identity();
     let selected: Vec<usize> = (0..resource.columns.len()).filter(|i| !batch.contains(i)).collect();
     let mut columns: Vec<Value> = selected.iter().map(|&i| json!({"t": "expr", "expr": col(&resource.columns[i])})).collect();
     columns.extend(request.scope.flag_columns(resource, &mut binds)?);
@@ -919,7 +919,7 @@ pub async fn list(site: &Site, resource: &Resource, conn: &dyn Executor, target:
     let keys = rows.iter().map(|r| key::encode(&resource.key_positions.iter().map(|&p| r[p].clone()).collect::<Vec<_>>())).collect();
     // After the cursors and keys: a cursor and a sort compare the stored bytes.
     let mut cells: Vec<&mut Vec<Value>> = rows.iter_mut().filter_map(Value::as_array_mut).collect();
-    crate::view::convert_rows(viewer, model, &resource.columns, &mut cells).await?;
+    crate::view::convert_rows(viewer, &site.schema.model_label(resource.model), &resource.columns, &mut cells).await?;
     Ok(Page { rows, keys, next, prev, batch, flags, labels })
 }
 
@@ -935,7 +935,7 @@ pub async fn parent_values(site: &Site, parent: &Resource, related: &Related<'_>
     let items: Vec<Value> = parent.key_columns.iter().enumerate().map(|(i, c)| json!({"t": "cmp", "op": "eq", "l": col(c), "r": {"t": "param", "i": i}})).collect();
     let mut filters = vec![json!({"t": "and", "items": items})];
     filters.extend(scope.push(&mut binds));
-    let model = &site.schema.model(parent.model).ir.name;
+    let model = &site.schema.model(parent.model).ir.identity();
     let mut op = json!({
         "op": "select",
         "model": model,
@@ -994,7 +994,7 @@ pub(crate) async fn read_pinned(site: &Site, resource: &Resource, conn: &dyn Exe
         filters.push(json!({"t": "cmp", "op": "eq", "l": col(c), "r": param}));
     }
     filters.extend(scope.push(&mut binds));
-    let model = &site.schema.model(resource.model).ir.name;
+    let model = &site.schema.model(resource.model).ir.identity();
     let mut columns: Vec<Value> = resource.detail.iter().map(|c| json!({"t": "expr", "expr": col(c)})).collect();
     columns.extend(scope.flag_columns(resource, &mut binds)?);
     let mut op = json!({
@@ -1029,7 +1029,7 @@ pub(crate) async fn read_pinned(site: &Site, resource: &Resource, conn: &dyn Exe
         out.push(InlineRow { key, cells, flags: Value::Object(flags) });
     }
     let mut shown: Vec<&mut Vec<Value>> = out.iter_mut().map(|r| &mut r.cells).collect();
-    crate::view::convert_rows(viewer, model, &resource.detail, &mut shown).await?;
+    crate::view::convert_rows(viewer, &site.schema.model_label(resource.model), &resource.detail, &mut shown).await?;
     Ok(out)
 }
 
@@ -1073,7 +1073,7 @@ pub(crate) async fn read_projection(
     };
     let mut filters = vec![predicate];
     filters.extend(scope.push(&mut binds));
-    let model = &site.schema.model(resource.model).ir.name;
+    let model = &site.schema.model(resource.model).ir.identity();
     let mut columns: Vec<Value> = projection.iter().map(|c| json!({"t": "expr", "expr": col(c)})).collect();
     if rules {
         columns.extend(scope.flag_columns(resource, &mut binds)?);
@@ -1105,6 +1105,6 @@ pub(crate) async fn read_projection(
             }
         }
     }
-    crate::view::convert_rows(viewer, model, projection, &mut [&mut cells]).await?;
+    crate::view::convert_rows(viewer, &site.schema.model_label(resource.model), projection, &mut [&mut cells]).await?;
     Ok(Some(Record { cells, flags: Value::Object(flags) }))
 }

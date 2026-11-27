@@ -1,4 +1,5 @@
 //! The in-memory router: a request gets its headers, its client address and the guard, with no socket.
+mod common;
 use std::sync::Arc;
 
 use monorm_admin::inproc::Routed;
@@ -7,7 +8,7 @@ use monorm_core::{dsl, migrate, schema::Schema};
 use monorm_engine::db;
 use serde_json::{json, Value};
 
-const APP: &str = include_str!("../../../apps/admin/schema.prisma");
+const APP: &str = common::ADMIN;
 
 struct NoHost;
 
@@ -21,7 +22,7 @@ impl HostBridge for NoHost {
 async fn routed() -> Routed {
     let driver = db::connect("sqlite://:memory:", 1).await.unwrap();
     let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n{APP}");
-    let schema: Arc<Schema> = Arc::new(dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1);
+    let schema: Arc<Schema> = Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1);
     for step in migrate::plan(&schema, &Default::default()).unwrap().up {
         driver.batch(step.sql).await.unwrap();
     }

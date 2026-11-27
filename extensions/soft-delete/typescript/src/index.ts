@@ -112,7 +112,7 @@ export interface SweepOwnedOptions {
   /** Stamp the rows that no live owner holds, until a pass finds none. Default `false`: only report them. */
   repair?: boolean;
   /** Check only these target models (classes or names). */
-  models?: readonly (string | { readonly _meta: { readonly name: string } })[];
+  models?: readonly (string | { readonly _meta: { readonly label: string } })[];
   db?: Database;
 }
 
@@ -120,7 +120,7 @@ function ownedRecords(db: Database, models: SweepOwnedOptions["models"]): Owned[
   const records = ((behaviorValue("extension_records", db.registry) as Row[] | undefined) ?? []).filter((r) => r["source"] === SOURCE && r["kind"] === "owned");
   const all = records.map((r) => ({ ...(r["data"] as Omit<Owned, "model">), model: String(r["model"]) }));
   if (models === undefined) return all;
-  const names = models.map((m) => (typeof m === "string" ? m : m._meta.name));
+  const names = models.map((m) => (typeof m === "string" ? m : m._meta.label));
   const unknown = names.filter((n) => !all.some((o) => o.model === n));
   if (unknown.length > 0) throw new TypeError(`sweepOwned() has no model ${unknown.join(", ")}: no owning relation points at it`);
   return all.filter((o) => names.includes(o.model));

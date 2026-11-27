@@ -64,7 +64,7 @@ await Tag.objects.using(db).insert({ id: 1, targetType: ContentType.Post, target
 **Pass.** `monorm.generic.prepare` runs in the `behavior` phase.
 Its effects cover extension metadata, storage checks and logical relations.
 For each relation the pass creates the pair fields (or finds the fields that `type:` and `key:` name), adds the pair index, and records the relation and its reverse in `behavior.extension_data["monorm.generic"]`.
-The `ContentType` enum and the id of each model come from the host: the file `schema.identities.json` freezes them.
+The `ContentType` enum and the id of each model come from the host: the file `monorm.identities.json` freezes them.
 
 **What the pass checks.**
 It refuses an empty or repeated target list, a target that has no single scalar primary key, targets whose keys have different types, a type field that is not the `ContentType` integer enum, a pair that has a different nullability for each field, a pair with a server default, a name that collides with a member, and a reverse field with no matching relation.

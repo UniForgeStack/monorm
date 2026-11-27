@@ -398,7 +398,7 @@ class PendingInsertMany(InsertMany[Any]):
     async def _execute(self, returning: bool) -> Any:
         model = self._qs.model
         model._meta.registry.native().validate_insert(
-            model._meta.name, self._fields, self._rows, list(allowed_writes())
+            model._meta.label, self._fields, self._rows, list(allowed_writes())
         )
 
         def statement(stored: Mapping[Any, Any]) -> Awaitable[Any]:

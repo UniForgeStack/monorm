@@ -80,23 +80,23 @@ for (const provider of PROVIDERS) {
     const client = site.testClient(w.db, { user: SU });
     const api = "/bundler/admin/api";
     const preamble = await client.get(`${api}/resources`);
-    const listing = await client.get(`${api}/resources/Role`);
+    const listing = await client.get(`${api}/resources/auth.Role`);
     assert.equal(listing.status, 200, listing.text);
-    assert.equal((await client.get(`${api}/resources/Role/1`)).status, 200);
-    const created = await client.post(`${api}/resources/Role`, { json: { set: { name: "ops" } } });
+    assert.equal((await client.get(`${api}/resources/auth.Role/1`)).status, 200);
+    const created = await client.post(`${api}/resources/auth.Role`, { json: { set: { name: "ops" } } });
     assert.equal(created.status, 201, created.text);
     assert.deepEqual([listing.queries, created.queries], [preamble.queries + 1, preamble.queries + 2]); // the base path adds no statement
     const role = await w.models["Role"].objects.using(w.db).filter(w.models["Role"].name.eq("ops")).first();
     assert.ok(role !== null && created.json().key === String(role.id));
     const entry = w.models["AdminLogEntry"];
     const rows: Loose[] = await entry.objects.using(w.db).orderBy(entry.id);
-    assert.deepEqual(rows.map((r) => [r.action, r.resource, r.recordKey]), [["create", "Role", String(role.id)]]);
-    const exported = await client.get(`${api}/export/Role`);
+    assert.deepEqual(rows.map((r) => [r.action, r.resource, r.recordKey]), [["create", "auth.Role", String(role.id)]]);
+    const exported = await client.get(`${api}/export/auth.Role`);
     assert.equal(exported.status, 200, exported.text);
     assert.ok(exported.text.includes("editors") && exported.text.includes("ops"));
     assert.deepEqual((await client.get(`${api}/routes/reports/summary`)).json(), { rows: 2 });
-    assert.notEqual((await client.get("/admin/api/resources/Role")).status, 200);
-    assert.equal(site.url(w.models["Role"], 1), "/bundler/admin/Role/1");
+    assert.notEqual((await client.get("/admin/api/resources/auth.Role")).status, 200);
+    assert.equal(site.url(w.models["Role"], 1), "/bundler/admin/auth.Role/1");
   }));
 
   test(`two sites on one host keep their own cookie paths and sessions (${provider})`, () => world(provider, async (w) => {
@@ -126,7 +126,7 @@ for (const provider of PROVIDERS) {
     assert.match(checkError(siteAt(w, { basePath: "/a/../b" })), /empty or dot segment/);
     assert.match(checkError(siteAt(w, { basePath: "/bundler/admin", prefix: "/other/api" })), /must sit under the base path/);
     assert.match(checkError(siteAt(w, { basePath: "/bundler/admin", prefix: "/bundler/admin" })), /path of the UI/);
-    assert.match(checkError(siteAt(w, { basePath: "/bundler/admin", prefix: "/bundler/admin/Role/v1" })), /API prefix/);
+    assert.match(checkError(siteAt(w, { basePath: "/bundler/admin", prefix: "/bundler/admin/auth.Role/v1" })), /API prefix/);
     for (const taken of ["assets", "shared", "index.html", "-", "-/login"]) {
       assert.match(checkError(siteAt(w, { basePath: "/bundler/admin", prefix: `/bundler/admin/${taken}` })), /for its pages and files/, taken);
     }

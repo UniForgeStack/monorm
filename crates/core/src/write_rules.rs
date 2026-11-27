@@ -30,7 +30,7 @@ pub(crate) fn prepare(ir: &mut SchemaIr) -> Result<(), String> {
             .map_or(&mut ir.models, |storage| &mut storage.models);
         let model = models
             .iter_mut()
-            .find(|m| m.name == rule.model)
+            .find(|m| m.identity() == rule.model)
             .ok_or_else(|| {
                 format!(
                     "{}: write rule {} names an unknown storage model",

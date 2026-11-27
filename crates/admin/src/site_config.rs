@@ -156,7 +156,7 @@ fn lower_page(page: &mut Value, model: &str, tag: &str, schema: &Schema, handles
                 if choices.is_object() { continue } else { return Err(at()) }
             }
             let Some(("$qs", body)) = tagged(choices) else { return Err(at()) };
-            let target = schema.model_idx(model).ok().and_then(|idx| schema.model(idx).relation(name).ok()).map(|(_, t)| schema.model(t).ir.name.clone());
+            let target = schema.model_idx(model).ok().and_then(|idx| schema.model(idx).relation(name).ok()).map(|(_, t)| schema.model_label(t));
             if let (Some(target), Some(of)) = (&target, body.get("model").and_then(Value::as_str)) {
                 if target != of {
                     return Err(Fault::new(code::INVALID_VALUE, format!("relation {name:?}: choices is a query set of {of}, not of {target}")));

@@ -211,18 +211,18 @@ mod tests {
             {"model":"Child","attribute":"query.selectOut","field":"bio","arguments":{},"positional":[],"location":{"file":"test","line":3,"column":1}}
         ]}})).unwrap()
     }
-    /// The manifest uses the `model` argument kind, which needs contract 5.14, so a host of contract 5.13 must refuse the manifest with both versions in the text.
+    /// The manifest uses the `model` argument kind, which needs contract 5.15, so a host of contract 5.14 must refuse the manifest with both versions in the text.
     #[test]
-    fn the_manifest_needs_contract_5_14_and_an_older_host_refuses_it_with_both_versions() {
+    fn the_manifest_needs_contract_5_15_and_an_older_host_refuses_it_with_both_versions() {
         use monorm::version::ContractVersion;
         let text = include_str!("../monorm-extension.toml");
         let line = text.lines().find_map(|l| l.strip_prefix("schema_contract = ")).expect("the manifest names its schema contract");
         let needed: ContractVersion = line.trim().trim_matches('"').parse().unwrap();
-        assert_eq!(needed, ContractVersion::new(5, 14));
+        assert_eq!(needed, ContractVersion::new(5, 15));
         assert!(text.contains("phase = \"late_behavior\"") && text.contains("kind = \"expression\"") && text.contains("kind = \"model\""), "the pass needs the late phase, expression filters and model-name parents");
-        assert!(needed.check("schema contract", ContractVersion::new(5, 14), "monorm.query-defaults").is_ok());
-        let error = needed.check("schema contract", ContractVersion::new(5, 13), "monorm.query-defaults").unwrap_err();
-        assert!(error.contains("schema contract 5.14 is newer than this engine (schema contract 5.13)") && error.contains("update the ORM"), "{error}");
+        assert!(needed.check("schema contract", ContractVersion::new(5, 15), "monorm.query-defaults").is_ok());
+        let error = needed.check("schema contract", ContractVersion::new(5, 14), "monorm.query-defaults").unwrap_err();
+        assert!(error.contains("schema contract 5.15 is newer than this engine (schema contract 5.14)") && error.contains("update the ORM"), "{error}");
     }
 
     /// `parent.default_filter` puts the JSON of the parent filter into the child filter, as one `and` item.

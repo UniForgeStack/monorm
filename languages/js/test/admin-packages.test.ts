@@ -65,7 +65,7 @@ async function world(provider: (typeof PROVIDERS)[number], run: (w: World) => Pr
 }
 
 function build(w: World, adminMajor?: number): Admin {
-  const site = new Admin(w.registry, { widgets: { "Role.name": "rating.stars" } });
+  const site = new Admin(w.registry, { widgets: { "auth.Role.name": "rating.stars" } });
   site.register(w.models["Role"], { detailTabs: ["rating.reviews"] });
   site.package("rating", w.pkg, { widgets: { stars: "stars.js" }, forms: { edit: "lib/form.mjs" }, tabs: { reviews: "lib/reviews.js" }, styles: ["stars.css"], ...(adminMajor === undefined ? {} : { adminMajor }) });
   return site;
@@ -95,7 +95,7 @@ for (const provider of PROVIDERS) {
   test(`the resources route lists the package and the admin major (${provider})`, () => world(provider, async (w) => {
     const body = (await build(w).testClient(w.db, { user: ROOT }).get(`${BASE}/resources`)).json();
     assert.equal(body.admin_major, 1);
-    const role = body.resources.find((r: Loose) => r.name === "Role");
+    const role = body.resources.find((r: Loose) => r.name === "auth.Role");
     assert.deepEqual(role.package_tabs, [{ name: "rating.reviews", title: "Reviews", module: "packages/rating/lib/reviews.js" }]);
     assert.deepEqual(body.packages, [
       { name: "rating", admin_major: 1, widgets: { stars: "packages/rating/stars.js" }, forms: { edit: "packages/rating/lib/form.mjs" }, tabs: { reviews: "packages/rating/lib/reviews.js" }, styles: ["packages/rating/stars.css"] },
@@ -129,7 +129,7 @@ for (const provider of PROVIDERS) {
   }));
 
   test(`a widget of no package is a build error (${provider})`, () => world(provider, async (w) => {
-    const site = new Admin(w.registry, { widgets: { "Role.name": "rating.nothing" } });
+    const site = new Admin(w.registry, { widgets: { "auth.Role.name": "rating.nothing" } });
     site.register(w.models["Role"]);
     site.package("rating", w.pkg, { widgets: { stars: "stars.js" } });
     assert.throws(() => site.permissions, (e: Error) => e instanceof AdminConfigError && e.message.includes("rating.nothing"));
