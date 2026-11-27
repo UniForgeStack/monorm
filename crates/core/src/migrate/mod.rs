@@ -11,6 +11,7 @@
 pub mod diff;
 pub mod dialects;
 pub mod files;
+pub mod histories;
 pub mod json_sql;
 pub mod logical;
 pub mod model;
@@ -302,6 +303,19 @@ pub fn render_migration(lowering: &logical::Lowering, dir: &std::path::Path, nam
     let start = files::state_before(dir, &entry.name)?;
     let rendered = render::render(lowering, &entry.name, dir, &file, &start, direction, None)?;
     let title = format!("{} ({})", entry.name, if direction == render::Direction::Up { "up" } else { "down" });
+    Ok(rendered.text(&title))
+}
+
+/// [`render_migration`] for the histories of a project: `name` is `<history>/<file>`, and the state before it is the replay of the migrations it needs.
+pub fn render_migration_in(lowering: &logical::Lowering, layout: &histories::Layout, name: &str, direction: render::Direction) -> std::result::Result<String, String> {
+    if layout.is_single() {
+        return render_migration(lowering, &layout.histories[0].dir, name, direction);
+    }
+    let graph = layout.graph()?;
+    let at = layout.node_of(&graph, name)?;
+    let node = &graph.nodes[at];
+    let rendered = render::render(lowering, &node.record, node.entry.dir(), &node.file, &graph.state_before(at), direction, None)?;
+    let title = format!("{} ({})", node.record, if direction == render::Direction::Up { "up" } else { "down" });
     Ok(rendered.text(&title))
 }
 

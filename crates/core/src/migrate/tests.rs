@@ -2482,6 +2482,21 @@ fn move_model_keeps_the_table_and_gives_no_sql() {
     assert!(pg_ops(&previous, &prepared).unwrap().0.is_empty());
 }
 
+#[test]
+fn a_move_that_reorders_the_models_gives_no_sqlite_steps() {
+    let mut ir = post_with(vec![id(), field("title", "text")], json!({"table": "posts"}));
+    ir["models"].as_array_mut().unwrap().push(json!({"name": "Tag", "table": "tags", "fields": [id()]}));
+    let old = state(ir);
+    let op = LOp::MoveModel { from: "Post".into(), to: "zz.Post".into() };
+    let mut moved = old.clone();
+    logical::apply(&mut moved, &op);
+    let lowering = logical::Lowering::of(&serde_json::from_value::<SchemaIr>(post_with(vec![id()], json!({}))).unwrap(), &[]).unwrap();
+    let previous = snapshot(&lowering.schema(&old).unwrap()).unwrap();
+    let prepared = prepare_with(&lowering.schema(&moved).unwrap(), &previous, false, Some(&logical::run_renames(&old, &[op], &Default::default()))).unwrap();
+    let steps = sqlite::steps_with(&previous, &prepared.current, &prepared.renames, &prepared.fills).unwrap();
+    assert!(steps.is_empty(), "{:?}", steps.iter().map(|s| s.summary.clone()).collect::<Vec<_>>());
+}
+
 fn apps_ir(models: Value, prefixes: Value) -> Value {
     json!({"models": models, "app_prefixes": prefixes})
 }

@@ -52,6 +52,8 @@ pub fn reconcile(previous: &IdentityManifest, models: &[String], renames: &[(Str
             return Err(format!("invalid identity rename {old}={new}; new must exist, and each name may be used once"));
         }
         if next.active().any(|e| &e.model == new) { return Err(format!("{new} already has an active identity")); }
+        // With no identity file, no model has an identity to keep: the new name gets a fresh one.
+        if previous.entries.is_empty() { continue; }
         let entry = next.entries.iter_mut().find(|e| !e.retired && &e.model == old)
             .ok_or_else(|| format!("no active identity for rename source {old}"))?;
         if !entry.previous_names.contains(old) { entry.previous_names.push(old.clone()); }
@@ -246,6 +248,12 @@ mod tests {
         let first = reconcile(&Default::default(), &names(&["Post"]), &[], &[]).unwrap();
         let next = reconcile(&first, &names(&["Article", "Post"]), &[("Post".into(), "Article".into())], &[]).unwrap();
         assert_eq!(next.active().map(|e| (&*e.model, e.id)).collect::<Vec<_>>(), vec![("Article", 1), ("Post", 2)]);
+    }
+    #[test]
+    fn a_rename_with_no_identity_file_allocates_the_new_name() {
+        let made = reconcile(&Default::default(), &names(&["billing.Invoice"]), &[("orders.Invoice".into(), "billing.Invoice".into())], &[]).unwrap();
+        assert_eq!(made.active().map(|e| (&*e.model, e.id)).collect::<Vec<_>>(), vec![("billing.Invoice", 1)]);
+        assert!(reconcile(&Default::default(), &names(&["billing.Invoice"]), &[("orders.Invoice".into(), "billing.Missing".into())], &[]).is_err());
     }
     #[test]
     fn explicit_rename_keeps_identity() {

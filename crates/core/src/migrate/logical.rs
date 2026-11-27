@@ -63,6 +63,30 @@ pub struct State {
     pub residue: BTreeMap<String, Value>,
 }
 
+/// The residue key of the partitions of one model: they belong to the history of the model that the partition chain starts from.
+const PARTITIONS: &str = "partitions";
+
+pub fn partitions_key(root: &str) -> String { format!("{PARTITIONS}:{root}") }
+
+/// The model that a residue key of partitions names; `None` for any other key.
+pub fn partitions_root(key: &str) -> Option<&str> { key.strip_prefix("partitions:") }
+
+/// The partitions of the IR, split by the model at the top of each chain (a partition can be the parent of another one).
+fn split_partitions(list: &[Value]) -> BTreeMap<String, Value> {
+    let mut out: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for p in list {
+        let mut of = p.get("of").and_then(Value::as_str).unwrap_or("");
+        for _ in 0..list.len() {
+            match list.iter().find(|q| q.get("objects").and_then(|o| o.get("name")).and_then(Value::as_str) == Some(of)) {
+                Some(q) => of = q.get("of").and_then(Value::as_str).unwrap_or(""),
+                None => break,
+            }
+        }
+        out.entry(partitions_key(of)).or_default().push(p.clone());
+    }
+    out.into_iter().map(|(k, v)| (k, Value::Array(v))).collect()
+}
+
 fn empty(value: &Value) -> bool {
     match value {
         Value::Null => true,
@@ -191,9 +215,10 @@ pub fn normalize(ir: &SchemaIr) -> Result<State, String> {
     sort_by_name(&mut functions);
     let identities = top.remove("identities").filter(|v| !v.is_null());
     let mut residue = BTreeMap::new();
-    for key in ["partitions", "types", "catalog"] {
+    for key in ["types", "catalog"] {
         if let Some(v) = top.remove(key) { if !empty(&v) { residue.insert(key.to_owned(), v); } }
     }
+    if let Some(Value::Array(list)) = top.remove(PARTITIONS) { residue.extend(split_partitions(&list)); }
     let mut attributes = vec![];
     if let Some(Value::Object(mut behavior)) = top.remove("behavior") {
         if let Some(Value::Array(list)) = behavior.remove("declarations") {
@@ -237,12 +262,15 @@ pub fn denormalize(state: &State, prefixes: &BTreeMap<String, String>) -> Value 
     top.insert("functions".into(), Value::Array(state.functions.clone()));
     if let Some(i) = &state.identities { top.insert("identities".into(), i.clone()); }
     let mut behavior = Map::new();
+    let mut partitions = vec![];
     for (key, v) in &state.residue {
+        if key == PARTITIONS || partitions_root(key).is_some() { partitions.extend(v.as_array().into_iter().flatten().cloned()); continue; }
         match key.strip_prefix("behavior.") {
             Some(k) => { behavior.insert(k.to_owned(), v.clone()); }
             None => { top.insert(key.clone(), v.clone()); }
         }
     }
+    if !partitions.is_empty() { top.insert(PARTITIONS.into(), Value::Array(partitions)); }
     if !state.attributes.is_empty() {
         let declarations = state.attributes.iter().map(|a| {
             let mut a = a.clone();
@@ -553,6 +581,11 @@ pub fn apply(state: &mut State, op: &LOp) {
         LOp::CreateExtension { extension } => { upsert(&mut state.extensions, extension); sort_by_name(&mut state.extensions); }
         LOp::DropExtension { name } => state.extensions.retain(|e| name_of(e) != name),
         LOp::SetIdentities { identities } => state.identities = identities.clone(),
+        // A file of the older shape holds all partitions under one key; it replays to the same state as the split keys.
+        LOp::SetExtensionState { key, value } if key == PARTITIONS => {
+            state.residue.retain(|k, _| partitions_root(k).is_none());
+            if let Some(Value::Array(list)) = value { state.residue.extend(split_partitions(list)); }
+        }
         LOp::SetExtensionState { key, value } => match value {
             Some(v) => { state.residue.insert(key.clone(), v.clone()); }
             None => { state.residue.remove(key); }
@@ -935,5 +968,46 @@ impl Lowering {
     /// The runtime schema of a state.
     pub fn schema(&self, state: &State) -> Result<crate::schema::Schema, String> {
         crate::schema::Schema::from_ir_unbound(self.ir(state)?)
+    }
+}
+
+#[cfg(test)]
+mod partition_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn part(of: &str, name: &str) -> Value {
+        json!({"of": of, "bound": {"from": 1}, "objects": {"name": name}})
+    }
+
+    #[test]
+    fn partitions_split_by_the_model_at_the_top_of_each_chain() {
+        // `shop.Log_old` is a partition of `shop.Log` and the parent of `shop.Log_old_a`; `shop.Hit_1` belongs to another model.
+        let list = vec![part("shop.Log", "shop.Log_old"), part("shop.Log_old", "shop.Log_old_a"), part("shop.Hit", "shop.Hit_1")];
+        let split = split_partitions(&list);
+        assert_eq!(split.keys().map(String::as_str).collect::<Vec<_>>(), ["partitions:shop.Hit", "partitions:shop.Log"]);
+        assert_eq!(split["partitions:shop.Log"].as_array().unwrap().len(), 2);
+        assert_eq!(partitions_root("partitions:shop.Log"), Some("shop.Log"));
+        assert_eq!(partitions_root("types"), None);
+    }
+
+    #[test]
+    fn the_older_single_key_replays_to_the_state_of_the_split_keys() {
+        let list = vec![part("shop.Log", "shop.Log_old"), part("shop.Hit", "shop.Hit_1")];
+        let old = LOp::SetExtensionState { key: "partitions".into(), value: Some(Value::Array(list.clone())) };
+        let from_old = replay(State::default(), &[old]);
+        let split: Vec<LOp> = split_partitions(&list).into_iter().map(|(key, v)| LOp::SetExtensionState { key, value: Some(v) }).collect();
+        assert_eq!(from_old, replay(State::default(), &split));
+        // a later older-shape file replaces every split key
+        let none = LOp::SetExtensionState { key: "partitions".into(), value: Some(json!([])) };
+        assert!(replay(from_old, &[none]).residue.is_empty());
+    }
+
+    #[test]
+    fn denormalize_merges_the_split_keys_into_one_list() {
+        let list = vec![part("shop.Log", "shop.Log_old"), part("shop.Hit", "shop.Hit_1")];
+        let state = State { residue: split_partitions(&list), ..State::default() };
+        let top = denormalize(&state, &BTreeMap::new());
+        assert_eq!(top["partitions"].as_array().unwrap().len(), 2);
     }
 }

@@ -30,15 +30,21 @@ pub const NOOP: &str = "noop";
 #[serde(deny_unknown_fields)]
 pub struct MigrationFile {
     pub version: u32,
+    /// The history name that the first file of a folder fixes: the record name of every file of the folder starts with it. Later files do not have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<String>,
     /// The names of the migrations that this file replaces (a squash).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaces: Vec<String>,
+    /// The migrations of other histories that must run first, as `<history name>/<file name>`. A file without the key has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<String>,
     pub operations: Vec<Operation>,
 }
 
 impl MigrationFile {
     pub fn new(operations: Vec<Operation>) -> MigrationFile {
-        MigrationFile { version: FORMAT_VERSION, replaces: vec![], operations }
+        MigrationFile { version: FORMAT_VERSION, history: None, replaces: vec![], dependencies: vec![], operations }
     }
 
     /// Reads the text of a migration file and checks its format number.

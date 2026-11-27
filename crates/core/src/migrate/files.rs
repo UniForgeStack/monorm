@@ -112,6 +112,11 @@ pub fn effective(dir: &Path) -> Result<Vec<(MigrationEntry, MigrationFile)>> {
     Ok(all.iter().filter(|(m, _)| !skip.contains(&m.name)).cloned().collect())
 }
 
+/// The history name that the first file of `dir` with the key fixes. `None` for an empty folder or a folder of the older shape.
+pub fn history_name(dir: &Path) -> Option<String> {
+    list(dir).ok()?.iter().find_map(|m| read(m).ok()?.history)
+}
+
 /// The state after the migrations of `dir`.
 pub fn latest_state(dir: &Path) -> Result<State> {
     let mut state = State::default();
@@ -394,7 +399,8 @@ pub fn squash(dir: &Path, to: &str, name: Option<&str>, template: &NameTemplate)
     }
     replaces.sort();
     replaces.dedup();
-    let file = MigrationFile { version: FORMAT_VERSION, replaces, operations };
+    let history = folded.iter().find_map(|(_, f)| f.history.clone());
+    let file = MigrationFile { version: FORMAT_VERSION, history, replaces, dependencies: vec![], operations };
     std::fs::write(&path, file.render()).map_err(|e| io(&path, e))?;
     Ok((MigrationEntry { name: new_name, path }, file))
 }

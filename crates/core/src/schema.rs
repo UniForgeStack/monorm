@@ -67,6 +67,7 @@ impl Model {
             partition: None,
             name: name.to_owned(),
             app: String::new(),
+            table_app: String::new(),
             table: name.to_owned(),
             mapped: false,
             managed: true,

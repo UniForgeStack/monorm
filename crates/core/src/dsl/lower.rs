@@ -817,6 +817,7 @@ fn model_fields(m: &ModelDecl, models: &HashMap<&str, &ModelDecl>, ctx: &Ctx<'_>
         partition: None,
         name: m.name.clone(),
         app: m.app.clone(),
+        table_app: String::new(),
         table: m.name.to_lowercase(),
         mapped: m.mapped,
         managed: true,

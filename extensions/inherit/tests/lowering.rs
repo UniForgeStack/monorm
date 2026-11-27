@@ -292,6 +292,27 @@ fn override_replaces_the_base_and_keeps_its_table() {
 }
 
 #[test]
+fn an_override_in_another_app_has_its_table_in_the_history_of_the_base_app() {
+    let build = |app: &str| {
+        let mut user = model("User", vec![key("id"), field("name", "string")]);
+        user["app"] = json!("base");
+        let mut mine = model("MyUser", vec![field("nick", "string")]);
+        mine["app"] = json!(app);
+        let mut ir = schema(vec![user, mine], vec![declare("inherit.override", &format!("{app}.MyUser"), vec![json!("base.User")])]);
+        lower(&mut ir).unwrap();
+        ir
+    };
+    let ir = build("extra");
+    let my = get(&ir, "MyUser");
+    assert_eq!((my.app.as_str(), my.table_app.as_str(), my.table.as_str()), ("extra", "base", "user"));
+    let mut stamped = ir.clone();
+    stamped.stamp_schema_contract();
+    assert!(stamped.behavior.schema_contract_minor >= 19);
+    // an override in the app of its base needs no owner field
+    assert_eq!(get(&build("base"), "MyUser").table_app, "");
+}
+
+#[test]
 fn override_effects_are_declared_once() {
     let effects = monorm::extension::pass_effects(&parent(), monorm_inherit::expand).unwrap();
     assert_eq!(effects.into_iter().collect::<Vec<_>>(), ["behavior.declarations", "behavior.model_overrides", "behavior.storage", "models"]);

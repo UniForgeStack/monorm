@@ -384,7 +384,7 @@ fn join_model(
         foreign_key: true, on_delete: Some(OnDelete::Cascade), ..RelationIr::one(side, to, &field.name, &key.name)
     };
     let model = ModelIr {
-        name: join_name.clone(), app: ir.models[ci].app.clone(), table: table.clone(), mapped: false, managed: ir.models[ci].managed, primary_key: vec![], pk_name: None, partition: None, renamed_from: None, comment: None,
+        name: join_name.clone(), app: ir.models[ci].app.clone(), table_app: String::new(), table: table.clone(), mapped: false, managed: ir.models[ci].managed, primary_key: vec![], pk_name: None, partition: None, renamed_from: None, comment: None,
         query_set: None, model_methods: None, classes_from: None, sql_view: None, indexes: vec![], triggers: vec![], rls: Default::default(), policies: vec![],
         relations: vec![link(&child_side, &source, child, &child_key), link(&target_side, &target, &rel.target, &target_key)],
         constraints: vec![ConstraintIr::Unique {
@@ -484,7 +484,10 @@ fn rewrite(ir: &mut SchemaIr, p: &Parsed) -> Result<BTreeSet<String>, String> {
         if !p.extends.contains_key(child) { merge(ir, child, std::slice::from_ref(base), Some(base.as_str()), d)?; }
         let (bi, ci) = (index(ir, base)?, index(ir, child)?);
         let (table, renamed_from, partition) = (ir.models[bi].table.clone(), ir.models[bi].renamed_from.clone(), ir.models[bi].partition.clone());
+        let base_app = ir.models[bi].app.clone();
         let cm = &mut ir.models[ci];
+        // The override reads the table of its base, so the history of the base app owns it.
+        if cm.app != base_app { cm.table_app = base_app; }
         if !cm.mapped {
             cm.table = table;
             if cm.renamed_from.is_none() { cm.renamed_from = renamed_from; }

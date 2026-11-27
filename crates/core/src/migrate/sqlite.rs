@@ -105,7 +105,8 @@ pub fn steps_with(from: &DbSchema, to: &DbSchema, renames: &Renames, fills: &[di
     let (ignored, projected) = diff::migration_pair(from, to, renames);
     let (from, to) = projected.as_ref().map_or((from, to), |(o, n)| (o, n));
     let fills = fills.iter().map(json_fill_sql).collect::<Vec<_>>();
-    if from.tables == to.tables {
+    // The order of the tables is not a change: a move between apps renames a model and reorders the state.
+    if from.tables.len() == to.tables.len() && from.tables.iter().all(|t| to.tables.contains(t)) {
         // No table changes: only the views that changed drop and come back.
         let mut steps = vec![];
         for op in diff::with_views(from, to, vec![]) {

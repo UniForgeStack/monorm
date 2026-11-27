@@ -406,6 +406,12 @@ impl SchemaIr {
             self.behavior.schema_contract = SCHEMA_CONTRACT;
             self.behavior.schema_contract_minor = self.behavior.schema_contract_minor.max(15);
         }
+        // Contract 5.19 holds `ModelIr.table_app`. An engine of 5.18 would put the table of an override in the history of the override's own app.
+        let physical = self.behavior.storage.iter().flat_map(|s| &s.models);
+        if self.models.iter().chain(physical).any(|m| !m.table_app.is_empty()) {
+            self.behavior.schema_contract = SCHEMA_CONTRACT;
+            self.behavior.schema_contract_minor = self.behavior.schema_contract_minor.max(19);
+        }
     }
 
     /// Parse the IR that generated models embed; an older ORM can write fields this one rejects.
@@ -497,6 +503,10 @@ pub struct ModelIr {
     /// The label of the app that owns the model; empty only for a derived model. A pass sets it on the model that it makes, from the model that declares it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub app: String,
+    /// The label of the app whose history owns the table, when it is not `app`: a pass that makes a model replace another one gives it the app of its own schema and the table of the replaced model.
+    /// `app` names the model (its identity, its permissions, its admin pages); `table_app` names the migration history that creates its table. Empty means `app`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub table_app: String,
     pub table: String,
     /// Whether the schema explicitly declares `@@map`, independently of import prefixes.
     #[serde(default, skip_serializing_if = "crate::ir::is_false")]
