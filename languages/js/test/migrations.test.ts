@@ -337,7 +337,7 @@ after(async () => {
 async function database(reg: Registry): Promise<Database> {
   const db = await connect(MIGRATIONS_URL, { maxConnections: 2, default: false, registry: reg });
   opened.push(db);
-  await db.execute("DROP TABLE IF EXISTS books, authors, monorm_migrations CASCADE; DROP FUNCTION IF EXISTS books_touch() CASCADE");
+  await db.execute("DROP TABLE IF EXISTS books, authors, monorm_migrations, monorm_migration_state CASCADE; DROP FUNCTION IF EXISTS books_touch() CASCADE");
   return db;
 }
 
@@ -799,7 +799,7 @@ test("online migrate ends with no drift", async () => {
   for (const flag of [false, true]) { // the database ends in the online run
     const directory = join(dir, String(flag));
     mkdirSync(directory);
-    await db.execute("DROP TABLE IF EXISTS item, shop, monorm_migrations");
+    await db.execute("DROP TABLE IF EXISTS item, shop, monorm_migrations, monorm_migration_state");
     new Migrations(directory, models(first)).make();
     await new Migrator(db, new Migrations(directory, models(first))).upgrade();
     await db.execute("INSERT INTO shop (name) VALUES ('a'), ('b'); INSERT INTO item (shop_id) VALUES (1), (2)");
@@ -899,7 +899,7 @@ test("enum migrations", async () => {
   const regs = [ENUM_V1, ENUM_V2, ENUM_V3].map(models);
   const db = await connect(MIGRATIONS_URL, { maxConnections: 2, default: false, registry: regs[2]! });
   opened.push(db);
-  const drop = () => db.execute("DROP TABLE IF EXISTS docs, monorm_migrations CASCADE; DROP TYPE IF EXISTS status, status_old");
+  const drop = () => db.execute("DROP TABLE IF EXISTS docs, monorm_migrations, monorm_migration_state CASCADE; DROP TYPE IF EXISTS status, status_old");
   await drop();
   try {
     regs.forEach((reg, i) => new Migrations(dir, reg).make(`v${i + 1}`));

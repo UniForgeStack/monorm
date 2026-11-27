@@ -1145,6 +1145,15 @@ DDL of the whole schema; drop with `CASCADE`).
 
 **Reverse.** `rollback` reverts a migration from its last operation to its first. It checks every operation first and refuses the migration if a `run_sql` or `run_code` has no reverse.
 
+**The applied state and the refresh.** The table `monorm_migration_state` holds one row: the physical state that the database has after the last run, as a schema snapshot. It is the lowering of the applied operations. Each group stores it in the transaction that records its progress.
+The lowering of a migration depends on more than the file: the dialect, the project settings (the `[database]` table), the app prefixes and the extension code. A change of one of them changes the lowering of the applied migrations, and the stored state then differs from it. That difference is a refresh.
+
+- `migrate` computes the refresh and lowers and checks every pending migration first, so a failing migration leaves the database unchanged. Then it prints the refresh steps, runs the refresh in a transaction of its own under the migration lock, and applies the pending migrations. The destructive gate applies to a refresh. A refresh that drops a table or a column with rows needs `--allow-destructive`.
+- The first `migrate` on a database with no stored state (a database that an older version migrated) stores the lowering of the applied migrations and runs no refresh.
+- `rollback` refuses to start while a refresh is pending. The error says to run `migrate` for the refresh first. After a rollback, the stored state is the lowering of the migrations that remain.
+- `drift` also reports a pending refresh and exits 1 for it.
+- The Python and TypeScript `migrate` runs the refresh too, with no output.
+
 ### Online migrations
 
 With `online = true` on PostgreSQL, `makemigrations` writes **one file** for a change to an existing table.
@@ -1340,7 +1349,7 @@ change ignores the marker and still reverts a baselined row.
 `monorm drift` compares the database with the state that the replay of all migrations gives. It exits 1
 when they differ and prints the steps that bring the database to that state. A
 pending migration is part of the replayed state, so it shows as drift until it is
-applied. Rules and the other gaps above are listed as not compared. Views are compared (see [SQL views](#sql-views)).
+applied. A pending refresh is listed as well (see [the applied state](#applying)). Rules and the other gaps above are listed as not compared. Views are compared (see [SQL views](#sql-views)).
 
 Postgres prints expressions in its own form (`CHECK ((views >= 0))`,
 `'x'::character varying`, `role = ANY (ARRAY[...])`), so the replayed state is never compared

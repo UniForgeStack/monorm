@@ -892,7 +892,11 @@ async fn database(command: &str, args: &Args, settings: &Settings, dir: &Path, s
                     return Err(Failure::Usage("--ops needs one named migration: migrate <migration> --ops A-B".into()));
                 }
                 let (_, _, project) = load_project(schema, args)?;
-                let done = migrate::upgrade(&*driver, &project.lowering, dir, args.arg(0), slice, args.flag("--allow-destructive")).await?;
+                let refresh = |steps: &[files::Step]| {
+                    println!("Refreshing the database to the applied migrations under the current code and settings:");
+                    print_steps(steps);
+                };
+                let done = migrate::upgrade_with(&*driver, &project.lowering, dir, args.arg(0), slice, args.flag("--allow-destructive"), refresh).await?;
                 for m in &done {
                     println!("Applied {}", m.name);
                 }
@@ -1039,11 +1043,15 @@ async fn database(command: &str, args: &Args, settings: &Settings, dir: &Path, s
                     println!("The database differs from {against}; a migration to it would:");
                     print_steps(&found.steps);
                 }
+                if !found.refresh.is_empty() {
+                    println!("A refresh is pending: the stored state differs from the applied migrations under the current code and settings; `migrate` would:");
+                    print_steps(&found.refresh);
+                }
                 if !found.gaps.is_empty() {
                     println!("Not compared:");
                     print_gaps(&found.gaps);
                 }
-                return Ok(if found.steps.is_empty() { 0 } else { 1 });
+                return Ok(if found.steps.is_empty() && found.refresh.is_empty() { 0 } else { 1 });
             }
             _ => {
                 for s in migrate::status(&*driver, dir).await? {

@@ -7,6 +7,12 @@
 //! `"atomic": false` runs alone outside a transaction, under a session lock, and marks itself
 //! started before it runs.
 //!
+//! The `monorm_migration_state` table holds one row: the physical state that the database has after the
+//! last run (the lowering of the applied operations, as a schema snapshot). Each group stores it in the
+//! transaction that records its progress. [`plan_refresh`] compares it with the lowering of the replay under
+//! the current code and settings: a difference is a refresh, which [`run_refresh`] runs in its own transaction
+//! before the pending migrations, after [`plan_up`] checked them. [`plan_down`] refuses to start while a refresh is pending.
+//!
 //! The `monorm_migrations` table holds one row for each migration that has started. `ops_done` is
 //! the number of operations applied from the start of the list, `ops_total` the length of the
 //! list and `started` the operation that runs outside a transaction. A migration is applied when
@@ -19,15 +25,18 @@ use std::sync::Arc;
 
 use monorm_core::dialect::Dialect;
 use monorm_core::migrate::files::{self, MigrationEntry};
-use monorm_core::migrate::logical::Lowering;
+use monorm_core::migrate::logical::{self, Lowering, State};
 use monorm_core::migrate::ops::MigrationFile;
 use monorm_core::migrate::pg::ident;
 use monorm_core::migrate::render::{self, Body, CodeCall, Direction, Group, Item, Rendered};
+use monorm_core::migrate::Step;
 
 use crate::db::{Driver, Executor, SessionLock, Transaction};
 use crate::error::{Error, Result};
 
 pub const TABLE: &str = "monorm_migrations";
+/// The table of the one row that holds the applied physical state.
+pub const STATE_TABLE: &str = "monorm_migration_state";
 /// Arbitrary constant: the advisory lock serializing concurrent migrators.
 pub const LOCK_ID: i64 = 0x6F72_6D6D;
 
@@ -155,7 +164,7 @@ async fn gate(conn: &dyn Executor, what: &str, group: &Group, in_tx: bool) -> Re
     Ok(())
 }
 
-fn group_steps(group: &Group) -> impl Iterator<Item = &monorm_core::migrate::Step> {
+fn group_steps(group: &Group) -> impl Iterator<Item = &Step> {
     group.items.iter().flat_map(|i| match &i.body {
         Body::Sql(s) => s.as_slice(),
         Body::Code(_) => &[],
@@ -171,6 +180,7 @@ async fn has_column(conn: &dyn Executor, column: &str) -> Result<bool> {
 }
 
 async fn ensure_table(conn: &dyn Executor) -> Result<()> {
+    conn.batch(format!("CREATE TABLE IF NOT EXISTS {STATE_TABLE} (id integer PRIMARY KEY, state text NOT NULL)")).await?;
     let (timestamp, flag) = match conn.dialect() {
         Dialect::Postgres => ("timestamptz NOT NULL DEFAULT now()", "boolean NOT NULL DEFAULT false"),
         Dialect::Sqlite => ("text NOT NULL DEFAULT CURRENT_TIMESTAMP", "integer NOT NULL DEFAULT 0"),
@@ -256,8 +266,13 @@ async fn applied(conn: &dyn Executor) -> Result<BTreeMap<String, Row>> {
 /// Every migration of `dir` and whether it is applied. Migrations recorded in the
 /// database but missing from the directory are an error.
 pub async fn status(conn: &dyn Executor, dir: &Path) -> Result<Vec<Status>> {
-    let all = list(dir)?;
     ensure_table(conn).await?;
+    read_status(conn, dir).await
+}
+
+/// [`status`] for a database that has the bookkeeping tables: it creates nothing.
+async fn read_status(conn: &dyn Executor, dir: &Path) -> Result<Vec<Status>> {
+    let all = list(dir)?;
     let mut done = applied(conn).await?;
     let mut out: Vec<Status> = vec![];
     for m in all {
@@ -472,6 +487,10 @@ pub struct Plan {
     pub checksum: String,
     /// The error text starts with this: the migration, and for a rollback its direction.
     pub what: String,
+    /// For each group, the applied physical state after it (a schema snapshot as JSON): what the group stores.
+    states: Vec<String>,
+    /// The applied physical state after the range, for a plan with no group.
+    end_state: String,
 }
 
 impl Plan {
@@ -545,7 +564,27 @@ fn render_plan(lowering: &Lowering, m: &Migration, direction: Direction, range: 
     let total = file.operations.len();
     let start = files::state_before(&dir, &m.name).map_err(Error::Migration)?;
     let rendered = render::render(lowering, &m.name, &dir, &file, &start, direction, Some(range)).map_err(Error::Migration)?;
-    Ok(Plan { migration: m.clone(), direction, range, total, rendered, checksum: m.checksum()?, what })
+    let mut plan = Plan { migration: m.clone(), direction, range, total, rendered, checksum: m.checksum()?, what, states: vec![], end_state: String::new() };
+    // The state after `n` operations of the file, lowered once for each distinct `n`.
+    let mut known: Vec<(usize, String)> = vec![];
+    let mut after = |n: usize| -> Result<String> {
+        if let Some((_, json)) = known.iter().find(|(k, _)| *k == n) {
+            return Ok(json.clone());
+        }
+        let state = logical::replay_operations(start.clone(), &file.operations[..n.min(total)]);
+        let json = lowered_json(lowering, &state)?;
+        known.push((n, json.clone()));
+        Ok(json)
+    };
+    plan.states = plan.bounds().into_iter().map(|(_, n)| after(n)).collect::<Result<_>>()?;
+    plan.end_state = after(if direction == Direction::Up { range.1 } else { range.0 - 1 })?;
+    Ok(plan)
+}
+
+/// The physical state of `state` for the dialect of `lowering`, as the JSON that the state table holds.
+fn lowered_json(lowering: &Lowering, state: &State) -> Result<String> {
+    let snapshot = render::lowered(lowering, state).map_err(Error::Migration)?;
+    monorm_core::migrate::stored_state_json(&snapshot).map_err(Error::Migration)
 }
 
 /// The refusals that hold before anything runs: a step outside a transaction needs a direct connection
@@ -668,6 +707,7 @@ pub async fn plan_down(conn: &dyn Executor, lowering: &Lowering, dir: &Path, dow
     let statuses = status(conn, dir).await?;
     let rows = applied(conn).await?;
     verify(&statuses, &rows)?;
+    refuse_pending_refresh(conn, &lowering, &statuses).await?;
     let started: Vec<(usize, &Status)> = statuses.iter().enumerate().filter(|(_, s)| s.applied || s.partial.is_some()).collect();
     let mut plans = vec![];
     let revert: Vec<&Status> = if let Some((name, _)) = slice {
@@ -734,6 +774,181 @@ pub async fn plan_down(conn: &dyn Executor, lowering: &Lowering, dir: &Path, dow
         }
     }
     Ok(plans)
+}
+
+/// The SQL that stores the applied physical state.
+fn state_sql(json: &str) -> String {
+    format!("INSERT INTO {STATE_TABLE} (id, state) VALUES (1, {}) ON CONFLICT (id) DO UPDATE SET state = excluded.state", lit(json))
+}
+
+async fn stored_state(conn: &dyn Executor) -> Result<Option<String>> {
+    let rows = conn.query_text(format!("SELECT state FROM {STATE_TABLE} WHERE id = 1")).await?;
+    Ok(rows.into_iter().next().and_then(|r| r.into_iter().next().flatten()))
+}
+
+/// The logical state that the applied operations replay to; `None` when no migration has started.
+fn applied_state(statuses: &[Status]) -> Result<Option<State>> {
+    let (mut state, mut any) = (State::default(), false);
+    for s in statuses {
+        let upto = if s.applied { usize::MAX } else if let Some((done, _)) = s.partial { done } else { break };
+        let ops = s.migration.file()?.operations;
+        state = logical::replay_operations(state, &ops[..upto.min(ops.len())]);
+        any = true;
+        if !s.applied {
+            break;
+        }
+    }
+    Ok(any.then_some(state))
+}
+
+/// Whether two snapshots (as JSON) are the same state.
+fn same_state(a: &str, b: &str) -> Result<bool> {
+    let read = |t: &str| serde_json::from_str::<serde_json::Value>(t).map_err(|e| Error::Migration(format!("the stored database state cannot be read: {e}")));
+    Ok(read(a)? == read(b)?)
+}
+
+/// The stored state against the lowering of the applied operations.
+enum Stand {
+    /// No migration has started; the flag says that a state is stored all the same.
+    Fresh(bool),
+    /// Migrations are applied and no state is stored (a database that older code migrated): the lowering is the state.
+    Unstored(String),
+    Current,
+    /// The lowering differs: the replay, its lowering as JSON, and the stored state.
+    Stale { state: State, json: String, stored: String },
+}
+
+async fn stand(conn: &dyn Executor, lowering: &Lowering, statuses: &[Status]) -> Result<Stand> {
+    let stored = stored_state(conn).await?;
+    let Some(state) = applied_state(statuses)? else { return Ok(Stand::Fresh(stored.is_some())) };
+    let json = lowered_json(lowering, &state)?;
+    Ok(match stored {
+        None => Stand::Unstored(json),
+        Some(s) if same_state(&s, &json)? => Stand::Current,
+        Some(stored) => Stand::Stale { state, json, stored },
+    })
+}
+
+/// The steps from the stored state to the lowering of `state`.
+fn refresh_of(lowering: &Lowering, state: &State, stored: &str) -> Result<Vec<Step>> {
+    let stored = monorm_core::migrate::parse_stored_state(stored).map_err(|e| Error::Migration(format!("the stored database state cannot be read: {e}")))?;
+    render::refresh_steps(lowering, &stored, state).map_err(Error::Migration)
+}
+
+/// What the stored state needs before the pending migrations run: the steps that bring the database from its stored
+/// physical state to the lowering of the applied migrations, and the write that stores the new state.
+pub struct Refresh {
+    /// The SQL of the refresh; empty when only the stored state changes.
+    pub steps: Vec<Step>,
+    stand: Stand,
+}
+
+/// The refresh of the applied migrations under `lowering`, read from the database with no change to it. The caller runs it with
+/// [`run_refresh`] after it checked the pending migrations.
+pub async fn plan_refresh(conn: &dyn Executor, lowering: &Lowering, dir: &Path) -> Result<Refresh> {
+    let lowering = lowering.with_dialect(conn.dialect());
+    refresh_in(conn, &lowering, &status(conn, dir).await?).await
+}
+
+async fn refresh_in(conn: &dyn Executor, lowering: &Lowering, statuses: &[Status]) -> Result<Refresh> {
+    let stand = stand(conn, lowering, statuses).await?;
+    let steps = match &stand {
+        Stand::Stale { state, stored, .. } => refresh_of(lowering, state, stored)?,
+        _ => vec![],
+    };
+    Ok(Refresh { steps, stand })
+}
+
+/// The steps of the refresh that [`run_refresh`] would run, for a database that has the bookkeeping tables and no
+/// change to it: `None` when there are none, or when a table is missing (nothing is created, so a read-only role can ask).
+pub async fn pending_refresh(conn: &dyn Executor, lowering: &Lowering, dir: &Path) -> Result<Option<Vec<Step>>> {
+    if !exists(conn, TABLE).await? || !exists(conn, STATE_TABLE).await? {
+        return Ok(None);
+    }
+    let lowering = lowering.with_dialect(conn.dialect());
+    let steps = refresh_in(conn, &lowering, &read_status(conn, dir).await?).await?.steps;
+    Ok((!steps.is_empty()).then_some(steps))
+}
+
+/// Runs the refresh that [`plan_refresh`] planned and stores the new state, in a transaction of its own under the
+/// migration lock, with the destructive gate. The stored state is read again under the lock: a migrator that wrote
+/// it meanwhile wins. Call it before the groups of the pending migrations; [`plan_up`] writes nothing.
+pub async fn run_refresh(conn: &dyn Executor, refresh: &Refresh, allow_destructive: bool) -> Result<()> {
+    if matches!(refresh.stand, Stand::Fresh(false) | Stand::Current) {
+        return Ok(());
+    }
+    let group = Group { atomic: true, items: vec![Item { first: 0, last: 0, body: Body::Sql(refresh.steps.clone()) }] };
+    let tx = conn.begin_migration().await?;
+    let run = async {
+        if conn.dialect() == Dialect::Postgres {
+            take_xact_lock(&*tx).await?;
+        }
+        let now = stored_state(&*tx).await?;
+        match &refresh.stand {
+            // a migration that started meanwhile stores its own state
+            Stand::Fresh(_) => {
+                if now.is_some() && applied(&*tx).await?.is_empty() {
+                    tx.batch(format!("DELETE FROM {STATE_TABLE}")).await?;
+                }
+            }
+            // a migrator that ran meanwhile stored a state
+            Stand::Unstored(json) => {
+                if now.is_none() {
+                    tx.batch(state_sql(json)).await?;
+                }
+            }
+            Stand::Stale { json, stored, .. } => {
+                match &now {
+                    Some(now) if same_state(now, json)? => return Ok(()),
+                    Some(now) if same_state(now, stored)? => {}
+                    _ => return Err(Error::Migration("the stored database state changed while this run waited for the lock; run it again".into())),
+                }
+                if !allow_destructive {
+                    gate(&*tx, "the refresh", &group, true).await?;
+                }
+                for s in &refresh.steps {
+                    tx.batch(s.sql.clone()).await?;
+                }
+                tx.batch(state_sql(json)).await?;
+            }
+            Stand::Current => {}
+        }
+        Ok::<_, Error>(())
+    };
+    match run.await {
+        Ok(()) => {
+            tx.commit().await?;
+            crate::db::forget_cascades(conn);
+            Ok(())
+        }
+        Err(e) => {
+            let _ = Transaction::rollback(&*tx).await;
+            Err(e)
+        }
+    }
+}
+
+/// [`plan_refresh`] and [`run_refresh`] in one call, for a caller that applies the plans of [`plan_up`] itself (the Python and
+/// TypeScript migrators). Gives the steps that it ran.
+pub async fn refresh(conn: &dyn Executor, lowering: &Lowering, dir: &Path, allow_destructive: bool) -> Result<Vec<Step>> {
+    let planned = plan_refresh(conn, lowering, dir).await?;
+    run_refresh(conn, &planned, allow_destructive).await?;
+    Ok(planned.steps)
+}
+
+/// The check of [`plan_down`]: a rollback starts from the state that the stored state says, so a pending refresh comes first.
+async fn refuse_pending_refresh(conn: &dyn Executor, lowering: &Lowering, statuses: &[Status]) -> Result<()> {
+    // No write here, as this check holds no lock: the rollback stores the lowering of the remaining replay.
+    if let Stand::Stale { state, stored, .. } = stand(conn, lowering, statuses).await? {
+        let steps = refresh_of(lowering, &state, &stored)?;
+        if !steps.is_empty() {
+            return Err(Error::Migration(format!(
+                "the database needs a refresh before a rollback: its stored state differs from the lowering of the applied migrations ({}); run `migrate` for the refresh first",
+                steps.iter().take(3).map(|s| s.summary.as_str()).collect::<Vec<_>>().join("; ")
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The SQL that records the progress of `plan` after a group: the row is added by the first group of a
@@ -808,7 +1023,11 @@ pub async fn run_item(tx: &dyn Transaction, item: &Item) -> Result<()> {
 pub async fn finish_group(tx: &dyn Transaction, plan: &Plan, k: usize) -> Result<()> {
     let (before, after) = plan.bounds()[k];
     let exists = !(plan.direction == Direction::Up && before == 0);
-    match tx.batch(progress_sql(plan, exists, after, None)).await {
+    let record = async {
+        tx.batch(progress_sql(plan, exists, after, None)).await?;
+        tx.batch(state_sql(&plan.states[k])).await
+    };
+    match record.await {
         Ok(_) => {
             tx.commit().await?;
             crate::db::forget_cascades(tx);
@@ -834,7 +1053,7 @@ pub async fn record_empty(conn: &dyn Executor, plan: &Plan) -> Result<()> {
         if !expected(plan, rows, before) {
             return None;
         }
-        Some(vec![sql(!(up && before == 0))])
+        Some(vec![sql(!(up && before == 0)), state_sql(&plan.end_state)])
     })
     .await?;
     Ok(())
@@ -933,7 +1152,7 @@ pub async fn run_outside(driver: &dyn Driver, plan: &Plan, k: usize, allow_destr
         }
         // A statement outside a transaction commits by itself. The transaction lock would wait
         // for this process's own session lock.
-        driver.batch(progress_sql(plan, true, after, None)).await?;
+        driver.batch(format!("{}; {}", progress_sql(plan, true, after, None), state_sql(&plan.states[k]))).await?;
         Ok::<_, Error>(true)
     };
     let out = run.await;
@@ -978,9 +1197,16 @@ pub async fn apply(conn: &dyn Driver, plan: &Plan, allow_destructive: bool) -> R
 
 /// Applies pending migrations up to and including `target` (default: all); gives the ones it applied. With
 /// `slice`, applies those operations of the one migration `target`. A migration with code (`run_code`)
-/// is refused before anything runs: the Python or TypeScript migrator applies it.
-pub async fn upgrade(conn: &dyn Driver, lowering: &Lowering, dir: &Path, target: Option<&str>, slice: Option<Slice>, allow_destructive: bool) -> Result<Vec<Migration>> {
+/// is refused before anything runs: the Python or TypeScript migrator applies it. Before the groups of the
+/// pending migrations, the refresh of the applied state runs (see [`run_refresh`]); `on_refresh` gets its
+/// steps first, when there are any.
+pub async fn upgrade_with(conn: &dyn Driver, lowering: &Lowering, dir: &Path, target: Option<&str>, slice: Option<Slice>, allow_destructive: bool, on_refresh: impl FnOnce(&[Step])) -> Result<Vec<Migration>> {
     let plans = plan_up(conn, lowering, dir, target, slice, None, allow_destructive).await?;
+    let planned = plan_refresh(conn, lowering, dir).await?;
+    if !planned.steps.is_empty() {
+        on_refresh(&planned.steps);
+    }
+    run_refresh(conn, &planned, allow_destructive).await?;
     let mut done = vec![];
     for plan in plans {
         if apply(conn, &plan, allow_destructive).await? {
@@ -990,6 +1216,11 @@ pub async fn upgrade(conn: &dyn Driver, lowering: &Lowering, dir: &Path, target:
         }
     }
     Ok(done)
+}
+
+/// [`upgrade_with`] with no use for the refresh steps.
+pub async fn upgrade(conn: &dyn Driver, lowering: &Lowering, dir: &Path, target: Option<&str>, slice: Option<Slice>, allow_destructive: bool) -> Result<Vec<Migration>> {
+    upgrade_with(conn, lowering, dir, target, slice, allow_destructive, |_| {}).await
 }
 
 /// The names of the applied migrations, in order.

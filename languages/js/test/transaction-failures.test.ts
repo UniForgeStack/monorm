@@ -228,7 +228,7 @@ for (const applicationError of [false, true]) {
         assert.deepEqual(seen, []);
         await assert.rejects(c.db.fetch("SELECT * FROM migration_probe"), DatabaseError);
         assert.deepEqual(await c.db.fetch("SELECT * FROM monorm_migrations"), []);
-        await c.db.execute("DROP TABLE monorm_migrations");
+        await c.db.execute("DROP TABLE monorm_migrations; DROP TABLE IF EXISTS monorm_migration_state");
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

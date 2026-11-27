@@ -882,7 +882,7 @@ fn pull_and_baseline_without_create_privilege() {
     let pulled = run(&["pull"]);
     let cleanup = || runtime.block_on(async {
         let db = monorm_engine::db::connect(&db_url, 1).await.unwrap();
-        db.batch(format!("GRANT CREATE ON DATABASE \"{name}\" TO PUBLIC; DROP TABLE IF EXISTS monorm_migrations; DROP OWNED BY {role}; DROP ROLE {role}")).await.unwrap();
+        db.batch(format!("GRANT CREATE ON DATABASE \"{name}\" TO PUBLIC; DROP TABLE IF EXISTS monorm_migrations; DROP TABLE IF EXISTS monorm_migration_state; DROP OWNED BY {role}; DROP ROLE {role}")).await.unwrap();
     });
     let outcome = std::panic::catch_unwind(|| {
         assert!(pulled.status.success(), "{}", text(&pulled.stderr));
@@ -1141,4 +1141,61 @@ fn a_history_that_needs_an_extension_that_is_not_loaded_fails_before_any_change(
         assert!(error.contains("outside") && error.contains("0001_initial"), "{error}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_changed_setting_is_a_refresh_that_migrate_prints_and_drift_reports() {
+    let Ok(base_url) = std::env::var("ORM_RUST_TEST_POSTGRES_URL") else { return };
+    // a database of its own: drift compares the whole schema, and the shared one holds the tables of other tests
+    let Some((base, name)) = base_url.split('?').next().unwrap().rsplit_once('/') else { return };
+    let (admin_url, name) = (format!("{base}/postgres"), format!("{name}_cli_refresh"));
+    let url = format!("{base}/{name}");
+    let settings = |roles: &str| format!("[database]\nprovider = \"postgresql\"\nbypass_roles = [{roles}]\n");
+    let schema = "model RefreshItem {\n  id BigInt @id\n  stock Int\n  @@trigger(refresh_guard, when: before, operation: [insert], condition: \"NEW.stock > 0\", skippable: true, func: \"BEGIN RETURN NEW; END;\")\n}\n";
+    let dir = project("refresh-setting", &[("monorm.toml", &settings("\"ops\"")), ("schema.prisma", schema)]);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let admin = monorm_engine::db::connect(&admin_url, 1).await.unwrap();
+        if admin.query_text(format!("SELECT 1 FROM pg_database WHERE datname = '{name}'")).await.unwrap().is_empty() {
+            admin.batch(format!("CREATE DATABASE \"{name}\"")).await.unwrap();
+        }
+        admin.close().await;
+    });
+    let sql = |sql: &str| runtime.block_on(async {
+        let db = monorm_engine::db::connect(&url, 1).await.unwrap();
+        let rows = db.query_text(sql.to_string()).await.unwrap();
+        db.close().await;
+        rows
+    });
+    sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public");
+    let run = |args: &[&str]| monorm(&dir, &[&["--url", url.as_str()][..], args].concat());
+    let trigger = || sql("SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = 'refresh_guard'")[0][0].clone().unwrap();
+    let outcome = std::panic::catch_unwind(|| {
+        assert!(run(&["makemigrations"]).status.success());
+        assert_eq!(text(&run(&["migrate"]).stdout), "Applied 0001_initial\n");
+        assert!(trigger().contains("'ops'") && !trigger().contains("'admin'"), "{}", trigger());
+        assert_eq!(run(&["drift"]).status.code(), Some(0));
+        // the setting changes: the migration files stay, the database follows through a refresh
+        std::fs::write(dir.join("monorm.toml"), settings("\"ops\", \"admin\"")).unwrap();
+        let drift = run(&["drift"]);
+        assert_eq!(drift.status.code(), Some(1), "{}{}", text(&drift.stdout), text(&drift.stderr));
+        assert!(text(&drift.stdout).contains("A refresh is pending"), "{}", text(&drift.stdout));
+        let refused = run(&["rollback"]);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(text(&refused.stderr).contains("run `migrate` for the refresh first"), "{}", text(&refused.stderr));
+        let migrate = run(&["migrate"]);
+        let out = text(&migrate.stdout);
+        assert!(migrate.status.success() && out.starts_with("Refreshing the database") && out.ends_with("Nothing to apply.\n"), "{out}{}", text(&migrate.stderr));
+        assert!(trigger().contains("'admin'"), "{}", trigger());
+        assert_eq!(run(&["drift"]).status.code(), Some(0));
+        let back = run(&["rollback"]);
+        assert_eq!((back.status.code(), text(&back.stdout)), (Some(0), "Reverted 0001_initial\n".to_string()), "{}", text(&back.stderr));
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    runtime.block_on(async {
+        let admin = monorm_engine::db::connect(&admin_url, 1).await.unwrap();
+        admin.batch(format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)")).await.unwrap();
+        admin.close().await;
+    });
+    if let Err(panic) = outcome { std::panic::resume_unwind(panic) }
 }

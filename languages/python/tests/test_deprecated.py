@@ -80,7 +80,7 @@ async def test_a_deprecated_column_that_exists_is_no_drift_and_no_migration(dial
     url = "sqlite://:memory:" if dialect == "sqlite" else await own_database_url()
     db = await monorm.connect(url, registry=registry(plain), default=False)
     try:
-        await db.execute("DROP TABLE IF EXISTS deprecated_drift_items; DROP TABLE IF EXISTS monorm_migrations")
+        await db.execute("DROP TABLE IF EXISTS deprecated_drift_items; DROP TABLE IF EXISTS monorm_migrations; DROP TABLE IF EXISTS monorm_migration_state")
         Migrations(tmp_path, registry(plain)).make()
         await Migrator(db, Migrations(tmp_path, registry(plain))).upgrade()
         later = Migrations(tmp_path, registry(deprecated))
@@ -88,5 +88,5 @@ async def test_a_deprecated_column_that_exists_is_no_drift_and_no_migration(dial
         assert not await Migrator(db, later).drift()
         await db.fetch("SELECT legacy FROM deprecated_drift_items")  # the column still exists
     finally:
-        await db.execute("DROP TABLE IF EXISTS deprecated_drift_items; DROP TABLE IF EXISTS monorm_migrations")
+        await db.execute("DROP TABLE IF EXISTS deprecated_drift_items; DROP TABLE IF EXISTS monorm_migrations; DROP TABLE IF EXISTS monorm_migration_state")
         await db.close()

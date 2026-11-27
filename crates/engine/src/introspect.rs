@@ -26,7 +26,7 @@ use monorm_core::migrate::{diff, Op, Step};
 
 use crate::db::Executor;
 use crate::error::{Error, Result};
-use crate::migrate::TABLE as MIGRATIONS_TABLE;
+use crate::migrate::{STATE_TABLE, TABLE as MIGRATIONS_TABLE};
 
 /// A database read into the snapshot model.
 #[derive(Debug, Clone, Default)]
@@ -276,7 +276,7 @@ fn tables_sql() -> String {
          'populated', CASE WHEN c.relkind = 'm' THEN c.relispopulated END) \
          ORDER BY c.relname), '[]') \
          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-         WHERE {IN_SCHEMA} AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND c.relname <> '{MIGRATIONS_TABLE}' AND {}",
+         WHERE {IN_SCHEMA} AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND c.relname NOT IN ('{MIGRATIONS_TABLE}', '{STATE_TABLE}') AND {}",
         not_extension("c.oid")
     )
 }
@@ -836,23 +836,23 @@ struct LiteIndexColumn {
 }
 
 const LITE_TABLES: &str = "SELECT coalesce(json_group_array(json_object('name', name, 'sql', sql)), '[]') FROM \
-     (SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'monorm_migrations' ORDER BY name)";
+     (SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('monorm_migrations', 'monorm_migration_state') ORDER BY name)";
 const LITE_VIEWS: &str = "SELECT coalesce(json_group_array(json_object('name', name, 'sql', sql)), '[]') FROM \
      (SELECT name, sql FROM sqlite_master WHERE type = 'view' ORDER BY name)";
 const LITE_COLUMNS: &str = "SELECT coalesce(json_group_array(json_object('table', m.name, 'name', c.name, 'type', c.type, \
      'notnull', c.\"notnull\", 'default', c.dflt_value, 'pk', c.pk, 'hidden', c.hidden)), '[]') \
      FROM sqlite_master m, pragma_table_xinfo(m.name) c \
-     WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite_%' AND m.name <> 'monorm_migrations'";
+     WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite_%' AND m.name NOT IN ('monorm_migrations', 'monorm_migration_state')";
 const LITE_FOREIGN_KEYS: &str = "SELECT coalesce(json_group_array(json_object('table', m.name, 'id', f.id, 'ref_table', f.\"table\", \
      'from', f.\"from\", 'to', f.\"to\", 'on_update', f.on_update, 'on_delete', f.on_delete)), '[]') \
      FROM sqlite_master m, pragma_foreign_key_list(m.name) f \
-     WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' AND m.name <> 'monorm_migrations'";
+     WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' AND m.name NOT IN ('monorm_migrations', 'monorm_migration_state')";
 const LITE_INDEXES: &str = "SELECT coalesce(json_group_array(json_object('table', m.name, 'name', i.name, 'unique', i.\"unique\", \
      'origin', i.origin, 'sql', (SELECT sql FROM sqlite_master x WHERE x.type = 'index' AND x.name = i.name), \
      'columns', json((SELECT json_group_array(json_object('name', c.name, 'desc', c.\"desc\"))  \
                  FROM pragma_index_xinfo(i.name) c WHERE c.key = 1)))), '[]') \
      FROM sqlite_master m, pragma_index_list(m.name) i \
-     WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' AND m.name <> 'monorm_migrations'";
+     WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' AND m.name NOT IN ('monorm_migrations', 'monorm_migration_state')";
 const LITE_OTHERS: &str = "SELECT coalesce(json_group_array(json_object('name', name, 'table', tbl_name, 'sql', sql)), '[]') \
      FROM sqlite_master WHERE type = 'trigger'";
 
@@ -1607,6 +1607,8 @@ pub struct Drift {
     pub steps: Vec<Step>,
     /// Live objects that drift can't compare.
     pub gaps: Vec<String>,
+    /// Steps of a pending refresh: the stored applied state differs from the lowering of the applied migrations.
+    pub refresh: Vec<Step>,
 }
 
 /// Compares the live database with the state that the migrations of `dir` replay to, lowered for the dialect of `conn`.
@@ -1615,7 +1617,8 @@ pub async fn drift(conn: &dyn Executor, lowering: &monorm_core::migrate::logical
     let state = monorm_core::migrate::files::latest_state(dir).map_err(Error::Migration)?;
     let schema = lowering.with_dialect(conn.dialect()).schema(&state).map_err(Error::Migration)?;
     let target = monorm_core::migrate::snapshot(&schema).map_err(Error::Migration)?;
-    compare(conn, &target).await.map(|(steps, gaps)| Drift { migration: list.last().map(|m| m.name.clone()), steps, gaps })
+    let refresh = crate::migrate::pending_refresh(conn, lowering, dir).await?.unwrap_or_default();
+    compare(conn, &target).await.map(|(steps, gaps)| Drift { migration: list.last().map(|m| m.name.clone()), steps, gaps, refresh })
 }
 
 /// The live database against `target`: the steps between them and the live gaps.

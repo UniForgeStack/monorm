@@ -163,7 +163,7 @@ async def test_create_tables_runs_twice_and_a_hand_written_body_has_no_drift(tmp
         await migrator.baseline()
         assert (await migrator.drift()).steps == []
     finally:
-        await db.execute("DROP TABLE IF EXISTS monorm_migrations")
+        await db.execute("DROP TABLE IF EXISTS monorm_migrations; DROP TABLE IF EXISTS monorm_migration_state")
         await db.drop_tables()
         await db.close()
 

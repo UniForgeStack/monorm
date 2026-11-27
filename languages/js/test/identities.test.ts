@@ -309,7 +309,7 @@ for (const [provider, url] of [
     try {
       await db.dropTables();
       // The migration ledger outlives dropTables on a shared database.
-      await db.execute("DROP TABLE IF EXISTS monorm_migrations");
+      await db.execute("DROP TABLE IF EXISTS monorm_migrations; DROP TABLE IF EXISTS monorm_migration_state");
       await runner.upgrade("1");
       await Tag.objects.using(db).insert({ id: 1, kind: old.getEnum("ContentType")["Post"], objectId: 9 });
       writeFileSync(path, header + tag);
@@ -324,7 +324,7 @@ for (const [provider, url] of [
       await assert.rejects(db.execute("INSERT INTO identity08_migration_tags (id, kind, object_id) VALUES (2, 1, 9)"), IntegrityError);
     } finally {
       await db.dropTables();
-      await db.execute("DROP TABLE IF EXISTS monorm_migrations");
+      await db.execute("DROP TABLE IF EXISTS monorm_migrations; DROP TABLE IF EXISTS monorm_migration_state");
       await db.close();
       rmSync(dir, { recursive: true });
     }

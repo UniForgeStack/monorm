@@ -336,7 +336,7 @@ async def migrate_command(
         # scripts that use db.execute only, and no schema file (e.g. a deploy image)
         db = await monorm_connect(url, max_connections=2, registry=Registry(dialect=dialect))
     try:
-        done = await Migrator(db, Migrations(directory, schema))._run(loaded, allow_destructive)
+        done = await Migrator(db, Migrations(directory, schema))._run_up(loaded, allow_destructive)
     finally:
         await db.close()
     for m in done:
@@ -395,11 +395,16 @@ class Migrator:
 
         ``ops="2-4"`` (or ``"3-"``) runs only those operations (numbered from 1) of the one migration
         ``target``; it continues a partial migration."""
-        return await self._run(await self._load_up(target, allow_destructive, ops), allow_destructive)
+        return await self._run_up(await self._load_up(target, allow_destructive, ops), allow_destructive)
 
     async def _load_up(self, target: str | None, allow_destructive: bool, ops: str | None) -> list[_Loaded]:
         plans = await self.db._engine.migration_plan_up(self._dir, target, allow_destructive, ops, resolve_extensions())
         return _load_plans(self.migrations.directory, plans)
+
+    async def _run_up(self, loaded: list[_Loaded], allow_destructive: bool) -> list[Migration]:
+        """Brings the stored state to the applied migrations, then runs the plans: ``_load_up`` checked them first."""
+        await self.db._engine.migration_refresh(self._dir, allow_destructive, resolve_extensions())
+        return await self._run(loaded, allow_destructive)
 
     async def _run(self, loaded: list[_Loaded], allow_destructive: bool = False) -> list[Migration]:
         done = []

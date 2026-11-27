@@ -18,7 +18,7 @@ const NM_URL = Object.assign(new URL(DATABASE_URL), { pathname: "/" + NM_DB }).t
 const SQLITE = 'datasource db { provider = "sqlite" }\n';
 const DIALECTS = ["postgres", "sqlite"] as const;
 type Dialect = (typeof DIALECTS)[number];
-const DROP = "DROP TABLE IF EXISTS shop; DROP TABLE IF EXISTS monorm_migrations";
+const DROP = "DROP TABLE IF EXISTS shop; DROP TABLE IF EXISTS monorm_migrations; DROP TABLE IF EXISTS monorm_migration_state";
 
 before(async () => {
   const admin = await connect(DATABASE_URL, { maxConnections: 1, default: false, registry: new Registry() });

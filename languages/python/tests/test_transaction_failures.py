@@ -216,7 +216,7 @@ async def test_a_caught_data_migration_failure_rolls_back_sql_data_history_and_c
     with pytest.raises(monorm.DatabaseError):
         await c.db.fetch("SELECT * FROM migration_probe")
     assert not await c.db.fetch("SELECT * FROM monorm_migrations")
-    await c.db.execute("DROP TABLE monorm_migrations")
+    await c.db.execute("DROP TABLE monorm_migrations; DROP TABLE IF EXISTS monorm_migration_state")
 
 
 # -- a failure in an ORM-internal multi-statement call marks the enclosing transaction -------------

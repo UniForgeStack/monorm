@@ -307,7 +307,7 @@ export async function migrateCommand(
   const registry = [...defaultRegistry].length === 0 ? emptyRegistry(dialect) : defaultRegistry;
   const db = await connect(url, { maxConnections: 2, registry });
   try {
-    const done = await new Migrator(db, new Migrations(directory, schema)).run(loaded, allowDestructive);
+    const done = await new Migrator(db, new Migrations(directory, schema)).runUp(loaded, allowDestructive);
     for (const m of done) process.stdout.write(`Applied ${m.name}\n`);
     if (done.length === 0) process.stdout.write("Nothing to apply.\n");
   } finally {
@@ -374,13 +374,19 @@ export class Migrator {
    */
   async upgrade(target?: string, options: { readonly allowDestructive?: boolean; readonly ops?: string } = {}): Promise<Migration[]> {
     const allow = options.allowDestructive ?? false;
-    return this.run(await this.loadUp(target ?? null, allow, options.ops ?? null), allow);
+    return this.runUp(await this.loadUp(target ?? null, allow, options.ops ?? null), allow);
   }
 
   /** @internal The plans of the pending migrations with their loaded code; refuses before anything runs. */
   async loadUp(target: string | null, allowDestructive: boolean, ops: string | null): Promise<Loaded[]> {
     const plans = await wait(() => this.db.engine.migrationPlanUp(this.dir, target, allowDestructive, ops, resolveExtensions()));
     return loadPlans(this.dir, plans);
+  }
+
+  /** @internal Brings the stored state to the applied migrations, then runs the plans: `loadUp` checked them first. */
+  async runUp(loaded: readonly Loaded[], allowDestructive: boolean): Promise<Migration[]> {
+    await wait(() => this.db.engine.migrationRefresh(this.dir, allowDestructive, resolveExtensions()));
+    return this.run(loaded, allowDestructive);
   }
 
   /** @internal */

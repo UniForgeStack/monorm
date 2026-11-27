@@ -155,7 +155,7 @@ test("createTables runs twice and a hand written body has no drift", async () =>
     await migrator.baseline();
     assert.deepEqual((await migrator.drift()).steps, []);
   } finally {
-    await db.execute("DROP TABLE IF EXISTS monorm_migrations");
+    await db.execute("DROP TABLE IF EXISTS monorm_migrations; DROP TABLE IF EXISTS monorm_migration_state");
     await db.dropTables();
     await db.close();
   }

@@ -68,7 +68,7 @@ test("a data step runs in the migration transaction", async () => {
 
   const db = await connect(DATA_URL, { maxConnections: 2, default: false, registry: new Registry() });
   opened.push(db);
-  await db.execute("DROP TABLE IF EXISTS author, extra, monorm_migrations CASCADE");
+  await db.execute("DROP TABLE IF EXISTS author, extra, monorm_migrations, monorm_migration_state CASCADE");
   const migrator = new Migrator(db, migrations);
   assert.deepEqual((await migrator.upgrade("1")).map((m) => m.name), ["0001_initial"]);
   await db.execute("INSERT INTO author (name) VALUES ('Ann'), ('Bob')");
@@ -126,7 +126,7 @@ async function fresh(): Promise<{ db: Database; migrations: Migrations; dir: str
   migrations.make();
   const db = await connect(DATA_URL, { maxConnections: 3, default: false, registry: new Registry() });
   opened.push(db);
-  await db.execute("DROP TABLE IF EXISTS author, extra, seen, monorm_migrations CASCADE; CREATE TABLE seen (n bigint)");
+  await db.execute("DROP TABLE IF EXISTS author, extra, seen, monorm_migrations, monorm_migration_state CASCADE; CREATE TABLE seen (n bigint)");
   return { db, migrations, dir };
 }
 

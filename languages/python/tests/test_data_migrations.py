@@ -86,7 +86,7 @@ async def test_a_data_step_runs_in_the_migration_transaction(tmp_path):
     migrations = write_versions(tmp_path)
     db = await monorm.connect(DATA_URL, max_connections=2, default=False, registry=Registry())
     try:
-        await db.execute("DROP TABLE IF EXISTS author, extra, monorm_migrations CASCADE")
+        await db.execute("DROP TABLE IF EXISTS author, extra, monorm_migrations, monorm_migration_state CASCADE")
         migrator = Migrator(db, migrations)
         assert [m.name for m in await migrator.upgrade("1")] == ["0001_initial"]
         await db.execute("INSERT INTO author (name) VALUES ('Ann'), ('Bob')")
@@ -116,7 +116,7 @@ async def test_a_data_step_with_a_sync_run_is_refused(tmp_path):
     (migrations.directory / "0002_slug.py").write_text("def run(db):\n    pass\n")
     db = await monorm.connect(DATA_URL, max_connections=2, default=False, registry=Registry())
     try:
-        await db.execute("DROP TABLE IF EXISTS author, extra, monorm_migrations CASCADE")
+        await db.execute("DROP TABLE IF EXISTS author, extra, monorm_migrations, monorm_migration_state CASCADE")
         with pytest.raises(MigrationError, match="needs `async def run"):
             await Migrator(db, migrations).upgrade()
     finally:
@@ -210,7 +210,7 @@ async def fresh(tmp_path: Path) -> tuple[monorm.Database, Migrations]:
     schema.write_text(V1)
     migrations.make()
     db = await monorm.connect(DATA_URL, max_connections=3, default=False, registry=Registry())
-    await db.execute("DROP TABLE IF EXISTS author, extra, seen, monorm_migrations CASCADE; CREATE TABLE seen (n bigint)")
+    await db.execute("DROP TABLE IF EXISTS author, extra, seen, monorm_migrations, monorm_migration_state CASCADE; CREATE TABLE seen (n bigint)")
     return db, migrations
 
 

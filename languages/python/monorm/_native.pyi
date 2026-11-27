@@ -443,6 +443,9 @@ class Engine:
         ops: str | None = None,
         extensions: dict[str, str] | None = None,
     ) -> Awaitable[list[MigrationPlan]]: ...
+    def migration_refresh(
+        self, dir: str, allow_destructive: bool = False, extensions: dict[str, str] | None = None
+    ) -> Awaitable[None]: ...
     def migration_plan_down(
         self,
         dir: str,

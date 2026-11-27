@@ -407,7 +407,7 @@ async def test_sqlite_pull_baseline_and_drift(tmp_path, monkeypatch):
         schema = tmp_path / "pulled.prisma"
         pulled.write(schema)
         use_pulled_settings(pulled, tmp_path, monkeypatch)
-        await db.execute("DROP TABLE monorm_migrations")
+        await db.execute("DROP TABLE monorm_migrations; DROP TABLE IF EXISTS monorm_migration_state")
         migrator = Migrator(db, Migrations(tmp_path / "migrations", schema))
         await migrator.baseline()
         assert not await migrator.drift()
@@ -544,7 +544,7 @@ async def test_pull_without_create_writes_the_schema(tmp_path):
         assert "warning: the database was not compared with 0001_initial" in done.stdout, done.stdout
     finally:
         await db.execute(
-            f'GRANT CREATE ON DATABASE "{PULL_DB}" TO PUBLIC; DROP TABLE IF EXISTS monorm_migrations;'
+            f'GRANT CREATE ON DATABASE "{PULL_DB}" TO PUBLIC; DROP TABLE IF EXISTS monorm_migrations; DROP TABLE IF EXISTS monorm_migration_state;'
             f"DROP OWNED BY {role}; DROP ROLE {role}"
         )
         await db.close()

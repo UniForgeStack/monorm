@@ -304,6 +304,7 @@ export interface NativeEngine extends NativeInspector {
   migrationDrift(dir: string, extensions?: Record<string, string> | null): Promise<string>;
   migrateBaseline(dir: string): Promise<string>;
   migrationPlanUp(dir: string, target: string | null, allowDestructive: boolean, ops?: string | null, extensions?: Record<string, string> | null): Promise<NativeMigrationPlan[]>;
+  migrationRefresh(dir: string, allowDestructive: boolean, extensions?: Record<string, string> | null): Promise<void>;
   migrationPlanDown(dir: string, steps: number, target: string | null, force: boolean, allowDestructive: boolean, opsMigration?: string | null, ops?: string | null, extensions?: Record<string, string> | null): Promise<NativeMigrationPlan[]>;
   migrationBeginGroup(plan: NativeMigrationPlan, k: number, allowDestructive: boolean): Promise<NativeTransaction | null>;
   migrationRunItem(tx: NativeTransaction, plan: NativeMigrationPlan, k: number, i: number): Promise<void>;

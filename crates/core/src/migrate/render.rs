@@ -182,20 +182,35 @@ fn schema_steps(lowering: &Lowering, ops: &[LOp], before: &State, after: &State,
     if ops.is_empty() { return Ok(vec![]); }
     let previous = super::snapshot(&lowering.schema(before).map_err(at)?).map_err(at)?;
     let renames = logical::run_renames(before, ops, &lowering.prefixes);
-    let after_schema = lowering.schema(after).map_err(at)?;
-    let p = super::prepare_with(&after_schema, &previous, false, Some(&renames)).map_err(at)?;
+    physical_steps(lowering, &previous, &lowering.schema(after).map_err(at)?, &renames, direction, atomic).map_err(at)
+}
+
+/// The SQL from the physical state `previous` to the schema `after`, or back. `renames` are the hints of a run; the tags of tables and columns add the rest.
+fn physical_steps(lowering: &Lowering, previous: &super::DbSchema, after: &crate::schema::Schema, renames: &super::model::Renames, direction: Direction, atomic: bool) -> Result<Vec<Step>, String> {
+    let p = super::prepare_with(after, previous, false, Some(renames))?;
     let online = move |_: &Op| pg::Online { concurrently: !atomic };
     if lowering.dialect == Dialect::Sqlite {
         return match direction {
-            Direction::Up => sqlite::steps_with(&previous, &p.current, &p.renames, &p.fills),
-            Direction::Down => sqlite::steps_with(&p.current, &previous, &p.renames.reversed(), &p.down_fills),
-        }.map_err(at);
+            Direction::Up => sqlite::steps_with(previous, &p.current, &p.renames, &p.fills),
+            Direction::Down => sqlite::steps_with(&p.current, previous, &p.renames.reversed(), &p.down_fills),
+        };
     }
-    let (up, down) = super::pg_ops(&previous, &p).map_err(at)?;
+    let (up, down) = super::pg_ops(previous, &p)?;
     Ok(match direction {
         Direction::Up => steps_with(&up, &p.current, online),
-        Direction::Down => steps_with(&down, &previous, online),
+        Direction::Down => steps_with(&down, previous, online),
     })
+}
+
+/// The physical state that the database has after `state` is applied: the lowering for the dialect, as a snapshot.
+pub fn lowered(lowering: &Lowering, state: &State) -> Result<super::DbSchema, String> {
+    super::snapshot(&lowering.schema(state)?)
+}
+
+/// The SQL that moves a database from the physical state `stored` to the lowering of `state`, with no migration file:
+/// the refresh after a changed setting, prefix or extension output. A table or column that keeps its tag is renamed, not dropped.
+pub fn refresh_steps(lowering: &Lowering, stored: &super::DbSchema, state: &State) -> Result<Vec<Step>, String> {
+    physical_steps(lowering, stored, &lowering.schema(state)?, &super::model::Renames::default(), Direction::Up, true)
 }
 
 fn read_sql(dir: &Path, file: &str, name: &str, number: usize) -> Result<String, String> {

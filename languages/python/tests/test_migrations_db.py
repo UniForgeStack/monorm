@@ -57,7 +57,7 @@ async def connect(reg: Registry) -> monorm.Database:
 
 async def reset(db: monorm.Database) -> None:
     await db.execute(
-        "DROP TABLE IF EXISTS books, authors, monorm_migrations CASCADE;DROP FUNCTION IF EXISTS books_touch() CASCADE"
+        "DROP TABLE IF EXISTS books, authors, monorm_migrations, monorm_migration_state CASCADE;DROP FUNCTION IF EXISTS books_touch() CASCADE"
     )
 
 
@@ -219,7 +219,7 @@ async def test_enum_migrations(tmp_path):
     db = await connect(regs[2])
 
     async def drop():
-        await db.execute("DROP TABLE IF EXISTS docs, monorm_migrations CASCADE; DROP TYPE IF EXISTS status, status_old")
+        await db.execute("DROP TABLE IF EXISTS docs, monorm_migrations, monorm_migration_state CASCADE; DROP TYPE IF EXISTS status, status_old")
 
     await drop()
     try:
@@ -618,7 +618,7 @@ async def test_online_migrate_ends_with_no_drift(tmp_path):
         for online in (False, True):  # the database ends in the online run
             directory = tmp_path / str(online)
             directory.mkdir()
-            await db.execute("DROP TABLE IF EXISTS item, shop, monorm_migrations")
+            await db.execute("DROP TABLE IF EXISTS item, shop, monorm_migrations, monorm_migration_state")
             Migrations(directory, models(first)).make()
             await Migrator(db, Migrations(directory, models(first))).upgrade()
             await db.execute("INSERT INTO shop (name) VALUES ('a'), ('b'); INSERT INTO item (shop_id) VALUES (1), (2)")

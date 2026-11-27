@@ -1841,7 +1841,7 @@ mod failure_tests {
             .unwrap();
             let db = PgDriver::connect(&flagged(&test_url()), 1).await.unwrap();
             // rows that another test left would stop `status` before the lock
-            PgDriver::connect(&test_url(), 1).await.unwrap().batch("DROP TABLE IF EXISTS monorm_migrations".into()).await.unwrap();
+            PgDriver::connect(&test_url(), 1).await.unwrap().batch("DROP TABLE IF EXISTS monorm_migrations; DROP TABLE IF EXISTS monorm_migration_state".into()).await.unwrap();
             let compiled = monorm_core::dsl::compile_project("", None).unwrap();
             let lowering = monorm_core::migrate::logical::Lowering::of(&compiled.ir, &[]).unwrap();
             let e = crate::migrate::upgrade(&db, &lowering, &path, None, None, true).await.unwrap_err().to_string();

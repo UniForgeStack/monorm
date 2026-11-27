@@ -404,7 +404,7 @@ model Pet {
   assert.ok(pulled.schema.includes('@@check((age >= 0), name: "pet_age")'));
   pulled.write(join(dir, "pulled.prisma"));
   usePulledSettings(pulled, dir);
-  await db.execute("DROP TABLE monorm_migrations");
+  await db.execute("DROP TABLE monorm_migrations; DROP TABLE IF EXISTS monorm_migration_state");
   const migrator = new Migrator(db, new Migrations(join(dir, "migrations"), join(dir, "pulled.prisma")));
   await migrator.baseline();
   assert.deepEqual((await migrator.drift()).steps, []);

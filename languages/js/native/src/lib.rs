@@ -1768,6 +1768,18 @@ impl Engine {
         })
     }
 
+    /// The refresh of the applied state (`engine_migrate::refresh`): the caller runs it after `migrationPlanUp` and before the groups of its plans.
+    #[napi]
+    pub fn migration_refresh<'env>(&self, env: &'env Env, dir: String, allow_destructive: bool, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<PromiseRaw<'env, ()>> {
+        let driver = self.driver.clone();
+        let mut lowering = self.lowering()?;
+        lowering.extensions = installed(None, extensions)?.extensions;
+        env.spawn_future(async move {
+            engine_migrate::refresh(&*driver, &lowering, Path::new(&dir), allow_destructive).await.map_err(engine_err)?;
+            Ok(())
+        })
+    }
+
     /// The work `migrateDown` would do for the TypeScript host. `opsMigration` and `ops` slice one migration.
     #[napi]
     #[allow(clippy::too_many_arguments)]

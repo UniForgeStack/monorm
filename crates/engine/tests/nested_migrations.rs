@@ -46,7 +46,7 @@ async fn live(dialect: &str, label: &str) -> Live {
     let sqlite = dialect == "sqlite";
     let lock = (!sqlite).then(|| POSTGRES.lock().unwrap_or_else(|e| e.into_inner()));
     let db = db::connect(&if sqlite { "sqlite://:memory:".to_string() } else { pg_url() }, 2).await.unwrap();
-    db.batch("DROP TABLE IF EXISTS shop; DROP TABLE IF EXISTS monorm_migrations".into()).await.unwrap();
+    db.batch("DROP TABLE IF EXISTS shop; DROP TABLE IF EXISTS monorm_migrations; DROP TABLE IF EXISTS monorm_migration_state".into()).await.unwrap();
     Live { db, dir: Dir::new(label), sqlite, lowering: Mutex::new(None), _lock: lock }
 }
 

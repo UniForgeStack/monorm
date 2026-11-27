@@ -73,7 +73,7 @@ for (const dialect of ["sqlite", "postgres"]) {
     const dir = mkdtempSync(join(tmpdir(), "monorm-deprecated-"));
     const url = dialect === "sqlite" ? "sqlite://:memory:" : await ownDatabaseUrl();
     const db = await connect(url, { registry: registry(plain), default: false });
-    const cleanup = `DROP TABLE IF EXISTS ${table}; DROP TABLE IF EXISTS monorm_migrations`;
+    const cleanup = `DROP TABLE IF EXISTS ${table}; DROP TABLE IF EXISTS monorm_migrations; DROP TABLE IF EXISTS monorm_migration_state`;
     try {
       await db.execute(cleanup);
       new Migrations(dir, registry(plain)).make();

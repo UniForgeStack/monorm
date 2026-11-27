@@ -226,7 +226,7 @@ def test_a_second_make_after_a_json_backfill_finds_nothing(tmp_path):
 
 
 DIALECTS = ["postgres", "sqlite"]
-DROP = "DROP TABLE IF EXISTS shop; DROP TABLE IF EXISTS monorm_migrations"
+DROP = "DROP TABLE IF EXISTS shop; DROP TABLE IF EXISTS monorm_migrations; DROP TABLE IF EXISTS monorm_migration_state"
 
 
 @contextlib.asynccontextmanager

@@ -104,6 +104,33 @@ pub fn parse_snapshot(json: &str) -> Result<DbSchema> {
     Ok(s)
 }
 
+/// The JSON that the applied-state table holds: the snapshot plus the tag of each table and column.
+/// The refresh needs the tags to rename a table whose prefix changed, not to drop it.
+pub fn stored_state_json(state: &DbSchema) -> Result<String> {
+    let mut value = serde_json::to_value(state).map_err(|e| e.to_string())?;
+    for (t, table) in state.tables.iter().enumerate() {
+        let Some(object) = value["tables"][t].as_object_mut() else { continue };
+        if let Some(tag) = &table.tag.0 { object.insert("tag".into(), tag.clone().into()); }
+        for (c, column) in table.columns.iter().enumerate() {
+            if let (Some(tag), Some(object)) = (&column.tag.0, object.get_mut("columns").and_then(|v| v[c].as_object_mut())) { object.insert("tag".into(), tag.clone().into()); }
+        }
+    }
+    serde_json::to_string(&value).map_err(|e| e.to_string())
+}
+
+/// The physical state of [`stored_state_json`], with its tags.
+pub fn parse_stored_state(json: &str) -> Result<DbSchema> {
+    let mut state = parse_snapshot(json)?;
+    let value: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    for (t, table) in state.tables.iter_mut().enumerate() {
+        table.tag = model::Tag(value["tables"][t]["tag"].as_str().map(str::to_owned));
+        for (c, column) in table.columns.iter_mut().enumerate() {
+            column.tag = model::Tag(value["tables"][t]["columns"][c]["tag"].as_str().map(str::to_owned));
+        }
+    }
+    Ok(state)
+}
+
 pub fn snapshot(schema: &Schema) -> Result<DbSchema> {
     let levels = level_links(schema);
     model::build_with(schema.physical(), false, &levels, &auto_fields(schema)).map(|(s, _)| s)

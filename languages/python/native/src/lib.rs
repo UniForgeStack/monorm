@@ -1454,6 +1454,18 @@ impl Engine {
         })
     }
 
+    /// The refresh of the applied state (`engine_migrate::refresh`): the caller runs it after `migration_plan_up` and before the groups of its plans.
+    #[pyo3(signature = (dir, allow_destructive = false, extensions = None))]
+    fn migration_refresh<'py>(&self, py: Python<'py>, dir: PathBuf, allow_destructive: bool, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<Bound<'py, PyAny>> {
+        let driver = self.driver.clone();
+        let mut lowering = self.lowering()?;
+        lowering.extensions = installed(None, extensions)?.extensions;
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            engine_migrate::refresh(&*driver, &lowering, &dir, allow_destructive).await.map_err(engine_err)?;
+            Ok(())
+        })
+    }
+
     /// The work `migrate_down` would do for the Python host (see `migration_plan_up`). `ops` is
     /// `(migration, "A-B")`.
     #[pyo3(signature = (dir, steps = 1, target = None, force = false, allow_destructive = false, ops = None, extensions = None))]
