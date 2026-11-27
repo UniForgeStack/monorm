@@ -11,10 +11,10 @@ export function inheritQuerySet<B extends QuerySetCtor>(Base: B) {
 /** No members: the extension changes the schema, not the instance. */
 export class InheritInstance {}
 
-/** The model class that is active for the identity `name`: the model that overrides it, else `name` itself. */
-export function modelFor(name: string, registry: Registry = defaultRegistry): ModelClass<ModelSpec> & Record<string, unknown> {
+/** The model class that is active for the identity `label.Name`: the model that overrides it, else the model itself. */
+export function modelFor(identity: string, registry: Registry = defaultRegistry): ModelClass<ModelSpec> & Record<string, unknown> {
   const overrides = (behaviorValue("model_overrides", registry) ?? {}) as Readonly<Record<string, string>>;
-  return registry.get(Object.hasOwn(overrides, name) ? (overrides[name] as string) : name).model;
+  return registry.get(Object.hasOwn(overrides, identity) ? (overrides[identity] as string) : identity).model;
 }
 
 export type { QuerySet };

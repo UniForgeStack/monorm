@@ -809,6 +809,8 @@ fn admin_init_installs_the_admin_app_in_apps_and_leaves_the_schema() {
     assert!(monorm(&package, &["admin", "init", "--lang", "typescript"]).status.success());
     let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(package.join("package.json")).unwrap()).unwrap();
     assert_eq!((value["monorm"]["apps"]["admin"].as_str(), value["monorm"]["admin"]["app"].as_str()), (Some("app:admin"), Some("./admin.ts:admin")));
+    // The module loads the project (the settings file), not one schema file, so it sees the admin app too.
+    assert!(std::fs::read_to_string(package.join("admin.ts")).unwrap().contains("new URL(\"./package.json\", import.meta.url)"));
 }
 
 fn scratch(label: &str) -> std::path::PathBuf {

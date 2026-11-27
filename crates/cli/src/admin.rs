@@ -98,7 +98,9 @@ pub fn init(request: &Request, host: Host, load: impl FnOnce() -> Result<monorm_
     let settings_text = settings_file(&settings, lang, install.flatten())?;
     let import = (apps.is_empty() && !schema_text.contains("\"app:monorm-admin\"") && !schema_text.contains("\"app:admin\"")).then(|| lang.app_import());
 
-    crate::write(module, &module_text(lang, request, &models, own.is_some()))?;
+    // With `[apps]` the models come from the whole project, so the module loads the settings file, not one schema file.
+    let source = if apps.is_empty() { request.schema.to_string_lossy().replace('\\', "/") } else { settings_text.0.replace('\\', "/") };
+    crate::write(module, &module_text(lang, request, &source, &models, own.is_some()))?;
     crate::write(Path::new(settings_text.0), &settings_text.1)?;
     if let Some(import) = import {
         let sep = if schema_text.ends_with('\n') || schema_text.is_empty() { "" } else { "\n" };
@@ -186,9 +188,8 @@ fn generated_module(schema: &Path, app_module: bool) -> String {
     parts.join(".")
 }
 
-fn module_text(lang: Lang, request: &Request, models: &[&str], app_module: bool) -> String {
-    let schema = request.schema.to_string_lossy().replace('\\', "/");
-    let spec = if request.schema.is_absolute() { schema.clone() } else { format!("./{schema}") };
+fn module_text(lang: Lang, request: &Request, source: &str, models: &[&str], app_module: bool) -> String {
+    let spec = if Path::new(source).is_absolute() { source.to_owned() } else { format!("./{source}") };
     match (lang, request.models) {
         (Lang::Python, module) => {
             let default = generated_module(request.schema, app_module);

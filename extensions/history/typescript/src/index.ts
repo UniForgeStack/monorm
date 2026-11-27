@@ -26,7 +26,7 @@ export interface HistoryEntry {
 }
 
 export interface TrackerOption {
-  /** The event model name, when the model has several trackers. */
+  /** The identity of the event model, when the model has several trackers. */
   readonly tracker?: string;
 }
 
