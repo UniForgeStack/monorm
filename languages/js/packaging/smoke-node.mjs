@@ -3,7 +3,7 @@
 //   smoke.mjs plain   after the check script deleted the extension libraries: a schema without an extension attribute still loads
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect, load, loads, Registry } from "monorm";
 import { checkPassword, makePassword } from "monorm/auth";
 
@@ -84,16 +84,18 @@ const monorm = (...argv) => {
 };
 const IDS = {
   "schema.prisma": ["monorm.inherit", "monorm.timestamps", "monorm.locking", "monorm.soft-delete", "monorm.query-defaults", "monorm.composition", "monorm.proxy"],
-  "generic.prisma": ["monorm.generic"],
-  "files.prisma": ["monorm.file-storage"],
+  "generic/generic.prisma": ["monorm.generic"],
+  "files/files.prisma": ["monorm.file-storage"],
 };
 
-// Generate, as `npx monorm generate` does.
+// Generate, as `npx monorm generate` does. One folder holds one identity file, so each schema gets its own folder.
+mkdirSync("generic", { recursive: true });
+mkdirSync("files", { recursive: true });
 writeFileSync("schema.prisma", EXTENDED("sqlite"));
-writeFileSync("generic.prisma", GENERIC("sqlite"));
-writeFileSync("files.prisma", FILES("sqlite"));
+writeFileSync("generic/generic.prisma", GENERIC("sqlite"));
+writeFileSync("files/files.prisma", FILES("sqlite"));
 for (const [schema, ids] of Object.entries(IDS)) {
-  if (schema === "generic.prisma") monorm("--schema", schema, "identities");
+  if (schema === "generic/generic.prisma") monorm("--schema", schema, "identities");
   const out = schema.replace(".prisma", ".models.ts");
   monorm("--schema", schema, "generate", "typescript", "-o", out);
   const generated = readFileSync(out, "utf8");
