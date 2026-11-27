@@ -34,6 +34,9 @@ export function Shell({ user, route: page }: { user: api.User | null; route: Rou
   const [searching, setSearching] = useState(false);
   const site = useQuery({ queryKey: ["site"], queryFn: api.site, staleTime: Infinity });
   const brand = site.data?.brand;
+  // A refused list goes back to pending while a page asks for it again, so the gate latches.
+  const [settled, setSettled] = useState(false);
+  if (!settled && !site.isPending) setSettled(true);
   const route = withIdentity(page, site.data?.resources.map((r) => r.name) ?? []);
 
   useEffect(() => {
@@ -104,12 +107,13 @@ export function Shell({ user, route: page }: { user: api.User | null; route: Rou
         </header>
         <main className="min-w-0 flex-1 p-4 md:p-6">
           {site.isError && <Alert>{message(site.error)}</Alert>}
+          {/* A page names its resource by page path until the site list resolves the identity, so a resource page waits until the list loads or is refused. */}
           {route.page === "password" && <Password />}
           {route.page === "home" && <Home site={site.data} zone={zone} />}
-          {route.page === "list" && <ListPage resource={route.resource} zone={zone} site={site.data} />}
-          {route.page === "new" && <FormPage resource={route.resource} zone={zone} site={site.data} />}
-          {route.page === "edit" && <FormPage resource={route.resource} id={route.key} zone={zone} site={site.data} />}
-          {route.page === "detail" && <DetailPage resource={route.resource} id={route.key} zone={zone} site={site.data} />}
+          {settled && route.page === "list" && <ListPage resource={route.resource} zone={zone} site={site.data} />}
+          {settled && route.page === "new" && <FormPage resource={route.resource} zone={zone} site={site.data} />}
+          {settled && route.page === "edit" && <FormPage resource={route.resource} id={route.key} zone={zone} site={site.data} />}
+          {settled && route.page === "detail" && <DetailPage resource={route.resource} id={route.key} zone={zone} site={site.data} />}
         </main>
       </div>
       {site.data && <CommandSearch site={site.data} open={searching} onOpenChange={setSearching} />}

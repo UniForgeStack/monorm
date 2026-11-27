@@ -150,10 +150,10 @@ test("the shell: home, sidebar filter, theme toggle, keyboard focus, kit import 
   const nav = page.getByRole("navigation", { name: "Resources" });
   const group = nav.getByRole("button", { name: /Users and access/ });
   assert.equal(await group.getAttribute("aria-expanded"), "true");
-  await nav.getByRole("link", { name: "Role", exact: true }).waitFor();
+  await nav.getByRole("link", { name: "Auth role", exact: true }).waitFor();
   await group.click();
   assert.equal(await group.getAttribute("aria-expanded"), "false");
-  assert.equal(await nav.getByRole("link", { name: "Role", exact: true }).count(), 0, "a shut group hides its links");
+  assert.equal(await nav.getByRole("link", { name: "Auth role", exact: true }).count(), 0, "a shut group hides its links");
   await group.click();
   await page.getByRole("searchbox", { name: "Filter the resources" }).fill("rev");
   await nav.getByRole("link", { name: "Reviewer", exact: true }).waitFor();
@@ -162,8 +162,8 @@ test("the shell: home, sidebar filter, theme toggle, keyboard focus, kit import 
   assert.equal(await group.locator("svg").count(), 2, "the built-in group has a chevron and its own icon");
 
   // The group of the open page can collapse, and a hidden sidebar keeps its filter and its collapsed groups.
-  await nav.getByRole("link", { name: "Role", exact: true }).click();
-  await page.waitForURL(/\/admin\/Role$/);
+  await nav.getByRole("link", { name: "Auth role", exact: true }).click();
+  await page.waitForURL(/\/admin\/auth\/role$/);
   assert.equal(await group.getAttribute("aria-expanded"), "true", "the group of the open page is shown when the page opens");
   await group.click();
   assert.equal(await group.getAttribute("aria-expanded"), "false", "the group of the open page collapses");
@@ -893,7 +893,7 @@ test("an error summary links to the field, a sticky bar stays in view, and unsav
   accept = true;
   await page.evaluate(() => history.back());
   // The browser changes the URL before popstate runs, so wait for the question itself.
-  await page.waitForFunction(() => document.querySelector("h1")?.textContent?.includes("Event") && location.pathname.endsWith("/Event/1"));
+  await page.waitForFunction(() => document.querySelector("h1")?.textContent?.includes("Event") && location.pathname.endsWith("/event/1"));
   for (let i = 0; i < 50 && asked.length < 4; i++) await page.waitForTimeout(50);
   assert.equal(asked.length, 4);
   assert.equal(new URL(page.url()).pathname, "/admin/admin/event/1");
@@ -982,7 +982,7 @@ test("a radio group takes the focus from the error summary, and a datetime that 
   assert.ok(await group.evaluate((e) => e === document.activeElement), "the link focuses the radio group");
   await group.getByLabel("pro").check();
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.waitForURL(/\/admin\/Gadget\/\d+$/);
+  await page.waitForURL(/\/admin\/admin\/gadget\/\d+$/);
   assert.equal(asked.length, 0);
   await idle();
 
@@ -1012,17 +1012,17 @@ test("a new record saved with Save and continue opens its edit page, and the for
   await page.getByLabel("Name").fill("Continued");
   await page.getByRole("radiogroup", { name: "Tier" }).getByLabel("pro").check();
   await page.getByRole("button", { name: "Save and continue" }).click();
-  await page.waitForURL(/\/admin\/Gadget\/\d+\/edit$/);
+  await page.waitForURL(/\/admin\/admin\/gadget\/\d+\/edit$/);
   await page.getByRole("heading", { name: "Change Gadget" }).waitFor();
   assert.equal(await page.getByLabel("Name").inputValue(), "Continued");
   assert.equal(asked.length, 0, "the save leaves with no question");
   await idle();
   // The edit page starts clean: Cancel asks nothing. A change makes it ask.
   await page.getByRole("link", { name: "Cancel" }).click();
-  await page.waitForURL(/\/admin\/Gadget\/\d+$/);
+  await page.waitForURL(/\/admin\/admin\/gadget\/\d+$/);
   assert.equal(asked.length, 0, "a clean edit page asks nothing");
   await page.getByRole("link", { name: "Edit" }).click();
-  await page.waitForURL(/\/admin\/Gadget\/\d+\/edit$/);
+  await page.waitForURL(/\/admin\/admin\/gadget\/\d+\/edit$/);
   await page.getByLabel("Name").fill("Changed");
   await page.getByRole("link", { name: "Cancel" }).click();
   await page.waitForTimeout(200);
@@ -1285,7 +1285,7 @@ test("a list shows the related row as a link, hides a column, switches density, 
   await page.getByText("2 records").waitFor();
   // The foreign key shows the label of the related row, not its id, and links to it.
   const ada = page.getByRole("link", { name: "Ada", exact: true });
-  assert.match((await ada.getAttribute("href")) ?? "", /\/Author\/1$/);
+  assert.match((await ada.getAttribute("href")) ?? "", /\/admin\/author\/1$/);
   await idle();
   await ada.click();
   await page.waitForURL(`${base}/admin/admin/author/1`);
@@ -1396,9 +1396,9 @@ test("detail v2: breadcrumbs, the header bar, a folding section and the sticky f
   // The header holds the primary plus and a More menu with the built-in History item.
   await page.getByRole("link", { name: "Add", exact: true }).waitFor();
   await page.getByRole("group", { name: "Actions", exact: true }).getByRole("button", { name: "More", exact: true }).click();
-  const audit = page.waitForResponse((r) => r.request().method() === "GET" && /\/resources\/AdminLogEntry\?/.test(r.url()));
+  const audit = page.waitForResponse((r) => r.request().method() === "GET" && /\/resources\/admin\.AdminLogEntry\?/.test(r.url()));
   await page.getByRole("menuitem", { name: "History" }).click();
-  await page.waitForURL(/\/admin\/AdminLogEntry\?.*f\.resource=Book.*f\.record_key=1|\/admin\/AdminLogEntry\?.*f\.record_key=1.*f\.resource=Book/);
+  await page.waitForURL(/\/admin\/admin\/adminlogentry\?.*f\.resource=Book.*f\.record_key=1|\/admin\/admin\/adminlogentry\?.*f\.record_key=1.*f\.resource=Book/);
   const logged = await audit;
   assert.equal(logged.status(), 200, "the audit list accepts the History filters");
   const entries = (await logged.json()).rows;
@@ -1714,7 +1714,7 @@ test("the home page lists the last audit rows", async () => {
   await page.goto(`${base}/admin/admin/author/-/new`);
   await page.getByLabel("Name").fill("Home Audit Author");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.waitForURL(/\/admin\/Author\/\d+$/);
+  await page.waitForURL(/\/admin\/admin\/author\/\d+$/);
   await page.goto(`${base}/admin/`);
   const table = page.getByRole("table");
   await table.getByRole("cell", { name: "Author", exact: true }).first().waitFor();
