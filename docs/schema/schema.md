@@ -866,6 +866,21 @@ model User {
 
 Use the [write-rules extension](../extensions/write-rules.md) to protect a model, an operation, or a field in the ORM and database.
 
+### Raw SQL in a schema
+
+`raw("...")`, a quoted SQL text, `@db.*` of a type that the compiler does not know, `@@trigger` bodies, `@@policy` conditions, view bodies and function bodies are SQL that the author wrote for one database.
+`{{Model}}` in such a text gives the quoted final table name, and `{{Model.field}}` the quoted final column name.
+`generate` and `migrate` replace the placeholder once, after the last pass, so an extension that adds a raw fragment (for example `@@history.track(when: ...)`) can use it.
+The logical migration state keeps the `{{...}}` text, so a change of `table_prefix` or `@@map` changes the name and not the migration file.
+A native expression (`@@check(views > 0)`) is not raw: its `{{` inside a string literal stays as it is.
+A name that no model has gives an error that names the model and the attribute, for example `model Post, trigger touch body`.
+
+The logical state tags each such fragment with the dialect of the compile.
+The tag is no part of a difference: the same schema on SQLite and on PostgreSQL gives no operation.
+Lowering for another dialect fails before any change, and the error names the model, the attribute and both dialects.
+To stay portable, use native expressions, or move the SQL into a `run_sql` operation with an entry for each dialect.
+`@@trigger` with its own body has no portable form: a PostgreSQL body is a `plpgsql` block and a SQLite body is a statement list.
+
 ### Names
 
 Generated names follow what Postgres itself would choose: `posts_pkey`,

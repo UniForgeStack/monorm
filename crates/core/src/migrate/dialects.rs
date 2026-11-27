@@ -50,6 +50,7 @@ pub fn compile(path: &Path, installed: &Installed) -> Result<Compiled, String> {
 
 /// The first model or part of the project that the two states do not share, in words; `None` when equal.
 fn difference(a: &State, b: &State) -> Option<String> {
+    let (a, b) = (&logical::untagged(a), &logical::untagged(b));
     for (x, y) in a.models.iter().zip(&b.models) {
         if x != y {
             let part = match (x.as_object(), y.as_object()) {

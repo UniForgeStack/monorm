@@ -2680,3 +2680,109 @@ fn a_placeholder_uses_the_state_at_its_operation_so_a_deleted_model_still_resolv
     let text = run_sql_text(&project, &first, Postgres, Up).unwrap();
     assert_eq!(text[0], "INSERT INTO \"posts\" (title) VALUES ('x')");
 }
+
+const RAW_SCHEMA: &str = r#"
+model Post {
+  id    Int    @id
+  title String @map("post_title")
+  views Int
+  @@map("blog_post")
+  @@check(raw("views >= 0"), name: "views_ok")
+  @@check(views < 1000000, name: "views_native")
+  @@index([title], where: raw("{{Post.title}} <> ''"), name: "post_title_idx")
+  @@trigger(touch, when: after, operation: [insert], func: "UPDATE {{Post}} SET views = 0 WHERE id = NEW.id")
+}
+"#;
+
+fn compile_for(source: &str, dialect: crate::dialect::Dialect) -> std::result::Result<(crate::dsl::CompiledProject, logical::Project), String> {
+    let installed = crate::dsl::Installed { dialect: Some(dialect), ..Default::default() };
+    let compiled = crate::dsl::compile_project_with(source, None, &installed)?;
+    let project = logical::Project::of(compiled.logical.as_ref().unwrap(), &compiled.ir, &[])?;
+    Ok((compiled, project))
+}
+
+#[test]
+fn placeholders_in_schema_raw_sql_become_final_names_and_the_logical_state_keeps_them() {
+    use crate::dialect::Dialect::Sqlite;
+    let (compiled, project) = compile_for(RAW_SCHEMA, Sqlite).unwrap();
+    let post = compiled.ir.models.iter().find(|m| m.name == "Post").unwrap();
+    assert_eq!(post.indexes[0].where_.as_deref(), Some("\"post_title\" <> ''"));
+    assert_eq!(post.triggers[0].body.as_deref(), Some("UPDATE \"blog_post\" SET views = 0 WHERE id = NEW.id"));
+    let logical_post = &project.state.models[0];
+    assert_eq!(logical_post["indexes"][0]["where"], "{{Post.title}} <> ''");
+    // The lowering for a migration resolves them again.
+    let lowered = project.lowering.ir(&project.state).unwrap();
+    assert_eq!(lowered.models[0].indexes[0].where_.as_deref(), Some("\"post_title\" <> ''"));
+}
+
+#[test]
+fn an_unknown_placeholder_in_schema_raw_sql_names_the_model_and_the_attribute() {
+    use crate::dialect::Dialect::Sqlite;
+    let source = RAW_SCHEMA.replace("{{Post}}", "{{Nope}}");
+    let err = compile_for(&source, Sqlite).err().unwrap();
+    assert!(err.contains("model Post, trigger touch body") && err.contains("unknown model Nope"), "{err}");
+}
+
+#[test]
+fn a_placeholder_in_a_function_body_resolves() {
+    let ir = json!({
+        "dialect": "postgres",
+        "models": [{"name": "Post", "table": "blog_post", "fields": [{"name": "id", "column": "id", "type": "int", "primary_key": true}]}],
+        "functions": [{"name": "f", "returns": "trigger", "body": "BEGIN DELETE FROM {{Post}}; RETURN NEW; END"}],
+    });
+    let mut ir: SchemaIr = serde_json::from_value(ir).unwrap();
+    crate::placeholder::resolve_ir(&mut ir).unwrap();
+    assert_eq!(ir.functions[0].body, "BEGIN DELETE FROM \"blog_post\"; RETURN NEW; END");
+}
+
+#[test]
+fn raw_sql_carries_the_dialect_of_the_compile_and_native_text_carries_none() {
+    use crate::dialect::Dialect::Postgres;
+    let (_, project) = compile_for(RAW_SCHEMA, Postgres).unwrap();
+    let post = &project.state.models[0];
+    let tagged = |key: &str, name: &str| post[key].as_array().unwrap().iter().find(|i| i["name"] == name).unwrap().get("dialect").cloned();
+    assert_eq!(tagged("indexes", "post_title_idx"), Some(json!("postgres")));
+    assert_eq!(tagged("triggers", "touch"), Some(json!("postgres")));
+    assert_eq!(tagged("constraints", "views_ok"), Some(json!("postgres")));
+    assert_eq!(tagged("constraints", "views_native"), None);
+    assert!(post["fields"].as_array().unwrap().iter().all(|f| f.get("dialect").is_none()));
+}
+
+#[test]
+fn a_fragment_of_another_dialect_fails_the_lowering_with_the_model_and_the_attribute() {
+    use crate::dialect::Dialect::{Postgres, Sqlite};
+    let (_, project) = compile_for(RAW_SCHEMA, Postgres).unwrap();
+    let err = project.lowering.with_dialect(Sqlite).ir(&project.state).err().unwrap();
+    assert!(err.contains("model Post, ") && err.contains("written for postgres") && err.contains("cannot lower for sqlite"), "{err}");
+    project.lowering.with_dialect(Postgres).ir(&project.state).unwrap();
+}
+
+#[test]
+fn the_dialect_tag_is_no_difference_between_two_states() {
+    use crate::dialect::Dialect::{Postgres, Sqlite};
+    let (_, pg) = compile_for(RAW_SCHEMA, Postgres).unwrap();
+    let (_, lite) = compile_for(RAW_SCHEMA, Sqlite).unwrap();
+    assert_ne!(pg.state, lite.state);
+    assert_eq!(logical::untagged(&pg.state), logical::untagged(&lite.state));
+    assert!(logical::diff(&pg.state, &lite.state, &logical::Hints::default()).is_empty());
+}
+
+#[test]
+fn a_native_enum_and_an_author_type_differ_in_the_tag() {
+    use crate::dialect::Dialect::Postgres;
+    let source = "enum Role {\n  member\n  admin\n}\nmodel User {\n  id Int @id\n  role Role\n  name String @db.Citext\n}\n";
+    let (_, project) = compile_for(source, Postgres).unwrap();
+    let fields = project.state.models[0]["fields"].as_array().unwrap().clone();
+    assert!(fields.iter().find(|f| f["name"] == "role").unwrap().get("dialect").is_none());
+    assert_eq!(fields.iter().find(|f| f["name"] == "name").unwrap()["dialect"], "postgres");
+}
+
+#[test]
+fn the_summary_of_an_alter_field_leaves_out_the_dialect_tag() {
+    use crate::dialect::Dialect::Postgres;
+    let (_, a) = compile_for("model User {\n  id Int @id\n  name String\n}\n", Postgres).unwrap();
+    let (_, b) = compile_for("model User {\n  id Int @id\n  name String @db.Citext\n}\n", Postgres).unwrap();
+    let ops = logical::diff(&a.state, &b.state, &logical::Hints::default());
+    let alter = ops.iter().find(|o| matches!(o, logical::LOp::AlterField { set, .. } if set.contains_key("dialect"))).expect("the tag travels in the operation");
+    assert!(!alter.summary().contains("dialect"), "{}", alter.summary());
+}

@@ -206,12 +206,15 @@ pub fn normalize(ir: &SchemaIr) -> Result<State, String> {
             }
         }
     }
+    let dialect = ir.dialect.name();
+    for model in &mut models { if let Some(m) = model.as_object_mut() { tag_model(m, dialect); } }
     sort_by_name(&mut models);
     let mut enums = take_list(&mut top, "enums");
     sort_by_name(&mut enums);
     let mut extensions = take_list(&mut top, "extensions");
     sort_by_name(&mut extensions);
     let mut functions = take_list(&mut top, "functions");
+    for f in functions.iter_mut().filter_map(Value::as_object_mut) { if written(f.get("body")) { tag(f, dialect); } }
     sort_by_name(&mut functions);
     let identities = top.remove("identities").filter(|v| !v.is_null());
     let mut residue = BTreeMap::new();
@@ -286,6 +289,85 @@ pub fn denormalize(state: &State, prefixes: &BTreeMap<String, String>) -> Value 
     if !behavior.is_empty() { behavior.insert("schema_contract".into(), Value::from(crate::behavior::SCHEMA_CONTRACT)); }
     top.insert("behavior".into(), Value::Object(behavior));
     Value::Object(top)
+}
+
+/// The key of an item that holds author-written raw SQL: the name of the dialect that the schema compiled for.
+/// The lowering for another dialect refuses the item. A comparison of two states leaves the key out.
+const TAG: &str = "dialect";
+
+fn tag(o: &mut Map<String, Value>, dialect: &str) {
+    o.insert(TAG.into(), Value::String(dialect.to_owned()));
+}
+
+/// Whether the value is SQL text that the schema author wrote: not absent, and not an expression that the compiler renders for each dialect.
+fn written(v: Option<&Value>) -> bool {
+    matches!(v, Some(Value::String(s)) if !crate::dsl::is_native_slot(s))
+}
+
+/// Marks each item of a model that holds author-written raw SQL with the `dialect` of the compile.
+/// A compiler-made `CAST({} AS ...)` write expression and the type of a native enum are not author-written.
+fn tag_model(m: &mut Map<String, Value>, dialect: &str) {
+    for f in m.get_mut("fields").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        let own_type = f.get("db_type").is_some() && !f.contains_key("enum");
+        let write = matches!(f.get("write_sql"), Some(Value::String(s)) if !s.starts_with("CAST({} AS "));
+        let generated = written(f.get("generated").and_then(|g| g.get("sql")));
+        if own_type || write || generated || ["default_sql", "read_sql", "check"].iter().any(|k| written(f.get(*k))) { tag(f, dialect); }
+    }
+    for ix in m.get_mut("indexes").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        let keys = ix.get("columns").and_then(Value::as_array).is_some_and(|c| c.iter().any(|k| written(k.get("expr"))));
+        if keys || written(ix.get("where")) { tag(ix, dialect); }
+    }
+    for c in m.get_mut("constraints").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        if c.get("kind").and_then(Value::as_str) == Some("check") && written(c.get("expr")) { tag(c, dialect); }
+    }
+    for t in m.get_mut("triggers").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        if ["body", "when"].iter().any(|k| written(t.get(*k))) { tag(t, dialect); }
+    }
+    for p in m.get_mut("policies").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        if ["using", "with_check"].iter().any(|k| written(p.get(*k))) { tag(p, dialect); }
+    }
+    if let Some(view) = m.get_mut("sql_view").and_then(Value::as_object_mut) { tag(view, dialect); }
+}
+
+/// The value without its `dialect` key (one level).
+fn untag(v: &Value) -> Value {
+    let mut v = v.clone();
+    if let Some(o) = v.as_object_mut() { o.remove(TAG); }
+    v
+}
+
+/// The state with no `dialect` key on any item, for a comparison between two dialects.
+pub fn untagged(state: &State) -> State {
+    let mut s = state.clone();
+    for model in &mut s.models {
+        let Some(m) = model.as_object_mut() else { continue };
+        for key in COLLECTIONS { for item in m.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() { *item = untag(item); } }
+        if let Some(view) = m.get_mut("sql_view") { *view = untag(view); }
+    }
+    for f in &mut s.functions { *f = untag(f); }
+    s
+}
+
+/// The first item whose raw SQL was written for a dialect other than `dialect`, in words: the model, the attribute and the dialect.
+fn foreign_fragment(state: &State, dialect: &str) -> Option<String> {
+    let other = |v: &Value| v.get(TAG).and_then(Value::as_str).filter(|d| *d != dialect).map(str::to_owned);
+    let fail = |at: String, tag: String| format!("{at} holds SQL written for {tag}, so it cannot lower for {dialect}; write the schema for {dialect}, or move the SQL into a `run_sql` with an entry for each dialect");
+    for m in &state.models {
+        let model = name_of(m);
+        for (key, label) in [("fields", "field"), ("indexes", "index"), ("constraints", "constraint"), ("triggers", "trigger"), ("policies", "policy")] {
+            for item in list_of(m, key) {
+                if let Some(t) = other(&item) {
+                    let name = item.get("name").and_then(Value::as_str).unwrap_or("(unnamed)");
+                    return Some(fail(format!("model {model}, {label} {name}"), t));
+                }
+            }
+        }
+        if let Some(t) = m.get("sql_view").and_then(other) { return Some(fail(format!("model {model}, view body"), t)); }
+    }
+    for f in &state.functions {
+        if let Some(t) = other(f) { return Some(fail(format!("function {}", name_of(f)), t)); }
+    }
+    None
 }
 
 /// The renames that the schema asks for with `@renamed_from` and `@@renamed_from`.
@@ -364,7 +446,7 @@ impl LOp {
             LOp::AddField { model, field, relation } => format!("add field {model}.{}", name_of(field.as_ref().or(relation.as_ref()).unwrap_or(&Value::Null))),
             LOp::RemoveField { model, name } => format!("remove field {model}.{name}"),
             LOp::RenameField { model, from, to } => format!("rename field {model}.{from} to {to}"),
-            LOp::AlterField { model, name, set } => format!("alter field {model}.{name} ({})", set.keys().cloned().collect::<Vec<_>>().join(", ")),
+            LOp::AlterField { model, name, set } => format!("alter field {model}.{name} ({})", set.keys().filter(|k| *k != TAG).cloned().collect::<Vec<_>>().join(", ")),
             LOp::CreateEnum { r#enum } => format!("create enum {}", name_of(r#enum)),
             LOp::AlterEnum { r#enum } => format!("alter enum {}", name_of(r#enum)),
             LOp::DeleteEnum { name } => format!("delete enum {name}"),
@@ -680,7 +762,7 @@ pub fn canonical(state: &State) -> State {
 }
 
 fn item_key(v: &Value) -> String {
-    v.get("name").and_then(Value::as_str).map_or_else(|| v.to_string(), str::to_owned)
+    v.get("name").and_then(Value::as_str).map_or_else(|| untag(v).to_string(), str::to_owned)
 }
 
 enum Change {
@@ -698,7 +780,7 @@ fn pair(old: &[Value], new: &[Value], key: impl Fn(&Value) -> String) -> Vec<Cha
     for k in keys {
         let mut o: Vec<&Value> = old.iter().filter(|v| key(v) == k).collect();
         let mut n: Vec<&Value> = new.iter().filter(|v| key(v) == k).collect();
-        o.retain(|x| match n.iter().position(|y| y == x) { Some(at) => { n.remove(at); false } None => true });
+        o.retain(|x| match n.iter().position(|y| untag(y) == untag(x)) { Some(at) => { n.remove(at); false } None => true });
         let mut o = o.into_iter();
         let mut n = n.into_iter();
         loop {
@@ -715,14 +797,16 @@ fn pair(old: &[Value], new: &[Value], key: impl Fn(&Value) -> String) -> Vec<Cha
 
 fn without_name(v: &Value) -> Value {
     let mut v = v.clone();
-    if let Some(o) = v.as_object_mut() { o.remove("name"); }
+    if let Some(o) = v.as_object_mut() { o.remove("name"); o.remove(TAG); }
     v
 }
 
 fn set_of(old: &Map<String, Value>, new: &Map<String, Value>, skip: &[&str]) -> Map<String, Value> {
     let mut set = Map::new();
-    for (k, v) in new { if !skip.contains(&k.as_str()) && old.get(k) != Some(v) { set.insert(k.clone(), v.clone()); } }
-    for k in old.keys() { if !skip.contains(&k.as_str()) && !new.contains_key(k) { set.insert(k.clone(), Value::Null); } }
+    for (k, v) in new { if !skip.contains(&k.as_str()) && k != TAG && old.get(k).map(untag) != Some(untag(v)) { set.insert(k.clone(), v.clone()); } }
+    for k in old.keys() { if !skip.contains(&k.as_str()) && k != TAG && !new.contains_key(k) { set.insert(k.clone(), Value::Null); } }
+    // The tag follows a change, and a tag alone is no change.
+    if !set.is_empty() && new.get(TAG) != old.get(TAG) { set.insert(TAG.into(), new.get(TAG).cloned().unwrap_or(Value::Null)); }
     set
 }
 
@@ -954,7 +1038,8 @@ impl Lowering {
 
     /// The IR of a state after every pass, for this lowering's dialect.
     pub fn ir(&self, state: &State) -> Result<SchemaIr, String> {
-        let Value::Object(mut top) = denormalize(state, &self.prefixes) else { unreachable!("an object") };
+        if let Some(e) = foreign_fragment(state, self.dialect.name()) { return Err(e); }
+        let Value::Object(mut top) = denormalize(&untagged(state), &self.prefixes) else { unreachable!("an object") };
         if !self.prefixes.is_empty() { top.insert("app_prefixes".into(), serde_json::to_value(&self.prefixes).map_err(|e| e.to_string())?); }
         top.insert("dialect".into(), serde_json::to_value(self.dialect).map_err(|e| e.to_string())?);
         for (k, v) in &self.settings { top.insert(k.clone(), v.clone()); }

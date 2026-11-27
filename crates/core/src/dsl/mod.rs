@@ -31,7 +31,7 @@ pub mod sql_expr;
 pub mod native;
 pub(crate) mod expr_arg;
 mod lower;
-pub(crate) use lower::Hiding;
+pub(crate) use lower::{is_native_slot, Hiding};
 mod render;
 mod syntax;
 
@@ -699,7 +699,10 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
         let (file, span) = loader.located_span(d.span);
         warnings.push(expr::Warning { file, span, message: d.message });
     }
-    if last { deferred.finish(&mut ir).map_err(|e| loader.located(e))?; }
+    if last {
+        deferred.finish(&mut ir).map_err(|e| loader.located(e))?;
+        crate::placeholder::resolve_ir(&mut ir)?;
+    }
     if update.is_none() {
         crate::partition::validate(&ir)?;
         table_clashes(&ir)?;
@@ -746,6 +749,7 @@ pub fn resume_logical(ir: &mut SchemaIr, plan: Option<&crate::loader::Plan>, lan
     crate::behavior::resume_staged(ir, language, plan, &mut warnings)?;
     deferred.resolve(ir, true).map_err(|e| e.msg)?;
     deferred.finish(ir).map_err(|e| e.msg)?;
+    crate::placeholder::resolve_ir(ir)?;
     if ir.models.iter().any(|m| !m.managed) { ir.stamp_schema_contract(); }
     Ok(())
 }

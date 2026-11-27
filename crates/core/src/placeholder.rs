@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use monorm::sql::ident;
 
-use crate::ir::ModelIr;
+use crate::ir::{ConstraintIr, ModelIr, SchemaIr};
 
 /// One placeholder in a text: the byte range of `{{...}}` and its dotted parts.
 #[derive(Debug, PartialEq, Eq)]
@@ -63,11 +63,17 @@ pub struct Names {
 
 impl Names {
     pub fn of(models: &[ModelIr]) -> Names {
-        let models = models.iter().map(|m| {
+        let mut names = Names { models: HashMap::new() };
+        names.add(models);
+        names
+    }
+
+    /// Adds the models; a model that is already known keeps the later entry.
+    pub fn add(&mut self, models: &[ModelIr]) {
+        for m in models {
             let columns = m.fields.iter().map(|f| (f.name.clone(), f.column.clone())).collect();
-            (crate::model_ref::identity(&m.app, &m.name), (m.table.clone(), columns))
-        }).collect();
-        Names { models }
+            self.models.insert(crate::model_ref::identity(&m.app, &m.name), (m.table.clone(), columns));
+        }
     }
 
     /// The quoted table name for a path of one part (a model), or the quoted column name for a model and a field.
@@ -89,6 +95,77 @@ impl Names {
     pub fn substitute(&self, text: &str) -> Result<String, String> {
         substitute(text, |path| self.resolve(path))
     }
+}
+
+/// Replaces the placeholders in every raw SQL text of the IR: field expressions and defaults, index and check expressions,
+/// trigger, policy and view bodies, functions and write-rule conditions.
+/// An expression that the compiler rendered (a native slot) stays as it is. The first error names the model and the attribute.
+pub fn resolve_ir(ir: &mut SchemaIr) -> Result<(), String> {
+    let mut names = Names::of(&ir.models);
+    if let Some(storage) = &ir.behavior.storage { names.add(&storage.models); }
+    let native = ir.native_expression_slots.clone();
+    let resolve_models = |models: &mut [ModelIr]| -> Result<(), String> {
+        for m in models {
+            let model = m.name.clone();
+            let is_native = |path: &str| native.iter().any(|(mm, p)| *mm == model && p == path);
+            let at = |what: String, text: &mut String, skip: bool| -> Result<(), String> {
+                if skip { return Ok(()); }
+                *text = names.substitute(text).map_err(|e| format!("model {model}, {what}: {e}"))?;
+                Ok(())
+            };
+            for f in &mut m.fields {
+                let n = f.name.clone();
+                if let Some(t) = &mut f.check { at(format!("field {n} check"), t, is_native(&format!("field:{n}")))?; }
+                if let Some(g) = &mut f.generated { at(format!("field {n} generated"), &mut g.sql, is_native(&format!("generated:{n}")))?; }
+                for (what, t) in [("default", &mut f.default_sql), ("read_sql", &mut f.read_sql), ("write_sql", &mut f.write_sql)] {
+                    if let Some(t) = t { at(format!("field {n} {what}"), t, false)?; }
+                }
+            }
+            for (i, ix) in m.indexes.iter_mut().enumerate() {
+                for (k, key) in ix.columns.iter_mut().enumerate() {
+                    if let Some(t) = &mut key.expr { at(format!("index {i} key {k}"), t, is_native(&format!("index:{i}:key:{k}")))?; }
+                }
+                if let Some(t) = &mut ix.where_ { at(format!("index {i} where"), t, is_native(&format!("index:{i}:where")))?; }
+            }
+            for (i, c) in m.constraints.iter_mut().enumerate() {
+                match c {
+                    ConstraintIr::Check { expr, .. } => at(format!("check {i}"), expr, is_native(&format!("check:{i}")))?,
+                    ConstraintIr::Exclude { elements, where_, .. } => {
+                        for (k, e) in elements.iter_mut().enumerate() {
+                            if let Some(t) = &mut e.column.expr { at(format!("exclude {i} key {k}"), t, is_native(&format!("exclude:{i}:key:{k}")))?; }
+                        }
+                        if let Some(t) = where_ { at(format!("exclude {i} where"), t, is_native(&format!("exclude:{i}:where")))?; }
+                    }
+                    _ => {}
+                }
+            }
+            for t in &mut m.triggers {
+                let n = t.name.clone();
+                for (what, text) in [("when", &mut t.when), ("body", &mut t.body)] {
+                    if let Some(text) = text { at(format!("trigger {n} {what}"), text, false)?; }
+                }
+            }
+            for p in &mut m.policies {
+                let n = p.name.clone();
+                for (what, text) in [("using", &mut p.using), ("with check", &mut p.with_check)] {
+                    if let Some(text) = text { at(format!("policy {n} {what}"), text, false)?; }
+                }
+            }
+            if let Some(v) = &mut m.sql_view { at("view body".into(), &mut v.body, false)?; }
+        }
+        Ok(())
+    };
+    resolve_models(&mut ir.models)?;
+    if let Some(storage) = &mut ir.behavior.storage { resolve_models(&mut storage.models)?; }
+    for f in &mut ir.functions {
+        f.body = names.substitute(&f.body).map_err(|e| format!("function {}: {e}", f.name))?;
+    }
+    for rule in &mut ir.behavior.write_rules {
+        if let Some(sql) = rule.condition.as_mut().and_then(|c| c.sql.as_mut()) {
+            *sql = names.substitute(sql).map_err(|e| format!("model {}, write rule {}: {e}", rule.model, rule.name))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

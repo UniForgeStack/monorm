@@ -304,6 +304,11 @@ const MARK: char = '\u{1}';
 /// The first character of a slot text that carries its own expression, so a stored schema holds the expression and not an index of a list.
 const PORTABLE: char = '\u{2}';
 
+/// Whether the text of a slot in a logical schema is an expression that the compiler renders for each dialect.
+pub(crate) fn is_native_slot(text: &str) -> bool {
+    text.starts_with(PORTABLE)
+}
+
 impl Pendings {
     /// The text that stands in the IR for the expression until `resolve_pending` replaces it.
     fn defer(&self, model: &str, context: Context, pos: Pos, value: &Value) -> String {
