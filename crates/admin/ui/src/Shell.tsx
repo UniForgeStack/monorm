@@ -13,7 +13,7 @@ import * as api from "./api";
 import { Toaster } from "./components/ui/toast";
 import { getZone, setZone, type Zone } from "./format";
 import { applyBrand } from "./lib/theme";
-import { BASE, LOGIN_URL, Link, type Route } from "./router";
+import { BASE, LOGIN_URL, Link, withIdentity, type Route } from "./router";
 import { Alert, Button, message } from "./ui";
 
 const SIDEBAR = "monorm-admin-sidebar";
@@ -27,13 +27,14 @@ const savedOpen = () => {
   }
 };
 
-export function Shell({ user, route }: { user: api.User | null; route: Route }) {
+export function Shell({ user, route: page }: { user: api.User | null; route: Route }) {
   const client = useQueryClient();
   const [zone, setZoneState] = useState<Zone>(getZone());
   const [open, setOpen] = useState(savedOpen);
   const [searching, setSearching] = useState(false);
   const site = useQuery({ queryKey: ["site"], queryFn: api.site, staleTime: Infinity });
   const brand = site.data?.brand;
+  const route = withIdentity(page, site.data?.resources.map((r) => r.name) ?? []);
 
   useEffect(() => {
     if (!brand) return;

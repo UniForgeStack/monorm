@@ -71,9 +71,9 @@ pub fn decode(types: &[ColType], raw: &str) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
-/// The page of a record: `<base>/<resource>/<key>`.
-pub fn url(base: &str, resource: &str, key: &str) -> String {
-    format!("{base}/{resource}/{key}")
+/// The page of a record: `<base>/<page path>/<key>`; the page path is `<label>/<lower-case model name>` (`Resource::path`).
+pub fn url(base: &str, path: &str, key: &str) -> String {
+    format!("{base}/{path}/{key}")
 }
 
 /// The detail URL of one record from app code. `key` is a scalar (one key field), a list in key order,
@@ -108,5 +108,5 @@ pub fn url_of(base: &str, resource: &crate::site::Resource, key: &Value) -> Resu
     for (v, ty) in decoded.iter().zip(&types) {
         crate::json::bind(*ty, v).map_err(|_| wrong(&format!("{v} is not a {ty:?} that a page URL can name")))?;
     }
-    Ok(url(base, &resource.name, &segment))
+    Ok(url(base, &resource.path(), &segment))
 }

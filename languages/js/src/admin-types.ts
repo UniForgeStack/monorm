@@ -214,8 +214,6 @@ export interface ResourceConfig {
   readonly inlines?: readonly (InlineDef | AnyModel)[];
   /** Controls of the form that are no field. Only a service reads them. */
   readonly inputs?: readonly InputDef[];
-  /** The label of the permission names of this resource, instead of the site label. */
-  readonly label?: string;
   /** The list page: columns, order, search, filters and the computed and aggregate columns. */
   readonly list?: ListConfig;
   /** The `page` strategy only: add `delete` to split the delete permission from `manage`. */

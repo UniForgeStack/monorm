@@ -1056,10 +1056,11 @@ Every strategy needs `admin.access` first: it opens the site.
 | `"model"` | `add_`, `change_`, `delete_` and `view_` with the resource name. Read needs view or change. |
 | `"access"` | None. `admin.access` is the only name. |
 
-The label is `admin` by default, for every resource.
-`label=` on the site or on one resource changes it.
-A pattern such as `orders.*` selects a name only when the label of that resource is `orders`.
-The resource name is the lowercase model name.
+The label of a resource is the app label of its model, and `admin` for a model with no app.
+No setting changes it: `label` on the site or on one resource is an error that says the app label decides.
+A pattern such as `orders.*` selects a name only when the app label of that resource is `orders`.
+The resource name is the lowercase model name, so a `shop.Order` gets `shop.read_order` and `shop.manage_order`.
+`monorm admin sync-permissions` writes the rows of the new names; the rows of the old names stay and are reported as stale.
 `perms` works with `page` only.
 It must name `read` and `manage`, and it may add `delete`.
 With `perms=["read", "manage", "delete"]`, `page` adds `<label>.delete_<resource>`, and delete needs it.
@@ -1069,7 +1070,7 @@ An action that is a plain string is a permission name only.
 An [action](#actions) with a function has a button and a route, and it names its permission as `<label>.<action>_<resource>`.
 
 ```python
-admin = Admin(permissions="model", label="staff")
+admin = Admin(permissions="model")
 admin.register(Order, {"allow": ["read", "update"], "actions": ["refund"]})
 ```
 
@@ -2087,13 +2088,13 @@ This release sends the checked values only. The sidebar header does not show the
 
 ### `admin.url`
 
-`admin.url(Model, key)` gives the path of the record page, such as `/admin/Book/7`.
+`admin.url(Model, key)` gives the path of the record page, such as `/admin/admin/book/7` (the app label, the lower-case model name and the key; a model with no app has the label `admin`).
 The key is one value, the key values in order, or an object of key fields.
 A model that is not registered, or a key of the wrong shape, is an error.
 
 ```python
-admin.url(Book, 7)                       # "/admin/Book/7"
-admin.url(Membership, {"org": 1, "user": "a,b"})   # "/admin/Membership/1,a%2Cb"
+admin.url(Book, 7)                       # "/admin/admin/book/7"
+admin.url(Membership, {"org": 1, "user": "a,b"})   # "/admin/admin/membership/1,a%2Cb"
 ```
 
 ```ts

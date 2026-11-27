@@ -235,7 +235,7 @@ def test_monorm_admin_sync_permissions_seeds_the_roles_of_the_admin_and_a_second
     url = f"sqlite://{tmp_path}/admin.db"
     assert cli(["migrate", "--url", url]) == 0
     module = (tmp_path / "admin.py").read_text()
-    (tmp_path / "admin.py").write_text(module.replace("admin = Admin()", 'admin = Admin(roles={"reader": ["admin.access", "admin.read_*"]})'))
+    (tmp_path / "admin.py").write_text(module.replace("admin = Admin()", 'admin = Admin(roles={"reader": ["admin.access", "admin.read_*", "auth.read_*"]})'))
     code, out, err = sync_permissions(tmp_path, url)
     assert code == 0 and "roles: 1 created, 10 grants added" in out, (out, err)
     code, out, err = sync_permissions(tmp_path, url)

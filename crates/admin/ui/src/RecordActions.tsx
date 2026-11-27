@@ -116,7 +116,7 @@ export function DetailHeaderActions({ meta, id, flags, detail, hasAudit }: { met
   const actions = (meta.actions ?? []).filter((a) => a.placement === "detail" && (writable || (a.name === "set_password" && detail.password_target)));
   const groups = groupActions(actions);
   const run = (a: api.ActionInfo) => (needsDialog(a) ? setPending(a) : void quick(a, target));
-  const history = hasAudit ? `${listUrl("AdminLogEntry")}?f.resource=${encodeURIComponent(meta.name)}&f.record_key=${encodeURIComponent(decodeURIComponent(id))}` : null;
+  const history = hasAudit ? `${listUrl("admin.AdminLogEntry")}?f.resource=${encodeURIComponent(meta.name)}&f.record_key=${encodeURIComponent(decodeURIComponent(id))}` : null;
   const moreItems: ReactNode[] = [
     ...groups.more.map((a) => <ActionItem key={a.name} a={a} meta={meta} flags={flags} run={run} />),
     ...(history ? [<DropdownMenuItem key="history" onSelect={() => navigate(history)}><History aria-hidden="true" className="size-4" />History</DropdownMenuItem>] : []),

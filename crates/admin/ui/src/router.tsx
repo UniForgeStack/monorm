@@ -1,4 +1,5 @@
 import { useSyncExternalStore, type AnchorHTMLAttributes, type MouseEvent } from "react";
+import { pagePath, parse as parsePath, type Route } from "./paths";
 
 /** The base path of this admin: the server writes it into the index page, so no path is fixed in the build. */
 export const BASE = document.querySelector<HTMLMetaElement>('meta[name="monorm-admin-base"]')?.content ?? "/admin";
@@ -69,30 +70,13 @@ window.addEventListener("popstate", () => {
   listeners.forEach((fn) => fn());
 });
 
-export type Route =
-  | { page: "login" }
-  | { page: "password" }
-  | { page: "home" }
-  | { page: "list"; resource: string }
-  | { page: "detail"; resource: string; key: string }
-  | { page: "new"; resource: string }
-  | { page: "edit"; resource: string; key: string };
+export { withIdentity, type Route } from "./paths";
 
-/** `<base>/-/login`, `<base>/-/password`, `<base>/<resource>`, `<base>/<resource>/<key>`, `<base>/<resource>/<key>/edit` and `<base>/<resource>/-/new`: `-` is no resource name and no key. */
-export function parse(pathname: string): Route {
-  const rest = pathname.startsWith(BASE) ? pathname.slice(BASE.length) : pathname;
-  const parts = rest.split("/").filter((p) => p !== "");
-  const [first, second, third] = parts;
-  if (first === undefined) return { page: "home" };
-  if (first === "-") return second === "password" ? { page: "password" } : { page: "login" };
-  const resource = decodeURIComponent(first);
-  if (second === undefined) return { page: "list", resource };
-  if (second === "-" && third === "new") return { page: "new", resource };
-  if (third === "edit") return { page: "edit", resource, key: second };
-  return { page: "detail", resource, key: second };
-}
+/** The route of a path below the base path of this admin. */
+export const parse = (pathname: string): Route => parsePath(pathname, BASE);
 
-export const listUrl = (resource: string) => `${BASE}/${encodeURIComponent(resource)}`;
+/** The URLs take the resource by identity. */
+export const listUrl = (resource: string) => `${BASE}/${pagePath(resource).split("/").map(encodeURIComponent).join("/")}`;
 export const detailUrl = (resource: string, key: string) => `${listUrl(resource)}/${key}`;
 export const newUrl = (resource: string, search = "") => `${listUrl(resource)}/-/new${search}`;
 export const editUrl = (resource: string, key: string) => `${detailUrl(resource, key)}/edit`;

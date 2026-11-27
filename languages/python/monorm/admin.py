@@ -704,7 +704,7 @@ class Admin:
 
     ``permissions`` is the strategy: ``"page"`` (``<label>.read_<resource>`` and ``<label>.manage_<resource>``, the default),
     ``"model"`` (``add_``, ``change_``, ``delete_`` and ``view_``) or ``"access"`` (only ``admin.access``).
-    ``label`` is the label of the names (``admin`` by default). ``roles`` maps a role name to pattern grants
+    The label of the names is the app label of the model (``admin`` for a model with no app); no setting changes it. ``roles`` maps a role name to pattern grants
     (``{"support": ["orders.*", "-shops.see_credential"]}``) that ``seed_roles`` writes to the auth tables.
     ``brand`` sets the name, logo, colors, header links and environment label of the UI. ``theme`` sets the title, the logo and the
     brand colour in one small dict (``{"title": "Acme", "logo": "/static/acme.svg", "color": "#0a7d5a"}``); it must not repeat a ``brand`` value. ``groups`` is the order of the
@@ -725,7 +725,6 @@ class Admin:
         *,
         base_path: str = DEFAULT_BASE_PATH,
         permissions: Strategy = "page",
-        label: str = "admin",
         roles: Mapping[str, Sequence[str]] | None = None,
         brand: BrandConfig | None = None,
         theme: ThemeConfig | None = None,
@@ -753,7 +752,6 @@ class Admin:
         self._planned: tuple[object, _native.AdminSite] | None = None
         self._fns = _Fns()
         self._strategy = permissions
-        self._label = label
         self._roles = {name: list(patterns) for name, patterns in (roles or {}).items()}
         options = {k: dict(v) for k, v in (("brand", brand), ("theme", theme), ("switcher", switcher)) if v}
         self._builder: _native.AdminConfigBuilder = _admin_call(
@@ -913,7 +911,7 @@ class Admin:
     def _config_json(self, registry: Registry | None = None) -> str:
         self._fns = fns = _Fns()
         resources = [self._resource_json(name, model, config, fns) for name, (model, config) in self._resources.items()]
-        out: dict[str, Any] = {"base_path": self.base_path, "permissions": self._strategy, "label": self._label, "resources": resources}
+        out: dict[str, Any] = {"base_path": self.base_path, "permissions": self._strategy, "resources": resources}
         if any(r.get("set_password") for r in resources):
             out["user_table"] = auth_user_table(self._registry if registry is None else registry)
         if self.prefix is not None:

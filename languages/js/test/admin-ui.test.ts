@@ -139,11 +139,11 @@ test("url takes a scalar, a list or an object", () => world(async ({ registry, c
   const site = new Admin(registry);
   site.register(classes["UiAuthor"]);
   site.register(classes["UiMember"]);
-  assert.equal(site.url(classes["UiAuthor"], 7), "/admin/UiAuthor/7");
-  assert.equal(site.url(classes["UiAuthor"], 7n), "/admin/UiAuthor/7");
-  assert.equal(site.url(classes["UiMember"], ["acme", "a b"]), "/admin/UiMember/acme,a%20b");
-  assert.equal(site.url(classes["UiMember"], ["acme", "x,y"]), "/admin/UiMember/acme,x%2Cy");
-  assert.equal(site.url(classes["UiMember"], { slug: "s", org: "o" }), "/admin/UiMember/o,s");
+  assert.equal(site.url(classes["UiAuthor"], 7), "/admin/admin/uiauthor/7");
+  assert.equal(site.url(classes["UiAuthor"], 7n), "/admin/admin/uiauthor/7");
+  assert.equal(site.url(classes["UiMember"], ["acme", "a b"]), "/admin/admin/uimember/acme,a%20b");
+  assert.equal(site.url(classes["UiMember"], ["acme", "x,y"]), "/admin/admin/uimember/acme,x%2Cy");
+  assert.equal(site.url(classes["UiMember"], { slug: "s", org: "o" }), "/admin/admin/uimember/o,s");
 }));
 
 test("url refuses a non-resource and a wrong key", () => world(async ({ registry, classes }) => {
@@ -158,7 +158,7 @@ test("url refuses a non-resource and a wrong key", () => world(async ({ registry
 test("url sends a datetime key as iso 8601 and refuses a value that the route refuses", () => world(async ({ registry, classes }) => {
   const site = new Admin(registry);
   site.register(classes["UiStamp"]);
-  assert.equal(site.url(classes["UiStamp"], new Date("2026-01-02T03:04:05Z")), "/admin/UiStamp/2026-01-02T03%3A04%3A05.000Z");
+  assert.equal(site.url(classes["UiStamp"], new Date("2026-01-02T03:04:05Z")), "/admin/admin/uistamp/2026-01-02T03%3A04%3A05.000Z");
   assert.throws(() => site.url(classes["UiStamp"], "2026-01-02 03:04:05"), Error);
 }));
 
@@ -166,7 +166,7 @@ test("the url of a row opens in the detail route", () => world(async ({ registry
   const site = new Admin(registry);
   site.register(classes["UiMember"]);
   await classes["UiMember"].objects.using(db).insertMany([{ org: "a/b", slug: "c,d", note: "hi" }]);
-  const path = site.url(classes["UiMember"], ["a/b", "c,d"]).replace("/admin/", "/admin/api/resources/");
+  const path = site.url(classes["UiMember"], ["a/b", "c,d"]).replace("/admin/admin/uimember/", "/admin/api/resources/UiMember/");
   const reply = await site.testClient(db, { user: SU }).get(path);
   assert.equal(reply.status, 200);
   const values = reply.json().values;

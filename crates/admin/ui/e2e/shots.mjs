@@ -73,7 +73,7 @@ try {
 
     // One audit row for the home page.
     if (scheme === "light") {
-      await page.goto(`${base}/admin/Author/-/new`);
+      await page.goto(`${base}/admin/admin/author/-/new`);
       await page.getByLabel("Name").fill("Grace");
       await page.getByRole("button", { name: "Save", exact: true }).click();
       await page.waitForURL(/\/admin\/Author\/\d+$/);
@@ -93,19 +93,19 @@ try {
     await shot(page, scheme, "05-user-menu");
     await page.keyboard.press("Escape");
 
-    await page.goto(`${base}/admin/Book`);
+    await page.goto(`${base}/admin/admin/book`);
     await page.getByText("2 records").waitFor();
     await shot(page, scheme, "06-list-book");
-    await page.goto(`${base}/admin/Setting/1`);
+    await page.goto(`${base}/admin/admin/setting/1`);
     await page.locator("pre.json-value").waitFor();
     await shot(page, scheme, "06b-detail-proto-json");
-    await page.goto(`${base}/admin/Setting/1/edit`);
+    await page.goto(`${base}/admin/admin/setting/1/edit`);
     await page.getByLabel("Config").waitFor();
     await shot(page, scheme, "06c-form-proto-json");
-    await page.goto(`${base}/admin/Reviewer`);
+    await page.goto(`${base}/admin/admin/reviewer`);
     await page.getByText("25 records").waitFor();
     await shot(page, scheme, "07-list-reviewer-paged");
-    await page.goto(`${base}/admin/Ticket`);
+    await page.goto(`${base}/admin/admin/ticket`);
     await page.getByText("3 records").waitFor();
     await page.getByRole("checkbox").first().check();
     await shot(page, scheme, "08-list-ticket-selected");
@@ -114,13 +114,13 @@ try {
     await shot(page, scheme, "09-confirm-bulk-action");
     await page.keyboard.press("Escape");
 
-    await page.goto(`${base}/admin/Ticket`);
+    await page.goto(`${base}/admin/admin/ticket`);
     await page.getByRole("button", { name: "Actions for row 1" }).click();
     await page.getByRole("menu").waitFor();
     await shot(page, scheme, "09b-list-row-menu");
     await page.keyboard.press("Escape");
 
-    await page.goto(`${base}/admin/Book`);
+    await page.goto(`${base}/admin/admin/book`);
     await page.getByText("2 records").waitFor();
     await page.getByRole("button", { name: /^Filters/ }).click();
     await page.getByText("Choose Author").click();
@@ -129,7 +129,7 @@ try {
     await page.keyboard.press("Escape");
     await page.getByRole("list", { name: "Active filters" }).getByText("Author: Ada").waitFor();
     await shot(page, scheme, "09d-list-filter-chips");
-    await page.goto(`${base}/admin/Book`);
+    await page.goto(`${base}/admin/admin/book`);
     await page.getByText("2 records").waitFor();
     await page.getByRole("button", { name: "Columns" }).click();
     await page.getByRole("menu").waitFor();
@@ -138,7 +138,7 @@ try {
     await page.getByRole("button", { name: "Compact" }).click();
     await shot(page, scheme, "09f-list-compact");
     await page.getByRole("button", { name: "Compact" }).click();
-    await page.goto(`${base}/admin/Book?q=zzz-no-match`);
+    await page.goto(`${base}/admin/admin/book?q=zzz-no-match`);
     await page.getByText("No records match").waitFor();
     await shot(page, scheme, "09g-list-empty");
     const slow = /\/api\/resources\/Book(\?|$)/;
@@ -146,21 +146,21 @@ try {
       await new Promise((done) => setTimeout(done, 2500));
       await route.continue();
     });
-    await page.goto(`${base}/admin/Book`, { waitUntil: "commit" });
+    await page.goto(`${base}/admin/admin/book`, { waitUntil: "commit" });
     await page.getByRole("status", { name: "Loading the records" }).waitFor();
     await shotNow(page, scheme, "09h-list-loading");
     await page.getByText("2 records").waitFor();
     await page.unroute(slow);
     expected = true;
     await page.route(slow, (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "The database did not answer." }) }));
-    await page.goto(`${base}/admin/Book`);
+    await page.goto(`${base}/admin/admin/book`);
     await page.getByRole("button", { name: "Try again" }).waitFor();
     await shot(page, scheme, "09i-list-error");
     await page.unroute(slow);
     expected = false;
 
     // The edit in the list: changed cells and the save bar, then a refused cell (nothing is written), then a discard.
-    await page.goto(`${base}/admin/Shelf`);
+    await page.goto(`${base}/admin/admin/shelf`);
     await page.getByLabel("Title of 1").waitFor();
     await page.getByLabel("Title of 1").fill("Birch");
     await page.getByLabel("Qty of 3").fill("30");
@@ -183,7 +183,7 @@ try {
     await other.getByLabel("Password").fill("pw-of-ann");
     await other.getByRole("button", { name: "Sign in" }).click();
     await other.getByRole("navigation", { name: "Resources" }).waitFor();
-    await other.goto(`${base}/admin/Shelf`);
+    await other.goto(`${base}/admin/admin/shelf`);
     await other.getByLabel("Title of 3").fill(scheme === "light" ? "Beech" : "Cedar");
     await other.getByRole("button", { name: "Save", exact: true }).click();
     await other.getByRole("group", { name: "Unsaved changes" }).waitFor({ state: "detached" });
@@ -197,48 +197,48 @@ try {
     await page.getByRole("button", { name: "Discard" }).click();
     await page.getByRole("group", { name: "Unsaved changes" }).waitFor({ state: "detached" });
 
-    await page.goto(`${base}/admin/Book/1`);
+    await page.goto(`${base}/admin/admin/book/1`);
     await page.getByText("First").first().waitFor();
     await shot(page, scheme, "10-detail-book");
     await page.getByRole("button", { name: "Delete" }).click();
     await page.getByRole("alertdialog").waitFor();
     await shot(page, scheme, "11-confirm-delete");
     await page.keyboard.press("Escape");
-    await page.goto(`${base}/admin/Author/1?tab=books`);
+    await page.goto(`${base}/admin/admin/author/1?tab=books`);
     await page.getByRole("tab", { name: "Books" }).waitFor();
     await shot(page, scheme, "12-detail-tab-author-books");
-    await page.goto(`${base}/admin/Movie/1`);
+    await page.goto(`${base}/admin/admin/movie/1`);
     await page.getByRole("tab", { name: "Summary" }).click();
     await page.getByText("Average of").waitFor();
     await shot(page, scheme, "13-package-tab-summary");
-    await page.goto(`${base}/admin/Movie/1/edit`);
+    await page.goto(`${base}/admin/admin/movie/1/edit`);
     await page.getByRole("group", { name: "Stars" }).waitFor();
     await shot(page, scheme, "14-package-widget-stars-form");
 
-    await page.goto(`${base}/admin/Book/1/edit`);
+    await page.goto(`${base}/admin/admin/book/1/edit`);
     await page.getByRole("heading", { name: "Change Book" }).waitFor();
     await shot(page, scheme, "15-form-edit-book");
-    await page.goto(`${base}/admin/Author/-/new`);
+    await page.goto(`${base}/admin/admin/author/-/new`);
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await page.getByText("This field is required.").waitFor();
     await shot(page, scheme, "16-form-field-error");
-    await page.goto(`${base}/admin/Event/1`);
+    await page.goto(`${base}/admin/admin/event/1`);
     await page.getByRole("heading", { name: "Details" }).waitFor();
     await shot(page, scheme, "16b-detail-card-event");
-    await page.goto(`${base}/admin/Event/1/edit`);
+    await page.goto(`${base}/admin/admin/event/1/edit`);
     await page.getByRole("heading", { name: "Change Event" }).waitFor();
     await shot(page, scheme, "16c-form-event-pickers");
     await page.getByLabel("Extra").fill('{"a":');
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await page.getByRole("group", { name: "1 field needs attention" }).waitFor();
     await shot(page, scheme, "16d-form-error-summary");
-    await page.goto(`${base}/admin/Album/1`);
+    await page.goto(`${base}/admin/admin/album/1`);
     await page.getByRole("heading", { name: "Details" }).waitFor();
     await shot(page, scheme, "16e-detail-inline-view");
-    await page.goto(`${base}/admin/Album/1/edit`);
+    await page.goto(`${base}/admin/admin/album/1/edit`);
     await page.getByRole("heading", { name: "Change Album" }).waitFor();
     await shot(page, scheme, "16f-form-inline-table");
-    await page.goto(`${base}/admin/Paper/-/new`);
+    await page.goto(`${base}/admin/admin/paper/-/new`);
     await page.getByRole("heading", { name: "Add Paper" }).waitFor();
     await page.getByLabel("Title").fill("A paper");
     await page.getByRole("combobox", { name: "Reviewer id" }).click();
@@ -263,7 +263,7 @@ try {
     await narrow.page.getByRole("button", { name: "Sign in" }).click();
     await narrow.page.getByRole("heading", { name: "Recent activity" }).waitFor();
     await shot(narrow.page, scheme, "19-home-narrow");
-    await narrow.page.goto(`${base}/admin/Book`);
+    await narrow.page.goto(`${base}/admin/admin/book`);
     await narrow.page.getByText("2 records").waitFor();
     await shot(narrow.page, scheme, "20-list-narrow");
     await narrow.context.close();

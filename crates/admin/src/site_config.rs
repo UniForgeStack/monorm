@@ -464,8 +464,6 @@ pub struct Config {
     pub prefix: Option<String>,
     /// `page` (default), `model` or `access`.
     pub permissions: Option<String>,
-    /// The label of the permission names, `admin` by default.
-    pub label: Option<String>,
     /// The name, logo, colors, header links and environment label of the UI.
     pub brand: Option<BrandConfig>,
     /// The title, logo and brand colour of the UI: the short form of `brand`.
@@ -539,8 +537,6 @@ pub struct ResourceConfig {
     /// The `page` strategy only: add `delete` to split the delete permission from `manage`.
     #[schemars(extend("items" = {"type": "string", "enum": ["read", "manage", "delete"]}))]
     pub perms: Option<Vec<String>>,
-    /// The label of the permission names of this resource, instead of the site label.
-    pub label: Option<String>,
     /// The name in the navigation and the page heading (the model name, spaced, by default).
     pub title: Option<String>,
     /// The navigation group: one of `groups` of the admin.

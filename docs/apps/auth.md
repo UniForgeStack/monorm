@@ -33,7 +33,7 @@ Run `monorm generate` and `monorm makemigrations` as usual.
 | --- | --- |
 | `User` | `username` (unique), `email`, `password`, `is_active`, `is_superuser`, `last_login`, `date_joined`, and the relations `roles` and `permissions`. |
 | `Role` | A named set of permissions: `name` (unique) and `permissions`. |
-| `Permission` | `label` (the part before the dot in a permission name, for example `blog`; it is not a model name), `codename`, `name`. The pair `label` and `codename` is unique. |
+| `Permission` | `label` (the part before the dot in a permission name: the app label of the model, for example `blog`), `codename`, `name`. The pair `label` and `codename` is unique. |
 | `RolePermission`, `UserRole`, `UserPermission` | The join models. |
 
 `User` extends the abstract model `AbstractUser`.
@@ -274,6 +274,7 @@ If an account has no second factor, set `min_length` to `15`.
 ## Permissions
 
 A permission name has the form `<label>.<codename>`, for example `blog.add_post`.
+For the permissions of a model, the label is the app label of the model and the codename is `<action>_<lower-case model name>`: the model `blog.Post` has `blog.add_post`, `blog.change_post`, `blog.delete_post` and `blog.view_post`.
 A name without a label is an error: `ValueError` in Python and `TypeError` in TypeScript.
 
 | Python | TypeScript |

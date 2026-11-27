@@ -1,0 +1,7 @@
+app settings {
+  label = "shop"
+}
+
+model Note {
+  id Int @id
+}

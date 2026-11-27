@@ -401,26 +401,26 @@ model Price {
     let prices = Site::build(Arc::new(dsl::check(dsl::compile(prices, None).unwrap()).unwrap().1), r#"{"resources": [{"model": "Price"}]}"#).unwrap();
     assert!(prices.url("Price", &json!("1.5")).unwrap_err().contains("page URL can name"));
     let site = site(json!({"resources": [{"model": "Stamp"}, {"model": "Dotted"}]}));
-    assert_eq!(site.url("Stamp", &json!("2026-01-02T03:04:05+00:00")).unwrap(), "/admin/Stamp/2026-01-02T03%3A04%3A05%2B00%3A00");
+    assert_eq!(site.url("Stamp", &json!("2026-01-02T03:04:05+00:00")).unwrap(), "/admin/admin/stamp/2026-01-02T03%3A04%3A05%2B00%3A00");
     assert!(site.url("Stamp", &json!("2026-01-02 03:04:05")).unwrap_err().contains("page URL can name"));
     assert!(site.url("Dotted", &json!("..")).unwrap_err().contains("no page URL"));
     assert!(site.url("Dotted", &json!(".")).unwrap_err().contains("no page URL"));
-    assert_eq!(site.url("Dotted", &json!("a.b")).unwrap(), "/admin/Dotted/a.b");
+    assert_eq!(site.url("Dotted", &json!("a.b")).unwrap(), "/admin/admin/dotted/a.b");
 }
 
 #[test]
 fn a_resource_cannot_take_the_name_of_the_api_prefix() {
-    assert!(build_error(json!({"prefix": "/admin/Author", "resources": [{"model": "Author"}]})).contains("API prefix"));
+    assert!(build_error(json!({"prefix": "/admin/admin/author", "resources": [{"model": "Author"}]})).contains("API prefix"));
 }
 
 #[test]
 fn site_url_takes_a_scalar_a_list_or_an_object_and_rejects_a_wrong_key() {
     let site = everything();
-    assert_eq!(site.url("Author", &json!(7)).unwrap(), "/admin/Author/7");
-    assert_eq!(site.url("Author", &json!([7])).unwrap(), "/admin/Author/7");
-    assert_eq!(site.url("Author", &json!({"id": 7})).unwrap(), "/admin/Author/7");
-    assert_eq!(site.url("OrderLine", &json!([1, "a,b/c d"])).unwrap(), "/admin/OrderLine/1,a%2Cb%2Fc%20d");
-    assert_eq!(site.url("OrderLine", &json!({"sku": "x", "order_id": 2})).unwrap(), "/admin/OrderLine/2,x");
+    assert_eq!(site.url("Author", &json!(7)).unwrap(), "/admin/admin/author/7");
+    assert_eq!(site.url("Author", &json!([7])).unwrap(), "/admin/admin/author/7");
+    assert_eq!(site.url("Author", &json!({"id": 7})).unwrap(), "/admin/admin/author/7");
+    assert_eq!(site.url("OrderLine", &json!([1, "a,b/c d"])).unwrap(), "/admin/admin/orderline/1,a%2Cb%2Fc%20d");
+    assert_eq!(site.url("OrderLine", &json!({"sku": "x", "order_id": 2})).unwrap(), "/admin/admin/orderline/2,x");
     assert!(site.url("OrderLine", &json!(1)).unwrap_err().contains("takes order_id, sku"));
     assert!(site.url("Author", &json!("seven")).is_err());
     assert!(site.url("Author", &json!({"id": 1, "x": 2})).is_err());
@@ -566,7 +566,7 @@ async fn a_site_at_its_own_base_path_serves_the_page_assets_and_import_map_there
     config["base_path"] = json!("/bundler/admin/");
     let site = site(config);
     assert_eq!((site.base_path.as_str(), site.prefix.as_str()), ("/bundler/admin", "/bundler/admin/api"));
-    assert_eq!(site.url("Author", &json!(7)).unwrap(), "/bundler/admin/Author/7");
+    assert_eq!(site.url("Author", &json!(7)).unwrap(), "/bundler/admin/admin/author/7");
     let router = served(site, database().await);
     for path in ["/bundler/admin", "/bundler/admin/", "/bundler/admin/Comment/1", "/bundler/admin/-/login"] {
         let (status, headers, body) = fetch(&router, "GET", path).await;
@@ -611,8 +611,8 @@ fn a_bad_base_path_or_a_prefix_outside_it_is_a_build_error() {
     assert!(with(json!({"base_path": "/bundler/admin", "prefix": "/bundler/admin"})).contains("path of the UI"));
     assert!(with(json!({"base_path": "/bundler/admin", "prefix": "/api"})).contains("must sit under the base path"));
     assert!(with(json!({"base_path": "/bundler/admin", "prefix": "/bundler/administrator"})).contains("must sit under the base path"));
-    assert!(with(json!({"base_path": "/bundler/admin", "prefix": "/bundler/admin/Author"})).contains("API prefix"));
-    assert!(with(json!({"base_path": "/bundler/admin", "prefix": "/bundler/admin/Author/v1"})).contains("API prefix"));
+    assert!(with(json!({"base_path": "/bundler/admin", "prefix": "/bundler/admin/admin/author"})).contains("API prefix"));
+    assert!(with(json!({"base_path": "/bundler/admin", "prefix": "/bundler/admin/admin/author/v1"})).contains("API prefix"));
     for taken in ["assets", "shared", "index.html", "-", "-/login"] {
         let error = with(json!({"base_path": "/bundler/admin", "prefix": format!("/bundler/admin/{taken}")}));
         assert!(error.contains("for its pages and files"), "{taken}: {error}");

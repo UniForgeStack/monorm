@@ -306,8 +306,10 @@ fn build_rejects_a_wrong_route() {
 
 #[test]
 fn a_route_under_a_second_label_is_allowed_when_a_resource_uses_it() {
-    let site = build(json!([{"method": "GET", "path": "a", "permission": "shop.sync"}]), json!({"resources": [{"model": "Note", "label": "shop"}]}));
-    let site = site.unwrap_or_else(|e| panic!("{e}"));
+    let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\n{}{ADMIN}", common::SHOP);
+    let schema = Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1);
+    let config = json!({"routes": [{"method": "GET", "path": "a", "permission": "shop.sync"}], "resources": [{"model": "shop.Note"}]});
+    let site = Site::build(schema, &config.to_string()).unwrap_or_else(|e| panic!("{}", e.message));
     assert!(site.permission_names().contains(&"shop.sync".to_owned()));
 }
 

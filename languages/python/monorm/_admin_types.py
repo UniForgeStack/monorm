@@ -207,8 +207,6 @@ class ResourceConfig(TypedDict):
     """To-many relations that the detail page shows and edits in place, one inline for each (a bare model works too). The inline takes the registered page of the child model; the inline helper overrides page keys."""
     inputs: NotRequired[Sequence[InputDef]]
     """Controls of the form that are no field. Only a service reads them."""
-    label: NotRequired[str]
-    """The label of the permission names of this resource, instead of the site label."""
     list: NotRequired[ListConfig]
     """The list page: columns, order, search, filters and the computed and aggregate columns."""
     perms: NotRequired[Sequence[Literal["read", "manage", "delete"]]]

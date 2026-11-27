@@ -460,14 +460,14 @@ impl Oidc {
 const MAX_NEXT: usize = 1024;
 
 /// A `next` path that stays under the base path, or None. The path goes into a `Location` header, so it is a path of this origin and nothing else:
-/// it names `base` or goes below `base/`, has no dot segment, space, backslash or control character, is at most `MAX_NEXT` bytes, and does not re-enter `base/auth/`.
+/// it names `base` or goes below `base/`, has no dot segment, space, backslash or control character, is at most `MAX_NEXT` bytes, and is not one of the single sign-on routes.
 fn safe_next(base: &str, raw: &str) -> Option<String> {
     if raw.len() > MAX_NEXT || raw.chars().any(|c| c.is_control() || c == '\\' || c == ' ') {
         return None;
     }
     let path = raw.split(['?', '#']).next().unwrap_or("");
     let rest = path.strip_prefix(base)?;
-    if path.starts_with("//") || !(rest.is_empty() || rest.starts_with('/')) || rest == "/auth" || rest.starts_with("/auth/") {
+    if path.starts_with("//") || !(rest.is_empty() || rest.starts_with('/')) || matches!(rest, "/auth/start" | "/auth/callback") {
         return None;
     }
     // The dot segments of the WHATWG URL rule: a browser reads each of these as `.` or `..`.
@@ -654,13 +654,13 @@ async fn finish(o: &Oidc, p: &Params<'_>, flow: Option<Value>, ip: &str, request
 mod tests {
     #[test]
     fn a_next_path_stays_under_the_base_path() {
-        let ok = ["/admin", "/admin/", "/admin/Note", "/admin/Note?page=2&q=a%20b", "/admin/Note/12/edit", "/admin/Note/a.b"];
+        let ok = ["/admin", "/admin/", "/admin/Note", "/admin/Note?page=2&q=a%20b", "/admin/Note/12/edit", "/admin/Note/a.b", "/admin/auth/user", "/admin/auth/user/3"];
         for next in ok {
             assert_eq!(super::safe_next("/admin", next).as_deref(), Some(next), "{next}");
         }
         let bad = [
             "", "/", "/administrator", "/other/admin", "//evil.com", "//evil.com/admin", "https://evil.com", "https://evil.com/admin", "/admin/../evil", "/admin/%2e%2E/evil", "/admin/.%2e/evil", "/admin/%2E./evil", "/admin/./x", "/admin\\evil", "/admin/x\r\nSet-Cookie: a=b", "/admin/a b",
-            "/admin/auth/start", "/admin/auth/callback?x=1", "/admin/auth", "admin/Note",
+            "/admin/auth/start", "/admin/auth/callback?x=1", "admin/Note",
         ];
         for next in bad {
             assert_eq!(super::safe_next("/admin", next), None, "{next:?}");

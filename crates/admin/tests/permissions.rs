@@ -17,6 +17,12 @@ fn schema() -> Arc<Schema> {
     Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
 }
 
+/// The same models in the app `shop`: the app label is the label of the permission names.
+fn shop_schema() -> Arc<Schema> {
+    let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\n{}{ADMIN}", common::SHOP);
+    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
+}
+
 /// Users 1 (reads Note through the role `reader`), 2 (a direct `admin.access` and `admin.manage_order`), 3 (no grant).
 async fn database(schema: &Schema) -> Arc<dyn Driver> {
     let driver = db::connect("sqlite://:memory:", 1).await.unwrap();
@@ -54,7 +60,7 @@ async fn audit_rows(conn: &Arc<dyn Driver>) -> Vec<Vec<Option<String>>> {
 async fn page_names_are_read_and_manage_and_a_split_delete_adds_one() {
     let schema = schema();
     let site = site(&schema, json!({"resources": [{"model": "Note"}, {"model": "Order", "perms": ["read", "manage", "delete"]}]}));
-    let built_in = ["admin.read_adminlogentry", "admin.manage_adminlogentry", "admin.read_permission", "admin.manage_permission", "admin.read_role", "admin.manage_role", "admin.read_userrole", "admin.manage_userrole"];
+    let built_in = ["admin.read_adminlogentry", "admin.manage_adminlogentry", "auth.read_permission", "auth.manage_permission", "auth.read_role", "auth.manage_role", "auth.read_userrole", "auth.manage_userrole"];
     let mut expected = vec!["admin.access", "admin.read_note", "admin.manage_note", "admin.read_order", "admin.manage_order", "admin.delete_order"];
     expected.extend(built_in);
     assert_eq!(site.permission_names(), expected, "the built-in resources of the auth and admin tables follow the strategy");
@@ -62,21 +68,40 @@ async fn page_names_are_read_and_manage_and_a_split_delete_adds_one() {
 
 #[tokio::test]
 async fn model_names_are_the_four_codenames_and_access_is_the_gate_only() {
-    let schema = schema();
-    let resources = json!([{"model": "Note", "actions": [{"name": "publish", "permission": "publish"}], "field_permissions": ["see_cost"]}]);
-    let model = site(&schema, json!({"permissions": "model", "label": "shop", "resources": resources}));
+    let schema = shop_schema();
+    let resources = json!([{"model": "shop.Note", "actions": [{"name": "publish", "permission": "publish"}], "field_permissions": ["see_cost"]}]);
+    let model = site(&schema, json!({"permissions": "model", "resources": resources}));
     assert_eq!(
         model.permission_names(),
         [
             "admin.access", "shop.add_note", "shop.change_note", "shop.delete_note", "shop.view_note", "shop.see_cost", "shop.publish_note",
-            "shop.add_adminlogentry", "shop.change_adminlogentry", "shop.delete_adminlogentry", "shop.view_adminlogentry",
-            "shop.add_permission", "shop.change_permission", "shop.delete_permission", "shop.view_permission",
-            "shop.add_role", "shop.change_role", "shop.delete_role", "shop.view_role",
-            "shop.add_userrole", "shop.change_userrole", "shop.delete_userrole", "shop.view_userrole",
+            "admin.add_adminlogentry", "admin.change_adminlogentry", "admin.delete_adminlogentry", "admin.view_adminlogentry",
+            "auth.add_permission", "auth.change_permission", "auth.delete_permission", "auth.view_permission",
+            "auth.add_role", "auth.change_role", "auth.delete_role", "auth.view_role",
+            "auth.add_userrole", "auth.change_userrole", "auth.delete_userrole", "auth.view_userrole",
         ]
     );
-    let access = site(&schema, json!({"permissions": "access", "resources": [{"model": "Note"}]}));
+    let access = site(&schema, json!({"permissions": "access", "resources": [{"model": "shop.Note"}]}));
     assert_eq!(access.permission_names(), ["admin.access"]);
+}
+
+#[test]
+fn the_label_setting_is_an_error_because_the_app_label_decides() {
+    let schema = shop_schema();
+    let build = |config: Value| Site::build(schema.clone(), &config.to_string()).err().expect("the config is wrong").to_string();
+    for config in [json!({"label": "staff", "resources": [{"model": "shop.Note"}]}), json!({"resources": [{"model": "shop.Note", "label": "staff"}]})] {
+        let error = build(config);
+        assert!(error.contains("label is not an option") && error.contains("label of the app of the model"), "{error}");
+    }
+}
+
+#[test]
+fn the_page_of_a_record_is_the_app_label_and_the_lower_case_model_name() {
+    let site = site(&shop_schema(), json!({"resources": [{"model": "shop.Note"}]}));
+    assert_eq!(site.url("shop.Note", &json!(7)).unwrap(), "/admin/shop/note/7");
+    let pages: Vec<String> = site.resources.iter().map(|r| r.path()).collect();
+    assert_eq!(pages[0], "shop/note");
+    assert!(pages.contains(&"auth/role".to_owned()) && pages.contains(&"admin/adminlogentry".to_owned()), "{pages:?}");
 }
 
 #[test]

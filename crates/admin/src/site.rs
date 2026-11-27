@@ -100,10 +100,19 @@ fn resource_model(value: &Value, steps: &[Step]) -> Option<String> {
     }
 }
 
+pub(crate) const LABEL_RULE: &str = "the label of the app of the model is the label of its permission names (<label>.<action>_<model>)";
+
 /// The text of an unknown option, by the place of the error: the same words that the bindings used. None: no friendly text for this place.
 fn unknown_option_text(value: &Value, steps: &[Step], key: &str) -> Option<String> {
     let shown = format!("'{}'", marked_key(key));
     let model_of = |index: usize| value.get("resources")?.get(index)?.get("model")?.as_str().map(str::to_owned);
+    if key == "label" {
+        match steps {
+            [] => return Some(format!("label is not an option: {LABEL_RULE}")),
+            [Step::Key(r), Step::Index(i)] if r == "resources" => return Some(format!("{}: label is not an option: {LABEL_RULE}", model_of(*i)?)),
+            _ => {}
+        }
+    }
     match steps {
         [Step::Key(k)] if k == "brand" || k == "theme" || k == "switcher" => Some(format!("unknown {k} option {shown}")),
         [Step::Key(r), Step::Index(i)] if r == "resources" => Some(format!("{}: unknown option {shown}", model_of(*i)?)),
@@ -586,6 +595,11 @@ pub struct Related<'a> {
 }
 
 impl Resource {
+    /// The page path below the base path: `<label>/<lower-case model name>`.
+    pub fn path(&self) -> String {
+        format!("{}/{}", self.label, self.key)
+    }
+
     /// Whether the table has more than `LARGE_TABLE_ROWS` rows. `measure` runs when the answer is older than `LARGE_TTL`.
     pub async fn large<F, Fut, E>(&self, measure: F) -> Result<bool, E>
     where
@@ -683,16 +697,17 @@ impl Site {
             Some(text) => normalize_prefix(text, &base_path)?,
         };
         // `normalize_prefix` put the prefix under the base path: its first segment below the base must be free of pages and files.
-        let first = prefix.strip_prefix(base_path.as_str()).and_then(|p| p.strip_prefix('/')).and_then(|p| p.split('/').next()).unwrap_or_default();
-        if first == "-" || first == "auth" || crate::ui::is_file_segment(first) {
+        let below = prefix.strip_prefix(base_path.as_str()).and_then(|p| p.strip_prefix('/')).unwrap_or_default();
+        let first = below.split('/').next().unwrap_or_default();
+        // `auth/<model>` is a page of an app, so only the single sign-on routes below `auth/` are taken.
+        let sso = below == "auth" || ["auth/start", "auth/callback"].iter().any(|r| below == *r || below.starts_with(&format!("{r}/")));
+        if first == "-" || sso || crate::ui::is_file_segment(first) {
             return err_code(code::PATH, format!("prefix {prefix:?} starts with {:?} below the base path: the UI uses that path for its pages and files", format!("{base_path}/{first}")));
         }
         let strategy = match config.permissions.as_deref() {
             None => Strategy::Page,
             Some(text) => Strategy::parse(text).ok_or_else(|| invalid_fault(format!("permissions {text:?} is not \"page\", \"model\" or \"access\"")))?,
         };
-        let label = config.label.as_deref().unwrap_or("admin");
-        check_name("label", label)?;
         let packages = crate::packages::Packages::build(&config.packages)?;
         let origins = crate::frames::origins(&config.frame_origins)?;
         let ui_csp = crate::ui::policy(&base_path, !packages.is_empty(), &origins)?;
@@ -728,7 +743,7 @@ impl Site {
             if c.set_password && config.user_table.as_deref() != Some(schema.model(idx).ir.table.as_str()) {
                 return invalid(format!("{}: \u{1}set_password\u{2} needs the auth user model", c.model));
             }
-            let mut built = resource(&schema, idx, c, strategy, label, &global, &mut warnings)?;
+            let mut built = resource(&schema, idx, c, strategy, &global, &mut warnings)?;
             built.frames = crate::frames::build(&c.frames, &origins, &base_path, Some((&schema, idx)))?;
             crate::frames::check_fieldsets(&built)?;
             resources.push(built);
@@ -749,11 +764,19 @@ impl Site {
                 (Some(g), true) if !seen_group(&resources, g, &r.name) => groups.push(g.clone()),
                 _ => {}
             }
-            if r.name == "auth" {
-                return invalid(format!("{}: its page {} is the path of the single sign-on routes", r.name, key::url(&base_path, &r.name, "").trim_end_matches('/')));
+            let path = r.path();
+            if path == "auth/start" || path == "auth/callback" || crate::ui::is_file_segment(&r.label) {
+                return invalid(format!("{}: its page {} is the path of the single sign-on routes or of a UI file", r.name, key::url(&base_path, &path, "").trim_end_matches('/')));
             }
-            if r.name == first {
-                return invalid(format!("{}: its page {} is, or holds, the API prefix", r.name, key::url(&base_path, &r.name, "").trim_end_matches('/')));
+            let below = prefix.strip_prefix(base_path.as_str()).and_then(|p| p.strip_prefix('/')).unwrap_or_default();
+            if below == path || below.starts_with(&format!("{path}/")) || path.starts_with(&format!("{below}/")) {
+                return invalid(format!("{}: its page {} is, or holds, the API prefix", r.name, key::url(&base_path, &path, "").trim_end_matches('/')));
+            }
+        }
+        let mut paths = BTreeSet::new();
+        for r in &resources {
+            if !paths.insert(r.path()) {
+                return invalid(format!("{}: its page {} is the page of another resource", r.name, key::url(&base_path, &r.path(), "").trim_end_matches('/')));
             }
         }
         let links: Vec<Vec<Link>> = resources.iter().map(|r| links_of(&schema, &resources, r)).collect();
@@ -779,7 +802,7 @@ impl Site {
             resources[r].relations = built;
         }
         for (i, c) in configs.iter().enumerate() {
-            let built = inlines_of(&schema, &resources, i, c, strategy, label, &global, &mut warnings)?;
+            let built = inlines_of(&schema, &resources, i, c, strategy, &global, &mut warnings)?;
             resources[i].inlines = built;
         }
         for r in &resources {
@@ -1023,7 +1046,7 @@ fn inline_relation<'a>(schema: &'a Schema, parent: &Resource, child: usize, via:
 
 /// The inlines of resource `i`: the page of each child with its wrapper, checked.
 #[allow(clippy::too_many_arguments)]
-fn inlines_of(schema: &Schema, resources: &[Resource], i: usize, config: &ResourceConfig, strategy: Strategy, site_label: &str, global: &crate::form::Global, warnings: &mut Vec<String>) -> Result<Vec<Inline>, Fault> {
+fn inlines_of(schema: &Schema, resources: &[Resource], i: usize, config: &ResourceConfig, strategy: Strategy, global: &crate::form::Global, warnings: &mut Vec<String>) -> Result<Vec<Inline>, Fault> {
     let parent = &resources[i];
     let mut out: Vec<Inline> = Vec::new();
     for c in &config.inlines {
@@ -1044,7 +1067,7 @@ fn inlines_of(schema: &Schema, resources: &[Resource], i: usize, config: &Resour
                 &default
             }
         };
-        let mut inline_resource = resource(schema, child, page, strategy, site_label, global, warnings)?;
+        let mut inline_resource = resource(schema, child, page, strategy, global, warnings)?;
         if !inline_resource.files.is_empty() {
             return invalid(format!("{at}: file fields are not edited in an inline: leave files out of the page of {}", c.model));
         }
@@ -1183,7 +1206,7 @@ fn concrete(m: &monorm_core::schema::Model) -> bool {
 
 impl ResourceConfig {
     fn of(model: &str) -> ResourceConfig {
-        ResourceConfig { model: model.to_owned(), list: ListConfig::default(), allow: None, perms: None, label: None, title: None, group: None, icon: None, field_permissions: Vec::new(), see: BTreeMap::new(), change: BTreeMap::new(), actions: Vec::new(), bulk_delete: true, set_password: false, banners: None, queryset: None, can: BTreeMap::new(), check_messages: BTreeMap::new(), service: Default::default(), inputs: Vec::new(), allow_protected_writes: false, host_behavior: false, form: None, readonly: Vec::new(), views: BTreeMap::new(), widgets: BTreeMap::new(), form_component: None, detail_tabs: Vec::new(), frames: Vec::new(), fieldsets: Vec::new(), relations: BTreeMap::new(), files: Vec::new(), inlines: Vec::new() }
+        ResourceConfig { model: model.to_owned(), list: ListConfig::default(), allow: None, perms: None, title: None, group: None, icon: None, field_permissions: Vec::new(), see: BTreeMap::new(), change: BTreeMap::new(), actions: Vec::new(), bulk_delete: true, set_password: false, banners: None, queryset: None, can: BTreeMap::new(), check_messages: BTreeMap::new(), service: Default::default(), inputs: Vec::new(), allow_protected_writes: false, host_behavior: false, form: None, readonly: Vec::new(), views: BTreeMap::new(), widgets: BTreeMap::new(), form_component: None, detail_tabs: Vec::new(), frames: Vec::new(), fieldsets: Vec::new(), relations: BTreeMap::new(), files: Vec::new(), inlines: Vec::new() }
     }
 }
 
@@ -1200,8 +1223,9 @@ struct PermissionOptions {
     split_delete: bool,
 }
 
-fn permission_options(name: &str, config: &ResourceConfig, field_names: &[String], strategy: Strategy, site_label: &str) -> Result<PermissionOptions, Fault> {
-    let label = config.label.clone().unwrap_or_else(|| site_label.to_owned());
+fn permission_options(name: &str, app: &str, config: &ResourceConfig, field_names: &[String], strategy: Strategy) -> Result<PermissionOptions, Fault> {
+    // A model with no app (a schema outside `[apps]`) keeps the label `admin`.
+    let label = if app.is_empty() { "admin".to_owned() } else { app.to_owned() };
     check_name("label", &label)?;
     let mut allow = Vec::new();
     for text in config.allow.clone().unwrap_or_else(|| Op::ALL.iter().map(|o| o.name().to_owned()).collect()) {
@@ -1260,7 +1284,7 @@ fn permission_options(name: &str, config: &ResourceConfig, field_names: &[String
     Ok(PermissionOptions { label, allow, split_delete })
 }
 
-fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Strategy, site_label: &str, global: &crate::form::Global, warnings: &mut Vec<String>) -> Result<Resource, Fault> {
+fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Strategy, global: &crate::form::Global, warnings: &mut Vec<String>) -> Result<Resource, Fault> {
     let list = &config.list;
     let model = schema.model(idx);
     let name = schema.model_label(idx);
@@ -1270,7 +1294,7 @@ fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Stra
             field_names.push(n.clone());
         }
     }
-    let PermissionOptions { label, allow, split_delete } = permission_options(&name, config, &field_names, strategy, site_label)?;
+    let PermissionOptions { label, allow, split_delete } = permission_options(&name, &model.ir.app, config, &field_names, strategy)?;
     let extras = extra_columns(schema, idx, &name, list)?;
     let extra = |n: &str| extras.columns.iter().find(|e| e.label == n).cloned();
     let mut columns = match &list.columns {

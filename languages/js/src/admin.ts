@@ -129,8 +129,6 @@ export interface AdminOptions {
   /** The API prefix; it must sit under the base path. */
   readonly prefix?: string;
   readonly permissions?: PermissionStrategy;
-  /** The label of the permission names (`admin` by default). */
-  readonly label?: string;
   /** Role name to pattern grants (`{ support: ["orders.*", "-shops.see_credential"] }`) that `seedRoles` writes to the auth tables. */
   readonly roles?: Readonly<Record<string, readonly string[]>>;
   /** The name, logo, colors, header links and environment label of the UI. */
@@ -769,7 +767,6 @@ export class Admin {
   basePath: string;
   readonly #resources = new Map<string, { model: AnyModel; config: ResourceConfig }>();
   readonly #strategy: PermissionStrategy;
-  readonly #label: string;
   readonly #roles: Record<string, string[]>;
   readonly #widgets: Record<string, string> | undefined;
   readonly #groups: string[];
@@ -793,7 +790,6 @@ export class Admin {
     this.basePath = options.basePath ?? DEFAULT_BASE_PATH;
     this.prefix = options.prefix;
     this.#strategy = options.permissions ?? "page";
-    this.#label = options.label ?? "admin";
     this.#widgets = options.widgets === undefined ? undefined : structuredClone(options.widgets);
     this.#groups = [...(options.groups ?? [])];
     this.#groupIcons = options.groupIcons;
@@ -853,7 +849,6 @@ export class Admin {
       base_path: this.basePath,
       ...(this.prefix === undefined ? {} : { prefix: this.prefix }),
       permissions: this.#strategy,
-      label: this.#label,
       resources,
       ...(this.#storage === undefined ? {} : { storage: true }),
       ...(resources.some((r) => r["set_password"]) ? { user_table: authUserTable(registry) } : {}),
@@ -896,7 +891,6 @@ export class Admin {
       ...(config.icon === undefined ? {} : { icon: config.icon }),
       ...(config.allow === undefined ? {} : { allow: [...config.allow] }),
       ...(config.perms === undefined ? {} : { perms: [...config.perms] }),
-      ...(config.label === undefined ? {} : { label: config.label }),
       ...(config.fieldPermissions === undefined ? {} : { field_permissions: [...config.fieldPermissions] }),
       ...(config.see === undefined ? {} : { see: config.see }),
       ...(config.change === undefined ? {} : { change: config.change }),

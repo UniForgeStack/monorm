@@ -220,7 +220,7 @@ test("monorm admin sync permissions names a schema without auth models", () => {
 test("monorm admin sync permissions seeds the roles of the admin and a second run adds none", () => {
   const { dir, url } = project(true, AUTH_SCHEMA);
   const file = join(dir, "admin.ts");
-  writeFileSync(file, readFileSync(file, "utf8").replace("new Admin()", 'new Admin(undefined, { roles: { reader: ["admin.access", "admin.read_*"] } })'));
+  writeFileSync(file, readFileSync(file, "utf8").replace("new Admin()", 'new Admin(undefined, { roles: { reader: ["admin.access", "admin.read_*", "auth.read_*"] } })'));
   const first = cli(["admin", "sync-permissions"], dir, url);
   assert.equal(first.code, 0, first.err);
   assert.match(first.out, /roles: 1 created, 10 grants added/);

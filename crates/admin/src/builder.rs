@@ -17,7 +17,7 @@ use crate::site_config::{BrandConfig, Handles, SwitcherConfig, ThemeConfig};
 
 /// The keys of a page that the user sets, in snake case. A host spells them its own way.
 pub(crate) const RESOURCE_KEYS: &[&str] = &[
-    "list", "title", "group", "icon", "allow", "perms", "label", "field_permissions", "see", "change", "actions", "queryset", "can", "check_messages", "form",
+    "list", "title", "group", "icon", "allow", "perms", "field_permissions", "see", "change", "actions", "queryset", "can", "check_messages", "form",
     "readonly", "widgets", "form_component", "detail_tabs", "frames", "fieldsets", "relations", "files", "create", "update", "delete", "inputs",
     "allow_protected_writes", "inlines", "bulk_delete", "set_password", "banners",
 ];
@@ -97,6 +97,9 @@ impl AdminConfigBuilder {
         let check = || -> Result<(), Fault> {
             if self.models.contains(model) {
                 return Err(Fault::new(code::DUPLICATE, format!("{model} is already registered")));
+            }
+            if keys.iter().any(|k| k == "label") {
+                return Err(Fault::new(code::UNKNOWN_OPTION, format!("label is not an option: {}", crate::site::LABEL_RULE)).under(PathPart::Model(model.to_owned())));
             }
             let known = |k: &str| RESOURCE_KEYS.iter().any(|r| spell(r, spelling) == k);
             if let Some(key) = keys.iter().find(|k| !known(k)) {

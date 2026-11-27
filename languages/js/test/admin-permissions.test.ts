@@ -84,37 +84,37 @@ for (const provider of PROVIDERS) {
   test(`each strategy lists its names (${provider})`, () => world(provider, async ({ site, registry, models }) => {
     assert.deepEqual(site.permissions, [
       "admin.access",
-      "admin.read_role",
-      "admin.manage_role",
-      "admin.read_permission",
-      "admin.manage_permission",
+      "auth.read_role",
+      "auth.manage_role",
+      "auth.read_permission",
+      "auth.manage_permission",
       "admin.read_adminlogentry",
       "admin.manage_adminlogentry",
-      "admin.read_userrole",
-      "admin.manage_userrole",
+      "auth.read_userrole",
+      "auth.manage_userrole",
     ]);
-    const model = new Admin(registry, { permissions: "model", label: "staff" });
+    const model = new Admin(registry, { permissions: "model" });
     model.register(models["Role"], { actions: ["export"], fieldPermissions: ["see_name"] });
     assert.deepEqual(model.permissions, [
       "admin.access",
-      "staff.add_role",
-      "staff.change_role",
-      "staff.delete_role",
-      "staff.view_role",
-      "staff.see_name",
-      "staff.export_role",
-      "staff.add_adminlogentry",
-      "staff.change_adminlogentry",
-      "staff.delete_adminlogentry",
-      "staff.view_adminlogentry",
-      "staff.add_permission",
-      "staff.change_permission",
-      "staff.delete_permission",
-      "staff.view_permission",
-      "staff.add_userrole",
-      "staff.change_userrole",
-      "staff.delete_userrole",
-      "staff.view_userrole",
+      "auth.add_role",
+      "auth.change_role",
+      "auth.delete_role",
+      "auth.view_role",
+      "auth.see_name",
+      "auth.export_role",
+      "admin.add_adminlogentry",
+      "admin.change_adminlogentry",
+      "admin.delete_adminlogentry",
+      "admin.view_adminlogentry",
+      "auth.add_permission",
+      "auth.change_permission",
+      "auth.delete_permission",
+      "auth.view_permission",
+      "auth.add_userrole",
+      "auth.change_userrole",
+      "auth.delete_userrole",
+      "auth.view_userrole",
     ]);
     const only = new Admin(registry, { permissions: "access" });
     only.register(models["Role"]);
@@ -124,7 +124,7 @@ for (const provider of PROVIDERS) {
   test(`perms with delete adds a delete name (${provider})`, () => world(provider, async ({ registry, models }) => {
     const split = new Admin(registry);
     split.register(models["Role"], { perms: ["read", "manage", "delete"] });
-    assert.ok(split.permissions.includes("admin.delete_role"));
+    assert.ok(split.permissions.includes("auth.delete_role"));
   }));
 
   test(`a wrong permission option is an admin config error (${provider})`, () => world(provider, async ({ site, registry, models }) => {
@@ -142,6 +142,11 @@ for (const provider of PROVIDERS) {
     assert.throws(() => site.register(models["User"], { bogus: 1 } as never), /unknown option/);
   }));
 
+  test(`the label setting is an error because the app label decides (${provider})`, () => world(provider, async ({ site, registry, models }) => {
+    assert.throws(() => new Admin(registry).register(models["Role"], { label: "staff" } as never), /label is not an option.*app of the model/);
+    assert.equal(site.permissions.includes("auth.read_role"), true);
+  }));
+
   test(`sync creates the names once and reports stale names without deleting them (${provider})`, () => world(provider, async ({ site, db, models }) => {
     const first = await site.syncPermissions(db);
     assert.deepEqual([first.created, first.stale], [9, []]);
@@ -157,8 +162,8 @@ for (const provider of PROVIDERS) {
 
   test(`a role grant reads and a missing grant is a 403 with an audit row (${provider})`, () => world(provider, async ({ site, db, models }) => {
     await site.syncPermissions(db);
-    const ann = await grant(db, models, "ann", ["admin.access", "admin.read_role"]);
-    const bob = await grant(db, models, "bob", ["admin.read_role"]);
+    const ann = await grant(db, models, "ann", ["admin.access", "auth.read_role"]);
+    const bob = await grant(db, models, "bob", ["auth.read_role"]);
     assert.equal((await site.testClient(db, { user: { key: ann } }).get(ROLES)).status, 200);
     assert.equal((await site.testClient(db, { user: { key: ann } }).get("/admin/api/resources/auth.Permission")).status, 403);
     assert.equal((await site.testClient(db, { user: { key: bob } }).get(ROLES)).status, 403);
@@ -170,12 +175,12 @@ for (const provider of PROVIDERS) {
 
   test(`manage includes read and model view or change reads (${provider})`, () => world(provider, async ({ site, registry, db, models }) => {
     await site.syncPermissions(db);
-    const ann = await grant(db, models, "ann", ["admin.access", "admin.manage_role"]);
+    const ann = await grant(db, models, "ann", ["admin.access", "auth.manage_role"]);
     assert.equal((await site.testClient(db, { user: { key: ann } }).get(ROLES)).status, 200);
     const model = new Admin(registry, { permissions: "model" });
     model.register(models["Role"]);
     await model.syncPermissions(db);
-    const bob = await grant(db, models, "bob", ["admin.access", "admin.change_role"]);
+    const bob = await grant(db, models, "bob", ["admin.access", "auth.change_role"]);
     assert.equal((await model.testClient(db, { user: { key: bob } }).get(ROLES)).status, 200);
     assert.equal((await model.testClient(db, { user: { key: ann } }).get(ROLES)).status, 403);
   }));
@@ -194,7 +199,7 @@ for (const provider of PROVIDERS) {
 
   test(`the grants cost one statement for a user and none for a superuser (${provider})`, () => world(provider, async ({ site, db, models }) => {
     await site.syncPermissions(db);
-    const ann = await grant(db, models, "ann", ["admin.access", "admin.read_role"]);
+    const ann = await grant(db, models, "ann", ["admin.access", "auth.read_role"]);
     const root = await site.testClient(db, { user: { is_superuser: true } }).get(ROLES);
     const plain = await site.testClient(db, { user: { key: ann } }).get(ROLES);
     assert.equal(plain.queries, root.queries + 1);
@@ -202,18 +207,18 @@ for (const provider of PROVIDERS) {
 
   test(`metadata has only what the user can use and the filtered names (${provider})`, () => world(provider, async ({ site, db, models }) => {
     await site.syncPermissions(db);
-    const ann = await grant(db, models, "ann", ["admin.access", "admin.read_role", "admin.manage_permission"]);
+    const ann = await grant(db, models, "ann", ["admin.access", "auth.read_role", "auth.manage_permission"]);
     let body = (await site.testClient(db, { user: { key: ann } }).get(LIST)).json();
     assert.deepEqual(body.resources.map((r: Loose) => r.name), ["auth.Role", "auth.Permission"]);
-    assert.deepEqual(body.permissions, ["admin.access", "admin.read_role", "admin.manage_permission"]);
-    const bob = await grant(db, models, "bob", ["admin.access", "admin.read_role"]);
+    assert.deepEqual(body.permissions, ["admin.access", "auth.read_role", "auth.manage_permission"]);
+    const bob = await grant(db, models, "bob", ["admin.access", "auth.read_role"]);
     body = (await site.testClient(db, { user: { key: bob } }).get(LIST)).json();
     assert.deepEqual(body.resources.map((r: Loose) => r.name), ["auth.Role"]);
     assert.equal((await site.testClient(db, { user: { key: 999 } }).get(LIST)).status, 403);
   }));
 
   test(`pattern grants seed roles and a second run changes nothing (${provider})`, () => world(provider, async ({ registry, db, models }) => {
-    const seeded = new Admin(registry, { roles: { support: ["admin.*", "-admin.manage_*"], reader: ["admin.read_role"] } });
+    const seeded = new Admin(registry, { roles: { support: ["admin.*", "auth.*", "-admin.manage_*", "-auth.manage_*"], reader: ["auth.read_role"] } });
     seeded.register(models["Role"]);
     seeded.register(models["Permission"]);
     await seeded.syncPermissions(db);
@@ -232,10 +237,10 @@ for (const provider of PROVIDERS) {
     const typo = new Admin(registry, { roles: { support: ["orders.*"] } });
     typo.register(models["Role"]);
     await assert.rejects(typo.seedRoles(db), (e: Error) => e instanceof AdminConfigError && e.message.includes("matches no permission name"));
-    const brackets = new Admin(registry, { roles: { support: ["admin.[ar]*"] } });
+    const brackets = new Admin(registry, { roles: { support: ["auth.[ar]*"] } });
     brackets.register(models["Role"]);
     await assert.rejects(brackets.seedRoles(db), (e: Error) => e instanceof AdminConfigError && e.message.includes("has [ or ]") && (e as AdminConfigError).code === "config.role_grant");
-    const unsynced = new Admin(registry, { roles: { support: ["admin.read_role"] } });
+    const unsynced = new Admin(registry, { roles: { support: ["auth.read_role"] } });
     unsynced.register(models["Role"]);
     await assert.rejects(unsynced.seedRoles(db), (e: Error) => e instanceof AdminConfigError && e.message.includes("sync-permissions"));
   }));

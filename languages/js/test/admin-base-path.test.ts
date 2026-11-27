@@ -96,7 +96,7 @@ for (const provider of PROVIDERS) {
     assert.ok(exported.text.includes("editors") && exported.text.includes("ops"));
     assert.deepEqual((await client.get(`${api}/routes/reports/summary`)).json(), { rows: 2 });
     assert.notEqual((await client.get("/admin/api/resources/auth.Role")).status, 200);
-    assert.equal(site.url(w.models["Role"], 1), "/bundler/admin/auth.Role/1");
+    assert.equal(site.url(w.models["Role"], 1), "/bundler/admin/auth/role/1");
   }));
 
   test(`two sites on one host keep their own cookie paths and sessions (${provider})`, () => world(provider, async (w) => {
@@ -126,7 +126,7 @@ for (const provider of PROVIDERS) {
     assert.match(checkError(siteAt(w, { basePath: "/a/../b" })), /empty or dot segment/);
     assert.match(checkError(siteAt(w, { basePath: "/bundler/admin", prefix: "/other/api" })), /must sit under the base path/);
     assert.match(checkError(siteAt(w, { basePath: "/bundler/admin", prefix: "/bundler/admin" })), /path of the UI/);
-    assert.match(checkError(siteAt(w, { basePath: "/bundler/admin", prefix: "/bundler/admin/auth.Role/v1" })), /API prefix/);
+    assert.match(checkError(siteAt(w, { basePath: "/bundler/admin", prefix: "/bundler/admin/auth/role/v1" })), /API prefix/);
     for (const taken of ["assets", "shared", "index.html", "-", "-/login"]) {
       assert.match(checkError(siteAt(w, { basePath: "/bundler/admin", prefix: `/bundler/admin/${taken}` })), /for its pages and files/, taken);
     }

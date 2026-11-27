@@ -80,7 +80,7 @@ async def test_a_site_at_a_base_path_serves_list_detail_write_export_and_a_custo
     assert {"editors", "ops"} <= {cell for row in csv.reader(io.StringIO(exported.text, newline="")) for cell in row}
     assert (await client.get(f"{api}/routes/reports/summary")).json() == {"rows": 2}
     assert (await client.get("/admin/api/resources/auth.Role")).status != 200
-    assert site.url(models["Role"], 1) == "/bundler/admin/auth.Role/1"
+    assert site.url(models["Role"], 1) == "/bundler/admin/auth/role/1"
 
 
 async def test_two_sites_on_one_host_keep_their_own_cookie_paths_and_sessions(world):
@@ -117,7 +117,7 @@ async def test_check_names_a_bad_base_path_and_a_prefix_outside_the_base(world):
     assert "empty or dot segment" in check_error(site_at(registry, models, "/a/../b"))
     assert "must sit under the base path" in check_error(site_at(registry, models, "/bundler/admin", prefix="/other/api"))
     assert "path of the UI" in check_error(site_at(registry, models, "/bundler/admin", prefix="/bundler/admin"))
-    assert "API prefix" in check_error(site_at(registry, models, "/bundler/admin", prefix="/bundler/admin/auth.Role/v1"))
+    assert "API prefix" in check_error(site_at(registry, models, "/bundler/admin", prefix="/bundler/admin/auth/role/v1"))
     for taken in ["assets", "shared", "index.html", "-", "-/login"]:
         assert "for its pages and files" in check_error(site_at(registry, models, "/bundler/admin", prefix=f"/bundler/admin/{taken}")), taken
     assert site_at(registry, models, "/bundler/admin", prefix="/bundler/admin/back").check() == []

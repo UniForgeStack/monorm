@@ -7,7 +7,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from ".
 import { cell, type Zone } from "./format";
 import { Link, detailUrl, listUrl } from "./router";
 
-const LOG = "AdminLogEntry";
+const LOG = "admin.AdminLogEntry";
 const SHOWN = ["at", "user_key", "action", "resource", "record_label"];
 
 /** The groups of the sidebar as cards, and the last audit rows that this user may read. */
