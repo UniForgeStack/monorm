@@ -2406,10 +2406,10 @@ fn a_run_names_the_table_and_column_that_a_rename_started_from_even_when_a_later
         LOp::RenameField { model: "Article".into(), from: "title".into(), to: "headline".into() },
         LOp::AlterField { model: "Article".into(), name: "headline".into(), set: serde_json::from_value(json!({"column": "headline"})).unwrap() },
     ];
-    let renames = logical::run_renames(&old, &ops);
+    let renames = logical::run_renames(&old, &ops, &Default::default());
     assert_eq!(renames.tables.get("articles").map(String::as_str), Some("posts"));
     assert_eq!(renames.columns.get(&("articles".to_owned(), "headline".to_owned())).map(String::as_str), Some("title"));
-    assert!(logical::run_renames(&old, &[]).tables.is_empty());
+    assert!(logical::run_renames(&old, &[], &Default::default()).tables.is_empty());
 }
 
 /// The physical change from `before` to `after` for PostgreSQL, with no operation hints: only the tags can name a rename.
@@ -2478,8 +2478,79 @@ fn move_model_keeps_the_table_and_gives_no_sql() {
     assert_eq!(model["table"], "posts");
     let lowering = logical::Lowering::of(&serde_json::from_value::<SchemaIr>(post_with(vec![id()], json!({}))).unwrap(), &[]).unwrap();
     let previous = snapshot(&lowering.schema(&old).unwrap()).unwrap();
-    let prepared = prepare_with(&lowering.schema(&moved).unwrap(), &previous, false, Some(&logical::run_renames(&old, &[LOp::MoveModel { from: "Post".into(), to: "blog.Post".into() }]))).unwrap();
+    let prepared = prepare_with(&lowering.schema(&moved).unwrap(), &previous, false, Some(&logical::run_renames(&old, &[LOp::MoveModel { from: "Post".into(), to: "blog.Post".into() }], &Default::default()))).unwrap();
     assert!(pg_ops(&previous, &prepared).unwrap().0.is_empty());
+}
+
+fn apps_ir(models: Value, prefixes: Value) -> Value {
+    json!({"models": models, "app_prefixes": prefixes})
+}
+
+fn invoice(app: &str, table: &str) -> Value {
+    json!({"name": "Invoice", "app": app, "table": table, "fields": [id(), field("total", "int")]})
+}
+
+#[test]
+fn a_state_names_models_by_identity_and_holds_no_table_prefix() {
+    let ir = apps_ir(json!([invoice("orders", "ord_invoice"), invoice("billing", "invoice")]), json!({"orders": "ord_"}));
+    let st = state(ir.clone());
+    let names: Vec<_> = st.models.iter().map(|m| m["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["billing.Invoice", "orders.Invoice"]);
+    assert!(st.models.iter().all(|m| m.get("table").is_none() && m.get("app").is_none() && m.get("unprefixed").is_none()), "{:?}", st.models);
+    let lowering = logical::Lowering::of(&serde_json::from_value::<SchemaIr>(ir).unwrap(), &[]).unwrap();
+    let back = lowering.ir(&st).unwrap();
+    let tables: Vec<_> = back.models.iter().map(|m| (m.identity(), m.table.clone())).collect();
+    assert_eq!(tables, [("billing.Invoice".to_owned(), "invoice".to_owned()), ("orders.Invoice".to_owned(), "ord_invoice".to_owned())]);
+    assert_eq!(back.app_prefixes.get("orders").map(String::as_str), Some("ord_"));
+}
+
+#[test]
+fn a_table_outside_the_prefix_of_its_app_survives_the_round_trip() {
+    let ir = apps_ir(json!([invoice("orders", "legacy_invoice")]), json!({"orders": "ord_"}));
+    let st = state(ir.clone());
+    assert_eq!(st.models[0]["table"], "legacy_invoice");
+    assert_eq!(st.models[0]["unprefixed"], true);
+    let lowering = logical::Lowering::of(&serde_json::from_value::<SchemaIr>(ir).unwrap(), &[]).unwrap();
+    assert_eq!(lowering.ir(&st).unwrap().models[0].table, "legacy_invoice");
+}
+
+#[test]
+fn makemigrations_writes_a_move_when_a_model_changes_app_and_keeps_its_table() {
+    // apps-guide.md, "Split one app into two": `Invoice` leaves `orders` for `billing`; no prefix on either app.
+    let old = state(apps_ir(json!([invoice("orders", "invoice")]), json!({})));
+    let new_ir = apps_ir(json!([invoice("billing", "invoice")]), json!({}));
+    let new = state(new_ir.clone());
+    let hints = logical::Hints::of(&serde_json::from_value::<SchemaIr>(new_ir.clone()).unwrap());
+    let ops = logical::diff(&old, &new, &hints);
+    assert_eq!(ops, vec![LOp::MoveModel { from: "orders.Invoice".into(), to: "billing.Invoice".into() }]);
+    let mut replayed = old.clone();
+    for op in &ops { logical::apply(&mut replayed, op); }
+    assert_eq!(replayed, new);
+    let lowering = logical::Lowering::of(&serde_json::from_value::<SchemaIr>(new_ir).unwrap(), &[]).unwrap();
+    let previous = snapshot(&lowering.schema(&old).unwrap()).unwrap();
+    let prepared = prepare_with(&lowering.schema(&new).unwrap(), &previous, false, Some(&logical::run_renames(&old, &ops, &lowering.prefixes))).unwrap();
+    assert!(pg_ops(&previous, &prepared).unwrap().0.is_empty());
+}
+
+#[test]
+fn a_move_between_prefixed_apps_keeps_the_table_of_the_database() {
+    // `orders` has the prefix `ord_`, `billing` has `bill_`; the new model maps back to the old table.
+    let prefixes = json!({"orders": "ord_", "billing": "bill_"});
+    let old = state(apps_ir(json!([invoice("orders", "ord_invoice")]), prefixes.clone()));
+    let new_ir = apps_ir(json!([{"name": "Invoice", "app": "billing", "table": "bill_ord_invoice", "mapped": true, "fields": [id(), field("total", "int")]}]), prefixes);
+    // The prefix of `billing` would give `bill_ord_invoice`: this is a different table, so there is no move.
+    let hints = logical::Hints::of(&serde_json::from_value::<SchemaIr>(new_ir.clone()).unwrap());
+    let ops = logical::diff(&old, &state(new_ir), &hints);
+    assert!(ops.iter().all(|op| !matches!(op, LOp::MoveModel { .. })), "{ops:?}");
+    // A model that keeps its database table through an unprefixed marker moves, and an alter sets the new state.
+    let new_ir = apps_ir(json!([{"name": "Invoice", "app": "billing", "table": "ord_invoice", "fields": [id(), field("total", "int")]}]), json!({"orders": "ord_", "billing": "bill_"}));
+    let new = state(new_ir.clone());
+    let hints = logical::Hints::of(&serde_json::from_value::<SchemaIr>(new_ir).unwrap());
+    let ops = logical::diff(&old, &new, &hints);
+    assert!(matches!(ops.first(), Some(LOp::MoveModel { .. })), "{ops:?}");
+    let mut replayed = old.clone();
+    for op in &ops { logical::apply(&mut replayed, op); }
+    assert_eq!(replayed, new);
 }
 
 #[test]
@@ -2488,5 +2559,5 @@ fn an_explicit_map_equal_to_the_default_table_stays_in_the_state() {
     assert!(plain.models[0].get("table").is_none());
     let mapped = state(json!({"models": [{"name": "Book", "table": "book", "mapped": true, "fields": [id()]}]}));
     assert_eq!(mapped.models[0]["table"], "book");
-    assert_eq!(logical::denormalize(&mapped)["models"][0]["table"], "book");
+    assert_eq!(logical::denormalize(&mapped, &Default::default())["models"][0]["table"], "book");
 }

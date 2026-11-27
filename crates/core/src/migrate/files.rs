@@ -548,7 +548,7 @@ mod tests {
     fn run_code_cannot_be_outside_a_transaction() {
         let dir = temp();
         put(&dir, "0001_a", &file(r#"{"run_code": {"python": "fix.py:run", "reverse": "noop"}, "atomic": false}"#));
-        let lowering = super::logical::Lowering { dialect: crate::dialect::Dialect::Postgres, extensions: vec![], settings: Default::default(), language: None };
+        let lowering = super::logical::Lowering { dialect: crate::dialect::Dialect::Postgres, extensions: vec![], settings: Default::default(), prefixes: Default::default(), language: None };
         let e = crate::migrate::render_migration(&lowering, &dir, "0001_a", Direction::Up).unwrap_err();
         assert!(e.contains("run_code cannot be"), "{e}");
     }

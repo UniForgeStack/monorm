@@ -304,11 +304,11 @@ fn drop_equal_sql(project: &logical::Project, previous: &logical::State, list: V
         let lowering = &project.lowering;
         let before = snapshot(&lowering.schema(previous)?)?;
         let after = lowering.schema(&project.state)?;
-        let p = prepare_with(&after, &before, false, Some(&logical::run_renames(previous, &list)))?;
+        let p = prepare_with(&after, &before, false, Some(&logical::run_renames(previous, &list, &lowering.prefixes)))?;
         Ok(after.models.iter().filter(|m| {
             before.tables.iter().find(|t| t.name == m.table()).zip(p.current.tables.iter().find(|t| t.name == m.table()))
                 .is_some_and(|(a, b)| a.checks == b.checks && a.indexes == b.indexes && a.exclusions == b.exclusions)
-        }).map(|m| crate::model_ref::identity("", &m.ir.name)).collect())
+        }).map(|m| m.ir.identity()).collect())
     };
     let Ok(same) = equal() else { return list };
     list.into_iter().filter(|op| objects(op).is_none_or(|m| !same.contains(&m))).collect()

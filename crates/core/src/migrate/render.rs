@@ -181,7 +181,7 @@ fn schema_steps(lowering: &Lowering, ops: &[LOp], before: &State, after: &State,
     let at = |e: String| format!("{name}: operation {number}: {e}");
     if ops.is_empty() { return Ok(vec![]); }
     let previous = super::snapshot(&lowering.schema(before).map_err(at)?).map_err(at)?;
-    let renames = logical::run_renames(before, ops);
+    let renames = logical::run_renames(before, ops, &lowering.prefixes);
     let after_schema = lowering.schema(after).map_err(at)?;
     let p = super::prepare_with(&after_schema, &previous, false, Some(&renames)).map_err(at)?;
     let online = move |_: &Op| pg::Online { concurrently: !atomic };

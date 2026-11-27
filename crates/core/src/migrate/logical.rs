@@ -15,15 +15,23 @@ use serde_json::{Map, Value};
 use crate::dialect::Dialect;
 use crate::ir::SchemaIr;
 
-/// The identity that a model has in a migration file.
-/// Every write and read of a model name goes through this function; the label of the app joins it with the apps.
-pub fn identity(model: &str) -> String {
-    crate::model_ref::identity("", model)
+/// The label and the plain name of a model identity; the label is empty for a model with no app.
+fn split_identity(identity: &str) -> (&str, &str) {
+    identity.split_once('.').unwrap_or(("", identity))
 }
 
-/// The table of a model with no explicit table name.
-fn default_table(model: &str) -> String {
-    model.to_lowercase()
+/// The table of a model with no explicit table name, before the prefix of its app.
+fn default_table(identity: &str) -> String {
+    split_identity(identity).1.to_lowercase()
+}
+
+/// The table that the database holds for the model `m` of a state: the table of the state, after the prefix of its app.
+/// A model with `unprefixed` keeps a table that does not start with the prefix of its app, so the prefix does not apply.
+fn physical_table(m: &Value, prefixes: &BTreeMap<String, String>) -> String {
+    let name = name_of(m);
+    let table = m.get("table").and_then(Value::as_str).map_or_else(|| default_table(name), str::to_owned);
+    if m.get("unprefixed") == Some(&Value::Bool(true)) { return table; }
+    format!("{}{table}", prefixes.get(split_identity(name).0).map_or("", String::as_str))
 }
 
 /// The behavior keys that the passes of the `storage` phase and later own, or that hold a runtime copy of the logical state.
@@ -87,7 +95,8 @@ fn storage_residue(ir: &SchemaIr) -> Result<Option<Value>, String> {
     let Some(storage) = &ir.behavior.storage else { return Ok(None) };
     let mut plain = ir.models.clone();
     for model in &mut plain {
-        model.fields.retain(|f| !ir.behavior.result_fields.iter().any(|r| r.model == model.name && r.field == f.name));
+        let id = model.identity();
+        model.fields.retain(|f| !ir.behavior.result_fields.iter().any(|r| r.model == id && r.field == f.name));
     }
     let sorted = |models: &[crate::ir::ModelIr]| -> Result<Vec<Value>, String> {
         let mut list = models.iter().map(|m| serde_json::to_value(m).map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>()?;
@@ -123,9 +132,10 @@ fn restore_hidden(ir: &SchemaIr) -> Option<SchemaIr> {
     let storage = ir.behavior.storage.as_ref()?;
     let mut out = None;
     for (i, model) in ir.models.iter().enumerate() {
-        let Some(physical) = storage.models.iter().find(|m| m.name == model.name) else { continue };
-        let declared = |f: &str| ir.behavior.result_fields.iter().any(|r| r.model == model.name && r.field == f)
-            || ir.behavior.field_storage.iter().any(|s| s.model == model.name && s.field == f);
+        let id = model.identity();
+        let Some(physical) = storage.models.iter().find(|m| m.identity() == id) else { continue };
+        let declared = |f: &str| ir.behavior.result_fields.iter().any(|r| r.model == id && r.field == f)
+            || ir.behavior.field_storage.iter().any(|s| s.model == id && s.field == f);
         let hidden: std::collections::BTreeSet<String> = physical.fields.iter()
             .filter(|f| !declared(&f.name) && !model.fields.iter().any(|l| l.name == f.name))
             .map(|f| f.name.clone())
@@ -152,17 +162,22 @@ pub fn normalize(ir: &SchemaIr) -> Result<State, String> {
     for model in &mut models {
         let Some(m) = model.as_object_mut() else { continue };
         for key in MODEL_DROPPED { m.remove(key); }
-        let name = m.get("name").and_then(Value::as_str).unwrap_or("").to_owned();
-        m.insert("name".into(), Value::String(identity(&name)));
+        // The state names a model by its identity, and the app is part of it. The table has no prefix: the lowering adds it.
+        let app = m.remove("app").and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+        let name = crate::model_ref::identity(&app, m.get("name").and_then(Value::as_str).unwrap_or(""));
+        m.insert("name".into(), Value::String(name.clone()));
+        if let (Some(prefix), Some(Value::String(table))) = (ir.app_prefixes.get(&app).filter(|p| !p.is_empty()), m.get_mut("table")) {
+            match table.strip_prefix(prefix.as_str()) {
+                Some(rest) => *table = rest.to_owned(),
+                None => { m.insert("unprefixed".into(), Value::Bool(true)); }
+            }
+        }
         // A model keeps its table when the schema writes `@@map`, even when it equals the default name.
         if m.get("table").and_then(Value::as_str) == Some(default_table(&name).as_str()) && m.get("mapped") != Some(&Value::Bool(true)) { m.remove("table"); }
         for key in ["fields", "relations"] {
             for item in m.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
                 if let Some(o) = item.as_object_mut() {
                     o.remove("renamed_from");
-                    if key == "relations" {
-                        if let Some(Value::String(t)) = o.get("target") { let t = identity(t); o.insert("target".into(), Value::String(t)); }
-                    }
                 }
             }
         }
@@ -185,7 +200,6 @@ pub fn normalize(ir: &SchemaIr) -> Result<State, String> {
             for mut d in list {
                 if let Some(o) = d.as_object_mut() {
                     o.remove("location");
-                    if let Some(Value::String(m)) = o.get("model") { let m = identity(m); o.insert("model".into(), Value::String(m)); }
                     if o.get("lowered") == Some(&Value::Bool(false)) { o.remove("lowered"); }
                 }
                 attributes.push(d);
@@ -204,14 +218,18 @@ fn attribute_key(a: &Value) -> (String, String, String) {
     (text("model"), text("field"), text("attribute"))
 }
 
-/// The IR JSON of a state, for the passes after the `logical` phase.
-pub fn denormalize(state: &State) -> Value {
+/// The IR JSON of a state, for the passes after the `logical` phase. `prefixes` is the table prefix of each app.
+pub fn denormalize(state: &State, prefixes: &BTreeMap<String, String>) -> Value {
     let mut top = Map::new();
     let mut models = state.models.clone();
     for model in &mut models {
+        let table = physical_table(model, prefixes);
+        let (app, plain) = { let (a, p) = split_identity(name_of(model)); (a.to_owned(), p.to_owned()) };
         let Some(m) = model.as_object_mut() else { continue };
-        let name = m.get("name").and_then(Value::as_str).unwrap_or("").to_owned();
-        m.entry("table").or_insert_with(|| Value::String(default_table(&name)));
+        m.remove("unprefixed");
+        m.insert("table".into(), Value::String(table));
+        if !app.is_empty() { m.insert("app".into(), Value::String(app)); }
+        m.insert("name".into(), Value::String(plain));
     }
     top.insert("models".into(), Value::Array(models));
     top.insert("enums".into(), Value::Array(state.enums.clone()));
@@ -249,14 +267,16 @@ pub struct Hints {
     pub models: BTreeMap<String, String>,
     /// (model, new member name) to the old member name; a field or a relation.
     pub fields: BTreeMap<(String, String), String>,
+    /// The table prefix of each app; a move keeps the table of the database, which includes the prefix.
+    pub prefixes: BTreeMap<String, String>,
 }
 
 impl Hints {
     pub fn of(ir: &SchemaIr) -> Hints {
-        let mut hints = Hints::default();
+        let mut hints = Hints { prefixes: ir.app_prefixes.clone(), ..Hints::default() };
         for m in &ir.models {
-            if let Some(old) = &m.renamed_from { hints.models.insert(identity(&m.name), identity(old)); }
-            for f in &m.fields { if let Some(old) = &f.renamed_from { hints.fields.insert((identity(&m.name), f.name.clone()), old.clone()); } }
+            if let Some(old) = &m.renamed_from { hints.models.insert(m.identity(), crate::model_ref::identity(&m.app, old)); }
+            for f in &m.fields { if let Some(old) = &f.renamed_from { hints.fields.insert((m.identity(), f.name.clone()), old.clone()); } }
         }
         hints
     }
@@ -468,11 +488,8 @@ pub fn apply(state: &mut State, op: &LOp) {
         }
         LOp::DeleteModel { name } => state.models.retain(|m| name_of(m) != name),
         LOp::RenameModel { from, to } | LOp::MoveModel { from, to } => {
-            if let Some(m) = model_mut(state, from) {
-                // A move keeps the table: the name of the model changes, the table does not.
-                if matches!(op, LOp::MoveModel { .. }) && !m.contains_key("table") { m.insert("table".into(), Value::String(default_table(from.rsplit('.').next().unwrap_or(from)))); }
-                m.insert("name".into(), Value::String(to.clone()));
-            }
+            // A move keeps the table of the state, so it keeps the table of the database when both apps have the same prefix.
+            if let Some(m) = model_mut(state, from) { m.insert("name".into(), Value::String(to.clone())); }
             for model in &mut state.models {
                 for r in model.get_mut("relations").and_then(Value::as_array_mut).into_iter().flatten() {
                     if r.get("target").and_then(Value::as_str) == Some(from) { r["target"] = Value::String(to.clone()); }
@@ -543,10 +560,9 @@ pub fn apply(state: &mut State, op: &LOp) {
     }
 }
 
-/// The table of the model `name`.
-pub fn table_of(state: &State, name: &str) -> Option<String> {
-    let m = find_model(state, name)?;
-    Some(m.get("table").and_then(Value::as_str).map_or_else(|| default_table(name), str::to_owned))
+/// The table of the database for the model `name`, after the prefix of its app.
+pub fn table_of(state: &State, name: &str, prefixes: &BTreeMap<String, String>) -> Option<String> {
+    Some(physical_table(find_model(state, name)?, prefixes))
 }
 
 /// The column of the field `field` of the model `model`.
@@ -560,7 +576,7 @@ fn column_of(state: &State, model: &str, field: &str) -> Option<String> {
 /// The renames of a run as the physical differ reads them: new table to the table before the run, and (new table, new column) to the old column.
 /// A model or a field that the run renames twice has its first name as origin.
 /// The tables and columns are read from the state after the run, so an operation that changes a column after its rename still counts.
-pub fn run_renames(before: &State, ops: &[LOp]) -> super::model::Renames {
+pub fn run_renames(before: &State, ops: &[LOp], prefixes: &BTreeMap<String, String>) -> super::model::Renames {
     let mut r = super::model::Renames::default();
     let mut cur = before.clone();
     // Model name now -> table before the run; (model name now, field name now) -> column before the run.
@@ -568,7 +584,7 @@ pub fn run_renames(before: &State, ops: &[LOp]) -> super::model::Renames {
     for op in ops {
         match op {
             LOp::RenameModel { from, to } => {
-                let origin = models.remove(from).or_else(|| table_of(&cur, from));
+                let origin = models.remove(from).or_else(|| table_of(&cur, from, prefixes));
                 if let Some(o) = origin { models.insert(to.clone(), o); }
                 let moved: Vec<_> = fields.keys().filter(|(m, _)| m == from).cloned().collect();
                 for key in moved { if let Some(v) = fields.remove(&key) { fields.insert((to.clone(), key.1), v); } }
@@ -582,10 +598,10 @@ pub fn run_renames(before: &State, ops: &[LOp]) -> super::model::Renames {
         apply(&mut cur, op);
     }
     for (model, old) in models {
-        if let Some(new) = table_of(&cur, &model) { if new != old { r.tables.insert(new, old); } }
+        if let Some(new) = table_of(&cur, &model, prefixes) { if new != old { r.tables.insert(new, old); } }
     }
     for ((model, field), old) in fields {
-        if let (Some(table), Some(new)) = (table_of(&cur, &model), column_of(&cur, &model, &field)) { if new != old { r.columns.insert((table, new), old); } }
+        if let (Some(table), Some(new)) = (table_of(&cur, &model, prefixes), column_of(&cur, &model, &field)) { if new != old { r.columns.insert((table, new), old); } }
     }
     r
 }
@@ -696,6 +712,17 @@ pub fn diff(old: &State, new: &State, hints: &Hints) -> Vec<LOp> {
             let from_kept = find_model(new, from).is_some();
             if from_exists && to_new && !from_kept { push(&mut cur, LOp::RenameModel { from: from.clone(), to: to.to_owned() }); }
         }
+    }
+    // Model moves: the same model name under another app, with the table of the database that the old model had.
+    for m in &new.models {
+        let to = name_of(m);
+        if find_model(&cur, to).is_some() { continue; }
+        let table = physical_table(m, &hints.prefixes);
+        let moved: Vec<String> = cur.models.iter()
+            .filter(|o| split_identity(name_of(o)).1 == split_identity(to).1 && find_model(new, name_of(o)).is_none() && physical_table(o, &hints.prefixes) == table)
+            .map(|o| name_of(o).to_owned())
+            .collect();
+        if let [from] = moved.as_slice() { push(&mut cur, LOp::MoveModel { from: from.clone(), to: to.to_owned() }); }
     }
     // Field renames.
     for m in &new.models {
@@ -868,6 +895,8 @@ pub struct Lowering {
     pub extensions: Vec<(String, PathBuf)>,
     /// The project settings the IR carries: `exempt_roles`, `bypass_roles`, `scope_settings` and `hard_delete_setting`.
     pub settings: Map<String, Value>,
+    /// The table prefix of each app (label to prefix). The state holds no prefix: the lowering adds it to the table of each model.
+    pub prefixes: BTreeMap<String, String>,
     pub language: Option<String>,
 }
 
@@ -876,7 +905,7 @@ impl Lowering {
     pub fn of(ir: &SchemaIr, extensions: &[(String, PathBuf)]) -> Result<Lowering, String> {
         let Value::Object(top) = serde_json::to_value(ir).map_err(|e| e.to_string())? else { return Err("the IR is not an object".into()) };
         let settings = ["exempt_roles", "bypass_roles", "scope_settings", "hard_delete_setting"].iter().filter_map(|k| top.get(*k).map(|v| ((*k).to_owned(), v.clone()))).collect();
-        Ok(Lowering { dialect: ir.dialect, extensions: extensions.to_vec(), settings, language: None })
+        Ok(Lowering { dialect: ir.dialect, extensions: extensions.to_vec(), settings, prefixes: ir.app_prefixes.clone(), language: None })
     }
 
     pub fn with_dialect(&self, dialect: Dialect) -> Lowering {
@@ -892,7 +921,8 @@ impl Lowering {
 
     /// The IR of a state after every pass, for this lowering's dialect.
     pub fn ir(&self, state: &State) -> Result<SchemaIr, String> {
-        let Value::Object(mut top) = denormalize(state) else { unreachable!("an object") };
+        let Value::Object(mut top) = denormalize(state, &self.prefixes) else { unreachable!("an object") };
+        if !self.prefixes.is_empty() { top.insert("app_prefixes".into(), serde_json::to_value(&self.prefixes).map_err(|e| e.to_string())?); }
         top.insert("dialect".into(), serde_json::to_value(self.dialect).map_err(|e| e.to_string())?);
         for (k, v) in &self.settings { top.insert(k.clone(), v.clone()); }
         let mut ir: SchemaIr = serde_json::from_value(Value::Object(top)).map_err(|e| format!("the logical state is not a schema: {e}"))?;
