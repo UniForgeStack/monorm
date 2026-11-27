@@ -10,7 +10,7 @@
 //!   check [-o FILE]                               compile the schema and check the package lock
 //!   compile [-o ir.json]                          the compiled schema (JSON IR)
 //!   generate [python|typescript|rust] [-o FILE] [--import MODULE] [--query-set Model=TARGET]... [--model-methods Model=TARGET]...
-//!   makemigrations [name] [--empty] [--check]
+//!   makemigrations [name | app] [--name name] [--empty] [--check]
 //!   squashmigrations --to <migration> [--name NAME]
 //!   sqlmigrate <migration> [--down] [--dialect postgres|sqlite]
 //!   migrate [target] [--allow-destructive]
@@ -87,7 +87,7 @@ const COMMANDS: &str = "  init [dir] [--lang python|typescript] [--tool uv|pip|n
   generate [python|typescript|rust] [-o FILE] [--import MODULE] [--query-set Model=TARGET]... [--model-methods Model=TARGET]...
                                            the models module from the schema; TARGET is
                                            module:Class (Python) or specifier#Export (TypeScript)
-  makemigrations [name] [--empty] [--check]
+  makemigrations [name | app] [--name name] [--empty] [--check]
                                            write the next migration from schema changes
   squashmigrations --to <migration> [--name NAME]
                                            fold the first migrations, up to --to, into one folder and delete them
@@ -324,15 +324,34 @@ fn load(path: &Path, args: &Args) -> Result<(monorm_core::ir::SchemaIr, monorm_c
     dsl::check(project.ir).map_err(Failure::Failed)
 }
 
-/// `load`, and the logical form of the project for each dialect: what the migration commands lower from.
-fn load_project(path: &Path, args: &Args) -> Result<(monorm_core::ir::SchemaIr, monorm_core::schema::Schema, files::logical::Project)> {
+/// The histories of the project: one folder when the project has no `[apps]` or a command names `--dir`, else one for each app that owns a model, and the project history.
+fn layout_of(args: &Args, settings: &Settings, apps: &[dsl::AppUnit], state: &files::logical::State) -> Result<files::histories::Layout> {
+    let dir = migrations_dir(args, settings)?;
+    if args.opt(&["--dir"]).is_some() || settings.apps().map_err(Failure::Setup)?.is_empty() {
+        return Ok(files::histories::Layout::single(&dir));
+    }
+    let settings_dir = args.installed()?.settings_dir.unwrap_or_else(|| PathBuf::from("."));
+    files::histories::Layout::of_state(apps, state, &settings_dir, &dir.to_string_lossy()).map_err(Failure::Setup)
+}
+
+/// `load`, the logical form of the project for each dialect (what the migration commands lower from), and the histories of the project.
+fn load_layout(path: &Path, args: &Args, settings: &Settings) -> Result<(monorm_core::ir::SchemaIr, monorm_core::schema::Schema, files::logical::Project, files::histories::Layout)> {
     let compiled = files::dialects::compile(path, &args.installed()?).map_err(Failure::Failed)?;
     print_warnings(&compiled.compiled);
     for warning in &compiled.warnings {
         eprintln!("{warning}");
     }
+    let layout = layout_of(args, settings, &compiled.compiled.apps, &compiled.project.state)?;
     let (ir, schema) = dsl::check(compiled.compiled.ir).map_err(Failure::Failed)?;
-    Ok((ir, schema, compiled.project))
+    Ok((ir, schema, compiled.project, layout))
+}
+
+/// The histories of the project, with no compile when the project has one folder.
+fn layout_only(path: &Path, args: &Args, settings: &Settings) -> Result<files::histories::Layout> {
+    if args.opt(&["--dir"]).is_some() || settings.apps().map_err(Failure::Setup)?.is_empty() {
+        return Ok(files::histories::Layout::single(&migrations_dir(args, settings)?));
+    }
+    Ok(load_layout(path, args, settings)?.3)
 }
 
 fn print_warnings(project: &dsl::CompiledProject) {
@@ -490,13 +509,12 @@ async fn command(argv: &[String], host: Host) -> Result<i32> {
         "fmt" => {
             args.allow(command, &["--native"], 0)?;
             if !args.flag("--native") { return Err(Failure::Usage("fmt requires --native".into())); }
-            let dir = migrations_dir(&args, &settings)?;
-            let (_, _, project) = load_project(&schema, &args)?;
-            let previous = if files::files::list(&dir).map_err(Failure::Failed)?.is_empty() {
+            let (_, _, project, layout) = load_layout(&schema, &args, &settings)?;
+            let graph = layout.graph().map_err(Failure::Failed)?;
+            let previous = if graph.nodes.is_empty() {
                 Default::default()
             } else {
-                let state = files::files::latest_state(&dir).map_err(Failure::Failed)?;
-                files::snapshot(&project.lowering.schema(&state).map_err(Failure::Failed)?).map_err(Failure::Failed)?
+                files::snapshot(&project.lowering.schema(&graph.latest_state()).map_err(Failure::Failed)?).map_err(Failure::Failed)?
             };
             let conversion = dsl::native::prepare(&schema, &args.installed()?, &previous).map_err(Failure::Failed)?;
             for report in conversion.reports { eprintln!("{report}"); }
@@ -526,18 +544,28 @@ async fn command(argv: &[String], host: Host) -> Result<i32> {
         }
         "makemigrations" => {
             args.allow(command, &["--name", "--empty", "--check"], 1)?;
-            let dir = migrations_dir(&args, &settings)?;
-            let (_, _, project) = load_project(&schema, &args)?;
+            let (_, _, project, layout) = load_layout(&schema, &args, &settings)?;
             let template = migrations_name(&args, &settings)?;
-            let name = args.arg(0).or(args.opt(&["--name"]));
+            // With apps, the argument is the label of the history that an `--empty` file goes into.
+            let (layout, name) = if layout.is_single() { (layout, args.arg(0).or(args.opt(&["--name"]))) } else {
+                let scoped = match args.arg(0) { Some(label) => layout.scoped(label).map_err(Failure::Usage)?, None => layout };
+                (scoped, args.opt(&["--name"]))
+            };
             let opts = files::files::MakeOptions { name, template: &template, empty: false, online: migrations_online(&args, &settings)? };
             if args.flag("--check") {
-                let (name, file) = files::files::next(&dir, &project, &opts).map_err(Failure::Failed)?;
-                let changes = file.operations.iter().filter(|o| matches!(o.kind, files::ops::OpKind::Logical(_) | files::ops::OpKind::Separate { .. })).count();
-                print_operations(&file.operations);
-                if changes > 0 {
-                    let start = files::files::latest_state(&dir).map_err(Failure::Failed)?;
-                    for warning in files::dialects::lowering_warnings(&project.lowering, &dir, &name, &file, &start) { eprintln!("{warning}"); }
+                let planned = files::histories::next_in(&layout, &project, &opts).map_err(Failure::Failed)?;
+                let mut start = layout.graph().map_err(Failure::Failed)?.latest_state();
+                let mut changes = 0;
+                for p in &planned {
+                    let history = &layout.histories[p.history];
+                    if !layout.is_single() { println!("{}", history.record(&p.name)); }
+                    print_operations(&p.file.operations);
+                    let here = p.file.operations.iter().filter(|o| matches!(o.kind, files::ops::OpKind::Logical(_) | files::ops::OpKind::Separate { .. })).count();
+                    if here > 0 {
+                        for warning in files::dialects::lowering_warnings(&project.lowering, &history.dir, &history.record(&p.name), &p.file, &start) { eprintln!("{warning}"); }
+                    }
+                    changes += here;
+                    for op in &p.file.operations { files::logical::apply_operation(&mut start, op); }
                 }
                 if changes > 0 {
                     eprintln!("the schema has changes without a migration");
@@ -546,37 +574,52 @@ async fn command(argv: &[String], host: Host) -> Result<i32> {
                 return Ok(0);
             }
             let opts = files::files::MakeOptions { empty: args.flag("--empty"), ..opts };
-            let start = files::files::latest_state(&dir).map_err(Failure::Failed)?;
-            match files::files::make(&dir, &project, &opts).map_err(Failure::Failed)? {
-                None => println!("No changes."),
-                Some((entry, file)) => {
-                    println!("Created {}", entry.path.display());
-                    print_operations(&file.operations);
-                    for warning in files::dialects::lowering_warnings(&project.lowering, &dir, &entry.name, &file, &start) { eprintln!("{warning}"); }
+            for p in files::histories::next_in(&layout, &project, &opts).map_err(Failure::Failed)? {
+                let history = &layout.histories[p.history];
+                if history.shipped && !p.file.operations.is_empty() {
+                    eprintln!("warning: {} goes into the migrations folder that the package of {} ships ({}); a package update can replace it. Set `migrations` for the app to a folder of the project to keep it", history.record(&p.name), history.name, history.dir.display());
                 }
+            }
+            let single_start = if layout.is_single() { Some(files::files::latest_state(&layout.histories[0].dir).map_err(Failure::Failed)?) } else { None };
+            let made = files::histories::make_in(&layout, &project, &opts).map_err(Failure::Failed)?;
+            if made.is_empty() {
+                println!("No changes.");
+            }
+            let graph = if layout.is_single() { None } else { Some(layout.graph().map_err(Failure::Failed)?) };
+            for (h, entry, file) in &made {
+                println!("Created {}", entry.path.display());
+                print_operations(&file.operations);
+                let history = &layout.histories[*h];
+                let record = history.record(&entry.name);
+                let start = match (&graph, &single_start) {
+                    (Some(g), _) => g.index_of(&record).map(|at| g.state_before(at)).unwrap_or_default(),
+                    (None, Some(s)) => s.clone(),
+                    (None, None) => Default::default(),
+                };
+                for warning in files::dialects::lowering_warnings(&project.lowering, &history.dir, &record, file, &start) { eprintln!("{warning}"); }
             }
         }
         "squashmigrations" => {
             args.allow(command, &["--to", "--name"], 0)?;
             let to = args.opt(&["--to"]).ok_or_else(|| Failure::Usage("squashmigrations needs --to <migration>".into()))?;
-            let dir = migrations_dir(&args, &settings)?;
+            let layout = layout_only(&schema, &args, &settings)?;
             let template = migrations_name(&args, &settings)?;
-            let (entry, file) = files::files::squash(&dir, to, args.opt(&["--name"]), &template).map_err(Failure::Failed)?;
+            let (at, entry) = layout.resolve(to).map_err(Failure::Failed)?;
+            let (entry, file) = files::files::squash(&layout.histories[at].dir, &entry.name, args.opt(&["--name"]), &template).map_err(Failure::Failed)?;
             println!("Created {} (replaces {} migrations)", entry.path.display(), file.replaces.len());
             println!("Keep the replaced files until every database has passed them.");
         }
         "sqlmigrate" => {
             args.allow(command, &["--down", "--dialect"], 1)?;
             let name = args.arg(0).ok_or_else(|| Failure::Usage("sqlmigrate needs a migration".into()))?;
-            let dir = migrations_dir(&args, &settings)?;
-            let (_, _, project) = load_project(&schema, &args)?;
+            let (_, _, project, layout) = load_layout(&schema, &args, &settings)?;
             let lowering = project.lowering.for_dialect_name(args.opt(&["--dialect"])).map_err(Failure::Usage)?;
             let direction = if args.flag("--down") { files::render::Direction::Down } else { files::render::Direction::Up };
-            print!("{}", files::render_migration(&lowering, &dir, name, direction).map_err(Failure::Failed)?);
+            print!("{}", files::render_migration_in(&lowering, &layout, name, direction).map_err(Failure::Failed)?);
         }
         "migrate" | "rollback" | "showmigrations" | "pull" | "baseline" | "drift" | "audit" => {
             match command {
-                "migrate" => args.allow(command, &["--allow-destructive", "--ops"], 1)?,
+                "migrate" => args.allow(command, &["--allow-destructive", "--ops"], 2)?,
                 "rollback" => args.allow(command, &["--steps", "--to", "--force", "--allow-destructive", "--ops"], 1)?,
                 "pull" => args.allow(command, &["-o", "--out", "--force", "--unmanaged"], 0)?,
                 "drift" => {
@@ -585,15 +628,19 @@ async fn command(argv: &[String], host: Host) -> Result<i32> {
                         return Err(Failure::Usage("--strict goes with drift --unmanaged".into()));
                     }
                 }
+                "showmigrations" => args.allow(command, &[], 1)?,
                 _ => args.allow(command, &[], 0)?,
             }
             if command == "pull" {
+                if !args.installed()?.project.is_empty() {
+                    return Err(Failure::Usage("pull writes one schema file for the whole database, not for a project with `[apps]`; run it with `--schema FILE` on an empty project".into()));
+                }
                 let out = args.opt(&["-o", "--out"]).map(PathBuf::from).unwrap_or_else(|| schema.clone());
                 if out.exists() && !args.flag("--force") {
                     return Err(Failure::Setup(format!("{} exists; pass --force to overwrite it, or -o FILE", out.display())));
                 }
             }
-            return database(command, &args, &settings, &migrations_dir(&args, &settings)?, &schema).await;
+            return database(command, &args, &settings, &schema).await;
         }
         other => return Err(Failure::Usage(format!("unknown command {other}"))),
     }
@@ -914,7 +961,7 @@ async fn role_warning(driver: &dyn monorm_engine::db::Executor) -> Option<String
     }
 }
 
-async fn database(command: &str, args: &Args, settings: &Settings, dir: &Path, schema: &Path) -> Result<i32> {
+async fn database(command: &str, args: &Args, settings: &Settings, schema: &Path) -> Result<i32> {
     let url_env = settings.url_env().map_err(Failure::Setup)?;
     let env = std::env::var(&url_env).ok().filter(|u| !u.is_empty());
     let Some(url) = args.opt(&["--url"]).map(String::from).or(env) else {
@@ -936,12 +983,20 @@ async fn database(command: &str, args: &Args, settings: &Settings, dir: &Path, s
                 if slice.is_some() && args.arg(0).is_none() {
                     return Err(Failure::Usage("--ops needs one named migration: migrate <migration> --ops A-B".into()));
                 }
-                let (_, _, project) = load_project(schema, args)?;
+                let (_, _, project, layout) = load_layout(schema, args, settings)?;
+                // `migrate <app> [target]` works on the history of one app; `migrate <history>/<file>` stops at one file.
+                let (layout, target) = match (args.arg(0), layout.is_single(), slice) {
+                    (Some(first), false, None) if layout.find(first).is_some() => (layout.scoped(first).map_err(Failure::Usage)?, args.arg(1)),
+                    _ => (layout, args.arg(0)),
+                };
+                if args.arg(1).is_some() && layout.only.is_none() {
+                    return Err(Failure::Usage("migrate takes one migration, or an app and a migration of it".into()));
+                }
                 let refresh = |steps: &[files::Step]| {
                     println!("Refreshing the database to the applied migrations under the current code and settings:");
                     print_steps(steps);
                 };
-                let done = migrate::upgrade_with(&*driver, &project.lowering, dir, args.arg(0), slice, args.flag("--allow-destructive"), refresh).await?;
+                let done = migrate::upgrade_with(&*driver, &project.lowering, &layout, target, slice, args.flag("--allow-destructive"), refresh).await?;
                 for m in &done {
                     println!("Applied {}", m.name);
                 }
@@ -957,14 +1012,19 @@ async fn database(command: &str, args: &Args, settings: &Settings, dir: &Path, s
                         steps.map_or(Ok(1), str::parse).map_err(|_| Failure::Usage("--steps takes a number".into()))?,
                     ),
                 };
+                let (_, _, project, layout) = load_layout(schema, args, settings)?;
                 let slice = match (args.opt(&["--ops"]), args.arg(0)) {
                     (Some(ops), Some(name)) => Some((name, migrate::parse_slice(ops)?)),
                     (Some(_), None) => return Err(Failure::Usage("--ops needs one named migration: rollback <migration> --ops A-B".into())),
-                    (None, Some(_)) => return Err(Failure::Usage("rollback names a migration only with --ops; use --to or --steps to pick migrations".into())),
-                    (None, None) => None,
+                    (None, Some(_)) if layout.is_single() => return Err(Failure::Usage("rollback names a migration only with --ops; use --to or --steps to pick migrations".into())),
+                    (None, _) => None,
                 };
-                let (_, _, project) = load_project(schema, args)?;
-                let done = migrate::downgrade(&*driver, &project.lowering, dir, down, slice, args.flag("--force"), args.flag("--allow-destructive")).await?;
+                // `rollback <app> --to M | --steps N` reverts the history of one app.
+                let layout = match (args.arg(0), slice) {
+                    (Some(app), None) => layout.scoped(app).map_err(Failure::Usage)?,
+                    _ => layout,
+                };
+                let done = migrate::downgrade(&*driver, &project.lowering, &layout, down, slice, args.flag("--force"), args.flag("--allow-destructive")).await?;
                 for m in &done {
                     println!("Reverted {}", m.name);
                 }
@@ -1000,7 +1060,11 @@ async fn database(command: &str, args: &Args, settings: &Settings, dir: &Path, s
                 }
             }
             "baseline" => {
-                let (_, _, project) = load_project(schema, args)?;
+                let (_, _, project, layout) = load_layout(schema, args, settings)?;
+                if !layout.is_single() {
+                    return Err(Failure::Usage("baseline works on a project with one migrations folder, not on a project with `[apps]`".into()));
+                }
+                let dir = layout.histories[0].dir.as_path();
                 let applied = migrate::applied_names(&*driver).await?;
                 if !applied.is_empty() {
                     return Err(failed(format!("the database already has applied migrations ({}); baseline only marks the first", applied.join(", "))));
@@ -1079,8 +1143,8 @@ async fn database(command: &str, args: &Args, settings: &Settings, dir: &Path, s
                 return Ok(i32::from(args.flag("--strict") && !found.is_empty()));
             }
             "drift" => {
-                let (_, _, project) = load_project(schema, args)?;
-                let found = introspect::drift(&*driver, &project.lowering, dir).await?;
+                let (_, _, project, layout) = load_layout(schema, args, settings)?;
+                let found = introspect::drift(&*driver, &project.lowering, &layout).await?;
                 let against = found.migration.as_deref().unwrap_or("an empty migrations directory");
                 if found.steps.is_empty() {
                     println!("No drift from {against}.");
@@ -1099,9 +1163,24 @@ async fn database(command: &str, args: &Args, settings: &Settings, dir: &Path, s
                 return Ok(if found.steps.is_empty() && found.refresh.is_empty() { 0 } else { 1 });
             }
             _ => {
-                for s in migrate::status(&*driver, dir).await? {
-                    let at = s.applied_at.map(|a| format!("  ({a})")).unwrap_or_default();
-                    println!("[{}] {}{at}", if s.applied { "x" } else { " " }, s.migration.name);
+                let layout = layout_only(schema, args, settings)?;
+                let layout = match args.arg(0) {
+                    Some(app) if !layout.is_single() => layout.scoped(app).map_err(Failure::Usage)?,
+                    _ => layout,
+                };
+                let statuses = migrate::status(&*driver, &layout).await?;
+                for (h, history) in layout.histories.iter().enumerate().filter(|(h, _)| layout.only.is_none_or(|o| o == *h)) {
+                    if !layout.is_single() && history.project && !statuses.iter().any(|s| s.migration.history == h) {
+                        continue;
+                    }
+                    if !layout.is_single() {
+                        println!("{}{}", history.name, if history.shipped { " (shipped by the package)" } else { "" });
+                    }
+                    for s in statuses.iter().filter(|s| s.migration.history == h) {
+                        let at = s.applied_at.as_ref().map(|a| format!("  ({a})")).unwrap_or_default();
+                        let name = if layout.is_single() { &s.migration.name } else { s.migration.stem() };
+                        println!("{}[{}] {name}{at}", if layout.is_single() { "" } else { " " }, if s.applied { "x" } else { " " });
+                    }
                 }
             }
         }
