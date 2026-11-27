@@ -88,7 +88,10 @@ pub fn init(request: &Request, host: Host, load: impl FnOnce() -> Result<monorm_
     let apps = settings.apps().map_err(Failure::Setup)?;
     // With `[apps]` the module registers the models of the app that holds the schema file.
     let own = apps.iter().find(|a| matches!(&a.source, AppSource::Path(p) if p == request.schema)).map(|a| a.label.as_str());
-    let models: Vec<&str> = schema.models.iter().filter(|m| !m.ir.table.is_empty() && m.view.is_none() && own.is_none_or(|label| m.ir.app == label)).map(|m| m.ir.name.as_str()).collect();
+    let registered: Vec<&_> = schema.models.iter().filter(|m| !m.ir.table.is_empty() && m.view.is_none() && own.is_none_or(|label| m.ir.app == label)).collect();
+    let models: Vec<&str> = registered.iter().map(|m| m.ir.name.as_str()).collect();
+    // With `[apps]` only the models of the one app are registered, and they live in its own module.
+    let apps_of: Vec<&str> = registered.iter().map(|m| if own.is_some() { "" } else { m.ir.app.as_str() }).collect();
     if models.is_empty() {
         return Err(Failure::Setup("the schema has no model to register".into()));
     }
@@ -100,7 +103,7 @@ pub fn init(request: &Request, host: Host, load: impl FnOnce() -> Result<monorm_
 
     // With `[apps]` the models come from the whole project, so the module loads the settings file, not one schema file.
     let source = if apps.is_empty() { request.schema.to_string_lossy().replace('\\', "/") } else { settings_text.0.replace('\\', "/") };
-    crate::write(module, &module_text(lang, request, &source, &models, own.is_some()))?;
+    crate::write(module, &module_text(lang, request, &source, &models, &apps_of, own.is_some()))?;
     crate::write(Path::new(settings_text.0), &settings_text.1)?;
     if let Some(import) = import {
         let sep = if schema_text.ends_with('\n') || schema_text.is_empty() { "" } else { "\n" };
@@ -188,13 +191,20 @@ fn generated_module(schema: &Path, app_module: bool) -> String {
     parts.join(".")
 }
 
-fn module_text(lang: Lang, request: &Request, source: &str, models: &[&str], app_module: bool) -> String {
+fn module_text(lang: Lang, request: &Request, source: &str, models: &[&str], apps_of: &[&str], app_module: bool) -> String {
     let spec = if Path::new(source).is_absolute() { source.to_owned() } else { format!("./{source}") };
     match (lang, request.models) {
         (Lang::Python, module) => {
             let default = generated_module(request.schema, app_module);
             let module = module.unwrap_or(&default);
-            let mut out = format!("\"\"\"The admin of this project: `monorm admin` imports `admin` from here.\"\"\"\n\nfrom monorm.admin import Admin\nfrom {module} import {}\n\nadmin = Admin()\n", models.join(", "));
+            // The models of an installed app live in `monorm_apps/<label>.py`, beside the settings file.
+            let mut imports: std::collections::BTreeMap<String, Vec<&str>> = Default::default();
+            for (model, app) in models.iter().zip(apps_of) {
+                let from = if app.is_empty() { module.to_owned() } else { format!("monorm_apps.{}", crate::module_stem(app)) };
+                imports.entry(from).or_default().push(model);
+            }
+            let lines: String = imports.iter().map(|(from, names)| format!("from {from} import {}\n", names.join(", "))).collect();
+            let mut out = format!("\"\"\"The admin of this project: `monorm admin` imports `admin` from here.\"\"\"\n\nfrom monorm.admin import Admin\n{lines}\nadmin = Admin()\n");
             for model in models {
                 out.push_str(&format!("admin.register({model})\n"));
             }

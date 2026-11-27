@@ -193,12 +193,13 @@ export const HELD_ROLES = `
 import asyncio, os
 import monorm
 import models
+from monorm_apps import auth
 
 async def main():
     db = await monorm.connect(os.environ["MONORM_DATABASE_URL"])
-    user = await models.User.objects.using(db).filter(models.User.username == "sso@example.com").first()
-    held = await models.UserRole.objects.using(db).filter(models.UserRole.user_id == user.id)
-    roles = await models.Role.objects.using(db).filter(models.Role.id.in_([j.role_id for j in held]))
+    user = await auth.User.objects.using(db).filter(auth.User.username == "sso@example.com").first()
+    held = await auth.UserRole.objects.using(db).filter(auth.UserRole.user_id == user.id)
+    roles = await auth.Role.objects.using(db).filter(auth.Role.id.in_([j.role_id for j in held]))
     print(",".join(sorted(r.name for r in roles)))
 
 asyncio.run(main())
@@ -209,12 +210,13 @@ import asyncio, datetime, os
 import monorm
 from monorm_auth import make_password
 import models
+from monorm_apps import auth
 from acme import note_pb2
 
 async def main():
     db = await monorm.connect(os.environ["MONORM_DATABASE_URL"])
-    await models.User.objects.insert_many([{"username": "ann", "email": "ann@example.com", "password": make_password("pw-of-ann"), "is_superuser": True}])
-    await models.Role.objects.insert_many([{"name": "support"}])
+    await auth.User.objects.insert_many([{"username": "ann", "email": "ann@example.com", "password": make_password("pw-of-ann"), "is_superuser": True}])
+    await auth.Role.objects.insert_many([{"name": "support"}])
     (ada,) = await models.Author.objects.insert_many([{"name": "Ada"}]).returning()
     at = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
     await models.Book.objects.insert_many([

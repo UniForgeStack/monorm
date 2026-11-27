@@ -706,6 +706,7 @@ fn generate(args: &Args, host: Host, schema: &Path, settings: &Settings) -> Resu
                 return Err(Failure::Usage("--import is for typescript".into()));
             }
             let app_mode = ir.models.iter().any(|m| !m.app.is_empty());
+            let explicit_out = out.is_some();
             let out = out.unwrap_or_else(|| schema.with_file_name("models.py"));
             options.with_schema_classes(&ir, &project.units, codegen::lookup::Language::Python, out.parent().unwrap_or(Path::new("."))).map_err(Failure::Failed)?;
             let ext_dir = args.opt(&["--ext-dir"]).map(PathBuf::from).unwrap_or_else(|| out.with_file_name("monorm_ext"));
@@ -724,17 +725,26 @@ fn generate(args: &Args, host: Host, schema: &Path, settings: &Settings) -> Resu
             // One module per app, named like the entry file and beside it. The modules of an installed app belong to the
             // consumer: they go to `monorm_apps/<label>.py` beside the settings file, and no file is written into the app package.
             let own = project.apps.iter().filter(|a| a.package.is_none()).count();
-            if own != 1 && args.opt(&["-o", "--out"]).is_some() {
-                return Err(Failure::Usage("-o names the module of one app; this project has several".into()));
-            }
+            // `-o` names the module of the one app that has models; with several, the module of the one app of the project.
             // A root schema file without `[apps]` keeps the old module name, `models.py`.
+            let modeled: std::collections::BTreeSet<&str> = ir.models.iter().map(|m| m.app.as_str()).collect();
             let legacy = settings.apps().is_ok_and(|a| a.is_empty());
+            let named = |app: &monorm_core::dsl::AppUnit| {
+                if explicit_out {
+                    match modeled.len() {
+                        1 => modeled.contains(app.label.as_str()),
+                        _ => own == 1 && app.package.is_none(),
+                    }
+                } else {
+                    legacy && own == 1 && app.package.is_none()
+                }
+            };
             let mut targets: Vec<(String, PathBuf)> = vec![];
             for app in &project.apps {
-                let target = if app.package.is_some() {
-                    settings.dir().join("monorm_apps").join(format!("{}.py", module_stem(&app.label)))
-                } else if own == 1 && (legacy || args.opt(&["-o", "--out"]).is_some()) {
+                let target = if named(app) {
                     out.clone()
+                } else if app.package.is_some() {
+                    settings.dir().join("monorm_apps").join(format!("{}.py", module_stem(&app.label)))
                 } else {
                     app.entry.with_extension("py")
                 };
@@ -745,7 +755,12 @@ fn generate(args: &Args, host: Host, schema: &Path, settings: &Settings) -> Resu
             let mut init_files = vec![];
             for (label, target) in &targets {
                 let absolute_target = absolute(target)?;
-                let (dotted, init) = dotted_module(&absolute_target)?;
+                // An app with no models writes no module, so its entry file name need not be an identifier.
+                let empty = !modeled.contains(label.as_str()) && !(modeled.contains("") && project.apps.iter().any(|a| a.package.is_none() && a.label == *label));
+                let (dotted, init) = match dotted_module(&absolute_target) {
+                    Err(_) if empty => { modules.insert(label.clone(), label.clone()); continue; }
+                    other => other?,
+                };
                 if let Some(first) = seen.insert(dotted.clone(), label.clone()) {
                     return Err(Failure::Failed(format!("the apps {first} and {label} would both be the module {dotted}; give one of the entry files another name")));
                 }

@@ -147,3 +147,12 @@ def test_the_admin_reads_the_installed_app_that_no_module_imported(tmp_path: Pat
         """,
     )
     assert done.returncode == 0, done.stderr
+
+
+def test_dash_o_names_the_module_of_the_one_app_that_has_models(tmp_path: Path) -> None:
+    # The entry file name `schema-py` is no module name: the app has no models, so it needs none.
+    (tmp_path / "schema-py.prisma").write_text('datasource db { provider = "sqlite" }\nimport "app:monorm-auth" (prefix: "auth_")\n')
+    done = run(tmp_path, "", "--schema", "schema-py.prisma", "generate", "python", "-o", "models.py", module="monorm")
+    assert done.returncode == 0, done.stderr
+    assert "class User" in (tmp_path / "models.pyi").read_text()
+    assert not (tmp_path / "monorm_apps" / "auth.py").exists()

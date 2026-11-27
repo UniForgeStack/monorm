@@ -31,3 +31,12 @@ def test_admin_init_writes_the_module_and_the_settings_and_the_schema_still_chec
     assert "ok (4 models)" in capfd.readouterr().out
     assert cli(["admin", "init", "--models", "books"]) == 2
     assert "already have an admin section" in capfd.readouterr().err
+
+
+def test_admin_init_imports_the_models_of_an_installed_app_from_its_own_module(tmp_path, monkeypatch):
+    (tmp_path / "schema.prisma").write_text('import "app:monorm-auth" (prefix: "auth_")\n' + SCHEMA)
+    monkeypatch.chdir(tmp_path)
+    assert cli(["admin", "init", "--models", "books"]) == 0
+    module = (tmp_path / "admin.py").read_text()
+    assert "from books import Book\n" in module
+    assert "from monorm_apps.auth import " in module and "User" in module.split("from monorm_apps.auth import ")[1].split("\n")[0]
