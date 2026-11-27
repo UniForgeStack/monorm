@@ -771,16 +771,54 @@ fn generate(args: &Args, host: Host, schema: &Path, settings: &Settings) -> Resu
         }
         #[cfg(feature = "generate-typescript")]
         "typescript" => {
+            let app_mode = ir.models.iter().any(|m| !m.app.is_empty());
+            let explicit_out = out.is_some();
             let out = out.unwrap_or_else(|| schema.with_file_name("models.ts"));
             options.with_schema_classes(&ir, &project.units, codegen::lookup::Language::TypeScript, out.parent().unwrap_or(Path::new("."))).map_err(Failure::Failed)?;
             let ext_dir = args.opt(&["--ext-dir"]).map(PathBuf::from).unwrap_or_else(|| out.with_file_name("monorm-ext"));
             if !options.extensions.is_empty() {
                 options.ext_import = Some(codegen::lookup::relative(&absolute(out.parent().unwrap_or(Path::new(".")))?, &absolute(&ext_dir)?));
             }
-            write_extensions(&options, "typescript", &ext_dir)?;
             let runtime = args.opt(&["--import"]).unwrap_or("monorm");
-            write(&out, &codegen::typescript::generate_with(&ir, &compiled, &source, runtime, &options).map_err(Failure::Failed)?)?;
-            println!("wrote {}", out.display());
+            if !app_mode {
+                write_extensions(&options, "typescript", &ext_dir)?;
+                write(&out, &codegen::typescript::generate_with(&ir, &compiled, &source, runtime, &options).map_err(Failure::Failed)?)?;
+                println!("wrote {}", out.display());
+                return Ok(());
+            }
+            // One module per app, named like the entry file and beside it. The modules of an installed app belong to the
+            // consumer: they go to `monorm_apps/<label>.ts` beside the settings file, and no file is written into the app package.
+            let own = project.apps.iter().filter(|a| a.package.is_none()).count();
+            // `-o` names the module of the one app that has models; with several, the module of the one app of the project.
+            let modeled: std::collections::BTreeSet<&str> = ir.models.iter().map(|m| m.app.as_str()).collect();
+            let named = |app: &monorm_core::dsl::AppUnit| explicit_out && match modeled.len() {
+                1 => modeled.contains(app.label.as_str()),
+                _ => own == 1 && app.package.is_none(),
+            };
+            let mut targets = std::collections::BTreeMap::new();
+            let mut seen: std::collections::HashMap<PathBuf, String> = Default::default();
+            for app in &project.apps {
+                let target = if named(app) {
+                    out.clone()
+                } else if app.package.is_some() {
+                    settings.dir().join("monorm_apps").join(format!("{}.ts", app.label))
+                } else {
+                    app.entry.with_extension("ts")
+                };
+                let target = absolute(&target)?;
+                if let Some(first) = seen.insert(target.clone(), app.label.clone()) {
+                    return Err(Failure::Failed(format!("the apps {first} and {} would both write {}; give one of the entry files another name", app.label, target.display())));
+                }
+                targets.insert(app.label.clone(), target);
+            }
+            let ext_dir = absolute(&ext_dir)?;
+            let input = codegen::typescript::AppSources { apps: &project.apps, units: &project.units, files: &targets, ext_dir: Some(&ext_dir) };
+            let generated = codegen::typescript::generate_apps(&ir, &options, runtime, &input).map_err(Failure::Failed)?;
+            write_extensions(&options, "typescript", &ext_dir)?;
+            for (label, module) in generated {
+                write(&targets[&label], &module)?;
+                println!("wrote {}", targets[&label].display());
+            }
         }
         #[cfg(not(feature = "generate-python"))]
         "python" => return Err(Failure::Usage("python generator is not compiled into this profile; select the generate-python feature in the build".into())),

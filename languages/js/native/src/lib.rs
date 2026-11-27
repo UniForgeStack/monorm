@@ -2098,6 +2098,28 @@ pub fn compile_schema_file(env: &Env, path: String, apps: Option<std::collection
     compiled(env, project)
 }
 
+/// The installed packages that `[apps]` of the settings in `dir` names (`app:<package>`), in label order.
+#[napi]
+pub fn project_packages(dir: String) -> napi::Result<Vec<String>> {
+    let apps = monorm_core::settings::Settings::load(Path::new(&dir)).and_then(|s| s.apps()).map_err(schema_err)?;
+    Ok(apps.into_iter().filter_map(|a| match a.source { monorm_core::settings::AppSource::Installed(package) => Some(package), _ => None }).collect())
+}
+
+/// Compiles the project of the settings in `dir`: its `[apps]` and its `[database]`.
+#[napi]
+pub fn compile_project_dir(env: &Env, dir: String, apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<String> {
+    let settings = monorm_core::settings::Settings::load(Path::new(&dir)).map_err(schema_err)?;
+    let entries = settings.apps().map_err(schema_err)?;
+    if entries.is_empty() {
+        return Err(schema_err(format!("{}: the settings have no [apps]; list the schema file as an app, e.g. main = \"schema.prisma\"", dir)));
+    }
+    let mut installed = installed(apps, extensions)?;
+    installed.database = settings.database().map_err(schema_err)?;
+    installed.project = entries;
+    let project = monorm_core::dsl::compile_project_file_with(Path::new(&dir), &installed).map_err(schema_err)?;
+    compiled(env, project)
+}
+
 /// `models.ts` source for a schema file; the runtime is imported from `runtime`.
 #[cfg(feature = "generate-typescript")]
 #[napi]

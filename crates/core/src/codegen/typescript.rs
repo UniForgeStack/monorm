@@ -211,13 +211,175 @@ pub fn generate(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str) -> 
 pub fn generate_with(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, options: &super::Options) -> Result<String, String> {
     super::one_name_per_module(ir)?;
     if let Some((plain, plain_schema)) = super::plain_view(ir)? {
-        return generate_plain(&plain, &plain_schema, source, runtime, options, Some(super::embedded_schema_json(ir)?));
+        return generate_plain(&plain, &plain_schema, source, runtime, options, Some(super::embedded_schema_json(ir)?), None);
     }
-    generate_plain(ir, schema, source, runtime, options, None)
+    generate_plain(ir, schema, source, runtime, options, None, None)
 }
 
-/// `ir_json` is the embedded schema when it differs from `ir` (the plain view of a schema with apps).
-fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, options: &super::Options, ir_json: Option<String>) -> Result<String, String> {
+/// The app of one module: what it declares and what it imports from the modules of other apps.
+struct AppView {
+    label: String,
+    models: BTreeSet<String>,
+    type_models: BTreeSet<String>,
+    enums: BTreeSet<String>,
+    types: BTreeSet<String>,
+    /// Per module specifier: the exported name and the local name of each symbol that the module may import.
+    foreign: Vec<(String, Vec<(String, String)>)>,
+    /// The JavaScript object literal of the `AppInfo` of the module.
+    info: String,
+}
+
+/// What the generator knows about the apps of a project besides the IR.
+pub struct AppSources<'a> {
+    pub apps: &'a [crate::dsl::AppUnit],
+    pub units: &'a [crate::dsl::SchemaUnit],
+    /// The file that each app module is written to, by label.
+    pub files: &'a std::collections::BTreeMap<String, std::path::PathBuf>,
+    /// The folder of the extension files; each module imports them with a path relative to its own file.
+    pub ext_dir: Option<&'a std::path::Path>,
+}
+
+fn label_of(identity: &str) -> &str {
+    identity.split_once('.').map_or("", |(label, _)| label)
+}
+
+fn plain_of(identity: &str) -> &str {
+    identity.split_once('.').map_or(identity, |(_, name)| name)
+}
+
+/// The hash of the whole project: a module that was generated from another state of the project does not match.
+fn project_hash(ir: &SchemaIr) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(super::embedded_schema_json_compact(ir)?.as_bytes());
+    Ok(digest.iter().take(8).map(|b| format!("{b:02x}")).collect())
+}
+
+/// `ir` with every model identity written as the display name of the module and no model app, and the prepared schema of it.
+fn display_view(ir: &SchemaIr, names: &std::collections::HashMap<String, String>) -> Result<(SchemaIr, Schema), String> {
+    fn walk(v: &mut serde_json::Value, names: &std::collections::HashMap<String, String>) {
+        match v {
+            serde_json::Value::String(s) => if let Some(n) = names.get(s.as_str()) { *s = n.clone(); },
+            serde_json::Value::Array(items) => items.iter_mut().for_each(|i| walk(i, names)),
+            serde_json::Value::Object(map) => {
+                let old = std::mem::take(map);
+                for (k, mut item) in old {
+                    walk(&mut item, names);
+                    map.insert(names.get(&k).cloned().unwrap_or(k), item);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut json = serde_json::to_value(ir).map_err(|e| e.to_string())?;
+    walk(&mut json, names);
+    let mut view: SchemaIr = serde_json::from_value(json).map_err(|e| e.to_string())?;
+    for (model, source) in view.models.iter_mut().zip(&ir.models) {
+        if let Some(display) = names.get(&source.identity()) { model.name = display.clone(); }
+    }
+    super::drop_apps(&mut view);
+    let schema = Schema::from_ir_unbound(view.clone()).map_err(|e| e.to_string())?;
+    Ok((view, schema))
+}
+
+/// The symbols that a module exports for a model.
+const MODEL_SUFFIXES: [&str; 11] = ["", "Spec", "BaseSpec", "Model", "Path", "Fields", "Data", "Insert", "Update", "UpdateRow", "Attach"];
+
+/// One module per app, in label order: each embeds the batch of its app and the project info, defines its models into the
+/// default registry and imports the other app modules as types only.
+pub fn generate_apps(ir: &SchemaIr, options: &super::Options, runtime: &str, input: &AppSources) -> Result<Vec<(String, String)>, String> {
+    let batches = crate::app_split::split_by_app(ir)?;
+    let hash = project_hash(ir)?;
+    let first = batches.first().map(|(l, _)| l.clone()).unwrap_or_default();
+    let file_of = |label: &str| input.files.get(label).ok_or_else(|| format!("no file for the app {label}"));
+    // The module of each app, as a specifier from the file of the module that asks.
+    let specifier = |from: &str, to: &str| -> Result<String, String> {
+        let (from, to) = (file_of(from)?, file_of(to)?);
+        let target = to.with_extension("js");
+        Ok(super::lookup::relative(from.parent().unwrap_or(std::path::Path::new(".")), &target))
+    };
+    let owned_by = |unit: &crate::dsl::SchemaUnit, app: &crate::dsl::AppUnit| app.files.contains(&unit.path);
+    let mut out = Vec::new();
+    for (label, batch) in &batches {
+        let app = input.apps.iter().find(|a| &a.label == label).ok_or_else(|| format!("no app has the label {label}"))?;
+        // Own models keep their plain name. A model of another app takes its plain name unless that is taken, then `<label>_<Name>`.
+        let own: Vec<&crate::ir::ModelIr> = ir.models.iter().filter(|m| &m.app == label).collect();
+        let mut taken: BTreeSet<String> = own.iter().map(|m| m.name.clone()).collect();
+        taken.extend(ir.behavior.type_models.iter().filter(|t| label_of(&t.name) == label).map(|t| plain_of(&t.name).to_owned()));
+        let mut names: std::collections::HashMap<String, String> = own.iter().map(|m| (m.identity(), m.name.clone())).collect();
+        names.extend(ir.behavior.type_models.iter().filter(|t| label_of(&t.name) == label).map(|t| (t.name.clone(), plain_of(&t.name).to_owned())));
+        let mut foreign: std::collections::BTreeMap<String, Vec<(String, String)>> = Default::default();
+        let mut others: Vec<(String, String, bool)> = ir.models.iter().filter(|m| &m.app != label).map(|m| (m.identity(), m.app.clone(), false))
+            .chain(ir.behavior.type_models.iter().filter(|t| label_of(&t.name) != label && !t.name.is_empty()).map(|t| (t.name.clone(), label_of(&t.name).to_owned(), true)))
+            .collect();
+        others.sort();
+        others.dedup();
+        for (identity, other, abstract_model) in &others {
+            let plain = plain_of(identity);
+            let display = if taken.contains(plain) { format!("{other}_{plain}") } else { plain.to_owned() };
+            if !taken.insert(display.clone()) { return Err(format!("{identity} cannot take a name in the module of {label}")); }
+            names.insert(identity.clone(), display.clone());
+            let list = foreign.entry(specifier(label, other)?).or_default();
+            let suffixes: &[&str] = if *abstract_model { &["Data", "Spec", "Fields"] } else { &MODEL_SUFFIXES };
+            list.extend(suffixes.iter().map(|s| (format!("{plain}{s}"), format!("{display}{s}"))));
+        }
+        let (view_ir, view_schema) = display_view(ir, &names)?;
+        let mut view = AppView { label: label.clone(), models: own.iter().map(|m| m.name.clone()).collect(), type_models: BTreeSet::new(), enums: BTreeSet::new(), types: BTreeSet::new(), foreign: Vec::new(), info: String::new() };
+        view.type_models = ir.behavior.type_models.iter().filter(|t| label_of(&t.name) == label).map(|t| plain_of(&t.name).to_owned()).collect();
+        // An enum or type is exported by the module of the app that declares it; one that no unit declares (a pass made it) by the first module.
+        let declared = |name: &str, pick: fn(&crate::dsl::SchemaUnit) -> &Vec<String>| input.units.iter().any(|u| pick(u).iter().any(|n| n == name));
+        for unit in input.units.iter().filter(|u| owned_by(u, app)) {
+            view.enums.extend(unit.enums.iter().cloned());
+            view.types.extend(unit.types.iter().cloned());
+        }
+        if label == &first {
+            view.enums.extend(ir.enums.iter().map(|e| e.name.clone()).filter(|n| !declared(n, |u| &u.enums)));
+            view.types.extend(ir.types.iter().map(|t| t.name.clone()).filter(|n| !declared(n, |u| &u.types)));
+        }
+        for other in input.apps.iter().filter(|a| &a.label != label) {
+            let list = foreign.entry(specifier(label, &other.label)?).or_default();
+            for unit in input.units.iter().filter(|u| owned_by(u, other)) {
+                list.extend(unit.enums.iter().map(|n| (n.clone(), n.clone())));
+                for n in &unit.types { list.extend([n.clone(), format!("{n}Input"), format!("{n}Patch"), format!("{n}Ref"), format!("{n}Class")].into_iter().map(|n| (n.clone(), n))); }
+            }
+            if other.label == first {
+                list.extend(ir.enums.iter().map(|e| e.name.clone()).filter(|n| !declared(n, |u| &u.enums)).map(|n| (n.clone(), n)));
+                for n in ir.types.iter().map(|t| t.name.clone()).filter(|n| !declared(n, |u| &u.types)) { list.extend([n.clone(), format!("{n}Input"), format!("{n}Patch"), format!("{n}Ref"), format!("{n}Class")].into_iter().map(|n| (n.clone(), n))); }
+            }
+        }
+        view.foreign = foreign.into_iter().collect();
+        view.info = app_info(ir, label, &hash, &names, |to| specifier(label, to))?;
+        let source = app.entry.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut options = options.clone();
+        if let (Some(dir), true) = (input.ext_dir, options.ext_import.is_some()) {
+            options.ext_import = Some(super::lookup::relative(file_of(label)?.parent().unwrap_or(std::path::Path::new(".")), dir));
+        }
+        out.push((label.clone(), generate_plain(&view_ir, &view_schema, &source, runtime, &options, Some(super::embedded_schema_json(batch)?), Some(&view))?));
+    }
+    Ok(out)
+}
+
+/// The `AppInfo` literal: the project hash, the module of each app, the app of each model and the resolved names of this module.
+fn app_info(ir: &SchemaIr, label: &str, hash: &str, names: &std::collections::HashMap<String, String>, specifier: impl Fn(&str) -> Result<String, String>) -> Result<String, String> {
+    let mut labels: Vec<&str> = ir.models.iter().map(|m| m.app.as_str()).collect();
+    labels.sort_unstable();
+    labels.dedup();
+    let modules: Vec<String> = labels.iter().map(|l| Ok(format!("{}: () => import({})", quote(l), quote(&specifier(l)?)))).collect::<Result<_, String>>()?;
+    let models: Vec<String> = ir.models.iter().map(|m| (m.identity(), &m.app)).collect::<std::collections::BTreeMap<_, _>>().into_iter().map(|(i, a)| format!("{}: {}", quote(&i), quote(a))).collect();
+    // The name of a model in this module to its identity; an override answers to the name of its base.
+    let mut table: std::collections::BTreeMap<&str, &str> = names.iter().map(|(identity, display)| (display.as_str(), identity.as_str())).collect();
+    for (base, child) in &ir.behavior.model_overrides {
+        if let Some(display) = names.get(base) { table.insert(display.as_str(), child.as_str()); }
+    }
+    let resolved: Vec<String> = table.into_iter().map(|(d, i)| format!("{}: {}", quote(d), quote(i))).collect();
+    Ok(format!("{{ label: {}, hash: {}, modules: {{ {} }}, models: {{ {} }}, names: {{ {} }} }}", quote(label), quote(hash), modules.join(", "), models.join(", "), resolved.join(", ")))
+}
+
+/// `ir_json` is the embedded schema when it differs from `ir` (the view of a schema with apps); `app` is the app of the module.
+fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, options: &super::Options, ir_json: Option<String>, app: Option<&AppView>) -> Result<String, String> {
+    let own_model = |name: &str| app.is_none_or(|a| a.models.contains(name));
+    // The registry key of a model: its identity in an app module.
+    let key = |name: &str| app.map_or_else(|| name.to_owned(), |a| format!("{}.{name}", a.label));
+    let own_models: Vec<&Model> = schema.models.iter().filter(|m| own_model(&m.ir.name)).collect();
     let query_sets = options.query_sets(ir, schema, '#')?;
     // one namespace import per module, read lazily so an import cycle with it is safe
     let modules: Vec<&str> = query_sets.values().map(|(module, ..)| *module).collect::<BTreeSet<_>>().into_iter().collect();
@@ -259,7 +421,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
         writeln!(body, "/** The keys that `scope()` accepts for this schema. */\nexport type ScopeKey = {};\n", scope_keys.join(" | ")).unwrap();
     }
 
-    for e in &schema.enums {
+    for e in schema.enums.iter().filter(|e| app.is_none_or(|a| a.enums.contains(&e.name))) {
         writeln!(body, "{}\n", section(&e.name)).unwrap();
         writeln!(body, "export const {} = {{", e.name).unwrap();
         for v in &e.values {
@@ -273,7 +435,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
         writeln!(body, "export type {0} = (typeof {0})[keyof typeof {0}];\n", e.name).unwrap();
     }
 
-    for t in &ir.types {
+    for t in ir.types.iter().filter(|t| app.is_none_or(|a| a.types.contains(&t.name))) {
         write_type(&mut body, ir, t);
         writeln!(body, "export const {0} = nested[{1}] as unknown as {0}Class;\n", t.name, quote(&t.name)).unwrap();
         for sf in t.fields.iter().filter_map(|sf| sf.leaf.as_ref()) {
@@ -283,7 +445,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
         }
     }
 
-    for t in &ir.behavior.type_models {
+    for t in ir.behavior.type_models.iter().filter(|t| app.is_none_or(|a| a.type_models.contains(&t.name))) {
         let name = &t.name;
         let fields = type_model_fields(&ir.behavior.type_models, name);
         writeln!(body, "{}\n", section(name)).unwrap();
@@ -303,7 +465,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
         writeln!(body, "export interface {name}Spec extends ModelSpec {{\n  readonly row: {name}Data;\n  readonly data: {name}Data;\n}}\n").unwrap();
     }
 
-    for m in &schema.models {
+    for &m in &own_models {
         let name = &m.ir.name;
         let pk = m.pk_field();
         let groups = groups(m);
@@ -575,7 +737,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
             used_index = true;
             writeln!(body, "}}\n").unwrap();
         }
-        writeln!(body, "export const {name} = models[{}] as unknown as {name}Model;\n", quote(name)).unwrap();
+        writeln!(body, "export const {name} = models[{}] as unknown as {name}Model;\n", quote(&key(name))).unwrap();
         if let Some(class) = query_set(name) {
             // an inherited class is a `QuerySet` of the root spec, which `useQuerySet` rejects for the view
             let inherited = query_sets[name.as_str()].2;
@@ -605,10 +767,13 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
     if used_index {
         types.push("IndexRef");
     }
+    if app.is_some() {
+        types.push("AppInfo");
+    }
     if !ir.behavior.type_models.is_empty() {
         types.push("ModelSpec");
     }
-    let used_exts: BTreeSet<usize> = schema.models.iter().flat_map(|m| options.model_extensions(ir, &m.ir.name).into_iter().map(|(i, _)| i)).chain(options.extensions.iter().enumerate().filter(|(_, e)| e.runtime_module.is_some() && !e.members.query_set.is_empty()).map(|(i, _)| i)).collect();
+    let used_exts: BTreeSet<usize> = own_models.iter().flat_map(|m| options.model_extensions(ir, &m.ir.name).into_iter().map(|(i, _)| i)).chain(options.extensions.iter().enumerate().filter(|(_, e)| e.runtime_module.is_some() && !e.members.query_set.is_empty()).map(|(i, _)| i)).collect();
     if !query_sets.is_empty() || !used_exts.is_empty() {
         types.push("QueriesOf");
     }
@@ -620,9 +785,17 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
     }
     types.sort_unstable();
     let imports = types.iter().map(|t| format!("type {t}")).collect::<Vec<_>>().join(", ");
-    let runtime_values: String = ["define", if query_sets.is_empty() { "" } else { "useQuerySet" }, if model_methods.is_empty() { "" } else { "useModelMethods" }]
+    let runtime_values: String = ["define", if !query_sets.keys().any(|m| own_model(m)) { "" } else { "useQuerySet" }, if !model_methods.keys().any(|m| own_model(m)) { "" } else { "useModelMethods" }]
         .into_iter().filter(|v| !v.is_empty()).collect::<Vec<_>>().join(", ");
     writeln!(out, "import {{ {runtime_values}, {imports} }} from {};", quote(runtime)).unwrap();
+    if let Some(app) = app {
+        // The symbols of other apps are types only: a module imports no other app module at run time.
+        let words: BTreeSet<&str> = body.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).filter(|w| !w.is_empty()).collect();
+        for (specifier, names) in &app.foreign {
+            let used: Vec<String> = names.iter().filter(|(_, local)| words.contains(local.as_str())).map(|(exported, local)| if exported == local { exported.clone() } else { format!("{exported} as {local}") }).collect();
+            if !used.is_empty() { writeln!(out, "import type {{ {} }} from {};", used.join(", "), quote(specifier)).unwrap(); }
+        }
+    }
     for (i, module) in modules.iter().enumerate() {
         writeln!(out, "import * as _q{i} from {};", quote(module)).unwrap();
     }
@@ -639,13 +812,17 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
             if e.runtime_module.is_some() { return format!("{}: {{ module: _e{i} }}", quote(&e.members.extension)); }
             format!("{}: {{ module: _e{i}, hash: {}, dir: new URL({}, import.meta.url) }}", quote(&e.members.extension), quote(&e.members.hash), quote(&format!("{ext_base}/{}/", e.typescript_dir())))
         }).collect();
-        let members: Vec<String> = schema.models.iter().filter_map(|m| {
+        let members: Vec<String> = own_models.iter().filter_map(|m| {
             let e = options.model_extensions(ir, &m.ir.name);
-            (!e.is_empty()).then(|| format!("{}: [{}]", quote(&m.ir.name), e.iter().map(|(_, x)| quote(&x.members.extension)).collect::<Vec<_>>().join(", ")))
+            (!e.is_empty()).then(|| format!("{}: [{}]", quote(&key(&m.ir.name)), e.iter().map(|(_, x)| quote(&x.members.extension)).collect::<Vec<_>>().join(", ")))
         }).collect();
         write!(ext_options, "extensions: {{ {} }}, members: {{ {} }}", modules.join(", "), members.join(", ")).unwrap();
     }
     out.push('\n');
+    if let Some(app) = app {
+        writeln!(out, "const APP: AppInfo = {};\n", app.info).unwrap();
+        ext_options = if ext_options.is_empty() { "app: APP".to_owned() } else { format!("app: APP, {ext_options}") };
+    }
     writeln!(out, "const SCHEMA: SchemaIR = {ir_json};\n").unwrap();
     #[cfg(feature = "reference-loading")]
     writeln!(out, "const models = define(SCHEMA, {{ requiredCapabilities: [\"reference-loading\"]{} }});\n", if ext_options.is_empty() { String::new() } else { format!(", {ext_options}") }).unwrap();
@@ -658,11 +835,11 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
     for (i, u) in adapters.uses.iter().enumerate() {
         for line in &u.runtime.imports { writeln!(out, "{line}").unwrap(); }
         writeln!(out, "import {{ {} as _fa{i} }} from {};", u.runtime.install, quote(&u.module("typescript"))).unwrap();
-        let installs: Vec<String> = schema.models.iter().filter_map(|m| {
+        let installs: Vec<String> = own_models.iter().filter_map(|m| {
             let fields: Vec<String> = m.field_adapters.iter().filter(|a| a.adapter == u.id).map(|a| {
                 format!("[{}, {{ options: {}, nullable: {} }}]", quote(&camel(&m.fields()[a.position].name)), adapters.with_class(a.options.to_string(), &m.ir.name, &m.fields()[a.position].name, false), a.nullable)
             }).collect();
-            (!fields.is_empty()).then(|| format!("_fa{i}(models[{}]!, new Map([{}]))", quote(&m.ir.name), fields.join(", ")))
+            (!fields.is_empty()).then(|| format!("_fa{i}(models[{}]!, new Map([{}]))", quote(&key(&m.ir.name)), fields.join(", ")))
         }).collect();
         writeln!(out, "const _FA{i} = [{}];", installs.join(", ")).unwrap();
         for function in &u.runtime.module_functions {
