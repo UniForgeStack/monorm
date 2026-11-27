@@ -113,12 +113,12 @@ class SoftDeleteInstance:
 
 
 def _owned_records(db: Database, models: Iterable[Any] | None) -> list[dict[str, Any]]:
-    """The ``owned`` records of the target models, all of them or the ones that ``models`` names (classes or model names)."""
+    """The ``owned`` records of the target models, all of them or the ones that ``models`` names (classes or `label.Model` identities)."""
     records = [r for r in behavior_value("extension_records", db.registry) or () if r["source"] == _SOURCE and r["kind"] == "owned"]
     all_ = [r["data"] | {"model": r["model"]} for r in records]
     if models is None:
         return all_
-    names = [m if isinstance(m, str) else m._meta.name for m in models]
+    names = [m if isinstance(m, str) else m._meta.label for m in models]
     known = {r["model"] for r in records}
     unknown = [n for n in names if n not in known]
     if unknown:
@@ -138,12 +138,12 @@ async def sweep_owned(
 ) -> dict[str, list[dict[str, Any]]]:
     """Find the live rows that every owner has left: all their owners are soft-deleted, and at least one owner was.
 
-    Returns ``{model name: [primary key of each such row, ...]}``; a model with no such row is absent,
+    Returns ``{model identity: [primary key of each such row, ...]}``; a model with no such row is absent,
     so ``{}`` is a clean database. With ``repair=True``, stamps each row with the current time, as the
     sweep trigger does, and repeats until a pass finds none. A chain of owners needs one pass for each
     level. It raises ``RuntimeError`` when it needs more passes than the number of owning relations plus one;
     the repair runs in one transaction, so the error rolls back all passes.
-    The repair returns the rows that it stamped. ``models`` limits the check to some target models (classes or names).
+    The repair returns the rows that it stamped. ``models`` limits the check to some target models (classes or ``label.Model`` identities).
 
     It runs without the scope filters. On PostgreSQL it refuses a role that is neither a superuser nor
     in ``bypass_roles`` (``PermissionError``), before it reads or writes anything. It takes no lock:

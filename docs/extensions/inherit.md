@@ -104,6 +104,8 @@ A hand-written `through:` relation on `User` and its join model follow the child
 
 `model_for(name, registry=None)` (Python, `monorm_inherit`) and `modelFor(name, registry = defaultRegistry)` (TypeScript, `monorm/extensions/inherit`) return `MyUser` for `"User"`.
 They return the name's own model when nothing overrides it.
+The Python function takes the identity `label.Name` of a model of an app, for example `model_for("shop.User")`.
+A model of no app (a single schema file) has its plain name as identity.
 Pass the registry that you gave to `loads`; the default is the default registry.
 The Python function returns `Any`; the TypeScript function returns the registered model without a static type.
 

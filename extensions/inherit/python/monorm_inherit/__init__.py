@@ -1,4 +1,4 @@
-"""The model that overrides a model: ``model_for("User")`` gives ``MyUser`` after ``@@inherit.override("User")``."""
+"""The model that overrides a model: ``model_for("auth.User")`` gives ``MyUser`` after ``@@inherit.override("User")``."""
 
 from __future__ import annotations
 
@@ -18,10 +18,10 @@ class InheritInstance:
     """No members: the extension changes the schema, not the instance."""
 
 
-def model_for(name: str, registry: Registry | None = None) -> Any:
-    """The model class that is active for the identity ``name``: the model that overrides it, else ``name`` itself."""
+def model_for(identity: str, registry: Registry | None = None) -> Any:
+    """The model class that is active for the identity ``label.Name``: the model that overrides it, else the model itself."""
     from monorm import registry as default
 
     reg = registry if registry is not None else default
     overrides: dict[str, str] = behavior_value("model_overrides", reg) or {}
-    return reg.get(overrides.get(name, name))
+    return reg.get(overrides.get(identity, identity))

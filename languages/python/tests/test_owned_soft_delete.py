@@ -306,7 +306,7 @@ async def test_a_key_move_and_an_archive_in_one_statement_release_the_old_row_on
     await db.execute(f"UPDATE os_guitar SET spec_id = 2, deleted = {env.now} WHERE id = 1")
     assert await archived(db, "os_spec") == [1]
     report = await sweep()(db)
-    assert report == {"Spec": [{"id": 2}]}
+    assert report == {"main.Spec": [{"id": 2}]}
 
 
 def sweep():
@@ -444,7 +444,7 @@ model Own {
   @@soft_delete.deleted_at("deleted")
 }
 """
-    with pytest.raises(Exception, match="keeps the Plain rows"):
+    with pytest.raises(Exception, match="keeps the main.Plain rows"):
         monorm.loads(source, registry=monorm.Registry())
 
 
@@ -513,7 +513,7 @@ async def test_sweep_owned_reports_a_live_row_whose_owners_are_all_archived(env)
     await db.execute(f"INSERT INTO os_guitar (id, spec_id, deleted) VALUES (1, 1, {T1})")
     await db.execute(f"INSERT INTO os_banjo (id, spec_id, deleted) VALUES (1, 1, {T1}), (2, 3, {T1})")
     await db.execute("INSERT INTO os_guitar (id, spec_id) VALUES (2, 3)")
-    assert await sweep()(db) == {"Spec": [{"id": 1}]}
+    assert await sweep()(db) == {"main.Spec": [{"id": 1}]}
     assert await archived(db, "os_spec") == []
 
 
@@ -527,7 +527,7 @@ async def test_sweep_owned_repair_archives_the_row_and_a_second_report_is_empty(
     db = env.db
     await seed(env, specs=(1, 2))
     await db.execute(f"INSERT INTO os_guitar (id, spec_id, deleted) VALUES (1, 1, {T1})")
-    assert await sweep()(db, repair=True) == {"Spec": [{"id": 1}]}
+    assert await sweep()(db, repair=True) == {"main.Spec": [{"id": 1}]}
     assert await archived(db, "os_spec") == [1]
     assert await sweep()(db) == {}
     assert await sweep()(db, repair=True) == {}
@@ -537,7 +537,7 @@ async def test_sweep_owned_repair_leaves_a_row_that_got_a_live_owner_after_the_r
     db = env.db
     await seed(env, specs=(1,))
     await db.execute(f"INSERT INTO os_guitar (id, spec_id, deleted) VALUES (1, 1, {T1})")
-    assert await sweep()(db) == {"Spec": [{"id": 1}]}
+    assert await sweep()(db) == {"main.Spec": [{"id": 1}]}
     await db.execute("INSERT INTO os_guitar (id, spec_id) VALUES (2, 1)")
     assert await sweep()(db, repair=True) == {}
     assert await archived(db, "os_spec") == []
@@ -548,8 +548,8 @@ async def test_sweep_owned_repair_of_a_chain_settles_through_the_triggers_in_one
     await db.execute("INSERT INTO os_detail (id) VALUES (1)")
     await db.execute("INSERT INTO os_basket (id, detail_id) VALUES (1, 1)")
     await db.execute(f"INSERT INTO os_order (id, basket_id, deleted) VALUES (1, 1, {T1})")
-    assert await sweep()(db) == {"Basket": [{"id": 1}]}
-    assert await sweep()(db, repair=True) == {"Basket": [{"id": 1}]}
+    assert await sweep()(db) == {"main.Basket": [{"id": 1}]}
+    assert await sweep()(db, repair=True) == {"main.Basket": [{"id": 1}]}
     assert await archived(db, "os_basket") == [1]
     assert await archived(db, "os_detail") == [1]
     assert await sweep()(db) == {}
@@ -563,8 +563,8 @@ async def test_sweep_owned_repair_needs_two_passes_where_no_trigger_stamps_the_n
         await db.execute("INSERT INTO os_detail (id) VALUES (1)")
         await db.execute("INSERT INTO os_basket (id, detail_id) VALUES (1, 1)")
         await db.execute(f"INSERT INTO os_order (id, basket_id, deleted) VALUES (1, 1, {T1})")
-        assert await sweep()(db) == {"Basket": [{"id": 1}]}
-        assert await sweep()(db, repair=True) == {"Basket": [{"id": 1}], "Detail": [{"id": 1}]}
+        assert await sweep()(db) == {"main.Basket": [{"id": 1}]}
+        assert await sweep()(db, repair=True) == {"main.Basket": [{"id": 1}], "main.Detail": [{"id": 1}]}
         assert await archived(db, "os_detail") == [1]
         assert await sweep()(db) == {}
     finally:
@@ -576,10 +576,10 @@ async def test_sweep_owned_models_filter_and_a_model_that_is_no_target(chain):
     await db.execute("INSERT INTO os_detail (id) VALUES (1)")
     await db.execute("INSERT INTO os_basket (id, detail_id) VALUES (1, 1)")
     await db.execute(f"INSERT INTO os_order (id, basket_id, deleted) VALUES (1, 1, {T1})")
-    assert await sweep()(db, models=["Detail"]) == {}
-    assert await sweep()(db, models=[chain.m["Basket"]]) == {"Basket": [{"id": 1}]}
+    assert await sweep()(db, models=["main.Detail"]) == {}
+    assert await sweep()(db, models=[chain.m["Basket"]]) == {"main.Basket": [{"id": 1}]}
     with pytest.raises(ValueError, match="Order"):
-        await sweep()(db, models=["Order"])
+        await sweep()(db, models=["main.Order"])
 
 
 async def test_sweep_owned_refuses_a_role_that_is_not_a_superuser_or_a_bypass_role():
@@ -602,7 +602,7 @@ async def test_sweep_owned_refuses_a_role_that_is_not_a_superuser_or_a_bypass_ro
                 await sweep()(db)
         async with db.transaction():
             await db.execute("SET LOCAL ROLE os_member")
-            assert await sweep()(db) == {"Spec": [{"id": 1}]}
+            assert await sweep()(db) == {"main.Spec": [{"id": 1}]}
     finally:
         await db.execute("DROP OWNED BY os_plain, os_member, os_bypass")
         await db.execute("DROP ROLE IF EXISTS os_plain, os_member, os_bypass")
@@ -649,7 +649,7 @@ async def test_sweep_owned_repair_raises_at_the_bound_and_rolls_every_pass_back(
         db = e.db
         await db.execute("INSERT INTO os_node (id, parent_id) VALUES (4, NULL), (3, 4), (2, 3)")
         await db.execute(f"INSERT INTO os_node (id, parent_id, deleted) VALUES (1, 2, {T1})")
-        assert await sweep()(db) == {"Node": [{"id": 2}]}
+        assert await sweep()(db) == {"main.Node": [{"id": 2}]}
         with pytest.raises(RuntimeError, match="did not settle"):
             await sweep()(db, repair=True)
         assert await archived(db, "os_node") == [1], "the first pass is rolled back with the others"

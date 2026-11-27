@@ -60,7 +60,7 @@ await Post.history.purge(before=cutoff)                  # the one delete path o
 
 `row.history` is the same API for the row.
 `timeline` always gives `HistoryEntry` objects; `diff` is `None` unless `diff=True` and the event has a previous one.
-With several trackers, pass `tracker="<event model name>"`; `purge` without it covers every tracker.
+With several trackers, pass `tracker="<label.Model of the event model>"`; `purge` without it covers every tracker.
 
 ## TypeScript
 

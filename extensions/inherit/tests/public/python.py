@@ -16,15 +16,15 @@ async def run(provider: str, url: str) -> None:
     assert sorted(models) == ["Admin", "AdminTeam", "MyUser", "Role", "Team", "UserTeam"], sorted(models)
     MyUser, Admin, Role = models["MyUser"], models["Admin"], models["Role"]
     Team, UserTeam, AdminTeam = models["Team"], models["UserTeam"], models["AdminTeam"]
-    assert model_for("User", registry) is MyUser
-    assert model_for("Admin", registry) is Admin
-    assert model_for("Role", registry) is Role
+    assert model_for("main.User", registry) is MyUser
+    assert model_for("main.Admin", registry) is Admin
+    assert model_for("main.Role", registry) is Role
     assert list(MyUser._meta.fields)[:4] == ["id", "email", "created_at", "bio"]
     db = await monorm.connect(url, registry=registry, default=False)
     await db.drop_tables()
     await db.create_tables()
     try:
-        User = model_for("User", registry)
+        User = model_for("main.User", registry)
         (user,) = await User.objects.using(db).insert_many([{"email": "a@b.c", "bio": "hi"}]).returning()
         (admin,) = await Admin.objects.using(db).insert_many([{"email": "x@y.z"}]).returning()
         assert user.email == "a@b.c" and user.bio == "hi" and user.created_at is not None

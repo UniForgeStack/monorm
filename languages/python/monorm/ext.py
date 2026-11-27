@@ -58,7 +58,7 @@ def behavior_records(model: Any, kind: str) -> list[dict[str, Any]]:
     meta = model._meta
     behavior = meta.registry._behavior
     records: list[dict[str, Any]] = behavior.get(kind, ())
-    name = meta.name
+    name = meta.label
     if kind in _ROOT_KINDS:
         # The write records of a composed model live on the root of its ownership chain.
         links = behavior.get("owner_links", ())

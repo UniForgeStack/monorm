@@ -86,7 +86,7 @@ CREATE TABLE "auth_user_teams" (
 **Runtime.** The extension has no runtime hook.
 The query set and the instance class have no members.
 The only runtime API is `model_for(name, registry=None)` (Python) and `modelFor(name, registry)` (TypeScript).
-It returns the model that overrides `name`, or `name` itself.
+`name` is a `label.Model` identity. It returns the model that overrides `name`, or `name` itself.
 It reads the value `model_overrides` that the pass writes into the behavior section of the schema.
 
 **Rust and bindings.** All logic is in the Rust crate (`src/lib.rs`).

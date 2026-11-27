@@ -405,8 +405,8 @@ async def test_a_model_with_two_trackers_needs_the_tracker_name(world):
     await both.delete()
     with pytest.raises(ValueError, match="several trackers"):
         await history.timeline(both)
-    assert [e.event.label for e in await history.timeline(both, tracker="BothEvent")] == ["insert", "delete"]
-    assert [e.event.label for e in await history.timeline(both, tracker="BothAudit")] == ["delete"]
+    assert [e.event.label for e in await history.timeline(both, tracker="main.BothEvent")] == ["insert", "delete"]
+    assert [e.event.label for e in await history.timeline(both, tracker="main.BothAudit")] == ["delete"]
     with pytest.raises(ValueError, match="no tracker with the event model"):
         await history.timeline(both, tracker="Nope")
     assert await history.purge(before=datetime.now(timezone.utc) + timedelta(days=1)) == 3

@@ -820,7 +820,7 @@ def test_the_old_field_attribute_fails_with_the_replacement_line(extension, attr
     with pytest.raises(monorm.SchemaError) as error:
         monorm.loads(source, registry=monorm.Registry())
     assert str(error.value).endswith(
-        f"@{attribute}: a field attribute is no longer supported; delete the field Story.{field} and write {line} in the model block{note}"
+        f"@{attribute}: a field attribute is no longer supported; delete the field main.Story.{field} and write {line} in the model block{note}"
     )
 
 
@@ -844,7 +844,7 @@ def test_a_field_on_the_same_column_is_an_error_that_names_both(tracking):
     with pytest.raises(monorm.SchemaError) as error:
         monorm.loads(source, registry=monorm.Registry())
     message = str(error.value)
-    assert f"adds the field Story.{tracking.default}, but the field Story.taken already uses the column {tracking.default}" in message
+    assert f"adds the field main.Story.{tracking.default}, but the field main.Story.taken already uses the column {tracking.default}" in message
 
 
 def inherited_schema(attributes: str) -> str:
@@ -1057,9 +1057,9 @@ def test_a_soft_delete_parent_with_a_cascading_child_without_soft_delete_fails_t
         with pytest.raises(monorm.SchemaError) as error:
             monorm.loads(cascade_schema(mode), registry=monorm.Registry())
         message = str(error.value)
-        assert "Author is soft-deleted, but Note.author cascades deletes (onDelete: Cascade) and Note has no soft delete" in message
-        assert "add @@soft_delete.deleted_at to Note" in message
-        assert "add @soft_delete.keep_child_rows to the relation field Note.author" in message
+        assert "main.Author is soft-deleted, but main.Note.author cascades deletes (onDelete: Cascade) and main.Note has no soft delete" in message
+        assert "add @@soft_delete.deleted_at to main.Note" in message
+        assert "add @soft_delete.keep_child_rows to the relation field main.Note.author" in message
 
 
 @requires("monorm.soft-delete")
@@ -1067,7 +1067,7 @@ def test_the_cascade_check_follows_several_levels():
     source = cascade_schema("database", note_attributes='@@soft_delete.deleted_at(mode: "database")', page=True)
     with pytest.raises(monorm.SchemaError) as error:
         monorm.loads(source, registry=monorm.Registry())
-    assert "Note is soft-deleted, but Page.note cascades deletes" in str(error.value)
+    assert "main.Note is soft-deleted, but main.Page.note cascades deletes" in str(error.value)
 
 
 @requires("monorm.soft-delete")

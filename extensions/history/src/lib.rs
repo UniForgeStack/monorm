@@ -339,7 +339,7 @@ fn parse(ir: &SchemaIr, d: &monorm::extension::Declaration) -> Result<(Tracker, 
     let scope = names(d, "scope")?.unwrap_or_default();
     check_scope(d, &scope, "event", |key| EVENT_FIELDS.contains(&key) || key.starts_with("row_"))?;
 
-    let model_name = text(d, "model")?.unwrap_or_else(|| format!("{}Event", d.model));
+    let model_name = text(d, "model")?.unwrap_or_else(|| format!("{}Event", declared.name));
     if !is_model_name(&model_name) { return Err(fail(d, format!("model {model_name} must be a model name"))); }
     let (event_table, trigger_suffix) = if d.arguments.contains_key("model") {
         let table = format!("{}{}", ir.app_prefixes.get(&root.app).map_or("", String::as_str), snake_case(&model_name));
@@ -375,7 +375,9 @@ fn parse(ir: &SchemaIr, d: &monorm::extension::Declaration) -> Result<(Tracker, 
 /// The event model and the record of each tracker; runs after the passes that lower proxies and composed models.
 pub fn events(ir: &mut SchemaIr) -> Result<(), String> {
     for d in &TRACKED.declarations_besides(ir, OTHERS)? {
-        let (tracker, model) = parse(ir, d)?;
+        let (mut tracker, model) = parse(ir, d)?;
+        // The record names the event model by its identity, as the runtime registries key models.
+        tracker.event_model = model.identity();
         use monorm::writes::{WriteAction, WriteLayer, WriteRule};
         ir.behavior.write_rules.push(WriteRule {
             source: SOURCE.into(), model: model.identity(), name: "append_only".into(),
@@ -629,6 +631,16 @@ mod tests {
         events(&mut ir).unwrap();
         let event = ir.models.last().unwrap();
         assert_eq!((event.identity().as_str(), event.table.as_str()), ("blog.PostAudit", "blog_post_audit"));
+    }
+
+    #[test]
+    fn the_default_event_model_of_a_labelled_app_model_is_named_from_the_plain_name() {
+        let mut ir = schema("postgres", vec![at("blog.Post", serde_json::json!({}))]);
+        ir.models[0].app = "blog".into();
+        events(&mut ir).unwrap();
+        assert_eq!(ir.models.last().unwrap().identity(), "blog.PostEvent");
+        let tracker: Tracker = serde_json::from_value(ir.behavior.extension_records[0].data.clone()).unwrap();
+        assert_eq!(tracker.event_model, "blog.PostEvent");
     }
 
     #[test]

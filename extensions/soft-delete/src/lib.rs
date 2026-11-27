@@ -268,7 +268,7 @@ fn owning_relations(ir: &SchemaIr, roles: &[SoftDelete]) -> Result<Vec<Owning>, 
     let mut out = vec![];
     for m in &models {
         for r in m.relations.iter().filter(|r| r.owns && r.foreign_key) {
-            let Some(target) = models.iter().find(|t| t.name == r.target) else { continue };
+            let Some(target) = models.iter().find(|t| t.identity() == r.target) else { continue };
             let Some(role) = roles.iter().find(|s| s.model == target.identity()) else {
                 // A composed level has no soft-delete column of its own: the root holds it, so no sweep can stamp the level.
                 if let Some(root) = composed_root(ir, &target.identity()).filter(|root| roles.iter().any(|s| &s.model == root)) {

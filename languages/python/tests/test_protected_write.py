@@ -166,7 +166,7 @@ async def test_a_proxy_writes_the_table_of_its_protected_root():
         await db.close()
     # The proxy shares the protection of its root, so it cannot declare its own.
     with pytest.raises(
-        monorm.SchemaError, match="Draft: a proxy cannot declare a write rule; protect the root model Post"
+        monorm.SchemaError, match="main.Draft: a proxy cannot declare a write rule; protect the root model main.Post"
     ):
         monorm.loads(
             SOURCE.replace("  @@write_rules.protect(layer: app)\n", "", 1)

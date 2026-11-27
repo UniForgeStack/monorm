@@ -13,7 +13,7 @@ fn tag(ir: &mut SchemaIr) -> Result<(), String> {
         // Static passes may already have captured storage before this library runs.
         let models = ir.models.iter_mut().chain(ir.behavior.storage.iter_mut().flat_map(|s| s.models.iter_mut()));
         let mut found = false;
-        for model in models.filter(|m| m.name == d.model) {
+        for model in models.filter(|m| m.is_identity(&d.model)) {
             found = true;
             if model.fields.iter().any(|f| f.name == "tag") { return Err(format!("{} already has a field tag", d.model)); }
             model.fields.push(FieldIr { nullable: false, default: Some(label.into()), ..FieldIr::plain("tag", ColType::Text) });
@@ -48,8 +48,10 @@ fn base(ir: &mut SchemaIr) -> Result<(), String> {
     for d in declarations {
         let argument = |key: &str| d.arguments.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned).ok_or_else(|| format!("@@outside.base on {}: {key} must be a non-empty string", d.model));
         let (parent_name, parent_ref, child_ref) = (argument("parent")?, argument("parentRef")?, argument("childRef")?);
-        let at = |ir: &SchemaIr, name: &str| ir.models.iter().position(|m| m.name == name).ok_or_else(|| format!("unknown model {name}"));
+        let app = ir.models.iter().find(|m| m.is_identity(&d.model)).map(|m| m.app.clone()).unwrap_or_default();
+        let at = |ir: &SchemaIr, name: &str| ir.models.iter().position(|m| m.is_identity(name) || (m.app == app && m.name == name)).ok_or_else(|| format!("unknown model {name}"));
         let (child_at, parent_at) = (at(ir, &d.model)?, at(ir, &parent_name)?);
+        let parent_name = ir.models[parent_at].identity();
         let parent: &ModelIr = &ir.models[parent_at];
         let keys: Vec<&FieldIr> = parent.fields.iter().filter(|f| f.primary_key).collect();
         let [root] = keys.as_slice() else { return Err(format!("{parent_name} needs one primary key")) };
@@ -71,8 +73,8 @@ fn base(ir: &mut SchemaIr) -> Result<(), String> {
         child.relations.push(link(&parent_ref, &parent_name, &key.name, true));
         ir.models[parent_at].relations.push(link(&child_ref, &d.model, &key.name, false));
         let physical = &mut ir.behavior.storage.as_mut().ok_or("outside.base needs the captured storage")?.models;
-        physical.iter_mut().find(|m| m.name == parent_name).ok_or("the parent has no physical owner")?.relations.push(link(&child_ref, &d.model, &key.name, false));
-        let own = physical.iter_mut().find(|m| m.name == d.model).ok_or("the child has no physical owner")?;
+        physical.iter_mut().find(|m| m.is_identity(&parent_name)).ok_or("the parent has no physical owner")?.relations.push(link(&child_ref, &d.model, &key.name, false));
+        let own = physical.iter_mut().find(|m| m.is_identity(&d.model)).ok_or("the child has no physical owner")?;
         own.fields.insert(0, key.clone());
         own.relations.push(link(&parent_ref, &parent_name, &key.name, true));
         ir.behavior.owner_links.push(OwnerLink { child: d.model.clone(), parent: parent_name.clone(), child_key: key.name.clone(), parent_key: key.name });
@@ -89,7 +91,7 @@ fn fields(ir: &mut SchemaIr) -> Result<(), String> {
             "outside.money" => {
                 let models = ir.models.iter_mut().chain(ir.behavior.storage.iter_mut().flat_map(|s| s.models.iter_mut()));
                 let mut found = false;
-                for model in models.filter(|m| m.name == d.model) {
+                for model in models.filter(|m| m.is_identity(&d.model)) {
                     let at = model.fields.iter().position(|f| f.name == field).ok_or_else(|| format!("{}.{field}: the Money placeholder is missing", d.model))?;
                     let nullable = model.fields[at].nullable;
                     model.fields.splice(at..=at, [
@@ -138,20 +140,21 @@ fn view(ir: &mut SchemaIr) -> Result<(), String> {
     for d in declarations {
         let source = d.positional.first().and_then(|v| v.as_str()).ok_or_else(|| format!("@@outside.view on {}: the source must be a model name", d.model))?;
         let status = d.positional.get(1).and_then(|v| v.as_str()).ok_or_else(|| format!("@@outside.view on {}: the status must be a string", d.model))?;
-        let stored = ir.models.iter().find(|m| m.name == source).ok_or_else(|| format!("@@outside.view on {}: unknown model {source}", d.model))?;
+        let app = ir.models.iter().find(|m| m.is_identity(&d.model)).map(|m| m.app.clone()).unwrap_or_default();
+        let stored = ir.models.iter().find(|m| m.is_identity(source) || (m.app == app && m.name == source)).ok_or_else(|| format!("@@outside.view on {}: unknown model {source}", d.model))?;
         if !stored.fields.iter().any(|f| f.name == "status") { return Err(format!("{source} has no field status")); }
-        let (root, table) = (stored.name.clone(), stored.table.clone());
+        let (root, table) = (stored.identity(), stored.table.clone());
         let nullable: Vec<String> = stored.fields.iter().filter(|f| f.nullable).map(|f| f.name.clone()).collect();
-        let model = ir.models.iter_mut().find(|m| m.name == d.model).ok_or_else(|| format!("unknown model {}", d.model))?;
+        let model = ir.models.iter_mut().find(|m| m.is_identity(&d.model)).ok_or_else(|| format!("unknown model {}", d.model))?;
         model.table = table;
         let checked: Vec<String> = model.fields.iter().filter(|f| !f.nullable && nullable.contains(&f.name)).map(|f| f.name.clone()).collect();
         ir.behavior.model_views.push(ModelView {
-            model: d.model.clone(), source: source.into(), root,
+            model: d.model.clone(), source: root.clone(), root,
             row_filter: Some(RowFilter { field: "status".into(), values: vec![status.into()] }), insert_table: None,
         });
         ir.behavior.result_checks.extend(checked.into_iter().map(|field| ResultCheck { model: d.model.clone(), field, non_null: true, allowed: None, code: SHAPE_CODE.into() }));
         // The view owns no table.
-        if let Some(storage) = ir.behavior.storage.as_mut() { storage.models.retain(|m| m.name != d.model); }
+        if let Some(storage) = ir.behavior.storage.as_mut() { storage.models.retain(|m| !m.is_identity(&d.model)); }
     }
     Ok(())
 }
@@ -171,7 +174,7 @@ fn guard(ir: &mut SchemaIr) -> Result<(), String> {
     let declarations: Vec<Declaration> = ir.behavior.declarations.iter().filter(|d| !d.lowered && d.attribute == GUARD).cloned().collect();
     for d in declarations {
         let model = d.model.clone();
-        let m = ir.models.iter().find(|m| m.name == model).ok_or_else(|| format!("unknown model {model}"))?;
+        let m = ir.models.iter().find(|m| m.is_identity(&model)).ok_or_else(|| format!("unknown model {model}"))?;
         for name in ["text", "start", "end", "shop_id", "updated_by"] {
             if !m.fields.iter().any(|f| f.name == name) { return Err(format!("@@{GUARD} on {model}: the model needs a field {name}")); }
         }
@@ -193,7 +196,7 @@ fn guard(ir: &mut SchemaIr) -> Result<(), String> {
         // A model with the text fields `first` and `last` also gets the computed field `initials`.
         if has_initials {
             let models = ir.models.iter_mut().chain(ir.behavior.storage.iter_mut().flat_map(|s| s.models.iter_mut()));
-            for m in models.filter(|m| m.name == model) { m.fields.push(FieldIr::plain("initials", ColType::Text)); }
+            for m in models.filter(|m| m.is_identity(&model)) { m.fields.push(FieldIr::plain("initials", ColType::Text)); }
             ir.behavior.result_fields.push(monorm::extension::ResultDeclaration { model: model.clone(), field: "initials".into(), dependencies: vec!["first".into(), "last".into()] });
             ir.behavior.hooks.push(bind(5, Some("initials"), "acme.outside.initials", &["first", "last"], false));
         }
@@ -216,14 +219,14 @@ fn guard(ir: &mut SchemaIr) -> Result<(), String> {
             defaults.push((field, ClientDefaultIr::Hook { export: export.into() }));
         }
         let models = ir.models.iter_mut().chain(ir.behavior.storage.iter_mut().flat_map(|s| s.models.iter_mut()));
-        for m in models.filter(|m| m.name == model) {
+        for m in models.filter(|m| m.is_identity(&model)) {
             for (field, default) in &defaults {
                 if let Some(f) = m.fields.iter_mut().find(|f| f.name == *field) { f.client_default = Some(default.clone()); }
             }
         }
         if has_secret {
             let models = ir.models.iter_mut().chain(ir.behavior.storage.iter_mut().flat_map(|s| s.models.iter_mut()));
-            for m in models.filter(|m| m.name == model) { m.fields.push(FieldIr::plain("secret_plain", ColType::Text)); }
+            for m in models.filter(|m| m.is_identity(&model)) { m.fields.push(FieldIr::plain("secret_plain", ColType::Text)); }
             ir.behavior.result_fields.push(monorm::extension::ResultDeclaration { model: model.clone(), field: "secret_plain".into(), dependencies: vec!["secret".into()] });
             ir.behavior.hooks.extend([
                 bind(1, Some("secret"), "acme.outside.seal", &[], false),

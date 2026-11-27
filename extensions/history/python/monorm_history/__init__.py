@@ -81,13 +81,13 @@ class History:
 
     def _tracker(self, name: str | None) -> dict[str, Any]:
         trackers = self._trackers()
-        model = self._model._meta.name
+        model = self._model._meta.label
         if not trackers:
             raise TypeError(f"{model} has no @@history.track attribute")
         if name is None:
             if len(trackers) > 1:
                 names = ", ".join(t["event_model"] for t in trackers)
-                raise ValueError(f"{model} has several trackers ({names}); pass tracker=<event model name>")
+                raise ValueError(f"{model} has several trackers ({names}); pass tracker=<label.Model of the event model>")
             return trackers[0]
         for t in trackers:
             if t["event_model"] == name:
