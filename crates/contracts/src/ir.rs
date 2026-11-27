@@ -584,6 +584,11 @@ impl ModelIr {
     /// `label.Name`; the plain name for a model with no app.
     pub fn identity(&self) -> String { model_identity(&self.app, &self.name) }
 
+    /// Whether `identity` is the identity of this model, without building it.
+    pub fn is_identity(&self, identity: &str) -> bool {
+        if self.app.is_empty() { self.name == identity } else { identity.strip_prefix(self.app.as_str()).and_then(|r| r.strip_prefix('.')) == Some(self.name.as_str()) }
+    }
+
     /// The identity of a model `name` in the app of this model.
     pub fn app_identity(&self, name: &str) -> String { model_identity(&self.app, name) }
 

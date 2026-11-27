@@ -2748,7 +2748,13 @@ fn lower_partitions(items: &[Item], ir: &mut SchemaIr) -> Result<()> {
             let of = props.iter().find(|(k, _, _)| k == "of")
                 .ok_or_else(|| super::syntax::Error { pos, msg: format!("partition {name}: missing of") })?;
             let of = name_of(of.1, &of.2, "partition of")?;
-            let parent = ir.find_model(&of)
+            // A partition item carries no app: `of` is an identity, or a plain name that one model of the schema has.
+            let mut named = ir.models.iter().filter(|m| m.name == of);
+            let by_name = named.next().filter(|_| named.next().is_none());
+            if by_name.is_none() && ir.models.iter().filter(|m| m.name == of).count() > 1 {
+                return err(pos, format!("partition {name}: {of} names models of several apps; write the identity"));
+            }
+            let parent = ir.find_model(&of).or(by_name)
                 .or_else(|| ir.partitions.iter().find(|p| p.objects.name == of).map(|p| &p.objects));
             let Some(parent) = parent else { rest.push((pos, name, props, blocks)); continue };
             let of = parent.identity();

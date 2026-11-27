@@ -75,6 +75,17 @@ impl Settings {
         Ok(Settings { dir: dir.to_path_buf(), ..Default::default() })
     }
 
+    /// The folder of the settings file.
+    pub fn dir(&self) -> &Path { &self.dir }
+
+    /// The settings with `key` set to `value`; a project with no settings file gets a table of its own (named `monorm.toml` in errors).
+    /// A host uses it for a setting that its caller passes in code and that wins over the file.
+    pub fn with_section(mut self, key: &str, value: Value) -> Settings {
+        let (_, table) = self.found.get_or_insert_with(|| (Source::MonormToml, serde_json::Map::new()));
+        table.insert(key.to_owned(), value);
+        self
+    }
+
     /// The file of the settings, or `None` when the project has none.
     pub fn source(&self) -> Option<Source> {
         self.found.as_ref().map(|(source, _)| *source)

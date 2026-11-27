@@ -66,6 +66,8 @@ pub struct Installed {
     pub dialect: Option<crate::dialect::Dialect>,
     /// The folder of the settings file of a project of `[apps]`: the identity file sits beside it. A one-file compile keeps it beside the entry file.
     pub settings_dir: Option<PathBuf>,
+    /// The label of the one app of a schema that has no app block and no `[apps]`; empty keeps plain model names as identities.
+    pub root_label: String,
 }
 
 impl Installed {
@@ -86,7 +88,7 @@ impl Installed {
 }
 
 impl From<std::collections::BTreeMap<String, PathBuf>> for Installed {
-    fn from(apps: std::collections::BTreeMap<String, PathBuf>) -> Self { Self { apps, extensions: vec![], database: None, settings_dir: None, project: vec![], dialect: None } }
+    fn from(apps: std::collections::BTreeMap<String, PathBuf>) -> Self { Self { apps, extensions: vec![], database: None, settings_dir: None, project: vec![], dialect: None, root_label: String::new() } }
 }
 
 impl<const N: usize> From<[(String, PathBuf); N]> for Installed {
@@ -187,6 +189,10 @@ struct Loader<'a> {
     root_block: Option<AppBlock>,
     /// The label of the app whose file is being read; a part file takes its importer's label.
     current_label: String,
+    /// The label of a root file that names none (`Installed::root_label`).
+    root_label: String,
+    /// The label of each installed app of the old form, by its owner name.
+    owner_labels: std::collections::HashMap<String, String>,
 }
 
 impl Loader<'_> {
@@ -324,9 +330,10 @@ impl Loader<'_> {
             (None, _, Role::Entry) => block_label.clone().or_else(|| owner.map(str::to_owned)).unwrap_or_default(),
             (None, _, Role::Part) => self.current_label.clone(),
             // A root file with no label and no [apps] table is the one unnamed app: its models keep their plain names as identities.
-            (None, Some(root), Role::Root) => root.label.clone().unwrap_or_default(),
-            (None, None, Role::Root) => String::new(),
+            (None, Some(root), Role::Root) => root.label.clone().unwrap_or_else(|| self.root_label.clone()),
+            (None, None, Role::Root) => self.root_label.clone(),
         };
+        if let (None, Some(owner), Role::Entry) = (&self.app, owner, role) { self.owner_labels.entry(owner.to_owned()).or_insert_with(|| app_label.clone()); }
         let previous_label = std::mem::replace(&mut self.current_label, app_label.clone());
         let index = self.units.len();
         self.units.push(SchemaUnit { path: origin.to_path_buf(), app: owner.map(str::to_owned), models: vec![], enums: vec![], types: vec![] });
@@ -554,7 +561,7 @@ fn table_clashes(ir: &crate::ir::SchemaIr) -> Result<(), String> {
 /// `apps`: compile the apps of `installed.project` (the entry files) and not `source`. `origin` is then the anchor path of the project.
 fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<IdentityUpdate<'_>>, installed: &Installed, overrides: &std::collections::BTreeMap<PathBuf, String>, apps: bool) -> Result<CompiledProject, String> {
     let mut loader = Loader { overrides, apps: &installed.apps, units: vec![], seen: Default::default(), active: vec![], locations: vec![], lines: 0, sourceless: origin.is_none(),
-        app: None, owners: Default::default(), definitions: Default::default(), root_block: None, current_label: String::new() };
+        app: None, owners: Default::default(), definitions: Default::default(), root_block: None, current_label: String::new(), root_label: installed.root_label.clone(), owner_labels: Default::default() };
     let origin = origin.unwrap_or(Path::new("<schema>"));
     let (mut items, mut app_units) = if apps {
         expand_apps(&mut loader, installed)?
@@ -562,12 +569,22 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
         (loader.expand(source, origin, "the root schema", &Default::default(), Role::Root, None)?, vec![])
     };
     if !apps {
-        let label = loader.root_block.as_ref().and_then(|b| b.label.clone()).unwrap_or_else(|| stem_label(origin, loader.sourceless));
-        let files = loader.units.iter().map(|u| u.path.clone()).collect();
+        let label = loader.root_block.as_ref().and_then(|b| b.label.clone()).unwrap_or_else(|| if installed.root_label.is_empty() { stem_label(origin, loader.sourceless) } else { installed.root_label.clone() });
+        let files = loader.units.iter().filter(|u| u.app.is_none()).map(|u| u.path.clone()).collect();
         let block = loader.root_block.as_ref();
         app_units.push(AppUnit { label, package: None, entry: origin.to_path_buf(), files,
             prefix: block.and_then(|b| b.prefix.clone()).unwrap_or_default(), managed: block.and_then(|b| b.managed),
             migrations: block.and_then(|b| b.migrations.as_ref()).map(|dir| origin.parent().unwrap_or(Path::new("")).join(dir)) });
+        // An `app:` import of the old form is an installed app of the project, named by its owner label.
+        let mut installed_labels: Vec<String> = vec![];
+        for unit in &loader.units {
+            if let Some(owner) = &unit.app { if !installed_labels.contains(owner) { installed_labels.push(owner.clone()); } }
+        }
+        for owner in installed_labels {
+            let files: Vec<PathBuf> = loader.units.iter().filter(|u| u.app.as_deref() == Some(owner.as_str())).map(|u| u.path.clone()).collect();
+            let label = loader.owner_labels.get(&owner).cloned().unwrap_or_else(|| owner.clone());
+            app_units.push(AppUnit { prefix: format!("{label}_"), label, package: Some(owner), entry: files[0].clone(), files, managed: None, migrations: None });
+        }
     }
     let sidecars = view_bodies(&mut items, &loader, installed.database.as_ref())?;
     let mut declared = std::collections::HashMap::new();

@@ -139,7 +139,7 @@ pub fn resolve_composed(models: &mut [Model], owner_names: &[String], owner_link
         .filter(|(_, m)| owner_links.iter().any(|l| l.child == m.owner))
         .filter_map(|(i, m)| {
             let root_name = &owner_names[root_of(m.owner).0];
-            models.iter().position(|x| &x.ir.name == root_name).map(|root| (i, root))
+            models.iter().position(|x| x.ir.is_identity(root_name)).map(|root| (i, root))
         })
         .collect();
     let records = r.write_assignments.iter().map(|x| (&x.model, &x.field, &x.source))
@@ -147,7 +147,7 @@ pub fn resolve_composed(models: &mut [Model], owner_names: &[String], owner_link
         .chain(r.instance_guards.iter().map(|x| (&x.model, &x.field, &x.source)))
         .chain(r.scoped_fields.iter().map(|x| (&x.model, &x.field, &x.source)));
     for (model, field, source) in records {
-        if let Some(&(_, root)) = composed.iter().find(|(i, _)| &models[*i].ir.name == model) {
+        if let Some(&(_, root)) = composed.iter().find(|(i, _)| models[*i].ir.is_identity(model)) {
             return Err(format!("model {model}: a write record from {source} on {model}.{field} is not allowed on a model below the root of its ownership chain; declare it on {}", models[root].ir.name));
         }
     }

@@ -103,7 +103,7 @@ async def sso_login(database: Any, args: dict[str, Any]) -> dict[str, Any]:
     registry = database._registry
     user_model = _active_model("User", registry)
     role_model = _active_model("Role", registry)
-    join = _active_model(f"{user_model.__name__}Role", registry)
+    join = _active_model(f"{user_model.__name__}Role", registry, user_model._meta.label.rpartition(".")[0])
     users = user_model.objects.using(database)
     user = await users.filter(user_model.username == args["username"]).first()
     created = user is None

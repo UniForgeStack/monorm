@@ -208,7 +208,7 @@ fn validate_views(behavior: &crate::behavior::Requirements, models: &[Model], mo
         if ancestors.last().copied() != Some(view.root.as_str()) { return Err(format!("{}: stale view root; rebuild schema", view.model)); }
         if model.table() != root.table() { return Err(format!("{}: a view must share the table of its root {}", view.model, view.root)); }
         if let Some(physical) = physical {
-            if !physical.models.iter().any(|m| m.ir.name == view.root && m.table() == model.table()) {
+            if !physical.models.iter().any(|m| m.ir.is_identity(&view.root) && m.table() == model.table()) {
                 return Err(format!("{}: a view must share its root storage owner {}", view.model, view.root));
             }
         }
@@ -379,7 +379,7 @@ impl Schema {
         let tables: std::collections::BTreeSet<_> = models.iter().filter_map(|name| self.model_idx(name).ok())
             .map(|index| self.model(index).table()).collect();
         self.physical().models.iter().filter(|m| tables.contains(m.table()))
-            .flat_map(|model| self.write_rules.iter().filter(move |r| r.model == model.ir.name && r.skippable && r.layer.db())
+            .flat_map(|model| self.write_rules.iter().filter(move |r| model.ir.is_identity(&r.model) && r.skippable && r.layer.db())
                 .map(|rule| crate::write_rules::skip_name(&model.ir, rule)))
             .collect()
     }
@@ -450,7 +450,7 @@ impl Schema {
                 let Some(name) = &f.enum_name else { continue };
                 let i = enums
                     .iter()
-                    .position(|e| e.name == *name)
+                    .position(|e| &e.identity() == name)
                     .ok_or_else(|| format!("{}.{}: unknown enum {name}", m.name, f.name))?;
                 let ok = match enums[i].storage {
                     EnumStorage::Native | EnumStorage::Text => matches!(f.ty, ColType::String | ColType::Text),
@@ -566,14 +566,14 @@ impl Schema {
         crate::writes::prepare(&mut models, &model_index, &ir.behavior)?;
         if let (true, Some(packages)) = (behavioral, packages) { crate::hooks::bind(&mut models, &model_index, &ir.behavior, packages)?; }
         let owner_links = crate::ownership::resolve(&mut models, storage.as_deref(), &ir.behavior.field_storage, &ir.behavior.owner_links)?;
-        let owner_names: Vec<String> = storage.as_ref().map(|s| s.models.as_slice()).unwrap_or(&models).iter().map(|m| m.ir.name.clone()).collect();
+        let owner_names: Vec<String> = storage.as_ref().map(|s| s.models.as_slice()).unwrap_or(&models).iter().map(|m| m.ir.identity()).collect();
         crate::writes::resolve_composed(&mut models, &owner_names, &owner_links, &ir.behavior)?;
         let physical = storage.as_deref();
         validate_views(&ir.behavior, &models, &model_index, physical)?;
         let mut result_checks = Vec::with_capacity(models.len());
         for m in models.iter_mut() {
-            let checks: Vec<_> = ir.behavior.result_checks.iter().filter(|c| c.model == m.ir.name).collect();
-            let view = crate::view::prepare(&m.ir.name, m.fields(), &enums, ir.behavior.model_views.iter().find(|v| v.model == m.ir.name))?;
+            let checks: Vec<_> = ir.behavior.result_checks.iter().filter(|c| m.ir.is_identity(&c.model)).collect();
+            let view = crate::view::prepare(&m.ir.name, m.fields(), &enums, ir.behavior.model_views.iter().find(|v| m.ir.is_identity(&v.model)))?;
             let prepared = crate::result_check::prepare(&m.ir.name, m.fields(), &enums, &checks)?;
             m.view = view;
             result_checks.push(prepared);

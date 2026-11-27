@@ -131,7 +131,7 @@ impl Tracked {
     /// The line keeps the column of the old field, so the next migration leaves the live column alone.
     fn reject_field_form(&self, ir: &SchemaIr, d: &Declaration, template: &FieldIr) -> Result<(), String> {
         let Some(field) = &d.field else { return Ok(()) };
-        let old = ir.models.iter().find(|m| m.name == d.model).and_then(|m| m.fields.iter().find(|f| &f.name == field));
+        let old = ir.models.iter().find(|m| m.is_identity(&d.model)).and_then(|m| m.fields.iter().find(|f| &f.name == field));
         let column = old.map_or(field.as_str(), |f| f.column.as_str());
         let name = if is_snake_case(field) { field.clone() } else { snake_case(field).unwrap_or_else(|| self.field.to_owned()) };
         let mut arguments = vec![];
@@ -152,7 +152,7 @@ fn add_field(ir: &mut SchemaIr, d: &Declaration, field: &FieldIr) -> Result<(), 
     let mut lists = vec![&mut ir.models];
     if let Some(storage) = &mut ir.behavior.storage { lists.push(&mut storage.models); }
     for list in lists {
-        let model = list.iter_mut().find(|m| m.name == d.model).ok_or_else(|| error(d, format!("{} has no model of its own to add the field to", d.model)))?;
+        let model = list.iter_mut().find(|m| m.is_identity(&d.model)).ok_or_else(|| error(d, format!("{} has no model of its own to add the field to", d.model)))?;
         let hint = format!("remove that field or name another field with @@{}(\"other_name\")", d.attribute);
         if model.fields.iter().any(|f| f.name == field.name) || model.relations.iter().any(|r| r.name == field.name) {
             return Err(error(d, format!("adds the field {}.{}, which already exists; {hint}", d.model, field.name)));
@@ -193,6 +193,18 @@ mod tests {
         let mut ir = schema(json!([id, {"name": "touched", "column": "updated_at", "type": "int"}]), &["timestamps.updated_at"]);
         let err = TRACKED.add_fields(&mut ir, FieldIr::plain("updated_at", ColType::Int)).unwrap_err();
         assert_eq!(err, "schema.prisma:4:3: @timestamps.updated_at: adds the field Post.updated_at, but the field Post.touched already uses the column updated_at; remove that field or name another field with @@timestamps.updated_at(\"other_name\")");
+    }
+
+    #[test]
+    fn a_model_of_an_app_gets_the_field_by_its_identity() {
+        let id = json!({"name": "id", "column": "id", "type": "int", "primary_key": true});
+        let mut ir = schema(json!([id]), &["timestamps.updated_at"]);
+        ir.models[0].app = "blog".into();
+        ir.behavior.storage.as_mut().unwrap().models[0].app = "blog".into();
+        ir.behavior.declarations[0].model = "blog.Post".into();
+        TRACKED.add_fields(&mut ir, FieldIr::plain("updated_at", ColType::DateTime)).unwrap();
+        assert!(ir.models[0].fields.iter().any(|f| f.name == "updated_at"));
+        assert!(ir.behavior.storage.unwrap().models[0].fields.iter().any(|f| f.name == "updated_at"));
     }
 
     #[test]

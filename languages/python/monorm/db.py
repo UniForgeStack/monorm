@@ -14,7 +14,7 @@ from typing import Any, Literal, TypeVar, overload
 from . import _native, debug
 from .errors import LockNotAvailable, NotConnected, QueryError, TransactionRequired
 from .protection import allowed_writes
-from .model import Registry, registry
+from .model import Registry, app_loaded, registry
 
 __all__ = ["Database", "Isolation", "QueryEvent", "connect", "get_database", "scope"]
 
@@ -664,7 +664,7 @@ class Database:
         meta = getattr(model, "_meta", None) if isinstance(model, type) else None
         if meta is None:
             raise TypeError(f"refresh() takes a model class, got {model!r}")
-        await self._engine.refresh(meta.name, concurrently, self._tx())
+        await self._engine.refresh(meta.label, concurrently, self._tx())
 
     async def drop_tables(self) -> None:
         """``DROP TABLE ... CASCADE`` every model table and drop generated functions;
@@ -752,6 +752,7 @@ def scope(**values: Any) -> AbstractContextManager[None]:
     Raises ``ValueError`` for a key that no open database's schema declares, for ``None``, for an
     empty string, for a list when no open database sets ``scope_prefix``, and for an empty list or
     a list with an empty item or an item that holds ``,``."""
+    _need_app_module("scope")
     check_scope(values)
     return _scope_block(_listify(values))
 
@@ -765,6 +766,11 @@ def _scope_block(values: dict[str, Any]) -> Iterator[None]:
         _scope.reset(token)
 
 
+def _need_app_module(name: str) -> None:
+    if not app_loaded() and not _declared:
+        raise RuntimeError(f"{name}() needs a loaded app module: import a generated app module first")
+
+
 def unscoped(*keys: str) -> AbstractContextManager[None]:
     """``with monorm.unscoped("shop"):`` — turns off the fill, the check and the app read filter
     of each named scope key, in the block and in tasks it starts. On Postgres it also sets
@@ -775,6 +781,7 @@ def unscoped(*keys: str) -> AbstractContextManager[None]:
     (``ValueError`` otherwise). With no key it opens every key, for a database whose datasource
     sets ``scope_bypass``. A nested block adds its keys to those of the outer block. With
     ``scope_bypass`` a statement raises ``ValueError`` when the open keys are not all keys."""
+    _need_app_module("unscoped")
     if not keys:
         keys = _every_key()
     check_open(keys)

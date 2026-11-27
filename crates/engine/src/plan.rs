@@ -1018,7 +1018,7 @@ impl<'s> Planner<'s> {
             None => p.model(p.root).table().to_owned(),
             Some(cte) => {
                 let cols = p.model(p.model_idx(cte)?);
-                if p.root >= schema.models.len() || cols.ir.name != cte {
+                if p.root >= schema.models.len() || !cols.ir.is_identity(cte) {
                     return Err(Error::query(format!("{cte:?} is not a CTE")));
                 }
                 for f in p.model(p.root).fields() {
@@ -3157,7 +3157,7 @@ impl<'s> Planner<'s> {
 
     fn target_default(&self, model: usize, alias: &str, filter: &Expr) -> Result<SExpr> {
         // The aliases of a related model in the filter must not repeat one that is in use.
-        let mut planner = Planner::new(self.schema, self.virt, self.target, &self.model(model).ir.name, None, self.params, vec![], self.next_alias)?;
+        let mut planner = Planner::new(self.schema, self.virt, self.target, &self.model(model).ir.identity(), None, self.params, vec![], self.next_alias)?;
         planner.scopes[0].alias = alias.into();
         let cond = planner.cond(filter)?;
         // This planner's joins are dropped, so a filter that needs one would read an unjoined alias.
@@ -3266,7 +3266,7 @@ impl<'s> Planner<'s> {
         }
         for source in &self.schema.models {
             for r in &source.ir.relations {
-                for relation in r.with_members().filter(|rel| rel.target == m.ir.identity()) {
+                for relation in r.with_members().filter(|rel| m.ir.is_identity(&rel.target)) {
                     for f in &relation.to { helpers.push(m.field_pos(f).map_err(query_err)?); }
                 }
             }
@@ -3976,7 +3976,7 @@ pub fn current_filter_json(schema: &Schema, select_json: &str) -> Result<serde_j
     }).collect()
 }
 
-/// The static read flags of each model, `{model: {filtered, fields, related, indexes}}`, for
+/// The static read flags of each model, `{identity: {filtered, fields, related, indexes}}`, for
 /// bindings. `indexes` are the names of its unique indexes.
 pub fn read_flags_json(schema: &Schema) -> serde_json::Value {
     schema.models.iter().map(|m| (m.ir.identity(), serde_json::json!({
@@ -4082,7 +4082,7 @@ fn plan_prefetch(
     let pm = schema.model(parent);
     let (rel, child) = pm.relation(&node.relation).map_err(query_err)?;
     let cm = schema.model(child);
-    if node.query.model != cm.ir.identity() {
+    if !cm.ir.is_identity(&node.query.model) {
         return Err(Error::query(format!(
             "the query prefetching {}.{} must be over {}, not {}",
             pm.ir.identity(), node.relation, cm.ir.identity(), node.query.model

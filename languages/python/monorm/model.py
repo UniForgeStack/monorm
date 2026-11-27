@@ -6,7 +6,9 @@ import copy
 import datetime
 import decimal
 import enum
+import importlib
 import json
+import os
 import types
 import uuid
 from os import PathLike
@@ -17,7 +19,7 @@ from . import _extensions, _native
 from ._apps import resolve_apps
 from ._packages import package_dirs, resolve_extensions
 from .errors import DoesNotExist, MultipleObjectsReturned, NotLoaded, VersionConflict
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 
 from .expr import ColumnRef, Condition, RelationPath, and_, differs
 from .index import _Indexes
@@ -57,6 +59,11 @@ def _peek(row: Model, name: str) -> Any:
     """A key value or ``_ABSENT``; an absent key never equals a loaded one."""
     data = row.__dict__
     return data[name] if name in data else data.get("_orm_internal", {}).get(name, _ABSENT)
+
+
+def _ident(ir: dict[str, Any]) -> str:
+    """The identity (``label.Name``) of a model IR; the plain name when it has no app."""
+    return _identity(ir.get("app", ""), str(ir["name"]))
 
 
 def _record_owner(behavior: dict[str, Any], name: str) -> str:
@@ -220,6 +227,14 @@ class ModelMeta:
         return f"<ModelMeta {self.name} table={self.table!r}>"
 
 
+# Identities of the models that an app module defined: `scope()` needs the config that such a module embeds.
+_loaded: list[str] = []
+
+
+def app_loaded() -> bool:
+    return bool(_loaded)
+
+
 class Registry:
     """A set of models compiled together into one native schema.
 
@@ -239,6 +254,9 @@ class Registry:
         self._behavior: dict[str, Any] = {}
         self._identities: dict[str, Any] | None = None
         self._native: _native.Schema | None = None
+        # App modules: the module of each model identity, and the project hash with the module that set it.
+        self._app_modules: dict[str, str] = {}
+        self._project: tuple[str, str] | None = None
 
     def register(self, model: type[Model]) -> None:
         label = model._meta.label
@@ -246,13 +264,35 @@ class Registry:
             raise TypeError(f"a model named {label} is already registered")
         self._models[label] = model
         self._native = None
+        if model._meta.app_label and not _loaded:
+            _loaded.append(label)
 
-    def get(self, label: str) -> type[Model]:
+    def get(self, identity: str) -> type[Model]:
         """The model with the identity ``label.Name`` (the plain name when the model has no app)."""
-        try:
-            return self._models[label]
-        except KeyError:
-            raise LookupError(f"unknown model {label!r}; is its module imported?") from None
+        if identity not in self._models and identity in self._app_modules:
+            importlib.import_module(self._app_modules[identity])
+        if identity in self._models:
+            return self._models[identity]
+        app, _, name = identity.rpartition(".")
+        if app and self._app_modules:
+            raise LookupError(f"unknown model {name} of the app {app}; run `monorm generate`")
+        raise LookupError(f"unknown model {identity!r}; is its module imported?")
+
+    def _import_apps(self) -> None:
+        """Import every app module of the project, so that the registry is whole."""
+        for ident, module in list(self._app_modules.items()):
+            if ident not in self._models:
+                importlib.import_module(module)
+
+    def register_app(self, app: dict[str, Any], module: str | None) -> None:
+        """Record an app module: its models by module, and the project hash, which every module must share."""
+        name = module or app["label"]
+        if self._project is not None and self._project[0] != app["hash"]:
+            raise TypeError(
+                f"the app modules {self._project[1]} and {name} were generated from different projects; run `monorm generate`"
+            )
+        self._project = (app["hash"], self._project[1] if self._project is not None else name)
+        self._app_modules.update(app["models"])
 
     def get_enum(self, name: str) -> type[enum.Enum]:
         try:
@@ -285,7 +325,9 @@ class Registry:
         return copy.deepcopy(out)
 
     def prepare(self) -> _native.Schema:
-        """Prepare class declarations after registering a complete dependency batch."""
+        """Prepare class declarations after registering a complete dependency batch.
+        With app modules, every module of the project is imported first."""
+        self._import_apps()
         return self._prepare(None)
 
     def _prepare(self, done: tuple[str, dict[str, Any]] | None) -> _native.Schema:
@@ -313,11 +355,12 @@ class Registry:
                 root = parents[root]
             scoped |= {(child, field) for model, field in scoped if model == root}
         for ir in prepared["models"]:
-            if _identity(ir.get("app", ""), ir["name"]) not in snapshot._models:
+            ident = _ident(ir)
+            if ident not in snapshot._models:
                 raise TypeError(
                     "class preparation cannot add or rename models; use define() for transformed model identities"
                 )
-            model = snapshot._models[_identity(ir.get("app", ""), ir["name"])]
+            model = snapshot._models[ident]
             if model._meta.registry is not self:
                 continue
             fields: dict[str, Field[Any]] = {}
@@ -336,7 +379,7 @@ class Registry:
                     if original is not None and callable(original.default):
                         field.default = original.default
                     field.__set_name__(model, name)
-                field.scope_filled = (_identity(ir.get("app", ""), ir["name"]), name) in scoped
+                field.scope_filled = (ident, name) in scoped
                 fields[name] = field
             for old in model._meta.fields.keys() - fields.keys():
                 if old not in vars(model):
@@ -409,7 +452,8 @@ class Registry:
             )
             computed = {f["field"] for f in snapshot._behavior.get("result_fields", ()) if f["model"] == meta.label}
             meta.hide_computed(computed, ir["fields"])
-            meta.registry = snapshot
+            # App modules register lazily into this registry, so a snapshot would miss them.
+            meta.registry = self if self._app_modules else snapshot
             if _reference_adapter is not None:
                 _reference_adapter.install(model)
         self._native = native
@@ -425,9 +469,13 @@ class Registry:
         candidate._schema_extra = _detached(self._schema_extra)
         candidate._behavior = _detached(self._behavior)
         candidate._identities = _detached(self._identities)
+        candidate._app_modules = self._app_modules.copy()
+        candidate._project = self._project
         return candidate
 
     def native(self) -> _native.Schema:
+        if self._native is None and self._app_modules:
+            self.prepare()
         if self._native is None:
             raise TypeError("registry changed; call registry.prepare() after declaring the complete model batch")
         return self._native
@@ -462,12 +510,12 @@ def _multi_table(models: Sequence[dict[str, Any]], behavior: dict[str, Any]) -> 
     if not parents:
         return {}
     stored = {(s["model"], s["field"]): s["owner"] for s in behavior.get("field_storage", ())}
-    tables = {p["table"]: _identity(p.get("app", ""), p["name"]) for p in (behavior.get("storage") or {}).get("models", ())}
-    owner_of = {(i := _identity(m.get("app", ""), m["name"])): tables.get(m["table"], i) for m in models}
-    by_owner = {owner_of[_identity(m.get("app", ""), m["name"])]: m for m in reversed(models)}
+    tables = {p["table"]: _ident(p) for p in (behavior.get("storage") or {}).get("models", ())}
+    owner_of = {_ident(m): tables.get(m["table"], _ident(m)) for m in models}
+    by_owner = {owner_of[_ident(m)]: m for m in reversed(models)}
     out: dict[str, tuple[tuple[str, ...], bool]] = {}
     for model in models:
-        name = _identity(model.get("app", ""), model["name"])
+        name = _ident(model)
         owner = owner_of[name]
         if owner not in parents:
             continue
@@ -484,7 +532,7 @@ def _multi_table(models: Sequence[dict[str, Any]], behavior: dict[str, Any]) -> 
 
 
 def _key_default(multi_table: dict[str, tuple[tuple[str, ...], bool]], model: dict[str, Any], field: dict[str, Any]) -> bool:
-    return bool(field.get("primary_key")) and multi_table.get(_identity(model.get("app", ""), model["name"]), ((), False))[1]
+    return bool(field.get("primary_key")) and multi_table.get(_ident(model), ((), False))[1]
 
 
 def _field(ir: dict[str, Any], nested_types: dict[str, NestedType] | None = None, *, key_default: bool = False) -> Field[Any]:
@@ -576,6 +624,7 @@ def define(
     extensions: dict[str, types.ModuleType] | None = None,
     members: dict[str, tuple[str, ...]] | None = None,
     model_methods: dict[str, type] | None = None,
+    app: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build model classes from a compiled schema (the JSON IR ``monorm compile`` and
     :func:`load` produce). Generated ``models.py`` modules call this.
@@ -586,6 +635,11 @@ def define(
     ``extensions`` maps an extension id to its runtime module, and ``members`` maps a model to the
     ids whose query-set and instance classes it gets, dependencies first. Generated modules pass both.
     ``model_methods`` maps a model to a class whose methods go on each of its instances (``@@model_methods``).
+
+    A generated app module passes ``app``: its label, the hash of the project and the module of each model
+    identity. Its batch alone is incomplete, so the registry builds the native schema when every module is loaded.
+    ``members`` and ``model_methods`` then name the models of this app by their plain names.
+    A schema of several apps without ``app`` names models by ``label.Model`` there as well, as the result is keyed.
     """
     from .query import BoundQuerySet, QuerySet, use_extensions
 
@@ -593,6 +647,8 @@ def define(
         if capability not in _CAPABILITIES:
             raise TypeError(f"generated models require {capability}; rebuild/select a compatible native artifact")
     destination = registry if registry is not None else _default_registry()
+    if app is not None:
+        destination.register_app(app, module)
     context = json.dumps(destination.ir()) if destination._models else None
     if isinstance(schema, str):
         try:
@@ -606,13 +662,15 @@ def define(
     extensions = dict(extensions or {})
     packaged = _extensions.packages(ir, extensions)
     selected = _extensions.package_members(ir, packaged)
-    selected.update(members or {})
+    prefix = f"{app['label']}." if app is not None else ""
+    selected.update({prefix + name: ids for name, ids in (members or {}).items()})
     for ids in selected.values():
         for ident in ids:
             if ident not in packaged:
                 raise TypeError(f"generated models use extension {ident}, which the schema lock does not have; run `monorm generate`")
     chains = {name: [(ident, packaged[ident]) for ident in ids] for name, ids in selected.items()}
     reg = destination._candidate()
+    reg._project = destination._project
     nested_types: dict[str, NestedType] = {}
     dialect = ir.get("dialect", "postgres")
     if reg._dialect is not None and reg._dialect != dialect:
@@ -629,12 +687,16 @@ def define(
         nested_types = build_types(ir["types"], reg._enums, module)
         out.update({t.name: t.cls for t in nested_types.values()})
     multi_table = _multi_table(ir["models"], ir.get("behavior", {}))
+    several_apps = app is None and len({m.get("app", "") for m in ir["models"]}) > 1
     for m in ir["models"]:
-        if _identity(m.get("app", ""), m["name"]) in destination._models:
-            if m != destination._models[_identity(m.get("app", ""), m["name"])]._meta.ir():
+        ident = _ident(m)
+        if ident in destination._models:
+            if m != destination._models[ident]._meta.ir():
                 raise TypeError(
-                    f"extension changed existing model {m['name']}; define dependent schemas together in a new registry"
+                    f"extension changed existing model {ident}; define dependent schemas together in a new registry"
                 )
+            continue
+        if app is not None and m.get("app", "") != app["label"]:
             continue
         ns: dict[str, Any] = {
             f["name"]: _field(f, nested_types, key_default=_key_default(multi_table, m, f)) for f in m["fields"]
@@ -649,7 +711,7 @@ def define(
         ns.update({r["name"]: _relation(r) for r in m.get("relations", ())})
         if module is not None:
             ns["__module__"] = module
-        chain = chains.get(_identity(m.get("app", ""), m["name"]), [])
+        chain = chains.get(ident, [])
         classes = [(getattr(extensions[i], r["query_set"]), getattr(extensions[i], r["instance"])) for i, r in chain if r.get("query_set")]
         if chain:
             _extensions.members(
@@ -660,7 +722,7 @@ def define(
                 lambda n: hasattr(Model, n) or n in _RESERVED,
                 lambda n: hasattr(BoundQuerySet, n),
             )
-        methods = (model_methods or {}).get(m["name"])
+        methods = (model_methods or {}).get(ident if several_apps else m["name"])
         if methods is not None:
             _check_methods(m["name"], methods, set(ns).union(*(r["instance_members"] for _, r in chain)))
         cls: type[Model] = types.new_class(
@@ -678,9 +740,9 @@ def define(
             use_extensions(cls, tuple(c[0] for c in reversed(classes)), bound)
         cls._meta.schema_ir = m
         cls._meta.key = tuple(cls._meta.fields[f.name] for f in cls._meta.key)
-        computed = {f["field"] for f in ir.get("behavior", {}).get("result_fields", ()) if f["model"] == cls._meta.label}
+        computed = {f["field"] for f in ir.get("behavior", {}).get("result_fields", ()) if f["model"] == ident}
         cls._meta.hide_computed(computed, m["fields"])
-        out[m["name"]] = cls
+        out[ident if several_apps else m["name"]] = cls
     for key in ("types", "extensions", "functions", "catalog", "partitions", "native_expression_slots"):
         items = reg._schema_extra.setdefault(key, [])
         items.extend(x for x in ir.get(key, ()) if x not in items)
@@ -688,8 +750,14 @@ def define(
             del reg._schema_extra[key]
     reg._behavior = _detached(ir.get("behavior", {}))
     reg._identities = _detached(ir.get("identities"))
-    reg._prepare(None if _REPREPARE else (prepared_json, ir))
+    if app is None:
+        reg._prepare(None if _REPREPARE else (prepared_json, ir))
     destination._models = reg._models.copy()
+    destination._app_modules = reg._app_modules.copy()
+    destination._project = reg._project
+    for model in destination._models.values():
+        if model._meta.registry is reg:
+            model._meta.registry = destination
     destination._enums = reg._enums.copy()
     destination._enum_ir = reg._enum_ir.copy()
     destination._dialect = reg._dialect
@@ -706,14 +774,25 @@ def load(
     registry: Registry | None = None,
     module: str | None = None,
     model_methods: dict[str, type] | None = None,
+    database: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compile a schema file (``schema.prisma``) and build its models: no generated code
-    needed (generate ``models.py`` / ``.pyi`` for editor and type-checker support).
+    """Build the models of a project without generated code (generate the app modules for editor and type-checker support).
+    ``path`` is a settings file or its folder (the project with its ``[apps]``), or a ``.prisma`` file (a one-app project).
+    The result is keyed by model name, or by ``label.Model`` when the project has several apps.
+    ``database`` holds the keys of ``[database]`` and wins over the settings file.
     An ``import "app:<name>"`` resolves to the installed app from its package metadata; no app code is imported.
     ``model_methods`` is as for :func:`define`."""
+    packages = _native.project_packages(os.fspath(path))
     return define(
-        _native.compile_schema_file(str(path), resolve_apps(path), resolve_extensions()), registry=registry, module=module, model_methods=model_methods
+        _native.compile_schema_file(os.fspath(path), resolve_apps(path, packages), resolve_extensions(), _database_json(database)),
+        registry=registry,
+        module=module,
+        model_methods=model_methods,
     )
+
+
+def _database_json(database: Mapping[str, Any] | None) -> str | None:
+    return None if database is None else json.dumps(dict(database))
 
 
 class Model:
@@ -991,7 +1070,13 @@ def loads(
     registry: Registry | None = None,
     module: str | None = None,
     model_methods: dict[str, type] | None = None,
+    database: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Like :func:`load`, for schema source text (``import`` paths resolve against the
+    """Like :func:`load`, for schema source text: a one-app project with the label ``main`` (``import`` paths resolve against the
     current directory). ``import "app:<name>"`` needs a file: use :func:`load` or generate the models."""
-    return define(_native.compile_schema(source, None, resolve_extensions()), registry=registry, module=module, model_methods=model_methods)
+    return define(
+        _native.compile_schema(source, None, resolve_extensions(), "main", _database_json(database)),
+        registry=registry,
+        module=module,
+        model_methods=model_methods,
+    )

@@ -658,6 +658,7 @@ fn generate(args: &Args, host: Host, schema: &Path, settings: &Settings) -> Resu
             if args.opt(&["--import"]).is_some() {
                 return Err(Failure::Usage("--import is for typescript".into()));
             }
+            let app_mode = ir.models.iter().any(|m| !m.app.is_empty());
             let out = out.unwrap_or_else(|| schema.with_file_name("models.py"));
             options.with_schema_classes(&ir, &project.units, codegen::lookup::Language::Python, out.parent().unwrap_or(Path::new("."))).map_err(Failure::Failed)?;
             let ext_dir = args.opt(&["--ext-dir"]).map(PathBuf::from).unwrap_or_else(|| out.with_file_name("monorm_ext"));
@@ -665,43 +666,60 @@ fn generate(args: &Args, host: Host, schema: &Path, settings: &Settings) -> Resu
                 let name = ext_dir.file_name().unwrap().to_string_lossy().into_owned();
                 options.ext_import = Some(module_paths(&absolute(out.parent().unwrap_or(Path::new(".")))?, &absolute(&ext_dir)?, &name)?.1);
             }
-            let g = codegen::python::generate_with(&ir, &compiled, &source, &options).map_err(Failure::Failed)?;
-            write_extensions(&options, "python", &ext_dir)?;
-            // The models of an installed app belong to the consumer: they go into its facade, and no file is written into the app package.
-            let own: Vec<&dsl::SchemaUnit> = project.units.iter().filter(|u| u.app.is_none()).collect();
-            if own.len() == 1 {
+            if !app_mode {
+                let g = codegen::python::generate_with(&ir, &compiled, &source, &options).map_err(Failure::Failed)?;
+                write_extensions(&options, "python", &ext_dir)?;
                 write(&out, &g.module)?;
                 write(&out.with_extension("pyi"), &g.stub)?;
                 println!("wrote {} and {}", out.display(), out.with_extension("pyi").display());
-            } else {
-                let shared = out.with_file_name("_monorm_models.py");
-                let shared_abs = absolute(&shared)?;
-                let mut files = vec![(shared.clone(), g.module), (shared.with_extension("pyi"), g.stub)];
-                let mut outputs = std::collections::HashSet::new();
-                outputs.insert(shared_abs.clone());
-                for (index, unit) in own.iter().enumerate() {
-                    let target = if index == 0 { out.clone() } else { unit.path.with_file_name("models.py") };
-                    let target_abs = absolute(&target)?;
-                    if !outputs.insert(target_abs.clone()) {
-                        return Err(Failure::Failed(format!("multiple schema modules would write {}; put each schema in its own directory", target.display())));
-                    }
-                    let (relative, import) = module_paths(target_abs.parent().unwrap(), &shared_abs, "_monorm_models")?;
-                    let mut merged = dsl::SchemaUnit { path: unit.path.clone(), app: None, models: unit.models.clone(), enums: unit.enums.clone(), types: unit.types.clone() };
-                    if index == 0 {
-                        for app in project.units.iter().filter(|u| u.app.is_some()) {
-                            merged.models.extend(app.models.iter().cloned());
-                            merged.enums.extend(app.enums.iter().cloned());
-                            merged.types.extend(app.types.iter().cloned());
-                        }
-                    }
-                    let facade = codegen::python::facade(&merged, &relative, &import, &compiled);
-                    files.push((target.clone(), facade.module));
-                    files.push((target.with_extension("pyi"), facade.stub));
+                return Ok(());
+            }
+            // One module per app, named like the entry file and beside it. The modules of an installed app belong to the
+            // consumer: they go to `monorm_apps/<label>.py` beside the settings file, and no file is written into the app package.
+            let own = project.apps.iter().filter(|a| a.package.is_none()).count();
+            if own != 1 && args.opt(&["-o", "--out"]).is_some() {
+                return Err(Failure::Usage("-o names the module of one app; this project has several".into()));
+            }
+            // A root schema file without `[apps]` keeps the old module name, `models.py`.
+            let legacy = settings.apps().is_ok_and(|a| a.is_empty());
+            let mut targets: Vec<(String, PathBuf)> = vec![];
+            for app in &project.apps {
+                let target = if app.package.is_some() {
+                    settings.dir().join("monorm_apps").join(format!("{}.py", module_stem(&app.label)))
+                } else if own == 1 && (legacy || args.opt(&["-o", "--out"]).is_some()) {
+                    out.clone()
+                } else {
+                    app.entry.with_extension("py")
+                };
+                targets.push((app.label.clone(), target));
+            }
+            let mut modules = std::collections::BTreeMap::new();
+            let mut seen: std::collections::HashMap<String, String> = Default::default();
+            let mut init_files = vec![];
+            for (label, target) in &targets {
+                let absolute_target = absolute(target)?;
+                let (dotted, init) = dotted_module(&absolute_target)?;
+                if let Some(first) = seen.insert(dotted.clone(), label.clone()) {
+                    return Err(Failure::Failed(format!("the apps {first} and {label} would both be the module {dotted}; give one of the entry files another name")));
                 }
-                for (path, content) in files {
-                    write(&path, &content)?;
-                    println!("wrote {}", path.display());
-                }
+                if let Some(init) = init { init_files.push(init); }
+                modules.insert(label.clone(), dotted);
+            }
+            // A schema file of the old form has models of no app: they live in the module of the root file.
+            let root = project.apps.iter().find(|a| a.package.is_none()).map(|a| a.label.clone());
+            if let Some(module) = root.as_ref().and_then(|r| modules.get(r)).cloned() { modules.insert(String::new(), module); }
+            let input = codegen::python_app::AppSources { apps: &project.apps, units: &project.units, modules: &modules };
+            let generated = codegen::python_app::generate_apps(&ir, &options, &input).map_err(Failure::Failed)?;
+            write_extensions(&options, "python", &ext_dir)?;
+            for init in init_files {
+                if !init.exists() { write(&init, "")?; }
+            }
+            for (label, g) in generated {
+                let key = if label.is_empty() { root.clone().unwrap_or_default() } else { label };
+                let target = &targets.iter().find(|(l, _)| *l == key).ok_or_else(|| Failure::Failed(format!("no file for the app {key}")))?.1;
+                write(target, &g.module)?;
+                write(&target.with_extension("pyi"), &g.stub)?;
+                println!("wrote {} and {}", target.display(), target.with_extension("pyi").display());
             }
         }
         #[cfg(feature = "generate-typescript")]
@@ -793,6 +811,33 @@ fn module_paths(from: &Path, shared: &Path, module: &str) -> Result<(String, Str
         }
     }
     Ok((relative.to_string_lossy().into_owned(), import))
+}
+
+/// The module file name of an installed app: a label such as `monorm-auth` takes `_` for each character that is not valid in a name.
+fn module_stem(label: &str) -> String {
+    label.chars().map(|c| if c == '_' || c.is_alphanumeric() { c } else { '_' }).collect()
+}
+
+/// The dotted path of the module file `path`: the folder names of the `__init__.py` chain above it, then the module name.
+/// A folder under `monorm_apps` that has no `__init__.py` yet gets one, which the caller writes.
+fn dotted_module(path: &Path) -> Result<(String, Option<PathBuf>)> {
+    let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+    let mut parts = vec![stem];
+    let mut folder = path.parent().unwrap().to_path_buf();
+    let mut init = None;
+    if folder.file_name().is_some_and(|n| n == "monorm_apps") && !folder.join("__init__.py").is_file() { init = Some(folder.join("__init__.py")); }
+    while folder.join("__init__.py").is_file() || init.as_ref().is_some_and(|i| i.parent() == Some(folder.as_path())) {
+        parts.push(folder.file_name().unwrap().to_string_lossy().into_owned());
+        let Some(parent) = folder.parent() else { break };
+        folder = parent.to_path_buf();
+    }
+    parts.reverse();
+    for name in &parts {
+        if name.chars().enumerate().any(|(i, c)| !(c == '_' || c.is_alphabetic() || (i > 0 && c.is_ascii_digit()))) || name.is_empty() {
+            return Err(Failure::Failed(format!("{}: the module path part {name:?} is not a Python identifier; rename the file or folder", path.display())));
+        }
+    }
+    Ok((parts.join("."), init))
 }
 
 /// One line for each operation of a new migration, with its warning and the destructive mark.

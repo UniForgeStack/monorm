@@ -157,3 +157,24 @@ fn annotation_must_be_a_relation_aggregate() {
         for text in ["ext", "labels", "\"n\"", "relation aggregate"] { assert!(error.contains(text), "{error}"); }
     }
 }
+
+/// Two apps, each with an `Item`; a default follows a relation into a model of the other app by identity.
+fn two_apps(defaults: Value) -> Result<Schema, String> {
+    let ir: SchemaIr = serde_json::from_value(json!({"models":[
+        {"name":"Item","app":"common","table":"item","fields":[{"name":"id","column":"id","type":"int","primary_key":true}]},
+        {"name":"Item","app":"shop","table":"shop_item","fields":[
+            {"name":"id","column":"id","type":"int","primary_key":true},
+            {"name":"ownerId","column":"owner_id","type":"int"}],
+         "relations":[{"name":"owner","kind":"one","target":"common.Item","from":"ownerId","to":"id","foreign_key":true}]}
+    ],"behavior":{"schema_contract":SCHEMA_CONTRACT,"read_defaults":defaults}})).map_err(|e| e.to_string())?;
+    Schema::from_ir(ir)
+}
+
+#[test]
+fn a_default_resolves_models_and_relation_targets_by_identity() {
+    let schema = two_apps(json!([{"source":"ext","name":"d","model":"shop.Item","load":[["owner"]],
+        "filter":{"t":"cmp","op":"gt","l":{"t":"col","path":["owner"],"name":"id"},"r":{"t":"int","value":0}}}])).unwrap();
+    let shop = schema.models.iter().find(|m| m.ir.identity() == "shop.Item").unwrap();
+    assert!(shop.read_defaults.filter.is_some());
+    assert_eq!(shop.read_flags.related, vec![vec!["owner"]]);
+}

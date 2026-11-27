@@ -314,7 +314,10 @@ pub fn check_text(ir: &SchemaIr, model: &str, context: Context, text: &str) -> R
 
 /// Checks a parsed expression against `model` of `ir`.
 pub(super) fn check(ir: &SchemaIr, model: &str, context: Context, pos: Pos, value: &Value) -> Result<Checked, Error> {
-    let Some(model) = ir.models.iter().find(|m| m.name == model) else {
+    // A model identity (`label.Name`); a plain name works when exactly one model has it.
+    let mut by_name = ir.models.iter().filter(|m| m.name == model);
+    let unique = by_name.next().filter(|_| by_name.next().is_none());
+    let Some(model) = ir.models.iter().find(|m| m.is_identity(model)).or(unique) else {
         return fail(span_at(pos, 1), format!("unknown model `{model}`"));
     };
     let mut checker = Checker { ir, model, context, warnings: vec![] };
@@ -622,7 +625,7 @@ impl Checker<'_> {
                 });
             }
             if let Some(relation) = model.relations.iter().find(|r| r.name == *step) {
-                let target = ir.models.iter().find(|m| m.name == relation.target);
+                let target = ir.models.iter().find(|m| m.is_identity(&relation.target));
                 if via.is_empty() && self.context != Context::DefaultFilter && !last {
                     return fail(span, format!("`{}` follows a relation; only a default filter can", path.join(".")));
                 }

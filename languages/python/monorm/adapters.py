@@ -463,3 +463,21 @@ class PendingUpdateMany(UpdateMany[Any]):
             return update._run(returning)
 
         return await self.operation.execute(statement)
+
+
+# The adapters of one extension, over every module of the registry: one call configures them all, also
+# the adapters of a module imported later.
+_group: dict[str, list[Any]] = {}
+_group_calls: dict[str, dict[str, tuple[tuple[Any, ...], dict[str, Any]]]] = {}
+
+
+def adapter_group_add(key: str, adapter: Any) -> None:
+    _group.setdefault(key, []).append(adapter)
+    for method, (args, kwargs) in _group_calls.get(key, {}).items():
+        getattr(adapter, method)(*args, **kwargs)
+
+
+def adapter_group_call(key: str, method: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+    _group_calls.setdefault(key, {})[method] = (args, kwargs)
+    for adapter in _group.get(key, []):
+        getattr(adapter, method)(*args, **kwargs)

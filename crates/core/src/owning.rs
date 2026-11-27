@@ -15,22 +15,22 @@ pub fn validate(models: &[Model], model_index: &std::collections::HashMap<String
             if r.to.iter().map(String::as_str).ne(target.ir.key_fields()) {
                 return Err(what(&format!("references: must be the primary key of {}, in key order", target.ir.name)));
             }
-            if keys(&m.ir.name) != keys(&target.ir.name) {
+            if keys(&m.ir.identity()) != keys(&target.ir.identity()) {
                 return Err(what(&format!("{} and {} must have the same scope keys, or the owned row can leave its scope", m.ir.name, target.ir.name)));
             }
             let level = |owner: &str| links.iter().any(|l| l.child == owner);
-            let on_level = level(&m.ir.name) || storage.iter().any(|s| s.model == m.ir.name && r.from.contains(&s.field) && level(&s.owner));
+            let on_level = level(&m.ir.identity()) || storage.iter().any(|s| m.ir.is_identity(&s.model) && r.from.contains(&s.field) && level(&s.owner));
             if on_level {
                 return Err(what("an owning field belongs to the root of a composed model, not to a level below it"));
             }
-            if level(&target.ir.name) && r.from.len() != 1 {
+            if level(&target.ir.identity()) && r.from.len() != 1 {
                 return Err(what(&format!("{} is a level of a composed model, so the owning relation needs one column in fields:", target.ir.name)));
             }
             if dialect == Dialect::Sqlite {
-                if r.target == m.ir.name {
+                if m.ir.is_identity(&r.target) {
                     return Err(what("a model can't own itself on SQLite, which keeps no row order for the delete trigger"));
                 }
-                if let Some(path) = owning_path(models, model_index, &r.target, &m.ir.name) {
+                if let Some(path) = owning_path(models, model_index, &r.target, &m.ir.identity()) {
                     return Err(what(&format!("an owning cycle ({} -> {}) is not allowed on SQLite: a trigger does not fire again while it runs, so a longer chain leaves an orphan row", m.ir.name, path.join(" -> "))));
                 }
             }

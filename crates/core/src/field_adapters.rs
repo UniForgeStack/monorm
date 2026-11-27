@@ -16,7 +16,7 @@ pub fn prepare(ir: &SchemaIr) -> Result<Vec<Vec<PreparedAdapter>>, String> {
     crate::behavior::validate_field_adapters(ir)?;
     let mut prepared = vec![vec![]; ir.models.len()];
     for record in &ir.behavior.field_adapters {
-        let model = ir.models.iter().position(|m| m.name == record.model)
+        let model = ir.models.iter().position(|m| m.identity() == record.model)
             .ok_or_else(|| format!("unknown field adapter model {}", record.model))?;
         let position = ir.models[model].fields.iter().position(|f| f.name == record.field)
             .ok_or_else(|| format!("{}.{}: unknown adapter field", record.model, record.field))?;

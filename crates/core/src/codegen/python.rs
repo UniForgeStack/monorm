@@ -209,15 +209,37 @@ pub fn generate(ir: &SchemaIr, schema: &Schema, source: &str) -> Result<Generate
 pub fn generate_with(ir: &SchemaIr, schema: &Schema, source: &str, options: &super::Options) -> Result<Generated, String> {
     super::one_name_per_module(ir)?;
     if let Some((plain, plain_schema)) = super::plain_view(ir)? {
-        return generate_plain(&plain, &plain_schema, source, options, Some(super::embedded_schema_json(ir)?));
+        return generate_plain(&plain, &plain_schema, source, options, Some(super::embedded_schema_json(ir)?), None);
     }
-    generate_plain(ir, schema, source, options, None)
+    generate_plain(ir, schema, source, options, None, None)
+}
+
+/// What one app module declares, and the names of other apps that its stub imports.
+pub(super) struct AppView {
+    pub models: BTreeSet<String>,
+    pub type_models: BTreeSet<String>,
+    pub enums: BTreeSet<String>,
+    pub types: BTreeSet<String>,
+    /// Per module of another app: the classes it exports, as `(name there, alias here)`. The stub imports those that its classes use.
+    pub foreign: Vec<(String, Vec<(String, String)>)>,
+    /// The `_APP` literal of the module: its label, the hash of the project and the module of every model.
+    pub project: String,
 }
 
 /// `ir_json` is the embedded schema when it differs from `ir` (the plain view of a schema with apps).
-fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, options: &super::Options, ir_json: Option<String>) -> Result<Generated, String> {
-    let query_sets = options.query_sets(ir, schema, ':')?;
-    let model_methods = options.model_methods(ir, schema, ':')?;
+/// `app` limits the module to the declarations of one app; `ir` then holds every model of the project.
+pub(super) fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, options: &super::Options, ir_json: Option<String>, app: Option<&AppView>) -> Result<Generated, String> {
+    let mut query_sets = options.query_sets(ir, schema, ':')?;
+    let mut model_methods = options.model_methods(ir, schema, ':')?;
+    let mine = |name: &str| app.is_none_or(|a| a.models.contains(name));
+    let models: Vec<&Model> = schema.models.iter().filter(|m| mine(&m.ir.name)).collect();
+    let own_enums: Vec<&crate::ir::EnumIr> = schema.enums.iter().filter(|e| app.is_none_or(|a| a.enums.contains(&e.name))).collect();
+    let own_types: Vec<&TypeIr> = ir.types.iter().filter(|t| app.is_none_or(|a| a.types.contains(&t.name))).collect();
+    let own_type_models: Vec<&crate::ir::TypeModel> = ir.behavior.type_models.iter().filter(|t| app.is_none_or(|a| a.type_models.contains(&t.name))).collect();
+    if app.is_some() {
+        query_sets.retain(|m, _| mine(m));
+        model_methods.retain(|m, _| mine(m));
+    }
     let adapters = super::Adapters::resolve(options, ir, "python")?;
     let field_type = |m: &Model, f: &FieldIr| adapters.value(m, f, "None").unwrap_or_else(|| value_type(f));
     let input_type = |m: &Model, f: &FieldIr| adapters.input(m, f, "None").unwrap_or_else(|| value_type(f));
@@ -230,12 +252,12 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, options: &super:
     if ir_json.contains("\"\"\"") {
         return Err("schema text contains \"\"\" which can't be embedded in the generated module".into());
     }
-    let names: Vec<&str> = schema.models.iter().map(|m| m.ir.name.as_str()).collect();
+    let names: Vec<&str> = models.iter().map(|m| m.ir.name.as_str()).collect();
     // A SQL view is read-only: it has no write shapes and its write methods are typed `Never`.
-    let writable: Vec<&str> = schema.models.iter().filter(|m| m.ir.sql_view.is_none()).map(|m| m.ir.name.as_str()).collect();
-    let enums: Vec<&str> = schema.enums.iter().map(|e| e.name.as_str()).collect();
+    let writable: Vec<&str> = models.iter().filter(|m| m.ir.sql_view.is_none()).map(|m| m.ir.name.as_str()).collect();
+    let enums: Vec<&str> = own_enums.iter().map(|e| e.name.as_str()).collect();
     let mut exported: Vec<String> = enums.iter().map(|n| n.to_string()).collect();
-    let type_names: Vec<&str> = ir.types.iter().map(|t| t.name.as_str()).collect();
+    let type_names: Vec<&str> = own_types.iter().map(|t| t.name.as_str()).collect();
     exported.extend(type_names.iter().flat_map(|n| [n.to_string(), format!("{n}Input"), format!("{n}Patch")]));
     exported.extend(names.iter().map(|n| n.to_string()));
     // The keys `scope()` accepts, for editors: a prepared schema names each key an expression reads.
@@ -246,8 +268,8 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, options: &super:
     }
     exported.extend(writable.iter().flat_map(|n| [format!("{n}Insert"), format!("{n}Update"), format!("{n}UpdateRow")]));
     exported.extend(names.iter().map(|n| format!("{n}QuerySet")));
-    exported.extend(ir.behavior.type_models.iter().map(|t| format!("{}Fields", t.name)));
-    let attach_names: Vec<_> = schema.models.iter().filter(|m| m.ir.sql_view.is_none() && schema.attach_fields(m).is_some()).map(|m| &m.ir.name).collect();
+    exported.extend(own_type_models.iter().map(|t| format!("{}Fields", t.name)));
+    let attach_names: Vec<_> = models.iter().filter(|m| m.ir.sql_view.is_none() && schema.attach_fields(m).is_some()).map(|m| &m.ir.name).collect();
     exported.extend(attach_names.iter().map(|n| format!("{n}Attach")));
     let all = exported.iter().map(|n| format!("    \"{n}\",\n")).collect::<String>();
 
@@ -264,7 +286,8 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, options: &super:
     if !scope_keys.is_empty() {
         py.push_str("from typing import Literal\n");
     }
-    writeln!(py, "from monorm import {}QuerySet, define{}\n", if type_models.is_empty() { "" } else { "Model, " }, if query_sets.is_empty() { "" } else { ", use_query_set" }).unwrap();
+    writeln!(py, "from monorm import {}QuerySet, define{}\n", if own_type_models.is_empty() { "" } else { "Model, " }, if query_sets.is_empty() { "" } else { ", use_query_set" }).unwrap();
+    if !adapters.uses.is_empty() { py.push_str("from monorm.adapters import adapter_group_add, adapter_group_call\n"); }
     for (model, (module, class)) in &model_methods {
         writeln!(py, "from {module} import {class} as _{model}Methods").unwrap();
     }
@@ -294,6 +317,10 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, options: &super:
         write!(ext_kwargs, ", model_methods={{{}}}", classes.join(", ")).unwrap();
     }
     writeln!(py, "_SCHEMA = r\"\"\"\n{ir_json}\n\"\"\"\n").unwrap();
+    if let Some(a) = app {
+        writeln!(py, "_APP = {}\n", a.project).unwrap();
+        ext_kwargs.insert_str(0, ", app=_APP");
+    }
     #[cfg(feature = "reference-loading")]
     writeln!(py, "_models = define(_SCHEMA, module=__name__, required_capabilities=(\"reference-loading\",){ext_kwargs})").unwrap();
     #[cfg(not(feature = "reference-loading"))]
@@ -301,17 +328,17 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, options: &super:
     for (k, module) in adapters.modules.iter().enumerate() { writeln!(py, "import {module} as _pm{k}").unwrap(); }
     for (i, u) in adapters.uses.iter().enumerate() {
         writeln!(py, "from {} import {} as _fa{i}", u.module("python"), u.runtime.install).unwrap();
-        writeln!(py, "_FA{i} = []").unwrap();
-        for m in &schema.models {
+        writeln!(py, "_FK{i} = {:?}", u.id).unwrap();
+        for m in &models {
             let fields: Vec<String> = m.field_adapters.iter().filter(|a| a.adapter == u.id).map(|a| {
                 let name = &m.fields()[a.position].name;
                 format!("{name:?}: ({}, {})", adapters.with_class(py_literal(&a.options), &m.ir.name, name, true), if a.nullable { "True" } else { "False" })
             }).collect();
             if fields.is_empty() { continue; }
-            writeln!(py, "_FA{i}.append(_fa{i}(_models[{:?}], {{{}}}))", m.ir.name, fields.join(", ")).unwrap();
+            writeln!(py, "adapter_group_add(_FK{i}, _fa{i}(_models[{:?}], {{{}}}))", m.ir.name, fields.join(", ")).unwrap();
         }
         for function in &u.runtime.module_functions {
-            writeln!(py, "\ndef {}(*args, **kwargs):\n    for adapter in _FA{i}:\n        adapter.{}(*args, **kwargs)", function.name, function.method).unwrap();
+            writeln!(py, "\ndef {}(*args, **kwargs):\n    adapter_group_call(_FK{i}, {:?}, args, kwargs)", function.name, function.method).unwrap();
         }
         py.push('\n');
     }
@@ -332,7 +359,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, options: &super:
     let qs: Vec<String> = names.iter().map(|n| format!("{n}QuerySet")).collect();
     if !qs.is_empty() { writeln!(py, "{} = QuerySet", qs.join(" = ")).unwrap(); }
     // An abstract model has no runtime model; the name only has to import.
-    let type_stubs: Vec<String> = type_models.iter().map(|t| format!("{}Fields", t.name)).collect();
+    let type_stubs: Vec<String> = own_type_models.iter().map(|t| format!("{}Fields", t.name)).collect();
     if !type_stubs.is_empty() { writeln!(py, "{} = Model", type_stubs.join(" = ")).unwrap(); }
     let mut dicts: Vec<String> =
         writable.iter().flat_map(|n| [format!("{n}Insert"), format!("{n}Update"), format!("{n}UpdateRow")]).collect();
@@ -343,7 +370,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, options: &super:
 
     // -- models.pyi ------------------------------------------------------------------
     let mut used: BTreeSet<&str> = BTreeSet::new();
-    for m in &schema.models {
+    for m in &models {
         for f in m.fields() {
             let t = base_type(f);
             for (word, import) in
@@ -355,7 +382,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, options: &super:
             }
         }
     }
-    for f in type_models.iter().flat_map(|t| &t.fields) {
+    for f in own_type_models.iter().flat_map(|t| &t.fields) {
         let t = base_type(f);
         for (word, import) in [("datetime", "datetime"), ("date", "date"), ("time", "time"), ("timedelta", "timedelta"), ("UUID", "UUID"), ("Any", "Any"), ("Decimal", "Decimal")] {
             if t.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == word) {
@@ -363,7 +390,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, options: &super:
             }
         }
     }
-    for t in &ir.types {
+    for t in &own_types {
         for sf in &t.fields {
             let word = sub_element(sf);
             for (w, import) in [("datetime", "datetime"), ("date", "date"), ("time", "time"), ("timedelta", "timedelta"), ("UUID", "UUID"), ("Any", "Any"), ("Decimal", "Decimal")] {
@@ -374,7 +401,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, options: &super:
         }
     }
     let mut body = String::new();
-    for e in &schema.enums {
+    for e in &own_enums {
         writeln!(body, "{}\n", section(&e.name)).unwrap();
         let base = if e.storage == EnumStorage::Int { "IntEnum" } else { "StrEnum" };
         used.insert(if e.storage == EnumStorage::Int { "IntEnum" } else { "StrEnum" });
@@ -384,10 +411,10 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, options: &super:
         }
         body.push('\n');
     }
-    for t in &ir.types {
+    for t in &own_types {
         write_type(&mut body, ir, t);
     }
-    for t in type_models {
+    for t in own_type_models.iter().copied() {
         writeln!(body, "{}\n", section(&format!("{}Fields", t.name))).unwrap();
         writeln!(body, "class {}Fields({}):", t.name, type_model_bases(type_models, &t.name)).unwrap();
         let inherited = type_model_lines(type_models, &t.name, false);
@@ -399,7 +426,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, options: &super:
         if own.is_empty() { body.push_str("    ...\n"); }
         body.push('\n');
     }
-    for m in &schema.models {
+    for m in &models {
         let name = &m.ir.name;
         let view = m.ir.sql_view.is_some();
         let groups = groups(m);
@@ -718,6 +745,14 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, options: &super:
         }
     }
     pyi.push_str("QuerySet, RelationPath, Update, UpdateMany\nfrom monorm import fields as f\n\n");
+    if let Some(a) = app {
+        let tokens: BTreeSet<&str> = body.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty()).collect();
+        for (module, classes) in &a.foreign {
+            let used: Vec<String> = classes.iter().filter(|(_, alias)| tokens.contains(alias.as_str())).map(|(name, alias)| if name == alias { name.clone() } else { format!("{name} as {alias}") }).collect();
+            if !used.is_empty() { writeln!(pyi, "from {module} import {}", used.join(", ")).unwrap(); }
+        }
+        if !a.foreign.is_empty() { pyi.push('\n'); }
+    }
     if body.contains(": Never") { pyi = pyi.replacen("from typing_extensions import Self, Unpack", "from typing_extensions import Never, Self, Unpack", 1); }
     for (model, (module, class)) in &model_methods {
         writeln!(pyi, "from {module} import {class} as _{model}Methods").unwrap();
@@ -753,47 +788,3 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, options: &super:
     Ok(Generated { module: py, stub: pyi })
 }
 
-/// A module exposing only declarations owned by one source file. All modules load
-/// the same generated runtime by path, so even circular relations share classes.
-pub fn facade(unit: &crate::dsl::SchemaUnit, shared_path: &str, stub_import: &str, schema: &Schema) -> Generated {
-    let mut names = unit.enums.clone();
-    for name in &unit.types {
-        names.extend([name.clone(), format!("{name}Input"), format!("{name}Patch")]);
-    }
-    for name in &unit.models {
-        let view = schema.models.iter().any(|m| m.ir.name == *name && m.ir.sql_view.is_some());
-        names.push(name.clone());
-        if !view { names.extend([format!("{name}Insert"), format!("{name}Update"), format!("{name}UpdateRow")]); }
-        names.push(format!("{name}QuerySet"));
-        if !view && schema.models.iter().any(|m| m.ir.name == *name && schema.attach_fields(m).is_some()) { names.push(format!("{name}Attach")); }
-    }
-    let path = serde_json::to_string(shared_path).unwrap();
-    let exports = serde_json::to_string(&names).unwrap();
-    let mut module = format!(r#"# Generated schema module. Do not edit.
-import importlib.util as _util
-from pathlib import Path as _Path
-import sys as _sys
-
-_path = (_Path(__file__).parent / {path}).resolve()
-_key = '_monorm_schema:' + str(_path)
-if _key not in _sys.modules:
-    _spec = _util.spec_from_file_location(_key, _path)
-    _module = _util.module_from_spec(_spec)
-    _sys.modules[_key] = _module
-    try:
-        _spec.loader.exec_module(_module)
-    except BaseException:
-        del _sys.modules[_key]
-        raise
-_shared = _sys.modules[_key]
-
-__all__ = {exports}
-"#);
-    let mut stub = String::from("# Generated schema module. Do not edit.\n");
-    for name in &names {
-        writeln!(module, "{name} = _shared.{name}").unwrap();
-        writeln!(stub, "from {stub_import} import {name} as {name}").unwrap();
-    }
-    writeln!(stub, "\n__all__ = {exports}").unwrap();
-    Generated { module, stub }
-}

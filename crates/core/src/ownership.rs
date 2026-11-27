@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub fn resolve(models: &mut [Model], physical: Option<&Schema>, mappings: &[FieldStorage], links: &[OwnerLink]) -> Result<Vec<PreparedOwnerLink>, String> {
     if physical.is_none() && (!mappings.is_empty() || !links.is_empty()) { return Err("storage ownership contributions require an explicit physical schema".into()); }
     let owners = physical.map(|s| s.models.as_slice()).unwrap_or(models);
-    let named_owner = |name: &str| owners.iter().position(|m| m.ir.name == name).ok_or_else(|| format!("unknown physical owner {name}"));
+    let named_owner = |name: &str| owners.iter().position(|m| m.ir.is_identity(name)).ok_or_else(|| format!("unknown physical owner {name}"));
     let mut prepared = vec![];
     let mut children = BTreeSet::new();
     for link in links {
@@ -17,7 +17,7 @@ pub fn resolve(models: &mut [Model], physical: Option<&Schema>, mappings: &[Fiel
         if child_key != owners[child].pk || parent_key != owners[parent].pk || owners[child].pk_field().value_type() != owners[parent].pk_field().value_type() {
             return Err("owner links require compatible shared primary keys".into());
         }
-        if !owners[child].ir.relations.iter().any(|r| r.foreign_key && r.target == owners[parent].ir.name && r.from == [link.child_key.clone()] && r.to == [link.parent_key.clone()]) {
+        if !owners[child].ir.relations.iter().any(|r| r.foreign_key && owners[parent].ir.is_identity(&r.target) && r.from == [link.child_key.clone()] && r.to == [link.parent_key.clone()]) {
             return Err("owner links require a declared physical foreign key".into());
         }
         prepared.push(PreparedOwnerLink { child: OwnerId(child), parent: OwnerId(parent), child_key, parent_key });
@@ -32,7 +32,7 @@ pub fn resolve(models: &mut [Model], physical: Option<&Schema>, mappings: &[Fiel
     }
     let mut by_field = BTreeMap::new();
     for mapping in mappings {
-        let model = models.iter().find(|m| m.ir.name == mapping.model).ok_or_else(|| format!("unknown logical model {}", mapping.model))?;
+        let model = models.iter().find(|m| m.ir.is_identity(&mapping.model)).ok_or_else(|| format!("unknown logical model {}", mapping.model))?;
         model.field(&mapping.field)?;
         if by_field.insert((mapping.model.as_str(), mapping.field.as_str()), mapping).is_some() { return Err(format!("{}.{}: duplicate storage ownership", mapping.model, mapping.field)); }
         named_owner(&mapping.owner)?;
@@ -46,7 +46,7 @@ pub fn resolve(models: &mut [Model], physical: Option<&Schema>, mappings: &[Fiel
         let mut writable = BTreeSet::new();
         for (position, field) in model.fields().iter().enumerate() {
             let source = field;
-            let (owner, column) = match by_field.get(&(model.ir.name.as_str(), source.name.as_str())) {
+            let (owner, column) = match by_field.get(&(model.ir.identity().as_str(), source.name.as_str())) {
                 Some(mapping) => (named_owner(&mapping.owner)?, mapping.column.as_str()),
                 None => (local, source.column.as_str()),
             };

@@ -4,6 +4,8 @@ pub mod lookup;
 pub mod rust;
 #[cfg(feature = "generate-python")]
 pub mod python;
+#[cfg(feature = "generate-python")]
+pub mod python_app;
 #[cfg(feature = "generate-typescript")]
 pub mod typescript;
 
@@ -233,7 +235,7 @@ impl Options {
 fn split_targets<'a>(flag: &str, targets: &'a std::collections::BTreeMap<String, String>, schema: &crate::schema::Schema, sep: char) -> Result<std::collections::BTreeMap<&'a str, (&'a str, &'a str)>, String> {
     let mut out = std::collections::BTreeMap::new();
     for (model, target) in targets {
-        if !schema.models.iter().any(|m| m.ir.name == *model) {
+        if !schema.models.iter().any(|m| m.ir.is_identity(model)) {
             return Err(format!("{flag} {model}: the schema has no model {model}"));
         }
         let parts = if sep == '#' { target.rsplit_once(sep) } else { target.split_once(sep) }
@@ -295,10 +297,16 @@ pub fn plain_view(ir: &crate::ir::SchemaIr) -> Result<Option<(crate::ir::SchemaI
     let mut names: std::collections::HashMap<String, String> = ir.models.iter().filter(|m| !m.app.is_empty()).map(|m| (m.identity(), m.name.clone())).collect();
     names.extend(ir.enums.iter().filter(|e| !e.app.is_empty()).map(|e| (e.identity(), e.name.clone())));
     names.extend(ir.types.iter().filter(|t| !t.app.is_empty()).map(|t| (t.identity(), t.name.clone())));
-    // an abstract model is no model of the IR; its type model keeps the identity
+    display_view(ir, names).map(Some)
+}
+
+/// The schema with every model in `names` (identity to display name) written under its display name, and the prepared schema of it.
+/// An abstract model is no model of the IR; its type model keeps the identity, so its plain name is the display name when `names` has none.
+#[cfg(any(feature = "generate-python", feature = "generate-typescript", feature = "generate-rust"))]
+pub(crate) fn display_view(ir: &crate::ir::SchemaIr, mut names: std::collections::HashMap<String, String>) -> Result<(crate::ir::SchemaIr, crate::schema::Schema), String> {
     for t in &ir.behavior.type_models {
         if let Some((_, plain)) = t.name.rsplit_once('.') {
-            names.insert(t.name.clone(), plain.to_owned());
+            names.entry(t.name.clone()).or_insert_with(|| plain.to_owned());
         }
     }
     fn walk(v: &mut serde_json::Value, names: &std::collections::HashMap<String, String>) {
@@ -315,12 +323,19 @@ pub fn plain_view(ir: &crate::ir::SchemaIr) -> Result<Option<(crate::ir::SchemaI
             _ => {}
         }
     }
-    let mut json = serde_json::to_value(ir).map_err(|e| e.to_string())?;
+    let mut renamed = ir.clone();
+    let storage = renamed.behavior.storage.iter_mut().flat_map(|s| s.models.iter_mut());
+    for m in renamed.models.iter_mut().chain(storage) {
+        if let Some(display) = names.get(&m.identity()) { m.name = display.clone(); }
+        // The display name is the identity of the view, so the references and records that `walk` renames still match.
+        m.app.clear();
+    }
+    let mut json = serde_json::to_value(&renamed).map_err(|e| e.to_string())?;
     walk(&mut json, &names);
     let mut plain: crate::ir::SchemaIr = serde_json::from_value(json).map_err(|e| e.to_string())?;
     drop_apps(&mut plain);
     let schema = crate::schema::Schema::from_ir_unbound(plain.clone()).map_err(|e| e.to_string())?;
-    Ok(Some((plain, schema)))
+    Ok((plain, schema))
 }
 
 /// Clear the app of every model, enum and type: in a view that writes identities as plain names, the plain name is the identity.
@@ -427,7 +442,7 @@ impl serde_json::ser::Formatter for LineFormatter {
 
 /// A default filter on `target` can hide it, so a reference to it can be absent.
 pub fn reference_target_filtered(schema: &crate::schema::Schema, target: &str) -> bool {
-    schema.models.iter().any(|m| m.ir.name == target && m.read_flags.filtered)
+    schema.models.iter().any(|m| m.ir.is_identity(target) && m.read_flags.filtered)
 }
 
 #[cfg(any(feature = "generate-python", feature = "generate-typescript"))]
@@ -1069,8 +1084,8 @@ mod reference_tests {
         let options = Options { extensions: vec![adapter_extension("python")], ..Options::default() };
         let py = python::generate_with(&ir, &schema, "report.prisma", &options).unwrap();
         assert!(py.module.contains("from acme_runtime import install as _fa0"), "{}", py.module);
-        assert!(py.module.contains("_FA0.append(_fa0(_models[\"Report\"], {\"file\": ({\"storage\": \"reports\"}, True)}))"), "{}", py.module);
-        assert!(py.module.contains("def configure_acme(*args, **kwargs):") && py.module.contains("adapter.configure(*args, **kwargs)"));
+        assert!(py.module.contains("adapter_group_add(_FK0, _fa0(_models[\"Report\"], {\"file\": ({\"storage\": \"reports\"}, True)}))"), "{}", py.module);
+        assert!(py.module.contains("def configure_acme(*args, **kwargs):") && py.module.contains("adapter_group_call(_FK0, \"configure\", args, kwargs)"));
         assert!(py.stub.contains("from acme_runtime import Ref, Reg, Up") && py.stub.contains("def configure_acme(registry: Reg) -> None: ..."), "{}", py.stub);
         assert!(py.stub.contains("def file_url(self) -> str: ...") && py.stub.contains("file: f.Json[Ref | None]"), "{}", py.stub);
         assert!(py.stub.contains("file: NotRequired[Ref | Up | None]"), "{}", py.stub);

@@ -313,7 +313,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, ir_json: Option<String>) -> Re
                 format!(
                     "S{i}:monorm_client::State<{}>={}",
                     ty(f),
-                    if default_fields(schema, &m.ir.name)
+                    if default_fields(schema, &m.ir.identity())
                         .is_none_or(|fields| fields.iter().any(|n| n == &f.name))
                     {
                         "Loaded"
@@ -328,7 +328,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, ir_json: Option<String>) -> Re
             .chain(relation_decls.iter().enumerate().map(|(i, d)| {
                 format!(
                     "{d}={}",
-                    normal_relation(schema, &m.ir.name, i, &[])
+                    normal_relation(schema, &m.ir.identity(), i, &[])
                         .expect("validated finite defaults")
                 )
             }))
@@ -841,7 +841,7 @@ fn key_type(model: &str, columns: &[&str]) -> String {
 }
 
 fn default_fields<'a>(schema: &'a Schema, name: &str) -> Option<&'a Vec<String>> {
-    schema.models.iter().find(|m| m.ir.name == name).and_then(|m| m.read_flags.fields.as_ref())
+    schema.models.iter().find(|m| m.ir.is_identity(name)).and_then(|m| m.read_flags.fields.as_ref())
 }
 fn normal_relation(
     schema: &Schema,
@@ -852,7 +852,7 @@ fn normal_relation(
     let m = schema
         .models
         .iter()
-        .find(|m| m.ir.name == name)
+        .find(|m| m.ir.is_identity(name))
         .ok_or("unknown default model")?;
     let r = &m.ir.relations[index];
     let mut paths = extra.to_vec();
@@ -869,7 +869,7 @@ fn normal_relation(
     let target = schema
         .models
         .iter()
-        .find(|m| m.ir.name == r.target)
+        .find(|m| m.ir.is_identity(&r.target))
         .ok_or("unknown default target")?;
     let mut args = target
         .fields()

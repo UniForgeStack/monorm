@@ -8,9 +8,10 @@ pub fn validate(ir: &SchemaIr) -> Result<(), String> {
     let mut names = HashSet::new();
     let mut tables = HashSet::new();
     for m in &models {
-        if !names.insert(&m.name) { return Err(format!("{}: duplicate partition/model name", m.name)); }
+        let identity = m.identity();
+        if !names.insert(identity.clone()) { return Err(format!("{identity}: duplicate partition/model name")); }
         // Views share their root's storage and do not declare a physical parent.
-        if ir.behavior.model_views.iter().any(|v| v.model == m.name) { continue; }
+        if ir.behavior.model_views.iter().any(|v| v.model == identity) { continue; }
         if !tables.insert(&m.table) { return Err(format!("{}: duplicate partition/model table {}", m.name, m.table)); }
         let Some(key) = &m.partition else { continue };
         if !ir.dialect.is_postgres() { return Err(format!("{}: @@partition requires PostgreSQL", m.name)); }

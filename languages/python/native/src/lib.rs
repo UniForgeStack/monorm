@@ -273,7 +273,7 @@ impl PySchema {
     #[staticmethod]
     #[pyo3(signature = (path, apps = None, extensions = None))]
     fn from_file(py: Python<'_>, path: &str, apps: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<Self> {
-        let installed = installed(apps, extensions)?;
+        let installed = installed(apps, extensions, None)?;
         let compiled = migrate::dialects::compile(std::path::Path::new(path), &installed).map_err(schema_err)?;
         emit_warnings(py, &compiled.compiled)?;
         let category = py.get_type::<errors::SchemaWarning>();
@@ -1410,7 +1410,7 @@ impl Engine {
     #[pyo3(signature = (extensions = None))]
     fn pull_schema<'py>(&self, py: Python<'py>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<Bound<'py, PyAny>> {
         let driver = self.driver.clone();
-        let installed = installed(None, extensions)?;
+        let installed = installed(None, extensions, None)?;
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
             let p = monorm_engine::introspect::pull(&*driver, &installed).await.map_err(engine_err)?;
             let views = p.views.into_iter().map(|(path, body)| (path.to_string_lossy().into_owned(), body)).collect::<Vec<_>>();
@@ -1425,7 +1425,7 @@ impl Engine {
         let driver = self.driver.clone();
         let mut lowering = self.lowering()?;
         // The snapshot may hold declarations that only an installed extension lowers.
-        lowering.extensions = installed(None, extensions)?.extensions;
+        lowering.extensions = installed(None, extensions, None)?.extensions;
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
             let d = monorm_engine::introspect::drift(&*driver, &lowering, &dir).await.map_err(engine_err)?;
             Ok((d.migration, d.steps.into_iter().map(|s| (s.summary, s.sql, s.warning)).collect::<Vec<_>>(), d.gaps))
@@ -1446,7 +1446,7 @@ impl Engine {
     fn migration_plan_up<'py>(&self, py: Python<'py>, dir: PathBuf, target: Option<String>, allow_destructive: bool, ops: Option<String>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<Bound<'py, PyAny>> {
         let driver = self.driver.clone();
         let mut lowering = self.lowering()?;
-        lowering.extensions = installed(None, extensions)?.extensions;
+        lowering.extensions = installed(None, extensions, None)?.extensions;
         let slice = ops.as_deref().map(engine_migrate::parse_slice).transpose().map_err(engine_err)?;
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
             let plans = engine_migrate::plan_up(&*driver, &lowering, &dir, target.as_deref(), slice, Some(engine_migrate::Host::Python), allow_destructive).await.map_err(engine_err)?;
@@ -1459,7 +1459,7 @@ impl Engine {
     fn migration_refresh<'py>(&self, py: Python<'py>, dir: PathBuf, allow_destructive: bool, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<Bound<'py, PyAny>> {
         let driver = self.driver.clone();
         let mut lowering = self.lowering()?;
-        lowering.extensions = installed(None, extensions)?.extensions;
+        lowering.extensions = installed(None, extensions, None)?.extensions;
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
             engine_migrate::refresh(&*driver, &lowering, &dir, allow_destructive).await.map_err(engine_err)?;
             Ok(())
@@ -1484,7 +1484,7 @@ impl Engine {
         let driver = self.driver.clone();
         let (down, slice) = down_args(steps, target, ops)?;
         let mut lowering = self.lowering()?;
-        lowering.extensions = installed(None, extensions)?.extensions;
+        lowering.extensions = installed(None, extensions, None)?.extensions;
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
             let plans = engine_migrate::plan_down(&*driver, &lowering, &dir, down, slice.as_ref().map(|(n, s)| (n.as_str(), *s)), Some(engine_migrate::Host::Python), force, allow_destructive).await.map_err(engine_err)?;
             Ok(plans.into_iter().map(|p| MigrationPlan { inner: Arc::new(p) }).collect::<Vec<_>>())
@@ -1652,11 +1652,12 @@ fn native_artifact() -> PyResult<String> {
 }
 
 /// Compiles schema-language source to the schema IR (JSON). `path` is where it came
-/// from, for error messages and `import` resolution.
+/// from, for error messages and `import` resolution. `database` is a JSON table of the `[database]` keys; it wins over the settings file.
 #[pyfunction]
-#[pyo3(signature = (source, path = None, extensions = None))]
-fn compile_schema(py: Python<'_>, source: &str, path: Option<&str>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<String> {
-    let apps = installed(None, extensions)?;
+#[pyo3(signature = (source, path = None, extensions = None, label = None, database = None))]
+fn compile_schema(py: Python<'_>, source: &str, path: Option<&str>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, label: Option<&str>, database: Option<&str>) -> PyResult<String> {
+    let mut apps = installed(None, extensions, database)?;
+    apps.root_label = label.unwrap_or_default().to_owned();
     let project = monorm_core::dsl::compile_project_with(source, path.map(std::path::Path::new), &apps).map_err(schema_err)?;
     compiled(py, project)
 }
@@ -1677,18 +1678,59 @@ fn compiled(py: Python<'_>, project: monorm_core::dsl::CompiledProject) -> PyRes
     serde_json::to_string(&ir).map_err(|e| schema_err(e.to_string()))
 }
 
-/// The installed apps and extension manifests that Python found, as the loader reads them.
-fn installed(apps: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<monorm_core::dsl::Installed> {
-    let mut installed = monorm_core::dsl::Installed::from(apps.unwrap_or_default());
-    installed.extensions = extensions.unwrap_or_default().into_iter().collect();
-    installed.with_settings_of(std::path::Path::new(".")).map_err(schema_err)
+/// The settings of the project in `dir`; `database` (a JSON table of the `[database]` keys) wins over the file.
+fn settings_of(dir: &std::path::Path, database: Option<&str>) -> PyResult<monorm_core::settings::Settings> {
+    let mut settings = monorm_core::settings::Settings::load(dir).map_err(schema_err)?;
+    if let Some(json) = database {
+        let value: serde_json::Value = serde_json::from_str(json).map_err(|e| schema_err(format!("database: {e}")))?;
+        settings = settings.with_section("database", value);
+    }
+    Ok(settings)
 }
 
+/// The installed apps and extension manifests that Python found, as the loader reads them.
+fn installed(apps: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, database: Option<&str>) -> PyResult<monorm_core::dsl::Installed> {
+    let mut installed = monorm_core::dsl::Installed::from(apps.unwrap_or_default());
+    installed.extensions = extensions.unwrap_or_default().into_iter().collect();
+    installed.database = settings_of(std::path::Path::new("."), database)?.database().map_err(schema_err)?;
+    Ok(installed)
+}
+
+/// The folder of the project when `path` names a project: a folder, or a settings file. A `.prisma` file is a one-app project.
+fn project_dir(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let file = matches!(path.file_name().and_then(|n| n.to_str()), Some("monorm.toml" | "pyproject.toml" | "package.json"));
+    if path.is_dir() { return Some(path.to_path_buf()); }
+    file.then(|| path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).to_path_buf())
+}
+
+/// The installed packages that the `[apps]` of the project at `path` names; none for a schema file.
 #[pyfunction]
-#[pyo3(signature = (path, apps = None, extensions = None))]
-fn compile_schema_file(py: Python<'_>, path: &str, apps: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>) -> PyResult<String> {
-    let apps = installed(apps, extensions)?;
-    let project = monorm_core::dsl::compile_project_file_with(std::path::Path::new(path), &apps).map_err(schema_err)?;
+fn project_packages(path: &str) -> PyResult<Vec<String>> {
+    let Some(dir) = project_dir(std::path::Path::new(path)) else { return Ok(vec![]) };
+    let apps = settings_of(&dir, None)?.apps().map_err(schema_err)?;
+    Ok(apps.into_iter().filter_map(|a| match a.source { monorm_core::settings::AppSource::Installed(package) => Some(package), _ => None }).collect())
+}
+
+/// The schema IR (JSON) of a schema file (a one-app project) or of the project that a settings file or folder holds.
+#[pyfunction]
+#[pyo3(signature = (path, apps = None, extensions = None, database = None))]
+fn compile_schema_file(py: Python<'_>, path: &str, apps: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>, database: Option<&str>) -> PyResult<String> {
+    let target = std::path::Path::new(path);
+    let (installed, entry) = match project_dir(target) {
+        Some(dir) => {
+            let settings = settings_of(&dir, database)?;
+            let entries = settings.apps().map_err(schema_err)?;
+            let anchor = monorm_core::settings::anchor(&entries).map(std::path::Path::to_path_buf)
+                .ok_or_else(|| schema_err(format!("{}: the settings have no [apps] with a schema file; add one, e.g. main = \"schema.prisma\"", dir.display())))?;
+            let mut installed = monorm_core::dsl::Installed::from(apps.unwrap_or_default());
+            installed.extensions = extensions.unwrap_or_default().into_iter().collect();
+            installed.database = settings.database().map_err(schema_err)?;
+            installed.project = entries;
+            (installed, anchor)
+        }
+        None => (installed(apps, extensions, database)?, target.to_path_buf()),
+    };
+    let project = monorm_core::dsl::compile_project_file_with(&entry, &installed).map_err(schema_err)?;
     compiled(py, project)
 }
 
@@ -1705,7 +1747,7 @@ fn generate_python(
     extensions: Option<std::collections::BTreeMap<String, std::path::PathBuf>>,
 ) -> PyResult<(String, String)> {
     let p = std::path::Path::new(path);
-    let project = monorm_core::dsl::compile_project_file_with(p, &installed(apps, extensions)?).map_err(schema_err)?;
+    let project = monorm_core::dsl::compile_project_file_with(p, &installed(apps, extensions, None)?).map_err(schema_err)?;
     emit_warnings(py, &project)?;
     let (ir, schema) = monorm_core::dsl::check(project.ir).map_err(schema_err)?;
     let source = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1802,6 +1844,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(profile_metadata, m)?)?;
     m.add_function(wrap_pyfunction!(compile_schema, m)?)?;
     m.add_function(wrap_pyfunction!(compile_schema_file, m)?)?;
+    m.add_function(wrap_pyfunction!(project_packages, m)?)?;
     #[cfg(feature = "generate-python")]
     m.add_function(wrap_pyfunction!(generate_python, m)?)?;
     #[cfg(feature = "cli")]

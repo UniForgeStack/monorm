@@ -48,7 +48,7 @@ pub fn prepare(models: &mut [Model], defaults: &[ReadDefault]) -> Result<(), Str
     let mut prepared: Vec<PreparedDefaults> = (0..models.len()).map(|_| PreparedDefaults::default()).collect();
     let mut flags: Vec<crate::schema::ReadFlags> = (0..models.len()).map(|_| Default::default()).collect();
     for d in defaults {
-        let idx = models.iter().position(|m| m.ir.name == d.model).ok_or_else(|| format!("unknown read-default model {}", d.model))?;
+        let idx = models.iter().position(|m| m.ir.is_identity(&d.model)).ok_or_else(|| format!("unknown read-default model {}", d.model))?;
         let model = &models[idx];
         let merged = &mut prepared[idx];
         let identity = DefaultIdentity { source: d.source.clone(), name: d.name.clone() };
@@ -93,7 +93,7 @@ pub fn prepare(models: &mut [Model], defaults: &[ReadDefault]) -> Result<(), Str
             for hop in path {
                 let (r, _) = current.relation(hop)?;
                 if r.kind != crate::ir::RelKind::One { return Err("default eager loading requires to-one references".into()); }
-                current = models.iter().find(|m| m.ir.name == r.target).expect("validated relation");
+                current = models.iter().find(|m| m.ir.is_identity(&r.target)).expect("validated relation");
             }
             if let Some(pos) = flags[idx].related.iter().position(|p| p == path) {
                 if !merged.load_owners[pos].contains(&identity) { merged.load_owners[pos].push(identity.clone()); }
@@ -131,7 +131,7 @@ fn target<'m>(models: &'m [Model], model: &'m Model, path: &[String]) -> Result<
     let mut current = model;
     for hop in path {
         let (r, _) = current.relation(hop)?;
-        current = models.iter().find(|m| m.ir.name == r.target).ok_or_else(|| format!("{}: relation {hop} is not available here", model.ir.name))?;
+        current = models.iter().find(|m| m.ir.is_identity(&r.target)).ok_or_else(|| format!("{}: relation {hop} is not available here", model.ir.name))?;
     }
     Ok(current)
 }

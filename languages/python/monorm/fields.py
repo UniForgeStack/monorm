@@ -327,7 +327,7 @@ class Relation(Generic[M, P]):
 
     @property
     def target_name(self) -> str:
-        return self._target if isinstance(self._target, str) else self._target.__name__
+        return self._target if isinstance(self._target, str) else str(getattr(self._target, "_meta").label)
 
     def ir(self) -> dict[str, Any]:
         raise NotImplementedError

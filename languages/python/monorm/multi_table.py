@@ -47,8 +47,8 @@ async def attach(qs: QuerySet[M], parent_id: Any, values: Mapping[str, Any]) -> 
     db = resolve(qs._db)
     local_rows, tx, allowed = [[local[n] for n in names]], db._tx(), allowed_writes()
     rows = await db._call(
-        lambda t: db._engine.attach(meta.name, parent_id, names, local_rows, tx, qs._db, allowed, t),
-        ("attach", meta.name, names),
+        lambda t: db._engine.attach(meta.label, parent_id, names, local_rows, tx, qs._db, allowed, t),
+        ("attach", meta.label, names),
     )
     return cast(M, rows[0])
 
@@ -67,7 +67,7 @@ async def attach_many(qs: QuerySet[M], items: Iterable[tuple[Any, Mapping[str, A
     db = resolve(qs._db)
     tx, allowed = db._tx(), allowed_writes()
     rows = await db._call(
-        lambda t: db._engine.attach_many(meta.name, parent_ids, names, local_rows, tx, qs._db, allowed, t),
-        ("attach_many", meta.name, names),
+        lambda t: db._engine.attach_many(meta.label, parent_ids, names, local_rows, tx, qs._db, allowed, t),
+        ("attach_many", meta.label, names),
     )
     return cast("list[M]", list(rows))

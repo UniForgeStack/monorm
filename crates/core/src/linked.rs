@@ -9,7 +9,7 @@ pub fn validate(models: &[Model]) -> Result<(), String> {
             let what = |e: String| format!("relation {}.{}: path: {e}", m.ir.name, r.name);
             let mut seen = vec![(mi, r.name.clone())];
             let (end, to_one) = walk(models, mi, &r.path, &mut seen).map_err(what)?;
-            if models[end].ir.name != r.target {
+            if !models[end].ir.is_identity(&r.target) {
                 return Err(what(format!("the last hop ends at {}, not at {}", models[end].ir.name, r.target)));
             }
             if r.kind == RelKind::One && !to_one {
@@ -26,7 +26,7 @@ fn walk(models: &[Model], from: usize, hops: &[String], seen: &mut Vec<(usize, S
     let (mut cur, mut to_one) = (from, true);
     for hop in hops {
         let Some(&(ri, ti)) = models[cur].relation_index.get(hop) else {
-            let elsewhere = models.iter().find(|o| o.ir.name != models[cur].ir.name && o.relation_index.contains_key(hop));
+            let elsewhere = models.iter().find(|o| o.ir.identity() != models[cur].ir.identity() && o.relation_index.contains_key(hop));
             return Err(match elsewhere {
                 Some(o) => format!("{hop} is a relation of {}, not of {}", o.ir.name, models[cur].ir.name),
                 None => format!("{} has no relation {hop}", models[cur].ir.name),
@@ -44,7 +44,7 @@ fn walk(models: &[Model], from: usize, hops: &[String], seen: &mut Vec<(usize, S
             seen.push(key);
             let (end, inner) = walk(models, cur, &rel.path, seen)?;
             seen.pop();
-            if models[end].ir.name != rel.target {
+            if !models[end].ir.is_identity(&rel.target) {
                 return Err(format!("{}.{} ends at {}, not at {}", models[cur].ir.name, rel.name, models[end].ir.name, rel.target));
             }
             to_one &= inner;

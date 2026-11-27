@@ -12,6 +12,17 @@
 "languages/python/tests/test_sql_view_typing.py" = "Python type test: mypy and pyright; the twin is the tsc test in sql-view-typing.test.ts"
 
 [python-only.ids]
+# languages/python/tests/test_apps.py
+"apps::a_miss_imports_the_module_of_the_model" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
+"apps::a_path_part_that_is_not_an_identifier_is_an_error" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
+"apps::an_unknown_model_names_the_app_and_says_run_generate" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
+"apps::each_app_gets_a_module_beside_its_entry_file" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
+"apps::importing_one_app_module_leaves_the_others_out" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
+"apps::modules_of_different_generations_are_refused" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
+"apps::scope_needs_a_loaded_app_module" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
+"apps::the_import_order_does_not_matter" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
+"apps::the_registry_is_whole_after_connect" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
+"apps::two_apps_with_one_model_name_work_together" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
 # languages/python/tests/test_db_duration_arith.py
 "db_duration_arith::a_datetime_parameter_on_the_left_of_a_subtraction" = "one-language: a parameter has no arithmetic methods in TypeScript, so `param() - column` cannot be written; the engine test db_duration_arith covers it"
 # languages/python/tests/test_bytes.py

@@ -1076,7 +1076,7 @@ class QuerySet(Generic[M]):
 
             # A filter that is always true (`and_()` of no conditions) writes every row, as no filter does.
             if not resolve(self._db)._allow_unfiltered_writes:
-                raise UnfilteredWriteError(op, self._model._meta.name)
+                raise UnfilteredWriteError(op, self._model._meta.label)
         ctx = IRContext(self._model, params)
         ir: dict[str, Any] = {"op": op, "model": self._model._meta.label, "filters": [f._ir(ctx) for f in self._filters]}
         if self._joins:
