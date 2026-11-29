@@ -98,6 +98,29 @@ same models at runtime, but untyped. Each takes `{ registry }`: models join the 
 `registry` unless you pass a `new Registry()`, and `connect(url, { registry })` uses it.
 `camel(name)` gives the TypeScript name of a schema field.
 
+`load(path, options)` and `loads(text, options)` take `LoadOptions`:
+
+```ts
+interface LoadOptions {
+  readonly registry?: Registry;                           // default: the shared `registry`
+  readonly database?: Readonly<Record<string, unknown>>;  // the keys of [database]
+}
+```
+
+`database` replaces the whole `[database]` table of the settings file. The keys of the file are not merged in, so give every key you need (`provider` first).
+
+A generated app module carries `AppInfo`, the project it came from. Every module of one project holds the same `hash`, `modules`, `models` and `names`:
+
+```ts
+interface AppInfo {
+  readonly label: string;                                       // the app label of this module
+  readonly hash: string;                                        // the hash of the whole project; modules of two states do not mix
+  readonly modules: Readonly<Record<string, () => Promise<unknown>>>;  // the module of each app label, as an import thunk; `connect()` imports each
+  readonly models: Readonly<Record<string, string>>;            // the app label of each model identity (`label.Model`)
+  readonly names: Readonly<Record<string, string>>;             // the identity of each model name that the project resolved
+}
+```
+
 ## Custom query-set methods
 
 Named filters (Django's custom managers) go in a subclass of `QuerySet`, in your own module:

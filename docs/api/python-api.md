@@ -80,7 +80,7 @@ classes from a compiled IR; `monorm.load(path)` and `monorm.loads(source)` compi
 file or text first. Each returns the model and enum classes by name
 (by `label.Model` when the project has several apps).
 `load(path)` of a settings file or a folder compiles its `[apps]`. `load(path)` of a `.prisma` file compiles one app, and `loads(source)` compiles one app with the label `main`.
-Both take `database={...}` with the keys of `[database]`. It wins over the settings file. Classes join
+Both take `database={...}` with the keys of `[database]`. It replaces the whole `[database]` table of the settings file: the keys of the file are not merged in, so give every key you need (`provider` first). Classes join
 `monorm.registry` unless you pass `registry=monorm.Registry()`; `connect(..., registry=...)`
 uses that registry.
 

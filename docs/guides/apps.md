@@ -72,6 +72,8 @@ from monorm_apps.auth import User      # the module of an installed app
 
 In TypeScript the installed app is `./monorm_apps/auth.js`.
 
+`load()` and `loads()` (Python and TypeScript) take a `database` argument with the keys of `[database]`. It replaces the whole `[database]` table of the settings file: the keys of the file are not merged in, so give every key you need, `provider` first. [Python API](../api/python-api.md), [TypeScript API](../api/typescript-api.md)
+
 Each module imports another app's module on first use.
 Each module embeds the project config and a hash of it. Two modules from different projects fail with "run generate".
 
@@ -146,6 +148,10 @@ Example: move `Invoice` from app `orders` to a new app `billing`.
 6. Run `monorm generate`. Change imports from `apps.orders.orders` to `apps.billing.billing`.
 
 A merge of two apps is the same steps the other way.
+
+## Upgrade from 0.1.x
+
+The steps are the [upgrade guide](../../CHANGELOG.md#upgrade-guide-01x-to-apps) in the CHANGELOG. They keep the tables and rows of a project, and they move the rows of the auth and admin tables when those had no prefix. A test runs the blocks of the guide on SQLite and PostgreSQL, for both layouts, on databases that the 0.1.5 release made.
 
 ## Errors
 
