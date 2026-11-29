@@ -52,8 +52,9 @@ RULES: list[tuple[str, set[str]]] = [
     (r"^docs/", {"docs", "python", "node"}),
     # The Markdown fixtures must not fall through to the general docs-only rule.
     (r"^fixtures/docs/", {"docs", "python", "node"}),
+    # `apps_guide` runs the upgrade guide in the CHANGELOG.
+    (r"^CHANGELOG\.md$", {"docs", "release-scripts", "python"}),
     # Files that no test reads.
-    (r"^CHANGELOG\.md$", {"docs", "release-scripts"}),
     (r"^scripts/tests/rename/", {"names", "python"}),
     (r"^(docs/|LICENSE$|.*\.md$)", {"docs"}),
     # Rust crates and the bindings.

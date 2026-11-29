@@ -5,7 +5,7 @@ All notable changes are listed here, in the [Keep a Changelog](https://keepachan
 ## [Unreleased]
 
 - Permission codenames have one form in the admin, Python auth and TypeScript auth: `<label>.<action>_<lower-case model name>`, with the app label of the model (`admin` for a model with no app). The admin page of a record is `<base>/<label>/<model>/<key>`, the admin resource key is the model identity, and the admin log `resource` stores the identity. The resource `label` and the `Admin(label=)` setting are gone: `label` is an error that says the app label decides. Breaking (alpha): existing codenames, grants and page URLs change; run `monorm admin sync-permissions` to write the rows of the new names.
-- Migrations are one history for each app folder (J4 of the apps work). A project with `[apps]` has a history folder per app, the shared folder of apps that name one, and the project history `<dir>/project`. The history name is the label of the app that uses the folder, and `project` for the project history; the folder path is in no name. A record name is `<history>/<file>`. `makemigrations <label> --empty` writes into the history of that app. An override model (`@@inherit.override`) has its table in the history of the base app (schema contract 5.19, `ModelIr.table_app`). `identities --rename` works with no identity file. A file may list `dependencies` on files of other histories; `makemigrations` writes them, and `migrate` applies the graph in order. A cycle between apps is closed with an `add_field` in a second file. New: `migrate <label> [target]`, `rollback <label>`, `showmigrations [label]`. `rollback` refuses a file that another file needs. An installed app that ships a `migrations` folder uses it, and `makemigrations` warns instead of writing there. The `auth` and `admin` apps ship `migrations/0001_initial.json`. A database with bare record names needs `UPDATE monorm_migrations SET name = '<history>/' || name` once for each folder (see the guide); there is no upgrade command. SQLite no longer rebuilds the tables on a `move_model`. `baseline` and `pull` are an error in a project with apps. The first file of a folder holds its history name in the new key `history`. A partition table and its residue go to the history of the model. A cycle split writes the `create_model` and the objects it needs (an enum) before the `add_field`. The Python and TypeScript `Migrator` read the histories from the engine, so an `[apps]` project has the same record names in the library and the command line; `Migrations.make`, `plan`, `squash`, `sqlmigrate` and `Migrator.baseline` are an error there. The npm package ships the `auth` and `admin` histories too. [Apps and histories](docs/schema/schema.md#apps-and-histories)
+- Migrations are one history for each app folder (J4 of the apps work). A project with `[apps]` has a history folder per app, the shared folder of apps that name one, and the project history `<dir>/project`. The history name is the label of the app that uses the folder, and `project` for the project history; the folder path is in no name. A record name is `<history>/<file>`. `makemigrations <label> --empty` writes into the history of that app. An override model (`@@inherit.override`) has its table in the history of the base app (schema contract 5.19, `ModelIr.table_app`). `identities --rename` works with no identity file. A file may list `dependencies` on files of other histories; `makemigrations` writes them, and `migrate` applies the graph in order. A cycle between apps is closed with an `add_field` in a second file. New: `migrate <label> [target]`, `rollback <label>`, `showmigrations [label]`. `rollback` refuses a file that another file needs. An installed app that ships a `migrations` folder uses it, and `makemigrations` warns instead of writing there. The `auth` and `admin` apps ship `migrations/0001_initial.json`. The migration files of 0.1.x (format version 1) cannot be read: a database with bare record names needs new files and new records, made through a scratch database, before any `monorm migrate` (see the upgrade guide); there is no upgrade command. SQLite no longer rebuilds the tables on a `move_model`. `baseline` and `pull` are an error in a project with apps. The first file of a folder holds its history name in the new key `history`. A partition table and its residue go to the history of the model. A cycle split writes the `create_model` and the objects it needs (an enum) before the `add_field`. The Python and TypeScript `Migrator` read the histories from the engine, so an `[apps]` project has the same record names in the library and the command line; `Migrations.make`, `plan`, `squash`, `sqlmigrate` and `Migrator.baseline` are an error there. The npm package ships the `auth` and `admin` histories too. [Apps and histories](docs/schema/schema.md#apps-and-histories)
 - Apps get labels (schema contract 5.15). A model has the identity `label.Name`; the name in code stays `Name`. A plain name finds its own app first, then the one other app that has it; `orders.Order` names one app, and an ambiguous name fails the build with both choices. An installed app needs a `label` and its tables take `<label>_`; a project app may set `prefix` (tables only). Two tables with one name fail the build. A schema with one name in two apps builds, but `generate` fails until per-app modules exist. Python `_meta.label` and TypeScript `meta.label` give the identity. A model that a pass makes (history event, join model) takes the `app` and the table prefix of its source; a pass with no `app` on the model fails once apps exist. Each relation gets its back field (an `author` relation adds `posts` to `Author`), except a many-to-many key on a join model. The `scope` extension allows one key name for one type across apps. The identity manifest is keyed by identity, and an old plain-name entry keeps its ID. The admin names a resource by the plain name, or by the identity when two apps share the plain name; write rules match by identity.
 - Migrations store the applied physical state in the new table `monorm_migration_state` (one row). `migrate` compares it with the lowering of the applied migrations under the current code and settings: a difference (a changed `[database]` setting, a changed extension output) is a refresh that `migrate` prints and runs in its own transaction before the pending migrations, with the destructive gate. `rollback` refuses to start while a refresh is pending and says to run `migrate`; `drift` reports a pending refresh. The first `migrate` on a database with no stored state stores it and runs no refresh. [Applying](docs/schema/schema.md#applying)
 - `run_code`: `db.table_name("Model")` (TypeScript: `db.tableName("Model")`) gives the final table name of a model at that operation, so a data step does not hard-code the table name of one dialect.
@@ -22,27 +22,155 @@ All notable changes are listed here, in the [Keep a Changelog](https://keepachan
 ### Upgrade guide: 0.1.x to apps
 
 No table of a project app changes. The tables of the installed `auth` and `admin` apps get the prefix `<label>_` (`auth_user`, `admin_adminlogentry`).
+A 0.1.x database that imported the apps with `prefix: "auth_"` and `prefix: "admin_"` (the 0.1.x docs said so) has these names already, and the tables are the same.
+A database that imported them with no prefix has the bare names (`user`, `role`, `adminlogentry`) and moves its rows once (step 5).
+
+Take a backup first. The SQL and the shell commands below are plain and one-off: run each block once, in order.
+They use two variables. `$LIVE` is your database: a URL on PostgreSQL, the file path on SQLite.
+`$SCRATCH` is an empty scratch database of the same kind (a second database on the same server, or a new file); you delete it at the end.
+`MONORM_DATABASE_URL` is `$LIVE` (on SQLite, `sqlite://$LIVE`).
+A block that names `postgresql` or `sqlite` is for that database only. A block that names `unprefixed` is for a database that imported the auth and admin apps with no prefix.
 
 1. Move the keys of the `datasource` block into `[database]` in `monorm.toml` and delete the block. Set `url_env` when the variable is not `MONORM_DATABASE_URL`.
-2. Replace `schema = "..."` with `[apps]`. The old main schema is one app. Each imported schema that should be an app gets an entry; the old `prefix:` of its import becomes `prefix` (`orders = { path = "...", prefix = "ord_" }`). Delete those import lines and keep the imports of part files. A project whose tables have no common prefix gives the apps no prefix and keeps its `@@map` lines.
-3. Install the auth and admin apps under the keys `auth` and `admin` (`auth = "app:monorm-auth"`, `admin = "app:monorm-admin"`; on Node `app:auth` and `app:admin`). The old history already made their tables, and the shipped `0001_initial` of each app would make them again, so move the rows once: rename each old table, run `monorm migrate` (it makes the new tables), copy the rows and drop the old table. One pair of statements for each table of the two apps (check the old names with your database tool):
 
-   ```sql
-   ALTER TABLE "user" RENAME TO old_user;
-   -- monorm migrate
-   INSERT INTO auth_user SELECT * FROM old_user;
-   DROP TABLE old_user;
+2. Replace `schema = "..."` with `[apps]`. The old main schema is one app. Each imported schema that should be an app gets an entry; the old `prefix:` of its import becomes `prefix` (`orders = { path = "...", prefix = "ord_" }`). Delete those import lines and keep the imports of part files. A project whose tables have no common prefix gives the apps no prefix and keeps its `@@map` lines. Replace the imports of the auth and admin apps with the keys `auth = "app:monorm-auth"` and `admin = "app:monorm-admin"` (on Node `app:auth` and `app:admin`). The tables of an installed app always take the prefix `<label>_`, so the `prefix:` of these two imports is gone.
+
+3. Replace the migration history. The files of 0.1.x (format version 1) cannot be read: `makemigrations` and `migrate` stop at them with `migration format version 1 is not supported`. There is no converter and no `baseline` in a project with apps. Give every project app the `migrations` key with the folder (`migrations = "db/migrations"`), so that all project apps share one history. Move the old folder away and write the new files:
+
+   ```sh
+   mv db/migrations db/migrations.0.1.x
+   monorm makemigrations
    ```
 
-   A database that never had the auth and admin tables needs none of this.
+   The new files describe the whole schema, so they would make tables that your database has already. Mark them as applied without running them: `migrate` on the empty scratch database writes one record for each file, with its checksum, and you copy these records into your database. A record name is `<history name>/<file name>`, so the old records (`0001_initial`) go first. `WHERE name NOT LIKE '%/%'` keeps a record that already has a history name, so the statement is safe to run twice. Do this before you run `monorm migrate` on your database: `migrate` refuses a database whose records have no file (`the database has migrations missing from the directory`).
+
+   ```sh postgresql
+   MONORM_DATABASE_URL="$SCRATCH" monorm migrate
+   psql "$LIVE" -c "DELETE FROM monorm_migrations WHERE name NOT LIKE '%/%'"
+   ```
+
+   ```sh sqlite
+   MONORM_DATABASE_URL="sqlite://$SCRATCH" monorm migrate
+   sqlite3 "$LIVE" "DELETE FROM monorm_migrations WHERE name NOT LIKE '%/%'"
+   ```
+
+   A database with no prefix on the auth and admin tables (or with no such tables) does not have the new tables yet. Make them now, before you copy the records: `migrate` with a target runs that file and the files it needs, and no project file.
+
+   ```sh unprefixed
+   monorm migrate auth/0001_initial
+   monorm migrate admin/0001_initial
+   ```
+
+   Copy the records. A record that exists already stays as it is.
+
+   ```sh postgresql
+   psql "$SCRATCH" -At -c "SELECT format('INSERT INTO monorm_migrations (name, checksum, ops_done, ops_total) VALUES (%L, %L, %s, %s) ON CONFLICT DO NOTHING;', name, checksum, ops_done, ops_total) FROM monorm_migrations" | psql "$LIVE"
+   ```
+
+   ```sh sqlite
+   sqlite3 "$SCRATCH" "SELECT printf('INSERT OR IGNORE INTO monorm_migrations (name, checksum, ops_done, ops_total) VALUES (%Q, %Q, %d, %d);', name, checksum, ops_done, ops_total) FROM monorm_migrations" | sqlite3 "$LIVE"
+   ```
+
+   The two `migrate` calls above stored a physical state that knows only `auth` and `admin`. Delete it, so that the next `migrate` stores the state of all files and does not try to rebuild the tables of your project:
+
+   ```sql unprefixed
+   DELETE FROM monorm_migration_state;
+   ```
+
 4. Rename the identity file to `monorm.identities.json`. `monorm identities` rekeys each entry to `label.Model` and keeps its ID. Change `ContentType.Order` to `ContentType.orders_Order`, and the model-name strings in public APIs (`model_for`, `sweep_owned`) to `label.Model`.
-5. Give every project app the `migrations` key with the old folder (`migrations = "db/migrations"`), so that all project apps share the old history. A record name is now `<history name>/<file name>`. Run one statement for the folder, where the history name is the label of the first app that uses it:
 
-   ```sql
-   UPDATE monorm_migrations SET name = 'orders/' || name;
+5. The tables of the auth and admin apps.
+
+   A database that imported the apps with `prefix: "auth_"` and `prefix: "admin_"` has nothing to do: the tables have the new names, and their columns, constraints and indexes are those of the shipped `0001_initial` (checked on PostgreSQL and SQLite, with the 0.1.5 release). Step 3 marked the files as applied.
+
+   A database with the bare names copies its rows once into the new tables of step 3. The copy names its columns, so the order of the columns in the old table does not matter. Copy the parents before the children, so that the foreign keys hold. `"user"` needs the quotes, because `user` is a reserved word on PostgreSQL. Skip a table that your database lacks.
+
+   ```sql unprefixed
+   INSERT INTO auth_role (id, name)
+     SELECT id, name FROM role;
+   INSERT INTO auth_permission (id, label, codename, name)
+     SELECT id, label, codename, name FROM permission;
+   INSERT INTO auth_user (id, username, email, password, is_active, is_superuser, last_login, date_joined)
+     SELECT id, username, email, password, is_active, is_superuser, last_login, date_joined FROM "user";
+   INSERT INTO auth_rolepermission (id, role_id, permission_id)
+     SELECT id, role_id, permission_id FROM rolepermission;
+   INSERT INTO auth_user_roles (id, user_id, role_id)
+     SELECT id, user_id, role_id FROM user_roles;
+   INSERT INTO auth_user_permissions (id, user_id, permission_id)
+     SELECT id, user_id, permission_id FROM user_permissions;
+   INSERT INTO admin_adminlogentry (id, at, user_key, action, resource, record_key, record_label, changes)
+     SELECT id, at, user_key, action, resource, record_key, record_label, changes FROM adminlogentry;
+   INSERT INTO admin_userpreference (id, user_key, name, value)
+     SELECT id, user_key, name, value FROM userpreference;
+   INSERT INTO admin_adminsessionrevocation (id, sid, until)
+     SELECT id, sid, until FROM adminsessionrevocation;
    ```
 
-   A project with several folders runs one statement for each folder, with `WHERE name IN ('0001_initial', '0002_add_total')` for the files of that folder. `monorm makemigrations --check` must pass.
+   The copy keeps the old ids, so on PostgreSQL the new id counters still start at 1, and the next insert would fail with `duplicate key value violates unique constraint`. Reset each counter. SQLite needs nothing: its autoincrement counter follows the copied ids.
+
+   ```sql postgresql unprefixed
+   SELECT setval(pg_get_serial_sequence('auth_role', 'id'), COALESCE(MAX(id), 0) + 1, false) FROM auth_role;
+   SELECT setval(pg_get_serial_sequence('auth_permission', 'id'), COALESCE(MAX(id), 0) + 1, false) FROM auth_permission;
+   SELECT setval(pg_get_serial_sequence('auth_user', 'id'), COALESCE(MAX(id), 0) + 1, false) FROM auth_user;
+   SELECT setval(pg_get_serial_sequence('auth_rolepermission', 'id'), COALESCE(MAX(id), 0) + 1, false) FROM auth_rolepermission;
+   SELECT setval(pg_get_serial_sequence('auth_user_roles', 'id'), COALESCE(MAX(id), 0) + 1, false) FROM auth_user_roles;
+   SELECT setval(pg_get_serial_sequence('auth_user_permissions', 'id'), COALESCE(MAX(id), 0) + 1, false) FROM auth_user_permissions;
+   SELECT setval(pg_get_serial_sequence('admin_adminlogentry', 'id'), COALESCE(MAX(id), 0) + 1, false) FROM admin_adminlogentry;
+   SELECT setval(pg_get_serial_sequence('admin_userpreference', 'id'), COALESCE(MAX(id), 0) + 1, false) FROM admin_userpreference;
+   SELECT setval(pg_get_serial_sequence('admin_adminsessionrevocation', 'id'), COALESCE(MAX(id), 0) + 1, false) FROM admin_adminsessionrevocation;
+   ```
+
+   A table of your own may have a foreign key to an old table (a model with `author User` has `author_id` that points at `"user"`). Point each such key at the new table before you drop the old one. Find the keys first (the old table names are `role`, `permission`, `"user"`, `rolepermission`, `user_roles`, `user_permissions`, `adminlogentry`, `userpreference` and `adminsessionrevocation`):
+
+   ```sql postgresql unprefixed
+   SELECT conrelid::regclass AS "table", conname AS "key", confrelid::regclass AS points_at
+     FROM pg_constraint
+    WHERE contype = 'f' AND confrelid IN ('role'::regclass, 'permission'::regclass, '"user"'::regclass, 'rolepermission'::regclass, 'user_roles'::regclass,
+                                          'user_permissions'::regclass, 'adminlogentry'::regclass, 'userpreference'::regclass, 'adminsessionrevocation'::regclass);
+   ```
+
+   ```sql sqlite unprefixed
+   SELECT m.name AS "table", f."from" AS "column", f."table" AS points_at
+     FROM sqlite_master m, pragma_foreign_key_list(m.name) f
+    WHERE m.type = 'table' AND f."table" IN ('role', 'permission', 'user', 'rolepermission', 'user_roles', 'user_permissions', 'adminlogentry', 'userpreference', 'adminsessionrevocation');
+   ```
+
+   The example is the table `ticket` with the key `ticket_author_id_fkey` on `author_id`. Keep the `ON DELETE` action of the old key (write it after `REFERENCES`; the example has none). PostgreSQL changes the key in place. SQLite cannot change a key, so rebuild the table with the new `REFERENCES` (write the `CREATE TABLE` of your table, and its indexes, with the new name in the reference):
+
+   ```sql postgresql unprefixed
+   ALTER TABLE ticket DROP CONSTRAINT ticket_author_id_fkey;
+   ALTER TABLE ticket ADD CONSTRAINT ticket_author_id_fkey FOREIGN KEY (author_id) REFERENCES auth_user (id);
+   ```
+
+   ```sql sqlite unprefixed
+   PRAGMA foreign_keys = OFF;
+   BEGIN;
+   CREATE TABLE ticket_new (
+       "id" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+       "author_id" INTEGER NOT NULL,
+       CONSTRAINT "ticket_author_id_fkey" FOREIGN KEY ("author_id") REFERENCES "auth_user" ("id")
+   );
+   INSERT INTO ticket_new (id, author_id) SELECT id, author_id FROM ticket;
+   DROP TABLE ticket;
+   ALTER TABLE ticket_new RENAME TO ticket;
+   COMMIT;
+   PRAGMA foreign_keys = ON;
+   ```
+
+   Drop the old tables with the children first. Do not add `CASCADE` (PostgreSQL): it would also drop the foreign keys of your own tables that point at an old table. A plain `DROP TABLE` that fails with `other objects depend on it` names the table that still points at it.
+
+   ```sql unprefixed
+   DROP TABLE rolepermission;
+   DROP TABLE user_roles;
+   DROP TABLE user_permissions;
+   DROP TABLE "user";
+   DROP TABLE role;
+   DROP TABLE permission;
+   DROP TABLE adminlogentry;
+   DROP TABLE userpreference;
+   DROP TABLE adminsessionrevocation;
+   ```
+
 6. Run `monorm generate`, delete the old private module and facades, and change the imports (the entry file name in place of `models`; for example `from apps.orders.orders import Order`). Class names do not change.
 7. Run `monorm admin sync-permissions`. The codenames are now `<label>.<action>_<model>`, so it writes the rows of the new names. Rewrite the `resource` column of the admin log to the identity of the model:
 
@@ -51,6 +179,14 @@ No table of a project app changes. The tables of the installed `auth` and `admin
    ```
 
    One statement for each model name that the log holds.
+
+8. Check the result. `monorm migrate` says `Nothing to apply.`, and `makemigrations --check` and `drift` report nothing. Delete `$SCRATCH` and the folder `db/migrations.0.1.x` when you are done.
+
+   ```sh
+   monorm migrate
+   monorm makemigrations --check
+   monorm drift
+   ```
 
 A project with no `[apps]` entry for a Django-style app (every model keeps a full `@@map`, for example `@@map("orders_bundleversion")`) needs no prefix. `monorm drift --unmanaged` checks the unmanaged models against the live tables.
 

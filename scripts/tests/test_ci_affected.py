@@ -38,7 +38,7 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(plan(f"fixtures/docs/example.{suffix}"), {"names", "docs", "python", "node"})
 
     def test_changelog_also_feeds_the_release_check(self) -> None:
-        self.assertEqual(plan("CHANGELOG.md"), {"names", "docs", "release-scripts"})
+        self.assertEqual(plan("CHANGELOG.md"), {"names", "docs", "release-scripts", "python"})
 
     def test_python_only(self) -> None:
         groups = plan("languages/python/monorm/client.py")

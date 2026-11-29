@@ -25,6 +25,8 @@
 "apps::the_registry_is_whole_after_connect" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
 "apps::two_apps_with_one_model_name_work_together" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
 # languages/python/tests/test_db_duration_arith.py
+"apps_guide::the_upgrade_guide_keeps_the_rows_and_the_new_rows_take_new_ids" = "one-language: the recipe is plain SQL and the `monorm` command line, with no binding call; the CLI is the same for both languages"
+"apps_guide::without_the_setval_step_postgresql_fails_when_the_counter_reaches_a_copied_id" = "one-language: the recipe is plain SQL and the `monorm` command line, with no binding call; the CLI is the same for both languages"
 "db_duration_arith::a_datetime_parameter_on_the_left_of_a_subtraction" = "one-language: a parameter has no arithmetic methods in TypeScript, so `param() - column` cannot be written; the engine test db_duration_arith covers it"
 # languages/python/tests/test_bytes.py
 "bytes::a_string_bytea_field_is_still_a_bytea_column_and_warns" = "one-language: checks the deprecation warning of the Python schema loader; the warning comes from the Rust loader and Python reports it through `warnings`; JavaScript has no such channel"

@@ -1,0 +1,552 @@
+{
+  "version": 1,
+  "operations": [
+    {
+      "create_table": {
+        "foreign_keys": [],
+        "table": {
+          "columns": [
+            {
+              "identity": true,
+              "name": "id",
+              "type": "integer"
+            },
+            {
+              "name": "username",
+              "type": "varchar"
+            },
+            {
+              "name": "email",
+              "type": "varchar"
+            },
+            {
+              "name": "password",
+              "type": "varchar"
+            },
+            {
+              "default": "true",
+              "name": "is_active",
+              "type": "boolean"
+            },
+            {
+              "default": "false",
+              "name": "is_superuser",
+              "type": "boolean"
+            },
+            {
+              "name": "last_login",
+              "nullable": true,
+              "type": "timestamp with time zone"
+            },
+            {
+              "default": "now()",
+              "name": "date_joined",
+              "type": "timestamp with time zone"
+            }
+          ],
+          "name": "auth_user",
+          "primary_key": {
+            "columns": [
+              "id"
+            ],
+            "name": "auth_user_pkey"
+          },
+          "uniques": [
+            {
+              "columns": [
+                "username"
+              ],
+              "name": "auth_user_username_key"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "create_table": {
+        "foreign_keys": [],
+        "table": {
+          "columns": [
+            {
+              "identity": true,
+              "name": "id",
+              "type": "integer"
+            },
+            {
+              "name": "name",
+              "type": "varchar"
+            }
+          ],
+          "name": "auth_role",
+          "primary_key": {
+            "columns": [
+              "id"
+            ],
+            "name": "auth_role_pkey"
+          },
+          "uniques": [
+            {
+              "columns": [
+                "name"
+              ],
+              "name": "auth_role_name_key"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "create_table": {
+        "foreign_keys": [],
+        "table": {
+          "columns": [
+            {
+              "identity": true,
+              "name": "id",
+              "type": "integer"
+            },
+            {
+              "name": "label",
+              "type": "varchar"
+            },
+            {
+              "name": "codename",
+              "type": "varchar"
+            },
+            {
+              "name": "name",
+              "type": "varchar"
+            }
+          ],
+          "name": "auth_permission",
+          "primary_key": {
+            "columns": [
+              "id"
+            ],
+            "name": "auth_permission_pkey"
+          },
+          "uniques": [
+            {
+              "columns": [
+                "label",
+                "codename"
+              ],
+              "name": "auth_permission_label_codename_key"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "create_table": {
+        "foreign_keys": [
+          {
+            "columns": [
+              "role_id"
+            ],
+            "name": "auth_rolepermission_role_id_fkey",
+            "on_delete": "cascade",
+            "ref_columns": [
+              "id"
+            ],
+            "ref_table": "auth_role"
+          },
+          {
+            "columns": [
+              "permission_id"
+            ],
+            "name": "auth_rolepermission_permission_id_fkey",
+            "on_delete": "cascade",
+            "ref_columns": [
+              "id"
+            ],
+            "ref_table": "auth_permission"
+          }
+        ],
+        "table": {
+          "columns": [
+            {
+              "identity": true,
+              "name": "id",
+              "type": "integer"
+            },
+            {
+              "name": "role_id",
+              "type": "integer"
+            },
+            {
+              "name": "permission_id",
+              "type": "integer"
+            }
+          ],
+          "name": "auth_rolepermission",
+          "primary_key": {
+            "columns": [
+              "id"
+            ],
+            "name": "auth_rolepermission_pkey"
+          },
+          "uniques": [
+            {
+              "columns": [
+                "role_id",
+                "permission_id"
+              ],
+              "name": "auth_rolepermission_role_id_permission_id_key"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "create_table": {
+        "foreign_keys": [],
+        "table": {
+          "columns": [
+            {
+              "identity": true,
+              "name": "id",
+              "type": "integer"
+            },
+            {
+              "default": "now()",
+              "name": "at",
+              "type": "timestamp with time zone"
+            },
+            {
+              "name": "user_key",
+              "type": "varchar"
+            },
+            {
+              "name": "action",
+              "type": "varchar"
+            },
+            {
+              "name": "resource",
+              "type": "varchar"
+            },
+            {
+              "name": "record_key",
+              "type": "varchar"
+            },
+            {
+              "name": "record_label",
+              "type": "varchar"
+            },
+            {
+              "name": "changes",
+              "nullable": true,
+              "type": "jsonb"
+            }
+          ],
+          "name": "admin_adminlogentry",
+          "primary_key": {
+            "columns": [
+              "id"
+            ],
+            "name": "admin_adminlogentry_pkey"
+          }
+        }
+      }
+    },
+    {
+      "create_table": {
+        "foreign_keys": [],
+        "table": {
+          "columns": [
+            {
+              "identity": true,
+              "name": "id",
+              "type": "integer"
+            },
+            {
+              "name": "user_key",
+              "type": "varchar"
+            },
+            {
+              "name": "name",
+              "type": "varchar"
+            },
+            {
+              "name": "value",
+              "type": "jsonb"
+            }
+          ],
+          "name": "admin_userpreference",
+          "primary_key": {
+            "columns": [
+              "id"
+            ],
+            "name": "admin_userpreference_pkey"
+          },
+          "uniques": [
+            {
+              "columns": [
+                "user_key",
+                "name"
+              ],
+              "name": "admin_userpreference_user_key_name_key"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "create_table": {
+        "foreign_keys": [],
+        "table": {
+          "columns": [
+            {
+              "identity": true,
+              "name": "id",
+              "type": "integer"
+            },
+            {
+              "name": "sid",
+              "type": "varchar"
+            },
+            {
+              "name": "until",
+              "type": "bigint"
+            }
+          ],
+          "name": "admin_adminsessionrevocation",
+          "primary_key": {
+            "columns": [
+              "id"
+            ],
+            "name": "admin_adminsessionrevocation_pkey"
+          }
+        }
+      }
+    },
+    {
+      "create_table": {
+        "foreign_keys": [],
+        "table": {
+          "columns": [
+            {
+              "identity": true,
+              "name": "id",
+              "type": "integer"
+            },
+            {
+              "name": "total",
+              "type": "integer"
+            }
+          ],
+          "name": "order",
+          "primary_key": {
+            "columns": [
+              "id"
+            ],
+            "name": "order_pkey"
+          }
+        }
+      }
+    },
+    {
+      "create_table": {
+        "foreign_keys": [
+          {
+            "columns": [
+              "author_id"
+            ],
+            "name": "ticket_author_id_fkey",
+            "ref_columns": [
+              "id"
+            ],
+            "ref_table": "auth_user"
+          }
+        ],
+        "table": {
+          "columns": [
+            {
+              "identity": true,
+              "name": "id",
+              "type": "integer"
+            },
+            {
+              "name": "author_id",
+              "type": "integer"
+            }
+          ],
+          "name": "ticket",
+          "primary_key": {
+            "columns": [
+              "id"
+            ],
+            "name": "ticket_pkey"
+          }
+        }
+      }
+    },
+    {
+      "create_table": {
+        "foreign_keys": [
+          {
+            "columns": [
+              "user_id"
+            ],
+            "name": "auth_user_permissions_user_id_fkey",
+            "on_delete": "cascade",
+            "ref_columns": [
+              "id"
+            ],
+            "ref_table": "auth_user"
+          },
+          {
+            "columns": [
+              "permission_id"
+            ],
+            "name": "auth_user_permissions_permission_id_fkey",
+            "on_delete": "cascade",
+            "ref_columns": [
+              "id"
+            ],
+            "ref_table": "auth_permission"
+          }
+        ],
+        "table": {
+          "columns": [
+            {
+              "identity": true,
+              "name": "id",
+              "type": "integer"
+            },
+            {
+              "name": "user_id",
+              "type": "integer"
+            },
+            {
+              "name": "permission_id",
+              "type": "integer"
+            }
+          ],
+          "name": "auth_user_permissions",
+          "primary_key": {
+            "columns": [
+              "id"
+            ],
+            "name": "auth_user_permissions_pkey"
+          },
+          "uniques": [
+            {
+              "columns": [
+                "user_id",
+                "permission_id"
+              ],
+              "name": "auth_user_permissions_user_id_permission_id_key"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "create_table": {
+        "foreign_keys": [
+          {
+            "columns": [
+              "user_id"
+            ],
+            "name": "auth_user_roles_user_id_fkey",
+            "on_delete": "cascade",
+            "ref_columns": [
+              "id"
+            ],
+            "ref_table": "auth_user"
+          },
+          {
+            "columns": [
+              "role_id"
+            ],
+            "name": "auth_user_roles_role_id_fkey",
+            "on_delete": "cascade",
+            "ref_columns": [
+              "id"
+            ],
+            "ref_table": "auth_role"
+          }
+        ],
+        "table": {
+          "columns": [
+            {
+              "identity": true,
+              "name": "id",
+              "type": "integer"
+            },
+            {
+              "name": "user_id",
+              "type": "integer"
+            },
+            {
+              "name": "role_id",
+              "type": "integer"
+            }
+          ],
+          "name": "auth_user_roles",
+          "primary_key": {
+            "columns": [
+              "id"
+            ],
+            "name": "auth_user_roles_pkey"
+          },
+          "uniques": [
+            {
+              "columns": [
+                "user_id",
+                "role_id"
+              ],
+              "name": "auth_user_roles_user_id_role_id_key"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "create_index": {
+        "index": {
+          "keys": [
+            {
+              "column": "resource"
+            },
+            {
+              "column": "record_key"
+            }
+          ],
+          "name": "admin_adminlogentry_resource_record_key_idx"
+        },
+        "table": "admin_adminlogentry"
+      }
+    },
+    {
+      "create_index": {
+        "index": {
+          "keys": [
+            {
+              "column": "user_key"
+            },
+            {
+              "column": "at"
+            }
+          ],
+          "name": "admin_adminlogentry_user_key_at_idx"
+        },
+        "table": "admin_adminlogentry"
+      }
+    },
+    {
+      "create_index": {
+        "index": {
+          "keys": [
+            {
+              "column": "sid"
+            }
+          ],
+          "name": "admin_adminsessionrevocation_sid_idx"
+        },
+        "table": "admin_adminsessionrevocation"
+      }
+    }
+  ]
+}
