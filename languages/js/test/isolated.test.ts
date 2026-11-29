@@ -12,10 +12,7 @@ type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 const postgres = process.env.ORM_TEST_DATABASE_URL ?? "postgres://postgres:postgres@localhost/orm_test";
 
 function source(provider: string): string {
-  return `datasource db {
-  provider = "${provider}"
-}
-model Item {
+  return `model Item {
   id   Int    @id @default(autoincrement())
   name String
   @@map("iso_items")
@@ -25,7 +22,7 @@ model Item {
 
 async function withItems(provider: string, url: string, body: (Item: Any) => Promise<void>): Promise<void> {
   const registry = new Registry();
-  const Item = (loads(source(provider), { registry }) as Record<string, Any>).Item;
+  const Item = (loads(source(provider), { database: { provider: provider }, registry }) as Record<string, Any>).Item;
   const db = await connect(url, { registry, maxConnections: 4 });
   try {
     await db.dropTables();

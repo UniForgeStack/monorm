@@ -339,19 +339,8 @@ pub(crate) fn build_embeds(configs: &BTreeMap<String, EmbedConfig>, site: &Site)
     configs.iter().map(|(name, c)| {
         check_name("embed name", name)?;
         let invalid = |message: &str| Fault::new(code::FRAME, format!("embed {name:?}: {message}"));
-        // The prepared schema has one model namespace. The optional app prefix is a config label.
-        let model_name = match c.resource.split_once('.') {
-            Some((app, model)) => {
-                if app.is_empty() || model.contains('.') {
-                    return Err(invalid("unknown resource"));
-                }
-                model
-            }
-            None => &c.resource,
-        };
-        let model = site.schema.model_idx(model_name).map_err(|_| invalid("unknown resource"))?;
-        let resource = site.resources.iter().find(|r| r.model == model).ok_or_else(|| invalid("unknown resource"))?;
-        let model = site.schema.model(model);
+        let resource = site.resource(&c.resource).ok_or_else(|| invalid("unknown resource"))?;
+        let model = site.schema.model(resource.model);
         let lookup = column(&site.schema, resource.model, &c.lookup)?;
         let f = model.field(&c.lookup).map_err(|_| invalid("lookup must be a unique field of the resource"))?;
         let unique = f.unique

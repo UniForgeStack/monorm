@@ -15,11 +15,6 @@ pytestmark = pytest.mark.skipif(
     reason="requires the scope, soft-delete, history, timestamps, locking and query-defaults packages",
 )
 
-SOURCES = {
-    "postgresql": 'datasource db {\n provider = "postgresql"\n}\n',
-    "sqlite": 'datasource db {\n provider = "sqlite"\n}\n',
-}
-
 SCHEMA = """
 model Doc {
  id Int @id @default(autoincrement())
@@ -60,7 +55,7 @@ def url(provider):
 @pytest.fixture(params=["sqlite", "postgresql"])
 async def world(request):
     registry = monorm.Registry()
-    models = monorm.loads(SOURCES[request.param] + SCHEMA, registry=registry)
+    models = monorm.loads(SCHEMA, registry=registry, database={"provider": request.param})
     db = await monorm.connect(url(request.param), registry=registry, default=False)
     await db.drop_tables()
     await db.create_tables()

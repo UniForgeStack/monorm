@@ -5,8 +5,7 @@ import { connect, loads, ORMError, Registry, ValidationError } from "../src/inde
 import * as index from "../src/index.js";
 import { call, native } from "../src/native.js";
 
-const SCHEMA = `datasource db { provider = "sqlite" }
-model Doc {
+const SCHEMA = `model Doc {
   id   Int @id
   body Json?
 }`;
@@ -109,7 +108,7 @@ class Rejected extends ValidationError {}
 
 test("an error that user code raises during conversion comes back unchanged", async () => {
   const registry = new Registry();
-  const models = loads(SCHEMA, { registry }) as Record<string, any>;
+  const models = loads(SCHEMA, { database: { provider: "sqlite" }, registry }) as Record<string, any>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();

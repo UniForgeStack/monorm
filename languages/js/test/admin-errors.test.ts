@@ -1,5 +1,6 @@
 /** The code of an admin error and its class: `AdminConfigError` for the site config, `AdminSettingsError` for the settings. */
 
+import { writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,9 +17,9 @@ type Loose = any;
 async function world(run: (site: Admin, db: Database, models: Record<string, Loose>) => Promise<void>): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "monorm-admin-errors-"));
   writeFileSync(join(dir, "package.json"), "{}");
-  writeFileSync(join(dir, "schema.prisma"), `datasource db {\n  provider = "sqlite"\n}\nimport "app:auth" (prefix: "auth_")\nimport "app:admin" (prefix: "admin_")\n`);
+  writeFileSync(join(dir, "schema.prisma"), ``);
   const registry = new Registry();
-  const models = load(join(dir, "schema.prisma"), { registry }) as unknown as Record<string, Loose>;
+  const models = load(writeSettings(dir), { database: { provider: "sqlite" }, registry }) as unknown as Record<string, Loose>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();

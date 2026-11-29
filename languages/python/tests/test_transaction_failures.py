@@ -222,9 +222,6 @@ async def test_a_caught_data_migration_failure_rolls_back_sql_data_history_and_c
 # -- a failure in an ORM-internal multi-statement call marks the enclosing transaction -------------
 
 FOLLOW = """
-datasource db {
-  provider = "sqlite"
-}
 
 model Person {
   id        BigInt   @id @default(autoincrement())

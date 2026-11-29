@@ -38,7 +38,7 @@ for (const provider of ["sqlite", "postgresql"]) {
 
   async function setup(): Promise<{ db: Database; Writer: Any; Entry: Any; Part: Any; count: () => number }> {
     const registry = new Registry();
-    const models = loads(`datasource db {\n  provider = "${provider}"\n}\n${source}`, { registry }) as Record<string, Any>;
+    const models = loads(`${source}`, { database: { provider: provider }, registry }) as Record<string, Any>;
     const db = await connect(url!, { registry, default: false });
     await db.dropTables();
     await db.createTables();
@@ -461,13 +461,13 @@ for (const provider of ["sqlite", "postgresql"]) {
 }
 
 test("a column named qs is reserved", () => {
-  assert.throws(() => loads("datasource db {\n  provider = \"sqlite\"\n}\nmodel Q {\n  id Int @id\n  qs Int\n}\n", { registry: new Registry() }), /qs|reserved/);
+  assert.throws(() => loads("model Q {\n  id Int @id\n  qs Int\n}\n", { database: { provider: "sqlite" }, registry: new Registry() }), /qs|reserved/);
 });
 
 // case: bound_reads::a_bound_query_set_has_no_shape_methods
 test("a bound query set has no shape methods", async () => {
   const registry = new Registry();
-  const { Q } = loads("datasource db {\n  provider = \"sqlite\"\n}\nmodel Q {\n  id Int @id\n  @@map(\"bq_shape\")\n}\n", { registry }) as Record<string, Any>;
+  const { Q } = loads("model Q {\n  id Int @id\n  @@map(\"bq_shape\")\n}\n", { database: { provider: "sqlite" }, registry }) as Record<string, Any>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();
@@ -486,7 +486,7 @@ test("a bound query set has no shape methods", async () => {
 const queryDefaults = hasExtension("monorm.query-defaults");
 
 test("of() applies no query default on the root; withoutDefaults() stays accepted", { skip: !hasExtension("monorm.soft-delete") }, async () => {
-  const source = 'datasource db {\n  provider = "sqlite"\n}\nmodel Doc {\n  id Int @id\n  title String\n  @@soft_delete.deleted_at("deleted", mode: "application")\n  @@map("br_doc")\n}\n';
+  const source = 'model Doc {\n  id Int @id\n  title String\n  @@soft_delete.deleted_at("deleted", mode: "application")\n  @@map("br_doc")\n}\n';
   const registry = new Registry();
   const { Doc } = loads(source, { registry }) as Record<string, Any>;
   const db = await connect("sqlite://:memory:", { registry, default: false });

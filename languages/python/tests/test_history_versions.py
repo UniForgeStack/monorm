@@ -13,11 +13,6 @@ from monorm import SchemaError
 
 pytestmark = pytest.mark.skipif(not has_extension("monorm.history", "monorm.timestamps"), reason="requires the history and timestamps packages")
 
-SOURCES = {
-    "postgresql": 'datasource db {\n provider = "postgresql"\n}\n',
-    "sqlite": 'datasource db {\n provider = "sqlite"\n}\n',
-}
-
 SCHEMA = """
 model BundleVersion {
  id Int @id @default(autoincrement())
@@ -66,7 +61,7 @@ class Store:
 @pytest.fixture(params=["sqlite", "postgresql"])
 async def world(request):
     registry = monorm.Registry()
-    models = monorm.loads(SOURCES[request.param] + SCHEMA, registry=registry)
+    models = monorm.loads(SCHEMA, registry=registry, database={"provider": request.param})
     db = await monorm.connect(url(request.param), registry=registry, default=False)
     await db.drop_tables()
     await db.create_tables()
@@ -157,7 +152,7 @@ async def test_record_takes_an_object_with_an_id(world):
 
 async def test_record_before_register_raises():
     registry = monorm.Registry()
-    models = monorm.loads(SOURCES["sqlite"] + SCHEMA, registry=registry)
+    models = monorm.loads(SCHEMA, registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()
     try:
@@ -291,7 +286,7 @@ async def test_concurrent_writers_of_one_entity_get_distinct_numbers_on_postgres
 
 
 def test_a_version_model_cannot_also_be_a_tracker():
-    source = SOURCES["sqlite"] + """
+    source = """
 model Both {
  id Int @id @default(autoincrement())
  bundle_id Int
@@ -301,11 +296,11 @@ model Both {
 }
 """
     with pytest.raises(SchemaError, match="history"):
-        monorm.loads(source, registry=monorm.Registry())
+        monorm.loads(source, registry=monorm.Registry(), database={"provider": "sqlite"})
 
 
 def test_of_must_name_a_field_of_the_model():
-    source = SOURCES["sqlite"] + """
+    source = """
 model Bad {
  id Int @id @default(autoincrement())
  @@history.versions(of: nope)
@@ -313,11 +308,11 @@ model Bad {
 }
 """
     with pytest.raises(SchemaError, match="nope"):
-        monorm.loads(source, registry=monorm.Registry())
+        monorm.loads(source, registry=monorm.Registry(), database={"provider": "sqlite"})
 
 
 def test_of_cannot_be_the_primary_key():
-    source = SOURCES["sqlite"] + """
+    source = """
 model Bad {
  id Int @id @default(autoincrement())
  @@history.versions(of: id)
@@ -325,14 +320,14 @@ model Bad {
 }
 """
     with pytest.raises(SchemaError, match="primary key"):
-        monorm.loads(source, registry=monorm.Registry())
+        monorm.loads(source, registry=monorm.Registry(), database={"provider": "sqlite"})
 
 
 def test_migrations_create_the_version_table_and_the_unique_index(tmp_path):
     from monorm.migrations import Migrations
 
     registry = monorm.Registry()
-    monorm.loads(SOURCES["postgresql"] + SCHEMA, registry=registry)
+    monorm.loads(SCHEMA, registry=registry, database={"provider": "postgresql"})
     up = planned_up(Migrations(tmp_path, registry))
     table = next(x for x in up if x.startswith('CREATE TABLE "hv_bundle_versions"'))
     assert all(f'"{column}"' in table for column in ("version_number", "snapshot", "content_hash", "effective_at", "change_type", "restored_from", "xact_id", "user"))
@@ -344,6 +339,6 @@ def test_migrations_give_restored_from_a_self_reference_foreign_key_on_sqlite(tm
     from monorm.migrations import Migrations
 
     registry = monorm.Registry()
-    monorm.loads(SOURCES["sqlite"] + SCHEMA, registry=registry)
+    monorm.loads(SCHEMA, registry=registry, database={"provider": "sqlite"})
     up = "\n".join(planned_up(Migrations(tmp_path, registry)))
     assert 'CONSTRAINT "hv_bundle_versions_restored_from_fkey" FOREIGN KEY ("restored_from") REFERENCES "hv_bundle_versions" ("id") ON DELETE SET NULL' in up

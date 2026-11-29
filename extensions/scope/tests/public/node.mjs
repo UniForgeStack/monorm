@@ -11,7 +11,7 @@ assert.ok('monorm.scope' in resolveExtensions(), 'run `npm run assemble` in lang
 
 async function run(provider, url) {
   const registry = new Registry();
-  const { Order } = loads(fixture.replace('"sqlite"', `"${provider}"`), { registry });
+  const { Order } = loads(fixture, { registry, database: { provider } });
   const db = await connect(url, { registry, default: false });
   await db.dropTables();
   await db.createTables();

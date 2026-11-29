@@ -1,5 +1,6 @@
 // Admin actions: the placements, the query set, appliesTo, the second confirmation, bulk delete, the results and the grouped audit,
 // through the bridge on PostgreSQL and SQLite.
+import { writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,11 +15,7 @@ import { DoesNotExist, ValidationError, VersionConflict } from "../src/errors.js
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 const PROVIDERS = ["sqlite", "postgres"] as const;
 
-const SCHEMA = (provider: string) => `datasource db {
-  provider = "${provider}"
-}
-import "app:admin" (prefix: "admin_")
-
+const SCHEMA = (provider: string) => `
 model AShop {
   id    Int     @id @default(autoincrement())
   name  String  @db.VarChar(20)
@@ -66,7 +63,7 @@ async function world(provider: (typeof PROVIDERS)[number], run: (w: World) => Pr
   writeFileSync(join(dir, "package.json"), "{}");
   writeFileSync(join(dir, "schema.prisma"), SCHEMA(provider));
   const registry = new Registry();
-  const models = load(join(dir, "schema.prisma"), { registry }) as unknown as Record<string, Loose>;
+  const models = load(writeSettings(dir, ["admin"]), { database: { provider: provider }, registry }) as unknown as Record<string, Loose>;
   let db: Database;
   try {
     db = await connect(provider === "sqlite" ? "sqlite://:memory:" : PG_URL, { registry, default: false });

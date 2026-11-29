@@ -10,14 +10,11 @@ import pytest
 import monorm
 from monorm import admin, param
 
+from _settings import load_project
+
 PG_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
 
 SOURCE = """
-datasource db {
-  provider = "%(provider)s"
-}
-import "app:monorm-admin" (prefix: "admin_")
-
 model ExpOwner {
   id    Int       @id
   name  String
@@ -37,8 +34,8 @@ model ExpItem {
 }
 """
 
-ITEMS = "/admin/api/export/ExpItem"
-OWNERS = "/admin/api/export/ExpOwner"
+ITEMS = "/admin/api/export/main.ExpItem"
+OWNERS = "/admin/api/export/main.ExpOwner"
 SU = {"key": 1, "is_superuser": True}
 
 
@@ -53,9 +50,8 @@ def titles(response):
 
 @pytest.fixture(params=["sqlite", "postgres"])
 async def world(request, tmp_path):
-    (tmp_path / "schema.prisma").write_text(SOURCE % {"provider": request.param})
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry)
+    models = load_project(tmp_path, request.param, SOURCE, apps=("admin",), registry=registry)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -111,7 +107,7 @@ async def test_the_export_is_the_list_as_csv_with_a_to_one_and_a_computed_column
     assert r.status == 200, r.text
     headers = {k.lower(): v for k, v in r.headers}
     assert headers["content-type"] == "text/csv; charset=utf-8"
-    assert headers["content-disposition"] == 'attachment; filename="ExpItem.csv"'
+    assert headers["content-disposition"] == 'attachment; filename="mainExpItem.csv"'
     assert r.text.endswith("\r\n")
     assert table(r) == [
         ["Title", "Rank", "Big", "Owner name", "Title length", "Id"],
@@ -187,7 +183,7 @@ async def test_a_big_export_is_read_in_keyset_batches_of_a_thousand_rows_and_a_b
 async def test_each_export_writes_one_audit_row_with_the_query_and_a_refused_export_writes_none(world):
     client = client_of(world)
     assert (await client.get(f"{ITEMS}?q=t&sort=-id")).status == 200
-    assert await exports(world) == [("export", "ExpItem", "", {"query": "q=t&sort=-id"})]
+    assert await exports(world) == [("export", "main.ExpItem", "", {"query": "q=t&sort=-id"})]
     assert (await client.get(f"{ITEMS}?sort=nothing")).status == 400
     stranger = site_of(world).test_client(world.db, user={"key": 7})
     assert (await stranger.get(ITEMS)).status == 403

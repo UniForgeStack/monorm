@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import monorm
+from _settings import load_project
 from monorm import admin
 from monorm_auth import UserMethods, UserQueries, make_password
 
@@ -15,12 +16,7 @@ PG_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@l
 BASE = "/admin/api"
 ROOT = {"is_superuser": True, "key": 1}
 EXAMPLE = Path(__file__).resolve().parents[3] / "examples" / "admin-package" / "rating.py"
-SCHEMA = """datasource db {
-  provider = "%s"
-}
-import "app:monorm-auth" (prefix: "auth_")
-import "app:monorm-admin" (prefix: "admin_")
-
+SCHEMA = """
 model Movie {
   id    BigInt @id @default(autoincrement())
   title String
@@ -39,9 +35,8 @@ def load_example():
 
 @pytest.fixture(params=["sqlite", "postgres"])
 async def world(request, tmp_path):
-    (tmp_path / "schema.prisma").write_text(SCHEMA % request.param)
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"auth.User": UserMethods})
+    models = load_project(tmp_path, request.param, SCHEMA, registry=registry, model_methods={"auth.User": UserMethods})
     monorm.use_query_set(models["auth.User"], UserQueries)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
@@ -68,7 +63,7 @@ async def test_the_example_package_plugs_in_with_one_call_and_its_files_and_meta
     site, db, _ = world
     client = site.test_client(db, user=ROOT)
     body = (await client.get(f"{BASE}/resources")).json()
-    movie = next(r for r in body["resources"] if r["name"] == "Movie")
+    movie = next(r for r in body["resources"] if r["name"] == "main.Movie")
     assert movie["package_tabs"] == [{"name": "rating.summary", "title": "Summary", "module": "packages/rating/summary.js"}]
     assert [p["name"] for p in body["packages"]] == ["rating"]
     stars = next(c for c in movie["form"] if c["name"] == "stars")
@@ -92,7 +87,7 @@ async def test_the_example_action_clears_the_stars_of_one_record(world):
     site, db, models = world
     client = site.test_client(db, user=ROOT)
     first = await movie_id(db, models, "Alpha")
-    r = await client.post(f"{BASE}/actions/Movie/reset_stars", json={"keys": [str(first)], "inputs": {}})
+    r = await client.post(f"{BASE}/actions/main.Movie/reset_stars", json={"keys": [str(first)], "inputs": {}})
     assert r.status == 200
     Movie = models["Movie"]
     assert [(m.title, m.stars) for m in await Movie.objects.using(db).order_by(Movie.title)] == [("Alpha", None), ("Beta", 2), ("Gamma", None)]

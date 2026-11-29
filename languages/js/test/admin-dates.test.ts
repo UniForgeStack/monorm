@@ -8,10 +8,6 @@ import { connect, loads, param, Registry } from "../src/index.js";
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 
 const SOURCE = `
-datasource db {
-  provider = "%(provider)s"
-}
-
 model DtPerson {
   id     Int       @id
   name   String
@@ -50,7 +46,7 @@ interface World {
 
 async function world(provider: (typeof PROVIDERS)[number], run: (w: World) => Promise<void>): Promise<void> {
   const registry = new Registry();
-  const models = loads(SOURCE.replace("%(provider)s", provider), { registry }) as Record<string, Loose>;
+  const models = loads(SOURCE, { database: { provider }, registry }) as Record<string, Loose>;
   const db = await connect(provider === "sqlite" ? "sqlite://:memory:" : PG_URL, { registry, default: false });
   try {
     await db.dropTables();

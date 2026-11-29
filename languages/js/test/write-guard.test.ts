@@ -23,7 +23,7 @@ model Child {
 
 async function openDb(provider: string, options: { allowUnfilteredWrites?: boolean } = {}) {
   const registry = new Registry();
-  const models = loads(`datasource db {\n provider = "${provider}"\n}\n${schema}`, { registry });
+  const models = loads(`${schema}`, { database: { provider: provider }, registry });
   const Parent: any = models["Parent"], Child: any = models["Child"];
   const db = await connect(provider === "sqlite" ? "sqlite://:memory:" : DATABASE_URL, { registry, default: false, ...options });
   await db.dropTables();
@@ -147,7 +147,7 @@ for (const provider of ["sqlite", "postgresql"]) {
 
 test("a write with no database raises not connected before the guard", async () => {
   const registry = new Registry();
-  const models = loads(`datasource db {\n provider = "sqlite"\n}\n${schema}`, { registry });
+  const models = loads(`${schema}`, { database: { provider: "sqlite" }, registry });
   const Child: any = models["Child"];
   const db = await connect("sqlite://:memory:", { registry, default: false, allowUnfilteredWrites: true });
   try {
@@ -158,10 +158,7 @@ test("a write with no database raises not connected before the guard", async () 
   } finally { await db.close(); }
 });
 
-const extensionsSchema = `datasource db {
-  provider = "sqlite"
-}
-model Ledger {
+const extensionsSchema = `model Ledger {
   id Int @id
   shop_id Int
   active Boolean @default(true)
@@ -175,20 +172,14 @@ model Doc {
 }
 `;
 
-const softDeleteSchema = `datasource db {
-  provider = "sqlite"
-}
-model Doc {
+const softDeleteSchema = `model Doc {
   id Int @id
   title String
   @@soft_delete.deleted_at("deleted", mode: "application")
 }
 `;
 
-const manyToManySchema = `datasource db {
-  provider = "sqlite"
-}
-model Post {
+const manyToManySchema = `model Post {
   id Int @id
   tags Tag[] @relation(through: PostTag, through_fields: [post, tag])
 }
@@ -208,7 +199,7 @@ model PostTag {
 
 test("a query default the scope and soft delete do not count as a filter", { skip: !(hasExtension("monorm.query-defaults") && hasExtension("monorm.soft-delete")) }, async () => {
   const registry = new Registry();
-  const models = loads(extensionsSchema, { registry });
+  const models = loads(extensionsSchema, { database: { provider: "sqlite" }, registry });
   const Ledger: any = models["Ledger"], Doc: any = models["Doc"];
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
@@ -227,7 +218,7 @@ test("a query default the scope and soft delete do not count as a filter", { ski
 
 test("a many to many set counts as a filter", async () => {
   const registry = new Registry();
-  const models = loads(manyToManySchema, { registry });
+  const models = loads(manyToManySchema, { database: { provider: "sqlite" }, registry });
   const Post: any = models["Post"], Tag: any = models["Tag"], PostTag: any = models["PostTag"];
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
@@ -244,7 +235,7 @@ test("a many to many set counts as a filter", async () => {
 
 test("undelete passes the guard and hard delete does not", { skip: !hasExtension("monorm.soft-delete") }, async () => {
   const registry = new Registry();
-  const models = loads(softDeleteSchema, { registry });
+  const models = loads(softDeleteSchema, { database: { provider: "sqlite" }, registry });
   const Doc: any = models["Doc"];
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {

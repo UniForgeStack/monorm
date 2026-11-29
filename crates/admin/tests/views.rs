@@ -11,10 +11,6 @@ use serde_json::{json, Value};
 
 const ADMIN: &str = common::ADMIN;
 const MODELS: &str = r#"
-datasource db {
-  provider = "sqlite"
-}
-
 model Config {
   id      Int    @id
   name    String
@@ -64,7 +60,7 @@ struct World {
 }
 
 fn schema() -> Arc<Schema> {
-    Arc::new(dsl::check(common::compile(&format!("{MODELS}\n{ADMIN}")).unwrap()).unwrap().1)
+    Arc::new(dsl::check(common::compile(&format!("{MODELS}\n{ADMIN}"), common::SQLITE).unwrap()).unwrap().1)
 }
 
 fn config(views: Value) -> Value {

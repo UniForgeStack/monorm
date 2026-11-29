@@ -9,8 +9,7 @@ import ts from "typescript";
 import { connect, loads, Registry, useModelMethods } from "../src/index.js";
 import { native } from "../src/native.js";
 
-const SCHEMA = `datasource db { provider = "sqlite" }
-model User {
+const SCHEMA = `model User {
   id       Int    @id
   password String
   @@query_set("UserQueries")
@@ -143,7 +142,7 @@ type UserClass = ReturnType<typeof loads>[string];
 
 function user(): { User: UserClass; registry: Registry } {
   const registry = new Registry();
-  return { User: loads(SCHEMA, { registry }).User!, registry };
+  return { User: loads(SCHEMA, { database: { provider: "sqlite" }, registry }).User!, registry };
 }
 
 test("model methods load on the first instance, not at registration", async () => {

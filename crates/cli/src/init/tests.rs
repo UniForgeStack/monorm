@@ -105,10 +105,10 @@ fn the_schema_holds_one_use_of_each_picked_extension() {
 #[test]
 fn the_database_sets_the_provider_and_the_script_url() {
     let sqlite = plan("typescript", "sqlite", "none");
-    assert!(sqlite.schema().contains("provider = \"sqlite\""));
+    assert!(sqlite.settings().contains("provider = \"sqlite\"") && !sqlite.schema().contains("datasource"));
     assert!(sqlite.script().contains("\"sqlite://dev.db\""));
     let postgres = plan("python", "postgresql", "none");
-    assert!(postgres.schema().contains("provider = \"postgresql\""));
+    assert!(postgres.settings().contains("provider = \"postgresql\""));
     assert!(postgres.script().contains("postgresql://postgres:postgres@localhost:5432/my_app"));
     let request = Request { url: Some("postgres://u:p@db/x"), ..request("python", "postgresql", "none") };
     assert!(resolve(&request, Host::Binary, &Env::default(), "my-app".into()).unwrap().script().contains("postgres://u:p@db/x"));

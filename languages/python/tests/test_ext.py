@@ -9,7 +9,7 @@ from monorm import Delete, ext
 
 
 SOFT = (
-    'datasource db {\n  provider = "sqlite"\n}\n'
+    ''
     'model Doc {\n  id Int @id\n  title String\n  @@soft_delete.deleted_at("deleted", mode: "application")\n  @@map("ext_doc")\n}\n'
 )
 
@@ -17,7 +17,7 @@ SOFT = (
 @pytest.mark.skipif(not has_extension("monorm.soft-delete"), reason="requires a selected soft-delete native artifact")
 async def test_the_hard_delete_statement_is_a_hard_delete_of_the_query_set():
     registry = monorm.Registry()
-    Doc = monorm.loads(SOFT, registry=registry)["Doc"]
+    Doc = monorm.loads(SOFT, registry=registry, database={"provider": "sqlite"})["Doc"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
         await db.create_tables()

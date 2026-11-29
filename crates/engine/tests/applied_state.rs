@@ -50,16 +50,22 @@ async fn live(dialect: &str, label: &str) -> Live {
 /// A model with a trigger that bypass roles skip: the `bypass_roles` setting shows in the trigger.
 fn trigger_source(roles: &str) -> String {
     format!(
-        "datasource db {{\n  provider = \"postgresql\"\n  bypass_roles = [{roles}]\n}}\nfunction f {{\nreturns = trigger\nlanguage = plpgsql\nbody = \"\"\"\nBEGIN RETURN NULL; END;\n\"\"\"\n}}\n\
+        "// db: provider = \"postgresql\" | bypass_roles = [{roles}]\nfunction f {{\nreturns = trigger\nlanguage = plpgsql\nbody = \"\"\"\nBEGIN RETURN NULL; END;\n\"\"\"\n}}\n\
          model Item {{\n  id BigInt @id\n  stock Int\n  @@trigger(guarded, when: before, operation: [insert], condition: \"NEW.stock > 0\", skippable: true, func: \"BEGIN RETURN NEW; END;\")\n}}\n"
     )
 }
 
-const SQLITE_ITEM: &str = "datasource db { provider = \"sqlite\" }\nmodel Item {\n  id Int @id\n  stock Int\n}\n";
-const SQLITE_ITEM_GADGET: &str = "datasource db { provider = \"sqlite\" }\nmodel Item {\n  id Int @id\n  stock Int\n}\nmodel Gadget {\n  id Int @id\n}\n";
+const SQLITE_ITEM: &str = "// db: provider = \"sqlite\"\nmodel Item {\n  id Int @id\n  stock Int\n}\n";
+const SQLITE_ITEM_GADGET: &str = "// db: provider = \"sqlite\"\nmodel Item {\n  id Int @id\n  stock Int\n}\nmodel Gadget {\n  id Int @id\n}\n";
+
+/// A test source names its `[database]` keys in a first line `// db: key = value | key = value`.
+fn database_of(source: &str) -> dsl::Installed {
+    let keys = source.lines().next().and_then(|line| line.strip_prefix("// db: ")).expect("a `// db:` first line").replace(" | ", "\n");
+    dsl::Installed::new().with_database(&keys).unwrap()
+}
 
 fn project(source: &str) -> ddl::logical::Project {
-    let compiled = dsl::compile_project(source, None).unwrap();
+    let compiled = dsl::compile_project_with(source, None, &database_of(source)).unwrap();
     ddl::logical::Project::of(&compiled.logical.clone().unwrap(), &compiled.ir, &[]).unwrap()
 }
 
@@ -156,7 +162,7 @@ async fn a_changed_prefix(dialect: &str, source: &str) {
 #[test]
 fn a_changed_app_prefix_is_a_refresh_that_migrate_runs_and_stores() {
     runtime().block_on(async {
-        a_changed_prefix("postgresql", "datasource db { provider = \"postgresql\" }\nmodel Item {\n  id BigInt @id\n  stock Int\n}\n").await;
+        a_changed_prefix("postgresql", "// db: provider = \"postgresql\"\nmodel Item {\n  id BigInt @id\n  stock Int\n}\n").await;
         a_changed_prefix("sqlite", SQLITE_ITEM).await;
     });
 }
@@ -233,8 +239,8 @@ fn a_refresh_that_drops_data_waits_for_the_destructive_flag() {
     });
 }
 
-const SQLITE_ITEM_NULLABLE: &str = "datasource db { provider = \"sqlite\" }\nmodel Item {\n  id Int @id\n  stock Int?\n}\n";
-const SQLITE_TWO_TABLES: &str = "datasource db { provider = \"sqlite\" }\nmodel Item {\n  id Int @id\n  stock Int\n}\nmodel Gadget {\n  id Int @id\n}\nmodel Widget {\n  id Int @id\n}\n";
+const SQLITE_ITEM_NULLABLE: &str = "// db: provider = \"sqlite\"\nmodel Item {\n  id Int @id\n  stock Int?\n}\n";
+const SQLITE_TWO_TABLES: &str = "// db: provider = \"sqlite\"\nmodel Item {\n  id Int @id\n  stock Int\n}\nmodel Gadget {\n  id Int @id\n}\nmodel Widget {\n  id Int @id\n}\n";
 
 #[test]
 fn a_refresh_rebuilds_a_sqlite_table_and_stores_the_new_state() {

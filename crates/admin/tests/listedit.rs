@@ -10,10 +10,6 @@ use serde_json::{json, Value};
 
 const ADMIN: &str = common::ADMIN;
 const MODELS: &str = r#"
-datasource db {
-  provider = "sqlite"
-}
-
 model Author {
   id    Int    @id @default(autoincrement())
   name  String
@@ -33,12 +29,12 @@ model Book {
 
 fn schema() -> Arc<Schema> {
     let source = format!("{MODELS}\n{ADMIN}");
-    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
+    Arc::new(dsl::check(common::compile(&source, common::SQLITE).unwrap()).unwrap().1)
 }
 
 /// The schema with `Book.pages` as an instance guard, as an extension (a version counter) would add it.
 fn guarded() -> Arc<Schema> {
-    let mut ir = serde_json::to_value(common::compile(&format!("{MODELS}\n{ADMIN}")).unwrap()).unwrap();
+    let mut ir = serde_json::to_value(common::compile(&format!("{MODELS}\n{ADMIN}"), common::SQLITE).unwrap()).unwrap();
     ir["behavior"]["schema_contract"] = json!(SCHEMA_CONTRACT);
     ir["behavior"]["instance_guards"] = json!([{"source": "test-ext", "model": "Book", "field": "pages"}]);
     Arc::new(Schema::from_ir(serde_json::from_value(ir).unwrap()).unwrap())
@@ -124,7 +120,7 @@ impl World {
     }
 
     async fn audit(&self) -> Vec<(String, String, Value)> {
-        self.conn.query_text("SELECT action, record_key, changes FROM \"AdminLogEntry\" WHERE action = 'update' ORDER BY id".into()).await.unwrap().into_iter().map(|r| (r[0].clone().unwrap(), r[1].clone().unwrap(), serde_json::from_str(r[2].as_deref().unwrap_or("null")).unwrap_or(Value::Null))).collect()
+        self.conn.query_text("SELECT action, record_key, changes FROM admin_adminlogentry WHERE action = 'update' ORDER BY id".into()).await.unwrap().into_iter().map(|r| (r[0].clone().unwrap(), r[1].clone().unwrap(), serde_json::from_str(r[2].as_deref().unwrap_or("null")).unwrap_or(Value::Null))).collect()
     }
 }
 

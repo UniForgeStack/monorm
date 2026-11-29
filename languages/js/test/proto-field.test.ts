@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Admin } from "../src/admin.js";
+import { writeSettings } from "./project.js";
 import { connect, load, loads, QueryError, Registry, SchemaError, func } from "../src/index.js";
 import { ProtoError, protoCodec } from "monorm/extensions/proto";
 import type * as pgEs from "./proto/es/models.js";
@@ -90,10 +91,10 @@ for (const provider of [PROVIDER]) {
     writeFileSync(join(dir, "package.json"), "{}");
     writeFileSync(
       join(dir, "schema.prisma"),
-      `datasource db {\n  provider = "${provider === "sqlite" ? "sqlite" : "postgres"}"\n}\nimport "app:admin" (prefix: "admin_")\n\nmodel ProtoEvent {\n  id      Int    @id\n  payload Bytes?\n  inner   Bytes?\n  raw     Bytes?\n  @@map("proto_event")\n}\n`,
+      `model ProtoEvent {\n  id      Int    @id\n  payload Bytes?\n  inner   Bytes?\n  raw     Bytes?\n  @@map("proto_event")\n}\n`,
     );
     const registry = new Registry();
-    const models = load(join(dir, "schema.prisma"), { registry }) as unknown as Record<string, any>;
+    const models = load(writeSettings(dir, ["admin"]), { database: { provider: provider === "sqlite" ? "sqlite" : "postgresql" }, registry }) as unknown as Record<string, any>;
     const model = models["ProtoEvent"];
     installProto(model, new Map([["payload", { options: { message: "acme.Note", module, symbol }, nullable: true }]]));
     let db: any;
@@ -374,7 +375,7 @@ for (const provider of [PROVIDER]) {
   });
 }
 
-const refusedBy = (schema: string, match: RegExp) => assert.throws(() => loads(`datasource db {\n  provider = "sqlite"\n}\n${schema}`, { registry: new Registry() }), (e: Error) => e instanceof SchemaError && match.test(e.message), String(match));
+const refusedBy = (schema: string, match: RegExp) => assert.throws(() => loads(`${schema}`, { database: { provider: "sqlite" }, registry: new Registry() }), (e: Error) => e instanceof SchemaError && match.test(e.message), String(match));
 
 test("a proto field that the database could not use is refused by the schema", () => {
   const cases: [string, string, RegExp][] = [
@@ -399,7 +400,7 @@ test("a message without a package map entry is a schema error", () => {
   const root = scratch("proto-nomap-");
   mkdirSync(root, { recursive: true });
   writeFileSync(join(root, "schema.prisma"), readFileSync(join(FIXTURES, "es", "schema.prisma"), "utf8"));
-  writeFileSync(join(root, "monorm.toml"), '[proto.typescript]\n"other" = "./other_pb.js"\n');
+  writeFileSync(join(root, "monorm.toml"), '[database]\nprovider = "postgresql"\n\n[proto.typescript]\n"other" = "./other_pb.js"\n');
   const run = spawnSync(process.execPath, [CLI, "--schema", "schema.prisma", "generate", "typescript", "-o", "models.ts", "--import", "monorm"], { cwd: root, encoding: "utf8" });
   assert.notEqual(run.status, 0);
   assert.match(run.stderr, /acme\.Note/);
@@ -409,11 +410,15 @@ test("a message without a package map entry is a schema error", () => {
 test("the generated proto models are current", () => {
   const root = scratch("proto-gen-");
   for (const dir of ["es", "tsproto", "custom"]) {
-    for (const [schema, models] of [["schema.prisma", "models.ts"], ["schema.sqlite.prisma", "models.sqlite.ts"]] as const) {
-      const out = join(root, `${dir}-${models}`);
-      const run = spawnSync(process.execPath, [CLI, "--schema", schema, "generate", "typescript", "-o", out, "--import", "../../../src/index.js"], { cwd: join(FIXTURES, dir), encoding: "utf8" });
+    for (const [provider, models] of [["postgresql", "models.ts"], ["sqlite", "models.sqlite.ts"]] as const) {
+      const work = join(root, `${dir}-${provider}`);
+      mkdirSync(work, { recursive: true });
+      writeFileSync(join(work, "schema.prisma"), readFileSync(join(FIXTURES, dir, "schema.prisma"), "utf8"));
+      writeFileSync(join(work, "monorm.toml"), `[database]\nprovider = "${provider}"\n\n${readFileSync(join(FIXTURES, dir, "monorm.toml"), "utf8")}`);
+      const out = join(work, "out.ts");
+      const run = spawnSync(process.execPath, [CLI, "--schema", "schema.prisma", "generate", "typescript", "-o", out, "--import", "../../../src/index.js"], { cwd: work, encoding: "utf8" });
       assert.equal(run.status, 0, run.stderr);
-      assert.equal(readFileSync(out, "utf8"), readFileSync(join(FIXTURES, dir, models), "utf8"), `run \`monorm generate typescript\` in test/proto/${dir} for ${schema}`);
+      assert.equal(readFileSync(out, "utf8"), readFileSync(join(FIXTURES, dir, models), "utf8"), `run \`monorm generate typescript\` for ${provider} in test/proto/${dir}`);
     }
   }
 });

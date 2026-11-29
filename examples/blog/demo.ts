@@ -27,8 +27,8 @@ type Models = Record<string, any>;
 
 const HERE = join(import.meta.dirname, "demo");
 
-function schema(name: string, provider: string): string {
-  return `datasource db {\n  provider = "${provider}"\n}\n` + readFileSync(join(HERE, `${name}.prisma`), "utf8");
+function schema(name: string): string {
+  return readFileSync(join(HERE, `${name}.prisma`), "utf8");
 }
 
 /** Loads the section's schema into its own registry, runs it, and drops its tables. */
@@ -39,7 +39,7 @@ async function section(name: string, url: string, run: (db: Database, m: Models)
   const registry = new Registry();
   let models: Models;
   try {
-    models = loader ? loader(provider, registry) : loads(schema(name, provider), { registry });
+    models = loader ? loader(provider, registry) : loads(schema(name), { registry, database: { provider } });
   } catch (e) {
     // An extension attribute, or the extension type `Generic`, on a build without it.
     if (!(e instanceof SchemaError) || !/not compiled into this artifact|extension/.test(e.message)) throw e;
@@ -202,10 +202,10 @@ function loadGeneric(provider: string, registry: Registry): Models {
   const directory = mkdtempSync(join(tmpdir(), "monorm-demo-"));
   try {
     const path = join(directory, "schema.prisma");
-    writeFileSync(path, schema("generic-relations", provider));
+    writeFileSync(path, schema("generic-relations"));
     writeFileSync(join(directory, "monorm.identities.json"), readFileSync(join(HERE, "generic-relations.identities.json"), "utf8"));
     // Enums are values of the registry: ContentType holds the frozen model IDs.
-    return { ...load(path, { registry }), ContentType: registry.getEnum("ContentType") };
+    return { ...load(path, { registry, database: { provider } }), ContentType: registry.getEnum("ContentType") };
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

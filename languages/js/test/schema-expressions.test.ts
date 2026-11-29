@@ -15,14 +15,14 @@ const PROVIDERS = { postgres: ["postgresql", DATABASE_URL], sqlite: ["sqlite", "
 type Provider = keyof typeof PROVIDERS;
 
 const source = (provider: string, table: string, check: string, extra = "") =>
-  `datasource db {\n  provider = "${provider}"\n}\n` +
+  `` +
   `model Stock {\n  id Int @id @default(autoincrement())\n  qty Int\n  reserved Int\n  name String\n${extra}` +
   `  @@map("${table}")\n  @@check(${check})\n}\n`;
 
 async function opened(name: Provider, check: string, extra = "") {
   const [provider, url] = PROVIDERS[name];
   const registry = new Registry();
-  const classes = loads(source(provider, `pl12_stock_js_${name}`, check, extra), { registry }) as Record<string, Any>;
+  const classes = loads(source(provider, `pl12_stock_js_${name}`, check, extra), { database: { provider: provider }, registry }) as Record<string, Any>;
   const db = await connect(url, { registry, default: false });
   await db.dropTables();
   await db.createTables();
@@ -81,14 +81,14 @@ for (const dialect of Object.keys(PROVIDERS) as Provider[]) {
     const dir = mkdtempSync(join(tmpdir(), "monorm-conversion-"));
     const path = join(dir, "schema.prisma");
     const legacy =
-      `datasource db {\n provider = "${provider}"\n}\n` +
+      `` +
       'model Item {\n id Int @id\n qty Int @map("Qty")\n @@map("conversion_item_js")\n' +
       ' @@check(raw("((\\"Qty\\" > 0))"))\n @@index([sql("abs( \\"Qty\\" )")], where: raw("(\\"Qty\\" > 0)"))\n}\n';
     writeFileSync(path, legacy);
     const migrations = new Migrations(join(dir, "migrations"), path);
     assert.ok(migrations.make());
     const registry = new Registry();
-    loads(`datasource db { provider = "${provider}" }\n`, { registry });
+    loads(``, { database: { provider: provider }, registry });
     const db = await connect(url, { registry, default: false, maxConnections: 1 });
     if (dialect === "postgres") await db.execute("DROP SCHEMA IF EXISTS pl12_conversion_js CASCADE; CREATE SCHEMA pl12_conversion_js; SET search_path = pl12_conversion_js");
     const runner = new Migrator(db, migrations);

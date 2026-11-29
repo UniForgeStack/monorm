@@ -4,9 +4,8 @@ import { native } from "../dist/src/native.js";
 const expected = process.argv[2] === "enabled";
 assert.equal(JSON.parse(native().nativeArtifact()).capabilities.includes("reference-loading"), expected);
 const registry = new Registry();
-const m = loads(`datasource db {\n provider = "sqlite"\n}
-model Parent {\n id Int @id\n children Child[]\n}
-model Child {\n id Int @id\n parent_id Int\n parent Parent @relation(fields: [parent_id], references: [id])\n}`, { registry });
+const m = loads(`model Parent {\n id Int @id\n children Child[]\n}
+model Child {\n id Int @id\n parent_id Int\n parent Parent @relation(fields: [parent_id], references: [id])\n}`, { registry, database: { provider: "sqlite" } });
 const db = await connect("sqlite://:memory:", { registry, default: false });
 try {
   await db.createTables();

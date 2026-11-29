@@ -5,6 +5,7 @@ import os
 import pytest
 
 import monorm
+from _settings import load_project
 from monorm import admin
 from monorm.adapters import register_field_adapter
 from monorm.errors import ValidationError
@@ -22,11 +23,7 @@ class Lower:
 
 PG_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
 
-SCHEMA = """datasource db {
-  provider = "%(provider)s"
-}
-import "app:monorm-admin" (prefix: "admin_")
-
+SCHEMA = """
 model LNote {
   id    Int    @id @default(autoincrement())
   title String @db.VarChar(20)
@@ -35,15 +32,14 @@ model LNote {
 }
 """
 
-NOTES = "/admin/api/resources/LNote"
+NOTES = "/admin/api/resources/main.LNote"
 SU = {"key": 1, "is_superuser": True}
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
 async def world(request, tmp_path):
-    (tmp_path / "schema.prisma").write_text(SCHEMA % {"provider": request.param})
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry)
+    models = load_project(tmp_path, request.param, SCHEMA, apps=("admin",), registry=registry)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -75,7 +71,7 @@ def rows(*pairs):
 async def test_the_list_names_its_editable_columns_and_a_wrong_name_is_a_build_error(world):
     registry, db, models = world
     r = await client_of(registry, models, {}, db).get("/admin/api/resources")
-    meta = next(res for res in r.json()["resources"] if res["name"] == "LNote")
+    meta = next(res for res in r.json()["resources"] if res["name"] == "main.LNote")
     assert meta["editable"] == ["title", "slug"]
     site = admin.Admin(registry)
     site.register(models["LNote"], {"list": {"columns": ["title"], "editable": ["slug"]}})

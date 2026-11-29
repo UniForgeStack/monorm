@@ -13,10 +13,6 @@ from monorm import admin
 PG_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
 
 SOURCE = """
-datasource db {
-  provider = "%(provider)s"
-}
-
 model AdmNote {
   id    BigInt   @id @default(autoincrement())
   title String
@@ -41,7 +37,7 @@ def titles(response):
 @pytest.fixture(params=["sqlite", "postgres"])
 async def world(request):
     registry = monorm.Registry()
-    Note = monorm.loads(SOURCE % {"provider": request.param}, registry=registry)["AdmNote"]
+    Note = monorm.loads(SOURCE, database={"provider": request.param}, registry=registry)["AdmNote"]
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)

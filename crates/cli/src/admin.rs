@@ -54,11 +54,6 @@ impl Lang {
             Lang::TypeScript => "admin",
         }
     }
-
-    /// The admin app as an import line of a single-file project.
-    fn app_import(self) -> String {
-        format!("import \"app:{}\" (prefix: \"admin_\")", self.package())
-    }
 }
 
 /// The failure of an admin command other than `init`.
@@ -84,8 +79,11 @@ pub fn init(request: &Request, host: Host, load: impl FnOnce() -> Result<monorm_
     if module.exists() {
         return Err(Failure::Setup(format!("{} exists", module.display())));
     }
-    let schema = load()?;
     let apps = settings.apps().map_err(Failure::Setup)?;
+    if apps.is_empty() {
+        return Err(Failure::Setup("monorm admin init installs the admin app in `[apps]`, and the settings file has none; add `[apps]` with the schema file, e.g. main = \"schema.prisma\", and run it again".into()));
+    }
+    let schema = load()?;
     // With `[apps]` the module registers the models of the app that holds the schema file.
     let own = apps.iter().find(|a| matches!(&a.source, AppSource::Path(p) if p == request.schema)).map(|a| a.label.as_str());
     let registered: Vec<&_> = schema.models.iter().filter(|m| !m.ir.table.is_empty() && m.view.is_none() && own.is_none_or(|label| m.ir.app == label)).collect();
@@ -95,25 +93,14 @@ pub fn init(request: &Request, host: Host, load: impl FnOnce() -> Result<monorm_
     if models.is_empty() {
         return Err(Failure::Setup("the schema has no model to register".into()));
     }
-    let schema_text = std::fs::read_to_string(request.schema).map_err(|e| failed(format!("{}: {e}", request.schema.display())))?;
-    // A project with `[apps]` installs the admin app there; a single-file project imports it in the schema.
-    let install = if apps.is_empty() { None } else { Some(admin_entry(&apps, lang)?) };
-    let settings_text = settings_file(&settings, lang, install.flatten())?;
-    let import = (apps.is_empty() && !schema_text.contains("\"app:monorm-admin\"") && !schema_text.contains("\"app:admin\"")).then(|| lang.app_import());
+    let install = admin_entry(&apps, lang)?;
+    let settings_text = settings_file(&settings, lang, install)?;
 
     // With `[apps]` the models come from the whole project, so the module loads the settings file, not one schema file.
-    let source = if apps.is_empty() { request.schema.to_string_lossy().replace('\\', "/") } else { settings_text.0.replace('\\', "/") };
+    let source = settings_text.0.replace('\\', "/");
     crate::write(module, &module_text(lang, request, &source, &models, &apps_of, own.is_some()))?;
     crate::write(Path::new(settings_text.0), &settings_text.1)?;
-    if let Some(import) = import {
-        let sep = if schema_text.ends_with('\n') || schema_text.is_empty() { "" } else { "\n" };
-        crate::write(request.schema, &format!("{schema_text}{sep}\n{import}\n"))?;
-    }
-    if apps.is_empty() {
-        println!("wrote {}, the admin settings in {}, and the admin import in {}", module.display(), settings_text.0, request.schema.display());
-    } else {
-        println!("wrote {} and the admin settings and app in {}", module.display(), settings_text.0);
-    }
+    println!("wrote {} and the admin settings and app in {}", module.display(), settings_text.0);
     let generate = if lang == Lang::Python && request.models.is_none() { "generate, " } else { "" };
     println!("next: {generate}makemigrations, migrate, then `{} admin`", host.prog());
     Ok(0)
@@ -218,7 +205,14 @@ fn module_text(lang: Lang, request: &Request, source: &str, models: &[&str], app
             out
         }
         (Lang::TypeScript, Some(module)) => {
-            let mut out = format!("import {{ Admin }} from \"monorm/admin\";\nimport {{ {} }} from \"{module}\";\n\nexport const admin = new Admin();\n", models.join(", "));
+            // The models of an installed app live in `monorm_apps/<label>.ts`, beside the settings file.
+            let mut imports: std::collections::BTreeMap<String, Vec<&str>> = Default::default();
+            for (model, app) in models.iter().zip(apps_of) {
+                let from = if app.is_empty() { module.to_owned() } else { format!("./monorm_apps/{app}.js") };
+                imports.entry(from).or_default().push(model);
+            }
+            let lines: String = imports.iter().map(|(from, names)| format!("import {{ {} }} from \"{from}\";\n", names.join(", "))).collect();
+            let mut out = format!("import {{ Admin }} from \"monorm/admin\";\n{lines}\nexport const admin = new Admin();\n");
             for model in models {
                 out.push_str(&format!("admin.register({model});\n"));
             }

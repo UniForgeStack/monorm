@@ -7,8 +7,7 @@ import { Author, sqliteRegistry } from "./sqlite/models.js";
 import { Post, User } from "./blog/models.js";
 
 const soft = { skip: !hasExtension("monorm.soft-delete") };
-const SOFT = `datasource db { provider = "sqlite" }
-model Doc {
+const SOFT = `model Doc {
   id Int @id
   title String
   @@soft_delete.deleted_at("deleted", mode: "application")
@@ -17,7 +16,7 @@ model Doc {
 
 test("the hard-delete statement is a hard delete of the query set", soft, async () => {
   const registry = new Registry();
-  const { Doc } = loads(SOFT, { registry }) as any;
+  const { Doc } = loads(SOFT, { database: { provider: "sqlite" }, registry }) as any;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();

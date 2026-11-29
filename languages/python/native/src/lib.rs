@@ -1195,7 +1195,7 @@ impl Engine {
         self.schema.published_scope_settings().map(|(key, setting)| (key.to_owned(), setting)).collect()
     }
 
-    /// The setting a hard delete sets to `'on'`; empty when the datasource names none.
+    /// The setting a hard delete sets to `'on'`; empty when the `[database]` table names none.
     fn hard_delete_setting(&self) -> String {
         self.schema.hard_delete_setting().to_owned()
     }

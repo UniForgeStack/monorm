@@ -8,10 +8,6 @@ import monorm
 from monorm import admin
 
 SOURCE = """
-datasource db {
-  provider = "sqlite"
-}
-
 model UiAuthor {
   id   BigInt @id @default(autoincrement())
   name String
@@ -43,7 +39,7 @@ SU = {"is_superuser": True}
 @pytest.fixture
 async def world():
     registry = monorm.Registry()
-    classes = monorm.loads(SOURCE, registry=registry)
+    classes = monorm.loads(SOURCE, database={"provider": "sqlite"}, registry=registry)
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()
     yield registry, classes, db

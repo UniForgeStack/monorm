@@ -156,8 +156,7 @@ test("bound load checks its input", async () => {
 
 async function prefetchDatabases() {
   const registry = new Registry();
-  const models = loads(`datasource db { provider = "sqlite" }
-model Author {
+  const models = loads(`model Author {
   id Int @id @default(autoincrement())
   name String
   books Book[]
@@ -168,7 +167,7 @@ model Book {
   authorId Int
   author Author @relation(fields: [authorId], references: [id])
 }
-`, { registry });
+`, { database: { provider: "sqlite" }, registry });
   const Author = models["Author"] as any, Book = models["Book"] as any;
   const d1 = await connect("sqlite://:memory:", { registry, default: false });
   const d2 = await connect("sqlite://:memory:", { registry, default: false });
@@ -529,7 +528,7 @@ test("describe reports a client default", () => {
   const Item = loads(`model Item {
   id Int @id
   token String @client_default(uuid())
-}`, { registry })["Item"]!;
+}`, { database: { provider: "postgres" }, registry })["Item"]!;
   const token = describe(Item).fields.find((f) => f.name === "token")!;
   assert.equal(token.default, "client");
   assert.equal(token.insert, true);
@@ -555,8 +554,7 @@ test("describe marks an optional belongs-to nullable", () => {
 
 // -- twins of the Python query-api tests -----------------------------------------------------------
 
-const DECIMAL_KEYS = `datasource db { provider = "postgres" }
-model DecParent {
+const DECIMAL_KEYS = `model DecParent {
   id Decimal @id @db.Decimal(10, 2)
   kids DecKid[]
   @@map("g6_dec_parents_js")
@@ -571,7 +569,7 @@ model DecKid {
 
 async function withDecimalKeys(body: (parent: any, kid: any, db: Awaited<ReturnType<typeof connect>>) => Promise<void>): Promise<void> {
   const registry = new Registry();
-  const models = loads(DECIMAL_KEYS, { registry });
+  const models = loads(DECIMAL_KEYS, { database: { provider: "postgres" }, registry });
   const db = await connect(DATABASE_URL, { registry, default: false });
   try {
     await db.dropTables();

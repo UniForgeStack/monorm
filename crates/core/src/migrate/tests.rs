@@ -480,8 +480,8 @@ fn relation_map_names_the_foreign_key() {
 #[test]
 fn a_defaulted_leaf_added_under_a_nullable_group_fills_only_present_rows() {
     let model = |dialect: &str, zip: &str| {
-        let src = format!("datasource db {{\n  provider = \"{dialect}\"\n}}\ntype A {{\n  city String\n{zip}}}\n\nmodel S {{\n  id Int @id\n  a A?\n}}\n");
-        crate::dsl::check(crate::dsl::compile(&src, None).unwrap()).unwrap().1
+        let src = format!("type A {{\n  city String\n{zip}}}\n\nmodel S {{\n  id Int @id\n  a A?\n}}\n");
+        crate::dsl::check(crate::dsl::test_support::compile(&src, &crate::dsl::test_support::provider(dialect)).unwrap()).unwrap().1
     };
     let zip = "  zip String @default(\"0\")\n";
     for dialect in ["postgresql", "sqlite"] {
@@ -514,8 +514,8 @@ fn a_json_link_is_stored_in_the_snapshot_but_never_compared() {
 }
 
 fn json_source(dialect: &str, types: &str) -> Schema {
-    let src = format!("datasource db {{\n  provider = \"{dialect}\"\n}}\n{types}");
-    crate::dsl::check(crate::dsl::compile(&src, None).unwrap()).unwrap().1
+    let src = format!("{types}");
+    crate::dsl::check(crate::dsl::test_support::compile(&src, &crate::dsl::test_support::provider(dialect)).unwrap()).unwrap().1
 }
 
 fn stored(snapshot: &DbSchema) -> DbSchema {
@@ -852,8 +852,8 @@ fn a_diff_reports_a_copy_it_cannot_make_instead_of_dropping_it() {
 }
 
 fn expression_schema(dialect: &str, attrs: &str, extra: &str) -> Schema {
-    let text = format!("datasource db {{\n provider = \"{dialect}\"\n}}\nmodel Item {{\n id Int @id\n qty Int @map(\"Qty\")\n label String @db.Text\n {extra}\n {attrs}\n}}\n");
-    Schema::from_ir(crate::dsl::compile(&text, None).unwrap()).unwrap()
+    let text = format!("model Item {{\n id Int @id\n qty Int @map(\"Qty\")\n label String @db.Text\n {extra}\n {attrs}\n}}\n");
+    Schema::from_ir(crate::dsl::test_support::compile(&text, &crate::dsl::test_support::provider(dialect)).unwrap()).unwrap()
 }
 
 #[test]
@@ -919,7 +919,7 @@ fn conversion_never_collapses_literal_whitespace_or_discards_sql_syntax() {
         let next = expression_schema(dialect, "@@check(label != \"a b\", name: \"label_rule\")", "");
         assert!(!plan(&next, &old).unwrap().up.is_empty());
         for sql in ["CAST(\"Qty\" AS INTEGER) > 0", "\"Qty\"::int > 0", "label COLLATE custom <> 'x'", "\"Qty\" = (NULL)", "mystery(\"Qty\") > 0", "\"Qty\" > 0 -- id"] {
-            let ir = crate::dsl::compile(&format!("datasource db {{\n provider = \"{dialect}\"\n}}\nmodel Item {{\n id Int @id\n qty Int @map(\"Qty\")\n label String @db.Text\n}}"), None).unwrap();
+            let ir = crate::dsl::test_support::compile("model Item {\n id Int @id\n qty Int @map(\"Qty\")\n label String @db.Text\n}", &crate::dsl::test_support::provider(dialect)).unwrap();
             assert!(crate::dsl::sql_expr::translate(&ir, "Item", crate::dsl::expr::Context::Check, sql).is_err(), "{sql}");
         }
     }
@@ -958,8 +958,8 @@ fn every_predicate_destination_retains_sql_across_snapshot_round_trips() {
             if pg_only && dialect == "sqlite" { continue; }
             let build = |attrs: &str, extra: &str| {
                 if field_check {
-                    let text = format!("datasource db {{\n provider = \"{dialect}\"\n}}\nmodel Item {{\n id Int @id\n qty Int @map(\"Qty\") {attrs}\n {extra}\n}}");
-                    Schema::from_ir(crate::dsl::compile(&text, None).unwrap()).unwrap()
+                    let text = format!("model Item {{\n id Int @id\n qty Int @map(\"Qty\") {attrs}\n {extra}\n}}");
+                    Schema::from_ir(crate::dsl::test_support::compile(&text, &crate::dsl::test_support::provider(dialect)).unwrap()).unwrap()
                 } else { expression_schema(dialect, attrs, extra) }
             };
             let previous = snapshot(&build(old, "")).unwrap();
@@ -984,8 +984,8 @@ fn every_predicate_destination_retains_sql_across_snapshot_round_trips() {
 #[test]
 fn sqlite_boolean_rendering_is_recognized_as_a_typed_literal() {
     let build = |check: &str| {
-        let text = format!("datasource db {{ provider = \"sqlite\" }}\nmodel Flag {{\n id Int @id\n active Boolean?\n @@check({check}, name: \"flag_check\")\n}}");
-        Schema::from_ir(crate::dsl::compile(&text, None).unwrap()).unwrap()
+        let text = format!("model Flag {{\n id Int @id\n active Boolean?\n @@check({check}, name: \"flag_check\")\n}}");
+        Schema::from_ir(crate::dsl::test_support::compile(&text, crate::dsl::test_support::LITE).unwrap()).unwrap()
     };
     let old = snapshot(&build("raw(\"(active = TRUE)\")")).unwrap();
     let next = plan(&build("active == true"), &old).unwrap();
@@ -1160,8 +1160,8 @@ fn widening_type_changes_are_not_destructive() {
 }
 
 fn generated_schema(dialect: &str, fields: &str) -> Schema {
-    let text = format!("datasource db {{\n provider = \"{dialect}\"\n}}\nmodel Line {{\n id Int @id\n quantity Int\n price Int\n {fields}\n}}\n");
-    Schema::from_ir(crate::dsl::compile(&text, None).unwrap()).unwrap_or_else(|e| panic!("{e}"))
+    let text = format!("model Line {{\n id Int @id\n quantity Int\n price Int\n {fields}\n}}\n");
+    Schema::from_ir(crate::dsl::test_support::compile(&text, &crate::dsl::test_support::provider(dialect)).unwrap()).unwrap_or_else(|e| panic!("{e}"))
 }
 
 #[test]
@@ -1830,7 +1830,7 @@ fn a_json_key_rename_hint_without_the_old_shape_is_refused() {
 #[test]
 fn two_json_subfields_claiming_one_old_key_are_refused() {
     let src = "type A {\n  p String @renamed_from(\"x\")\n  q String @renamed_from(\"x\")\n}\n\nmodel S {\n  id Int @id\n  a A @storage(json)\n}\n";
-    let err = crate::dsl::compile(&format!("datasource db {{\n  provider = \"postgresql\"\n}}\n{src}"), None).and_then(crate::dsl::check).err().expect("refused");
+    let err = crate::dsl::test_support::compile(src, crate::dsl::test_support::PG).and_then(crate::dsl::check).err().expect("refused");
     assert!(err.contains("both have the rename hint"), "{err}");
 }
 

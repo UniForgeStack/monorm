@@ -10,10 +10,6 @@ use serde_json::{json, Value};
 
 const ADMIN: &str = common::ADMIN;
 const MODELS: &str = r#"
-datasource db {
-  provider = "sqlite"
-}
-
 model Post {
   id   Int    @id @default(autoincrement())
   name String
@@ -38,7 +34,7 @@ fn condition(side: &str, field: &str, value: i64) -> RelationCondition {
 
 /// `Tag.target` as the union of Post (type 1) and Photo (type 2), and `Post.tags` as the tags of type 1.
 fn schema() -> Arc<monorm_core::schema::Schema> {
-    let mut ir: SchemaIr = common::compile(&format!("{MODELS}\n{ADMIN}")).unwrap();
+    let mut ir: SchemaIr = common::compile(&format!("{MODELS}\n{ADMIN}"), common::SQLITE).unwrap();
     let mut union = RelationIr::one("target", "Post", "target_id", "id");
     for (model, value) in [("Post", 1), ("Photo", 2)] {
         let mut member = RelationIr::one(&format!("target#{model}"), model, "target_id", "id");

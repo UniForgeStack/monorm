@@ -10,7 +10,7 @@ from conftest import DATABASE_URL
 @pytest.fixture
 async def lite():
     registry = monorm.Registry()
-    monorm.loads('datasource db {\n  provider = "sqlite"\n}\nmodel Person {\n  id Int @id\n}\n', registry=registry)
+    monorm.loads('model Person {\n  id Int @id\n}\n', registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     yield db
     await db.close()

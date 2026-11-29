@@ -1,4 +1,5 @@
 // The `banners` resource option: one host call per detail read, the banners in the detail body, one danger banner on a failure.
+import { writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,12 +11,7 @@ import { connect, load, Registry, type Database } from "../src/index.js";
 
 const API = "/admin/api/resources/Note";
 const ROOT = { key: 1, is_superuser: true };
-const SCHEMA = `datasource db {
-  provider = "sqlite"
-}
-import "app:auth" (prefix: "auth_")
-import "app:admin" (prefix: "admin_")
-
+const SCHEMA = `
 model Note {
   id    Int @id
   title String
@@ -31,7 +27,7 @@ async function withWorld(run: (clientOf: (banners: unknown) => Loose, siteOf: (b
     writeFileSync(join(dir, "package.json"), "{}");
     writeFileSync(join(dir, "schema.prisma"), SCHEMA);
     const registry = new Registry();
-    const models = load(join(dir, "schema.prisma"), { registry }) as unknown as Record<string, Loose>;
+    const models = load(writeSettings(dir), { database: { provider: "sqlite" }, registry }) as unknown as Record<string, Loose>;
     db = await connect("sqlite://:memory:", { registry, default: false });
     await db.createTables();
     await models["Note"].objects.using(db).insertMany([{ id: 1, title: "Alpha" }, { id: 2, title: "Beta" }]);

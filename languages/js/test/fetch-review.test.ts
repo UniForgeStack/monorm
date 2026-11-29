@@ -5,17 +5,14 @@ import { connect, DatabaseError, IntegrityError, loads, Registry } from "../src/
 import { fromNative } from "../src/errors.js";
 import { DATABASE_URL } from "./helpers.js";
 
-const sqliteSource = `datasource db {
-  provider = "sqlite"
-}
-model Person {
+const sqliteSource = `model Person {
   id Int @id
 }
 `;
 
 async function lite() {
   const registry = new Registry();
-  loads(sqliteSource, { registry });
+  loads(sqliteSource, { database: { provider: "sqlite" }, registry });
   return connect("sqlite://:memory:", { registry, default: false });
 }
 

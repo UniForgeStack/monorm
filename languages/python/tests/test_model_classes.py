@@ -11,7 +11,7 @@ from monorm import _native
 from monorm.model import Registry
 from monorm.query import QuerySet
 
-SCHEMA = 'datasource db {\n provider = "sqlite"\n}\nmodel User {\n id Int @id\n password String\n @@query_set("UserQueries")\n @@model_methods("UserMethods")\n}\n'
+SCHEMA = 'model User {\n id Int @id\n password String\n @@query_set("UserQueries")\n @@model_methods("UserMethods")\n}\n'
 
 
 def _package(root, name="monorm_auth", init=True):
@@ -90,6 +90,8 @@ def test_a_consumer_target_replaces_the_schema_class(tmp_path):
 
 async def test_the_methods_module_may_import_the_models_module(tmp_path, monkeypatch):
     package, schema = _package(tmp_path)
+    (tmp_path / "monorm.toml").write_text('[database]\nprovider = "sqlite"\n')
+    monkeypatch.chdir(tmp_path)
     (package / "methods.py").write_text(
         "from __future__ import annotations\n"
         "from typing import TYPE_CHECKING\n"
@@ -166,7 +168,7 @@ async def test_a_methods_class_may_override_to_string_other_object_members_still
             return "<User>"
 
     registry = Registry()
-    user = await _insert_user(monorm.loads(SCHEMA, registry=registry, model_methods={"User": UserMethods}), registry)
+    user = await _insert_user(monorm.loads(SCHEMA, registry=registry, model_methods={"User": UserMethods}, database={"provider": "sqlite"}), registry)
     assert str(user) == "user x" and repr(user) == "<User>"
     other = type("UserMethods", (), {"__eq__": lambda self, o: True})
     with pytest.raises(TypeError, match="User.__eq__: model method collision"):
@@ -180,12 +182,12 @@ async def test_load_and_loads_take_the_model_methods(tmp_path):
 
     path = tmp_path / "schema.prisma"
     path.write_text(SCHEMA)
-    for load in (lambda r: monorm.loads(SCHEMA, registry=r, model_methods={"User": UserMethods}),
-                 lambda r: monorm.load(path, registry=r, model_methods={"User": UserMethods})):
+    for load in (lambda r: monorm.loads(SCHEMA, registry=r, model_methods={"User": UserMethods}, database={"provider": "sqlite"}),
+                 lambda r: monorm.load(path, registry=r, model_methods={"User": UserMethods}, database={"provider": "sqlite"})):
         registry = Registry()
         assert (await _insert_user(load(registry), registry)).shout() == "X"
     with pytest.raises(TypeError, match="User.password: model method collision"):
-        monorm.loads(SCHEMA, registry=Registry(), model_methods={"User": type("M", (), {"password": 1})})
+        monorm.loads(SCHEMA, registry=Registry(), model_methods={"User": type("M", (), {"password": 1})}, database={"provider": "sqlite"})
 
 
 def test_a_method_named_like_an_extension_member_is_an_error(monkeypatch):

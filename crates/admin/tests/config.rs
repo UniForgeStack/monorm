@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 const ADMIN: &str = common::ADMIN;
 
 fn schema() -> Arc<Schema> {
-    let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n\nmodel Author {{\n  id Int @id @default(autoincrement())\n  name String\n  books Book[]\n}}\n\nmodel Book {{\n  id Int @id @default(autoincrement())\n  author_id Int\n  title String\n  author Author @relation(fields: [author_id], references: [id])\n}}\n{ADMIN}");
-    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
+    let source = format!("model Note {{\n  id Int @id\n}}\n\nmodel Author {{\n  id Int @id @default(autoincrement())\n  name String\n  books Book[]\n}}\n\nmodel Book {{\n  id Int @id @default(autoincrement())\n  author_id Int\n  title String\n  author Author @relation(fields: [author_id], references: [id])\n}}\n{ADMIN}");
+    Arc::new(dsl::check(common::compile(&source, common::SQLITE).unwrap()).unwrap().1)
 }
 
 fn build(config: Value) -> AdminError {
@@ -568,4 +568,24 @@ fn the_schema_key_of_a_named_choice_is_the_wire_key() {
     let wire = json!({"name": "open", "condition": {"t": "bool", "value": true}});
     assert!(serde_json::from_value::<NamedChoiceConfig>(wire).is_ok());
     assert!(serde_json::from_value::<NamedChoiceConfig>(json!({"name": "open", "expr": {}})).is_err());
+}
+
+#[test]
+fn the_default_title_is_the_plain_name_and_the_identity_only_when_two_apps_share_the_name() {
+    let source = format!("model Note {{\n  id Int @id\n}}\n\nmodel Author {{\n  id Int @id\n}}\n{}", common::SHOP);
+    let schema = Arc::new(dsl::check(common::compile(&source, common::SQLITE).unwrap()).unwrap().1);
+    let site = Site::build(schema, &json!({"resources": [{"model": "Author"}, {"model": "Note"}, {"model": "shop.Note"}]}).to_string()).unwrap();
+    assert_eq!(site.resource("Author").unwrap().title, "Author");
+    // `Note` is in two apps: the title keeps the identity, so the two entries differ
+    let (a, b) = (&site.resource("Note").unwrap().title, &site.resource("shop.Note").unwrap().title);
+    assert_ne!(a, b);
+    assert!(b.to_lowercase().contains("shop"), "{b}");
+}
+
+#[test]
+fn the_default_title_of_an_app_model_is_its_plain_name() {
+    let source = format!("model Note {{\n  id Int @id\n}}\n{}", common::ADMIN);
+    let schema = Arc::new(dsl::check(common::compile(&source, common::SQLITE).unwrap()).unwrap().1);
+    let site = Site::build(schema, &json!({"resources": [{"model": "admin.AdminLogEntry"}]}).to_string()).unwrap();
+    assert_eq!(site.resource("admin.AdminLogEntry").unwrap().title, "Admin log entry");
 }

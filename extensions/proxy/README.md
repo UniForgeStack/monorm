@@ -11,11 +11,9 @@ The Rust crate is `monorm-proxy` (`publish = false`).
 
 ## Smallest example
 
-```prisma
-datasource db {
-  provider = "sqlite"
-}
+With `[database] provider = "sqlite"` in the settings file (or `database={"provider": "sqlite"}` in `loads`):
 
+```prisma
 model User {
   id          Int     @id @default(autoincrement())
   name        String

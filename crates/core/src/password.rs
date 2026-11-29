@@ -455,7 +455,7 @@ mod tests {
 
     #[test]
     fn no_setting_gives_the_default_list_and_an_empty_list_turns_the_rules_off() {
-        let (none, dir) = settings("monorm.toml", "schema = \"s.prisma\"\n");
+        let (none, dir) = settings("monorm.toml", "migrations = \"db\"\n");
         assert_eq!(rules_from_settings(&none, &dir).unwrap(), default_rules());
         let (off, dir) = settings("monorm.toml", "[auth]\npassword_rules = []\n");
         assert!(rules_from_settings(&off, &dir).unwrap().is_empty());

@@ -1,7 +1,3 @@
-datasource db {
-  provider = "sqlite"
-}
-
 enum Status {
   draft
   published

@@ -36,7 +36,7 @@ async def connect(provider):
     if not url:
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
     registry = monorm.Registry()
-    models = monorm.loads(f'datasource db {{\n provider = "{provider}"\n}}\n' + SCHEMA, registry=registry)
+    models = monorm.loads(SCHEMA, registry=registry, database={"provider": provider})
     db = await monorm.connect(url, registry=registry, default=False)
     await db.drop_tables()
     await db.create_tables()
@@ -280,7 +280,7 @@ async def test_update_many_takes_expressions_on_a_composite_key(provider):
     if not url:
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
     registry = monorm.Registry()
-    Pair = monorm.loads(f'datasource db {{\n provider = "{provider}"\n}}\n' + PAIRS, registry=registry)["Pair"]
+    Pair = monorm.loads(PAIRS, registry=registry, database={"provider": provider})["Pair"]
     db = await monorm.connect(url, registry=registry, default=False)
     await db.drop_tables()
     await db.create_tables()

@@ -133,6 +133,6 @@ fn the_blog_example_round_trips() {
 
 #[test]
 fn the_extension_models_round_trip() {
-    let file = scratch("extensions", &format!("datasource db {{ provider = \"sqlite\" }}\n{EXTENSIONS}"));
+    let file = scratch("extensions", EXTENSIONS);
     round_trip("extensions", &file, libraries());
 }

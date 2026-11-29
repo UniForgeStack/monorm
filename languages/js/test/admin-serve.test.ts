@@ -12,18 +12,20 @@ import { PACKAGE } from "./auth/support.js";
 
 const CLI = [".js", ".ts"].map((ext) => fileURLToPath(new URL(`../src/cli${ext}`, import.meta.url))).find(existsSync)!;
 
-const SCHEMA = 'datasource db {\n  provider = "sqlite"\n}\n\nmodel Book {\n  id    BigInt @id @default(autoincrement())\n  title String\n\n  @@map("books")\n}\n';
+const SCHEMA = 'model Book {\n  id    BigInt @id @default(autoincrement())\n  title String\n\n  @@map("books")\n}\n';
 
 function cli(args: string[], cwd: string, url = ""): { code: number; out: string; err: string } {
   const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", env: { ...process.env, MONORM_DATABASE_URL: url } });
   return { code: r.status ?? -1, out: r.stdout, err: r.stderr };
 }
 
-const AUTH_SCHEMA = 'datasource db {\n  provider = "sqlite"\n}\nimport "app:auth" (prefix: "auth_")\nimport "app:admin" (prefix: "admin_")\n';
+const INSTALLED = '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "schema.prisma"\nadmin = "app:admin"\n';
+const WITH_AUTH = INSTALLED + 'auth = "app:auth"\n';
 
-function project(migrate = true, schema = SCHEMA): { dir: string; url: string } {
+function project(migrate = true, apps = INSTALLED): { dir: string; url: string } {
   const dir = mkdtempSync(join(tmpdir(), "monorm-admin-serve-"));
-  writeFileSync(join(dir, "schema.prisma"), schema);
+  writeFileSync(join(dir, "schema.prisma"), SCHEMA);
+  writeFileSync(join(dir, "monorm.toml"), apps);
   writeFileSync(join(dir, "package.json"), '{"type":"module"}');
   mkdirSync(join(dir, "node_modules"));
   symlinkSync(PACKAGE, join(dir, "node_modules/monorm"));
@@ -100,7 +102,7 @@ test("the base path of the settings file wins over the option of the object", as
   const source = readFileSync(join(dir, "admin.ts"), "utf8");
   assert.ok(source.includes("new Admin()"));
   writeFileSync(join(dir, "admin.ts"), source.replace("new Admin()", 'new Admin({ basePath: "/object" })'));
-  writeFileSync(join(dir, "monorm.toml"), '[admin]\napp = "./admin.ts:admin"\nbase_path = "/bundler/admin"\n');
+  writeFileSync(join(dir, "monorm.toml"), INSTALLED + '\n[admin]\napp = "./admin.ts:admin"\nbase_path = "/bundler/admin"\n');
   const run = start(dir, url);
   const base = await run.listening();
   assert.equal((await get(`${base}/bundler/admin/api/resources`)).status, 401);
@@ -111,7 +113,7 @@ test("the base path of the settings file wins over the option of the object", as
 });
 
 const SWITCHER_TOML =
-  '[admin]\napp = "./admin.ts:admin"\n\n[admin.switcher]\ncurrent = "shop"\n\n' +
+  INSTALLED + '\n[admin]\napp = "./admin.ts:admin"\n\n[admin.switcher]\ncurrent = "shop"\n\n' +
   '[[admin.switcher.services]]\nkey = "shop"\ntitle = "Shop"\n\n' +
   '[[admin.switcher.services]]\nkey = "ops"\ntitle = "Ops"\nurl = "https://ops.example.com/admin"\n\n' +
   '[admin.switcher.build]\ncommit = "${SWITCHER_TEST_COMMIT}"\n';
@@ -152,11 +154,11 @@ test("monorm admin names the wrong setting and the missing database", async () =
   let run = start(dir, "");
   assert.equal(await run.ended, 1);
   assert.match(run.stderr(), /MONORM_DATABASE_URL/);
-  writeFileSync(join(dir, "monorm.toml"), '[admin]\napp = "./admin.ts:admin"\nthreads = 4\n');
+  writeFileSync(join(dir, "monorm.toml"), INSTALLED + '\n[admin]\napp = "./admin.ts:admin"\nthreads = 4\n');
   run = start(dir, url);
   assert.equal(await run.ended, 2);
   assert.match(run.stderr(), /`admin.threads` is not a setting/);
-  writeFileSync(join(dir, "monorm.toml"), '[admin]\napp = "./admin.ts:nothing"\n');
+  writeFileSync(join(dir, "monorm.toml"), INSTALLED + '\n[admin]\napp = "./admin.ts:nothing"\n');
   run = start(dir, url);
   assert.equal(await run.ended, 1);
   assert.match(run.stderr(), /admin\.app `\.\/admin\.ts:nothing`/);
@@ -164,9 +166,7 @@ test("monorm admin names the wrong setting and the missing database", async () =
 
 test("the url variable of the database table connects the admin", async () => {
   const { dir, url } = project();
-  const schema = join(dir, "schema.prisma");
-  writeFileSync(schema, readFileSync(schema, "utf8").replace('datasource db {\n  provider = "sqlite"\n}\n\n', ""));
-  writeFileSync(join(dir, "monorm.toml"), '[database]\nprovider = "sqlite"\nurl_env = "APP_DATABASE_URL"\n\n[admin]\napp = "./admin.ts:admin"\n');
+  writeFileSync(join(dir, "monorm.toml"), INSTALLED.replace('provider = "sqlite"', 'provider = "sqlite"\nurl_env = "APP_DATABASE_URL"') + '\n[admin]\napp = "./admin.ts:admin"\n');
   const failed = start(dir, "", { APP_DATABASE_URL: "" });
   assert.equal(await failed.ended, 1);
   assert.match(failed.stderr(), /APP_DATABASE_URL/);
@@ -179,7 +179,7 @@ test("the url variable of the database table connects the admin", async () => {
 test("the setup hook connects the database instead of the environment", async () => {
   const { dir, url } = project();
   writeFileSync(join(dir, "hooks.ts"), `import { connect } from "monorm";\n\nexport async function setup() {\n  await connect(${JSON.stringify(url)});\n}\n`);
-  writeFileSync(join(dir, "monorm.toml"), '[admin]\napp = "./admin.ts:admin"\nsetup = "./hooks.ts:setup"\n');
+  writeFileSync(join(dir, "monorm.toml"), INSTALLED + '\n[admin]\napp = "./admin.ts:admin"\nsetup = "./hooks.ts:setup"\n');
   const run = start(dir, "");
   assert.equal((await get(`${await run.listening()}/readyz`)).status, 200);
   run.child.kill("SIGTERM");
@@ -201,7 +201,7 @@ test("two processes run side by side on one database", async () => {
 });
 
 test("monorm admin sync permissions creates the names and a second run creates none", () => {
-  const { dir, url } = project(true, AUTH_SCHEMA);
+  const { dir, url } = project(true, WITH_AUTH);
   const first = cli(["admin", "sync-permissions"], dir, url);
   assert.equal(first.code, 0, first.err);
   assert.match(first.out, /permissions: 19 created, 0 stale/);
@@ -218,7 +218,7 @@ test("monorm admin sync permissions names a schema without auth models", () => {
 });
 
 test("monorm admin sync permissions seeds the roles of the admin and a second run adds none", () => {
-  const { dir, url } = project(true, AUTH_SCHEMA);
+  const { dir, url } = project(true, WITH_AUTH);
   const file = join(dir, "admin.ts");
   writeFileSync(file, readFileSync(file, "utf8").replace("new Admin()", 'new Admin(undefined, { roles: { reader: ["admin.access", "admin.read_*", "auth.read_*"] } })'));
   const first = cli(["admin", "sync-permissions"], dir, url);

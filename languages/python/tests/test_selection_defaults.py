@@ -346,9 +346,6 @@ def test_current_filter_lists_filters_with_their_bypass_state():
 
 
 ORDERED = """
-datasource db {
-  provider = "sqlite"
-}
 model Topic {
   id Int @id @default(autoincrement())
   rank Int?
@@ -374,7 +371,7 @@ model Note {
 async def test_default_order(dialect):
     registry = monorm.Registry()
     models = monorm.loads(
-        ORDERED.replace('"sqlite"', '"postgresql"' if dialect == "postgres" else '"sqlite"'), registry=registry
+        ORDERED, registry=registry, database={"provider": "postgresql" if dialect == "postgres" else "sqlite"}
     )
     Topic, Note = models["Topic"], models["Note"]
     url = (
@@ -436,9 +433,8 @@ async def one_row_topics(request):
     registry = monorm.Registry()
     models = monorm.loads(
         ORDERED.replace('@@query.defaults(order: ["-body"])', "")
-        .replace('@@query.order("-rank nulls last", "id")', "")
-        .replace('"sqlite"', '"postgresql"' if dialect == "postgres" else '"sqlite"'),
-        registry=registry,
+        .replace('@@query.order("-rank nulls last", "id")', ""),
+        registry=registry, database={"provider": "postgresql" if dialect == "postgres" else "sqlite"},
     )
     Topic = models["Topic"]
     url = "sqlite://:memory:" if dialect == "sqlite" else os.environ["ORM_TEST_DATABASE_URL"]
@@ -623,19 +619,18 @@ def test_default_order_options_have_one_source():
     ):
         monorm.loads(both, registry=monorm.Registry())
     with pytest.raises(Exception, match=r"order column \"nope\" is not a field"):
-        monorm.loads(ORDERED.replace('"-body"', '"nope"'), registry=monorm.Registry())
+        monorm.loads(ORDERED.replace('"-body"', '"nope"'), registry=monorm.Registry(), database={"provider": "sqlite"})
     with pytest.raises(
         Exception, match=r'Topic: order column "rank" can be NULL: write "-rank nulls first" or "-rank nulls last"'
     ):
-        monorm.loads(ORDERED.replace('"-rank nulls last"', '"-rank"'), registry=monorm.Registry())
+        monorm.loads(ORDERED.replace('"-rank nulls last"', '"-rank"'), registry=monorm.Registry(), database={"provider": "sqlite"})
     with pytest.raises(Exception, match=r'elsewhere quote it: "-name"'):
-        monorm.loads(ORDERED.replace('"-rank nulls last", "id"', "-name"), registry=monorm.Registry())
+        monorm.loads(ORDERED.replace('"-rank nulls last", "id"', "-name"), registry=monorm.Registry(), database={"provider": "sqlite"})
     with pytest.raises(Exception, match=r'order column "k" is json, which the database can\'t order'):
         monorm.loads(
             ORDERED.replace("  rank Int?\n", "  rank Int?\n  k Json @db.Json\n")
-            .replace('"-rank nulls last", "id"', '"k"')
-            .replace('"sqlite"', '"postgresql"'),
-            registry=monorm.Registry(),
+            .replace('"-rank nulls last", "id"', '"k"'),
+            registry=monorm.Registry(), database={"provider": "postgresql"},
         )
 
 
@@ -841,9 +836,6 @@ async def test_aggregate_to_one_tail_applies_the_target_default_in_the_join():
 
 
 UNSET = """
-datasource db {
-  provider = "sqlite"
-}
 model UAuthor {
   id Int @id
   name String
@@ -870,9 +862,7 @@ FILTER = '@@query.filter("active", active == true)'
 
 
 async def open_unset(request, dialect, filtered, target_last=False, composite=False):
-    source = UNSET.replace("//FILTER", FILTER if filtered else "").replace(
-        '"sqlite"', '"postgresql"' if dialect == "postgres" else '"sqlite"'
-    )
+    source = UNSET.replace("//FILTER", FILTER if filtered else "")
     if composite:
         source = source.replace("id Int @id\n  name", "id Int\n  region Int @default(1)\n  @@id([id, region])\n  name")
         source = source.replace("author_id Int?", "author_region Int? @default(1)\n  author_id Int?")
@@ -887,7 +877,7 @@ async def open_unset(request, dialect, filtered, target_last=False, composite=Fa
         start, end = source.index("model UAuthor"), source.index("model UBook")
         source = source[:start] + source[end:] + source[start:end]
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": "postgresql" if dialect == "postgres" else "sqlite"})
     url = (
         "sqlite://:memory:"
         if dialect == "sqlite"

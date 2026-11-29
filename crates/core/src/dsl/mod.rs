@@ -4,10 +4,7 @@
 //! ```text
 //! import "extensions/acme.toml"          // extra extension definitions (see ext.rs)
 //!
-//! datasource db {
-//!   provider   = "postgresql"
-//!   extensions = [postgis(version: "3.4")] // pin an extension; used ones are added anyway
-//! }
+//! // the provider and the extensions live under [database] in the settings file
 //!
 //! model User {
 //!   id         BigInt   @id @default(autoincrement())
@@ -20,7 +17,7 @@
 //! }
 //! ```
 //!
-//! `import "app:monorm-auth"` reads the schema of an installed app; the host resolves the name
+//! An `[apps]` entry `"app:monorm-auth"` reads the schema of an installed app; the host resolves the name
 //! to a file and gives the loader an [`Installed`] set.
 //!
 //! [`compile`] turns a file into the [`SchemaIr`] every binding consumes. The full
@@ -51,7 +48,7 @@ pub fn compile(source: &str, origin: Option<&Path>) -> Result<SchemaIr, String> 
     compile_project(source, origin).map(|project| project.ir)
 }
 
-/// What the host found installed: the schema file of each app (`import "app:<name>"`, by distribution name)
+/// What the host found installed: the schema file of each app (the `"app:<name>"` entries of `[apps]`, by distribution name)
 /// and the manifest of each extension package (by extension id). The host (Python, Node or `--app`
 /// and `--extension`) discovers them; the loader never searches.
 #[derive(Clone, Debug, Default)]
@@ -77,6 +74,13 @@ impl Installed {
     /// It reads no `[apps]`: a binding that compiles one file path gets a one-app project.
     pub fn with_settings_of(mut self, dir: &Path) -> Result<Self, String> {
         self.database = crate::settings::Settings::load(dir)?.database()?;
+        Ok(self)
+    }
+
+    /// Sets the `[database]` table from its keys in TOML (`provider = "sqlite"`), for a host that holds no settings file.
+    pub fn with_database(mut self, keys: &str) -> Result<Self, String> {
+        let text = format!("[database]\n{keys}\n");
+        self.database = crate::settings::Settings::from_toml(&text, Path::new("."))?.database()?;
         Ok(self)
     }
 
@@ -146,8 +150,6 @@ pub struct CompiledProject {
 enum Role {
     /// The root schema, or the entry file of an app of `[apps]`.
     Root,
-    /// The entry file of an installed app that a schema imports (`import "app:..."`, the old form).
-    Entry,
     /// A part file.
     Part,
 }
@@ -170,7 +172,6 @@ struct AppState {
 }
 
 struct Loader<'a> {
-    apps: &'a std::collections::BTreeMap<String, PathBuf>,
     overrides: &'a std::collections::BTreeMap<PathBuf, String>,
     units: Vec<SchemaUnit>,
     seen: std::collections::HashMap<PathBuf, String>,
@@ -191,8 +192,6 @@ struct Loader<'a> {
     current_label: String,
     /// The label of a root file that names none (`Installed::root_label`).
     root_label: String,
-    /// The label of each installed app of the old form, by its owner name.
-    owner_labels: std::collections::HashMap<String, String>,
 }
 
 impl Loader<'_> {
@@ -304,15 +303,11 @@ impl Loader<'_> {
         let items = if offset == 0 { syntax::parse(source) } else { syntax::parse_at(source, offset + 1) }
             .map_err(|e| self.located(e))?;
         let block = self.block_of(&items, role)?;
-        let block_label = block.as_ref().and_then(|b| b.label.clone());
         let mut root_options = None;
         if let Some(app) = self.app.as_mut() { app.files.push(origin.to_path_buf()); }
         if self.app.is_some() {
             if role == Role::Root { self.settle(origin, block)?; }
         } else if let Some(block) = block {
-            if role == Role::Entry && block.prefix.is_some() {
-                return Err(format!("{}: an installed app takes no `prefix`; its tables take `<label>_`", origin.display()));
-            }
             if role == Role::Root {
                 root_options = Some(syntax::ImportOptions { prefix: block.prefix.clone().unwrap_or_default(), managed: block.managed });
                 self.root_block = Some(block);
@@ -327,13 +322,11 @@ impl Loader<'_> {
         // The label of the app that owns this file: the [apps] key, the root block or file stem, or (an old-form import) the label of the imported entry.
         let app_label = match (&self.app, &self.root_block, role) {
             (Some(app), _, _) => app.entry.label.clone(),
-            (None, _, Role::Entry) => block_label.clone().or_else(|| owner.map(str::to_owned)).unwrap_or_default(),
             (None, _, Role::Part) => self.current_label.clone(),
             // A root file with no label and no [apps] table is the one unnamed app: its models keep their plain names as identities.
             (None, Some(root), Role::Root) => root.label.clone().unwrap_or_else(|| self.root_label.clone()),
             (None, None, Role::Root) => self.root_label.clone(),
         };
-        if let (None, Some(owner), Role::Entry) = (&self.app, owner, role) { self.owner_labels.entry(owner.to_owned()).or_insert_with(|| app_label.clone()); }
         let previous_label = std::mem::replace(&mut self.current_label, app_label.clone());
         let index = self.units.len();
         self.units.push(SchemaUnit { path: origin.to_path_buf(), app: owner.map(str::to_owned), models: vec![], enums: vec![], types: vec![] });
@@ -341,47 +334,24 @@ impl Loader<'_> {
         for mut item in items {
             match &mut item {
                 syntax::Item::Import { pos, path, options: local } => {
-                    if self.app.is_some() {
-                        let fail = |msg: String| self.located(syntax::Error { pos: *pos, msg });
-                        if let Some(name) = path.strip_prefix("app:") {
-                            return Err(fail(format!("import {path:?}: an import only adds a part file of this app; list the app in [apps], e.g. {name} = \"{path}\"")));
-                        }
-                        if !local.prefix.is_empty() || local.managed.is_some() {
-                            return Err(fail("import options prefix: and managed: are gone; set `prefix` or `managed` in the [apps] entry or in the app settings block of the entry file".into()));
-                        }
+                    let fail = |msg: String| self.located(syntax::Error { pos: *pos, msg });
+                    if let Some(name) = path.strip_prefix("app:") {
+                        return Err(fail(format!("import {path:?}: an import only adds a part file of this app; list the app in [apps], e.g. {name} = \"{path}\"")));
                     }
-                    let app = path.strip_prefix("app:").map(str::to_owned);
-                    let imported = match &app {
-                        Some(name) => {
-                            let file = self.apps.get(name).ok_or_else(|| self.located(syntax::Error { pos: *pos,
-                                msg: if self.sourceless {
-                                    format!("import \"app:{name}\": an app import needs a schema file; use `load(path)` or generate the models")
-                                } else {
-                                    format!("import \"app:{name}\": not installed; install the `{name}` package")
-                                } }))?;
-                            file.canonicalize().map_err(|e| self.located(syntax::Error { pos: *pos,
-                                msg: format!("import \"app:{name}\": {}: {e}", file.display()) }))?
-                        }
-                        None => origin.parent().unwrap_or(Path::new("")).join(&*path),
-                    };
-                    if app.is_some() || imported.extension().is_some_and(|e| e == "prisma") {
+                    if !local.prefix.is_empty() || local.managed.is_some() {
+                        return Err(fail("import options prefix: and managed: are gone; set `prefix` or `managed` in the [apps] entry or in the app settings block of the entry file".into()));
+                    }
+                    let imported = origin.parent().unwrap_or(Path::new("")).join(&*path);
+                    if imported.extension().is_some_and(|e| e == "prisma") {
                         let text = self.overrides.get(&imported.canonicalize().unwrap_or_else(|_| imported.clone())).cloned().map(Ok).unwrap_or_else(|| std::fs::read_to_string(&imported))
                             .map_err(|e| self.located(syntax::Error { pos: *pos, msg: format!("import {path:?}: {e}") }))?;
                         let via = format!("import {path:?} in {}", origin.display());
-                        let child = syntax::ImportOptions {
-                            prefix: format!("{}{}", options.prefix, local.prefix),
-                            managed: options.managed.or(local.managed),
-                        };
-                        let role = if app.is_some() { Role::Entry } else { Role::Part };
-                        out.extend(self.expand(&text, &imported, &via, &child, role, app.as_deref().or(owner))?);
+                        out.extend(self.expand(&text, &imported, &via, options, Role::Part, owner)?);
                         continue;
                     }
-                    if local.managed.is_some() {
-                        return Err(self.located(syntax::Error { pos: *pos, msg: "managed is only allowed on schema imports".into() }));
-                    }
-                    if self.app.is_none() && (role != Role::Root || !local.prefix.is_empty()) {
+                    if self.app.is_none() && role != Role::Root {
                         return Err(self.located(syntax::Error { pos: *pos,
-                            msg: "extension imports belong in the main schema and cannot have a prefix".into() }));
+                            msg: "extension imports belong in the main schema".into() }));
                     }
                     let file = imported.canonicalize().map_err(|e| self.located(syntax::Error {
                         pos: *pos, msg: format!("import {path:?}: {e}")
@@ -389,10 +359,6 @@ impl Loader<'_> {
                     // Two files of an app can import one definition: it loads once.
                     if self.app.is_some() && !self.definitions.insert(file.clone()) { continue; }
                     *path = file.to_string_lossy().into_owned();
-                }
-                syntax::Item::Datasource { pos, .. } if role != Role::Root => {
-                    return Err(self.located(syntax::Error { pos: *pos,
-                        msg: "datasource settings are only allowed in the main schema".into() }));
                 }
                 syntax::Item::Model(m) => {
                     m.app = app_label.clone();
@@ -442,11 +408,7 @@ pub fn view_body_path(sqlite: bool, name: &str) -> PathBuf {
 /// (`public` on PostgreSQL, `main` on SQLite). The text comes from the override map first, then from disk.
 /// Returns the files it read.
 fn view_bodies(items: &mut [syntax::Item], loader: &Loader<'_>, database: Option<&crate::settings::DatabaseConfig>) -> Result<Vec<PathBuf>, String> {
-    let sqlite = match database {
-        Some(database) => database.dialect == crate::dialect::Dialect::Sqlite,
-        None => items.iter().any(|item| matches!(item, syntax::Item::Datasource { props, .. }
-            if props.iter().any(|(key, _, value)| key == "provider" && matches!(value, syntax::Value::Str(p) if p == "sqlite")))),
-    };
+    let sqlite = database.is_some_and(|database| database.dialect == crate::dialect::Dialect::Sqlite);
     let mut read = vec![];
     for item in items {
         let syntax::Item::Model(m) = item else { continue };
@@ -477,11 +439,16 @@ pub fn compile_installed_with_overrides(source: &str, origin: Option<&Path>, ins
     compile_project_overlay(source, origin, None, installed, overrides).map(|project| project.ir)
 }
 
+/// Compiles a schema for a host that holds no settings file: `database` holds the keys of the `[database]` table in TOML (`provider = "sqlite"`).
+pub fn compile_with_database(source: &str, database: &str) -> Result<SchemaIr, String> {
+    compile_project_with(source, None, &Installed::new().with_database(database)?).map(|project| project.ir)
+}
+
 pub fn compile_project(source: &str, origin: Option<&Path>) -> Result<CompiledProject, String> {
     compile_project_mode(source, origin, None, &Installed::new())
 }
 
-/// [`compile_project`] with the installed apps that `import "app:<name>"` reads.
+/// [`compile_project`] with the installed apps that the `"app:<name>"` entries of `[apps]` read.
 pub fn compile_project_with(source: &str, origin: Option<&Path>, installed: &Installed) -> Result<CompiledProject, String> {
     compile_project_mode(source, origin, None, installed)
 }
@@ -560,8 +527,8 @@ fn table_clashes(ir: &crate::ir::SchemaIr) -> Result<(), String> {
 
 /// `apps`: compile the apps of `installed.project` (the entry files) and not `source`. `origin` is then the anchor path of the project.
 fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<IdentityUpdate<'_>>, installed: &Installed, overrides: &std::collections::BTreeMap<PathBuf, String>, apps: bool) -> Result<CompiledProject, String> {
-    let mut loader = Loader { overrides, apps: &installed.apps, units: vec![], seen: Default::default(), active: vec![], locations: vec![], lines: 0, sourceless: origin.is_none(),
-        app: None, owners: Default::default(), definitions: Default::default(), root_block: None, current_label: String::new(), root_label: installed.root_label.clone(), owner_labels: Default::default() };
+    let mut loader = Loader { overrides, units: vec![], seen: Default::default(), active: vec![], locations: vec![], lines: 0, sourceless: origin.is_none(),
+        app: None, owners: Default::default(), definitions: Default::default(), root_block: None, current_label: String::new(), root_label: installed.root_label.clone() };
     let origin = origin.unwrap_or(Path::new("<schema>"));
     let (mut items, mut app_units) = if apps {
         expand_apps(&mut loader, installed)?
@@ -575,16 +542,6 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
         app_units.push(AppUnit { label, package: None, entry: origin.to_path_buf(), files,
             prefix: block.and_then(|b| b.prefix.clone()).unwrap_or_default(), managed: block.and_then(|b| b.managed),
             migrations: block.and_then(|b| b.migrations.as_ref()).map(|dir| origin.parent().unwrap_or(Path::new("")).join(dir)) });
-        // An `app:` import of the old form is an installed app of the project, named by its owner label.
-        let mut installed_labels: Vec<String> = vec![];
-        for unit in &loader.units {
-            if let Some(owner) = &unit.app { if !installed_labels.contains(owner) { installed_labels.push(owner.clone()); } }
-        }
-        for owner in installed_labels {
-            let files: Vec<PathBuf> = loader.units.iter().filter(|u| u.app.as_deref() == Some(owner.as_str())).map(|u| u.path.clone()).collect();
-            let label = loader.owner_labels.get(&owner).cloned().unwrap_or_else(|| owner.clone());
-            app_units.push(AppUnit { prefix: format!("{label}_"), label, package: Some(owner), entry: files[0].clone(), files, managed: None, migrations: None });
-        }
     }
     let sidecars = view_bodies(&mut items, &loader, installed.database.as_ref())?;
     let mut declared = std::collections::HashMap::new();
@@ -789,6 +746,23 @@ pub fn check(ir: SchemaIr) -> Result<(SchemaIr, Schema), String> {
 
 #[cfg(test)]
 mod tests;
+
+/// Test helpers: compile source text with the keys of a `[database]` table, as a settings file would set them.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    pub const PG: &str = "provider = \"postgresql\"";
+    pub const LITE: &str = "provider = \"sqlite\"";
+
+    pub fn provider(name: &str) -> String { format!("provider = \"{name}\"") }
+
+    pub fn compile_project(source: &str, database: &str) -> Result<CompiledProject, String> {
+        compile_project_with(source, None, &Installed::new().with_database(database)?)
+    }
+
+    pub fn compile(source: &str, database: &str) -> Result<SchemaIr, String> { compile_project(source, database).map(|project| project.ir) }
+}
 
 /// Explicit allocation is separate from compilation and usable without a compiled
 /// extension that needs identities. A schema without extension declarations gets the full

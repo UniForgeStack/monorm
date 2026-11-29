@@ -1,7 +1,3 @@
-datasource db {
-  provider = "sqlite"
-}
-
 model Post {
   id    Int     @id @default(autoincrement())
   title String

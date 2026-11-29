@@ -37,7 +37,7 @@ model Other {
 @pytest.mark.parametrize("provider", ["sqlite", "postgresql"])
 async def test_update_aggregates_share_only_their_relation_path(provider):
     registry = monorm.Registry()
-    models = monorm.loads(f'datasource db {{\n provider = "{provider}"\n}}\n' + SCHEMA, registry=registry)
+    models = monorm.loads(SCHEMA, registry=registry, database={"provider": provider})
     Parent, Child, Other = (models[name] for name in ("Parent", "Child", "Other"))
     try:
         db = await monorm.connect("sqlite://:memory:" if provider == "sqlite" else DATABASE_URL, registry=registry, default=False)

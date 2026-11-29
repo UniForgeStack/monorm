@@ -75,7 +75,7 @@ model Book {
 
 function models(source: string): Registry {
   const registry = new Registry();
-  loads(source, { registry });
+  loads(source, { database: { provider: "sqlite" }, registry });
   return registry;
 }
 
@@ -96,7 +96,7 @@ test("loads() builds models from schema text", () => {
 });
 
 test("schema errors name the line", () => {
-  assert.throws(() => loads("model Book {\n  id    BigInt @id\n  title Strin\n}", { registry: new Registry() }), (e: unknown) => e instanceof SchemaError && /<schema>:3:9: Book.title: unknown type Strin/.test(e.message));
+  assert.throws(() => loads("model Book {\n  id    BigInt @id\n  title Strin\n}", { database: { provider: "sqlite" }, registry: new Registry() }), (e: unknown) => e instanceof SchemaError && /<schema>:3:9: Book.title: unknown type Strin/.test(e.message));
 });
 
 test("the first migration", () => {
@@ -226,7 +226,7 @@ test("online makemigrations leaves a new table alone", () => {
 });
 
 test("online makemigrations changes nothing on sqlite", () => {
-  const source = 'datasource db { provider = "sqlite" }\n';
+  const source = '';
   const [on, off] = [join(tmp(), "on"), join(tmp(), "off")];
   mkdirSync(on);
   mkdirSync(off);
@@ -435,7 +435,7 @@ test("Node launcher converts native expressions offline and preserves pending ch
 
 // -- the destructive gate ---------------------------------------------------------------------------
 
-const GATE_SQLITE = 'datasource db { provider = "sqlite" }\n';
+const GATE_SQLITE = '';
 const GATE_KEEP = 'model Keep {\n  id BigInt @id @default(autoincrement())\n\n  @@map("keep")\n}\n';
 const GATE_SHOP = 'model Shop {\n  id   BigInt @id @default(autoincrement())\n  name String\n  note String?\n\n  @@map("shop")\n}\n';
 const GATE_TABLES = ["item", "shop", "venue", "keep", "ghost_done", "after_tx", "half", "extra", "monorm_migrations"];

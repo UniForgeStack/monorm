@@ -352,7 +352,7 @@ for (const provider of ["sqlite", "postgresql"]) {
 
   async function setup(): Promise<{ db: any; Reading: any; Item: any; Line: any; models: any }> {
     const registry = new Registry();
-    const models = loads(`datasource db {\n  provider = "${provider}"\n}\n${source}${provider === "sqlite" ? "" : arraySource}`, { registry });
+    const models = loads(`${source}${provider === "sqlite" ? "" : arraySource}`, { database: { provider: provider }, registry });
     const db = await connect(url!, { registry, default: false });
     await db.dropTables();
     await db.createTables();

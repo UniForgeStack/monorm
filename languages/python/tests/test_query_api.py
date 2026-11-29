@@ -281,8 +281,7 @@ async def test_bound_load_checks_its_input(clean):
         await monorm.of([alice]).load(Post.author)
 
 
-DECIMAL_KEYS = """datasource db { provider = "postgres" }
-model DecParent {
+DECIMAL_KEYS = """model DecParent {
   id Decimal @id @db.Decimal(10, 2)
   kids DecKid[]
   @@map("g6_dec_parents")
@@ -301,7 +300,7 @@ async def decimal_keys():
     from conftest import DATABASE_URL
 
     registry = monorm.Registry()
-    models = monorm.loads(DECIMAL_KEYS, registry=registry)
+    models = monorm.loads(DECIMAL_KEYS, registry=registry, database={"provider": "postgres"})
     db = await monorm.connect(DATABASE_URL, registry=registry, default=False)
     await db.drop_tables()
     await db.create_tables()
@@ -333,8 +332,7 @@ async def test_bound_load_decimal_key_to_one(decimal_keys):
 async def prefetch_databases():
     registry = monorm.Registry()
     models = monorm.loads(
-        """datasource db { provider = "sqlite" }
-model Author {
+        """model Author {
   id Int @id @default(autoincrement())
   name String
   books Book[]
@@ -346,7 +344,7 @@ model Book {
   author Author @relation(fields: [author_id], references: [id])
 }
 """,
-        registry=registry,
+        registry=registry, database={"provider": "sqlite"},
     )
     Author, Book = models["Author"], models["Book"]
     d1 = await monorm.connect("sqlite://:memory:", registry=registry, default=False)

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { connect, Decimal, loads, Registry } from "../src/index.js";
 import { DATABASE_URL } from "./helpers.js";
 
-const SQLITE = 'datasource db { provider = "sqlite" }\n';
+const SQLITE = '';
 const WHEN = new Date("2024-01-02T03:04:05.000Z");
 const LATER = new Date("2025-06-07T08:09:10.000Z");
 
@@ -46,7 +46,7 @@ for (const kind of ["postgres", "sqlite"] as const) {
     const scenario = (what: string, body: (S: Any, q: Any) => Promise<void>): void => {
       test(`nested patch expression ${what} (${kind}, ${model})`, async () => {
         const registry = new Registry();
-        const models = loads((sqlite ? SQLITE : "") + schema(sqlite), { registry }) as Any;
+        const models = loads((sqlite ? SQLITE : "") + schema(sqlite), { database: { provider: "sqlite" }, registry }) as Any;
         const db = await connect(sqlite ? "sqlite://:memory:" : DATABASE_URL, { registry, default: false, maxConnections: 2 });
         try {
           await db.dropTables();

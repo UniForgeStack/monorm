@@ -426,7 +426,7 @@ fn trigger_body(dialect: Dialect, statements: &[String]) -> String {
     }
 }
 
-/// True for an unmanaged model whose triggers the datasource trusts (`hard_delete_setting` is set, on any dialect): the extension adds no object to it.
+/// True for an unmanaged model whose triggers the `[database]` table trusts (`hard_delete_setting` is set, on any dialect): the extension adds no object to it.
 /// An unmanaged model with no such key is an error that names the key. A managed model, or an unknown one, is false.
 fn trusts_unmanaged(ir: &SchemaIr, model: &str) -> Result<bool, String> {
     if all_models(ir).iter().find(|m| m.identity() == model).is_none_or(|m| m.managed) { return Ok(false); }
@@ -483,7 +483,7 @@ pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {
     let hard = hard.as_str();
     let mut all_guards = vec![];
     for s in roles.iter().filter(|s| s.mode == Mode::Database && added.contains(&s.model)) {
-        // A key in the datasource says that the triggers of an unmanaged table already work: MonOrm adds no object to it.
+        // A key in `[database]` says that the triggers of an unmanaged table already work: MonOrm adds no object to it.
         // So it makes no cascade from this parent either.
         if trusts_unmanaged(ir, &s.model)? { continue; }
         // Children: soft-delete models, and the levels of a composed model with a soft-delete root, with a cascading foreign key to this model.

@@ -6,6 +6,7 @@ from urllib.parse import urlencode, urlsplit
 import pytest
 
 import monorm
+from _settings import load_project
 from monorm import admin
 
 from test_admin_field_permissions import grant
@@ -13,15 +14,10 @@ from test_admin_field_permissions import grant
 PG_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
 BASE = "/back/admin"
 API = f"{BASE}/api"
-ITEMS = f"{API}/resources/FrameItem"
+ITEMS = f"{API}/resources/main.FrameItem"
 EMBED = f"{API}/embeds/health"
 SPECIAL = "é /?#%&=+"
-SCHEMA = """datasource db {
-  provider = "%s"
-}
-import "app:monorm-auth" (prefix: "auth_")
-import "app:monorm-admin" (prefix: "admin_")
-
+SCHEMA = """
 model FrameOwner {
   id    Int @id
   name  String
@@ -42,10 +38,8 @@ model FrameItem {
 
 @pytest.fixture(params=["sqlite", "postgres"])
 async def world(request, tmp_path):
-    schema = tmp_path / "schema.prisma"
-    schema.write_text(SCHEMA % request.param)
     registry = monorm.Registry()
-    models = monorm.load(schema, registry=registry)
+    models = load_project(tmp_path, request.param, SCHEMA, registry=registry)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -79,7 +73,7 @@ def frame(url, **extra):
 
 
 def embed(**extra):
-    return {"resource": "shops.FrameItem", "lookup": "domain", "tab": "health_info", "ancestors": ["'self'"], **extra}
+    return {"resource": "main.FrameItem", "lookup": "domain", "tab": "health_info", "ancestors": ["'self'"], **extra}
 
 
 def build(world, options=None, resource=None):
@@ -203,7 +197,7 @@ async def test_frame_detail_and_embed_obey_permissions_and_scope(world, tmp_path
     (tmp_path / "summary.js").write_text("export const adminMajor = 1;")
     site.package("reports", tmp_path, tabs={"summary": {"module": "summary.js", "embeddable": True}})
     await site.sync_permissions(db)
-    reader = site.test_client(db, user={"key": await grant(db, models, "reader", ["admin.access", "admin.manage_frameitem"])})
+    reader = site.test_client(db, user={"key": await grant(db, models, "reader", ["admin.access", "main.manage_frameitem"])})
     denied = site.test_client(db, user={"key": await grant(db, models, "denied", ["admin.access"])})
     root = site.test_client(db, user={"is_superuser": True})
     root_detail = await root.get(f"{ITEMS}/1")
@@ -245,8 +239,8 @@ async def test_frame_relation_hop_needs_the_read_grant_of_the_target(world):
     _, models, db = world
     site = build(world, {"frame_origins": ["'self'"]}, {"frames": [{**frame("/identity?owner={owner.name}"), "name": "owner"}]})
     await site.sync_permissions(db)
-    see = ["admin.access", "admin.manage_frameitem", "admin.see_owner_name"]
+    see = ["admin.access", "main.manage_frameitem", "main.see_owner_name"]
     hopper = site.test_client(db, user={"key": await grant(db, models, "hopper", see)})
-    linked = site.test_client(db, user={"key": await grant(db, models, "linked", [*see, "admin.manage_frameowner"])})
+    linked = site.test_client(db, user={"key": await grant(db, models, "linked", [*see, "main.manage_frameowner"])})
     assert (await hopper.get(f"{ITEMS}/1")).json()["frames"][0]["url"] is None
     assert (await linked.get(f"{ITEMS}/1")).json()["frames"][0]["url"] == "/identity?owner=Private+owner"

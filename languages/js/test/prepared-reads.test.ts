@@ -68,7 +68,7 @@ const urlOf = (provider: string) => (provider === "sqlite" ? "sqlite://:memory:"
 async function openDb(provider: string, source = KINDS): Promise<{ db: Database; models: Record<string, Any> }> {
   if (provider === "sqlite") source = source.replace("  price Decimal\n", "");
   const registry = new Registry();
-  const models = loads(`datasource db {\n  provider = "${provider}"\n}\n${source}`, { registry }) as Record<string, Any>;
+  const models = loads(`${source}`, { database: { provider: provider }, registry }) as Record<string, Any>;
   const db = await connect(urlOf(provider)!, { registry, default: false });
   await db.dropTables();
   await db.createTables();

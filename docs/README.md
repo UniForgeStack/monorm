@@ -27,6 +27,7 @@ Start with the runnable [quickstart](../examples/quickstart) (Python and TypeScr
 | [pydantic.md](guides/pydantic.md) | Python: validate instances with Pydantic `from_attributes`, partial instances, relations, FastAPI |
 | [from-prisma-client-python.md](guides/from-prisma-client-python.md) | Move from Prisma Client Python: the same `schema.prisma`, the schema changes, and the query API side by side |
 | [django-coexistence.md](guides/django-coexistence.md) | A Django service that adopts monorm models: Django keeps staff login, sessions and `request.user`; no bridge; the auth app verifies Django hashes |
+| [apps.md](guides/apps.md) | Apps: list, name, move and split them; one model name in two apps; installed apps; the old forms that are errors |
 | [reference-loading.md](contracts/reference-loading.md) | The `reference-loading` Cargo feature, hidden helper keys and the adapter rules |
 | [language-bindings.md](contracts/language-bindings.md) | Add a language: what the engine owns, what a binding owns, the API contract and the steps |
 
@@ -54,7 +55,7 @@ Protected writes, client defaults, cursor pagination and the N+1 finder are core
 
 ## Apps
 
-An app is a schema that you import with `import "app:<name>"`, and a package for each language ([schema.md](schema/schema.md#apps)).
+An app is an entry in `[apps]`: a schema file, and for an installed app a package for each language ([apps guide](guides/apps.md), [schema.md](schema/schema.md#apps)).
 
 | App | What |
 |---|---|

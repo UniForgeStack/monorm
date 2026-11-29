@@ -11,11 +11,11 @@ import { useDatabase, otherDatabase, DATABASE_URL } from './helpers.js';
 
 useDatabase();
 
-const SQLITE = 'datasource db { provider = "sqlite" }\nmodel Item {\n  id Int @id @default(autoincrement())\n}\n';
+const SQLITE = 'model Item {\n  id Int @id @default(autoincrement())\n}\n';
 
 async function sqliteDb() {
   const registry = new Registry();
-  loads(SQLITE, { registry });
+  loads(SQLITE, { database: { provider: "sqlite" }, registry });
   return connect('sqlite://:memory:', { registry, default: false });
 }
 
@@ -41,7 +41,7 @@ test('onCommit runs after the outer commit, and a rolled-back savepoint drops it
 
 async function twoSqliteFiles() {
   const registry = new Registry();
-  const { Item } = loads(SQLITE, { registry }) as any;
+  const { Item } = loads(SQLITE, { database: { provider: "sqlite" }, registry }) as any;
   const dir = mkdtempSync(join(tmpdir(), 'monorm-s6-'));
   const dbs = [await connect(`sqlite://${join(dir, 'a.db')}`, { registry, default: false }), await connect(`sqlite://${join(dir, 'b.db')}`, { registry, default: false })];
   for (const db of dbs) await db.createTables();
@@ -248,7 +248,7 @@ test('a session lock is refused when the URL has pgbouncer=true', async () => {
 
 test('a sqlite URL refuses the pgbouncer flag', async () => {
   const registry = new Registry();
-  loads(SQLITE, { registry });
+  loads(SQLITE, { database: { provider: "sqlite" }, registry });
   await assert.rejects(connect('sqlite://:memory:?pgbouncer=true', { registry, default: false }), /pgbouncer/);
 });
 

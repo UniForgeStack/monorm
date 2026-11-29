@@ -8,9 +8,11 @@ The MonOrm snippets ran on SQLite (measured, 2026-10-30, the worktree build of 0
 
 ## The schema
 
-Keep the file.
-A `generator client { provider = "prisma-client-py" }` block and `url = env("DATABASE_URL")` load without an error.
-MonOrm ignores the generator block, and it ignores `url`: the URL comes from `monorm.connect(url)` (or `MONORM_DATABASE_URL` for the CLI).
+Keep the file, with one change: remove the `datasource db { ... }` block.
+MonOrm reports it as an error ("datasource is not a schema block; put provider and the other keys under [database] in <settings file>").
+The provider goes under `[database]` in `monorm.toml` (`provider = "sqlite"`; PostgreSQL is the default), and the URL comes from `monorm.connect(url)` (or `MONORM_DATABASE_URL` for the CLI).
+A `generator client { provider = "prisma-client-py" }` block loads without an error, and MonOrm ignores it.
+A project that still runs Prisma Client Python needs the datasource block for Prisma, so it keeps a copy of the schema for MonOrm.
 
 | Prisma Client Python schema | MonOrm |
 |---|---|
@@ -28,11 +30,6 @@ Existing rows keep their `cuid` values: a `String` column holds them, and only n
 ```prisma file=schema.prisma
 generator client {
   provider = "prisma-client-py"
-}
-
-datasource db {
-  provider = "sqlite"
-  url      = env("DATABASE_URL")
 }
 
 model User {
@@ -57,7 +54,7 @@ MonOrm loads the schema when the program starts, with no generation step:
 ```python run
 import monorm
 
-models = monorm.load("schema.prisma")
+models = monorm.load("schema.prisma", database={"provider": "sqlite"})
 User, Post = models["User"], models["Post"]
 db = await monorm.connect("sqlite://:memory:")
 await db.create_tables()

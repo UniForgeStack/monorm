@@ -1,4 +1,4 @@
-//! The admin app (and the auth app of `auth.prisma`) as a labelled app of a test project: `import "app:monorm-admin"` gives its models the identities `admin.<Name>`.
+//! A test project: the test source is the app `main`, and the installed packages (the admin app, the auth app of `auth.prisma`, the shop app) are labelled apps; admin models have the identities `admin.<Name>`.
 #![allow(dead_code)]
 use monorm_core::dsl::{self, Installed};
 use monorm_core::ir::SchemaIr;
@@ -7,10 +7,36 @@ pub const ADMIN: &str = "import \"app:monorm-admin\"\n";
 pub const SHOP: &str = "import \"app:monorm-shop\"\n";
 pub const ADMIN_AUTH: &str = "import \"app:monorm-admin\"\nimport \"app:monorm-auth\"\n";
 
-pub fn compile(source: &str) -> Result<SchemaIr, String> {
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/admin/schema.prisma");
-    let auth = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/common/auth.prisma");
-    let shop = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/common/shop.prisma");
-    let installed = Installed::from([("monorm-admin".to_owned(), file), ("monorm-auth".to_owned(), auth), ("monorm-shop".to_owned(), shop)]);
-    dsl::compile_project_with(source, None, &installed).map(|project| project.ir)
+/// The keys of the `[database]` table that a test project sets.
+pub const SQLITE: &str = "provider = \"sqlite\"";
+pub const PG: &str = "provider = \"postgresql\"";
+
+/// Compiles `source` as the entry file of the project app `main`. Each `import "app:<package>"` line of a test
+/// source stands for an `[apps]` entry of that installed package; the entry file never holds the line.
+pub fn compile(source: &str, database: &str) -> Result<SchemaIr, String> {
+    use monorm_core::settings::{AppEntry, AppSource};
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let packages = [("monorm-admin", "admin", root.join("../../apps/admin/schema.prisma")), ("monorm-auth", "auth", root.join("tests/common/auth.prisma")), ("monorm-shop", "shop", root.join("tests/common/shop.prisma"))];
+    let mut body = String::new();
+    let mut apps = vec![];
+    for line in source.lines() {
+        match line.trim().strip_prefix("import \"app:").and_then(|rest| rest.strip_suffix('"')) {
+            Some(package) => {
+                let (name, label, _) = packages.iter().find(|p| p.0 == package).ok_or_else(|| format!("no test package {package}"))?;
+                apps.push(AppEntry { label: (*label).to_owned(), source: AppSource::Installed((*name).to_owned()), prefix: None, managed: None, migrations: None });
+            }
+            None => { body.push_str(line); body.push('\n'); }
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("monorm-admin-test-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let entry = dir.join("main.prisma");
+    std::fs::write(&entry, body).map_err(|e| e.to_string())?;
+    // An empty label keeps the plain model names that the admin tests write; the installed apps keep their labels.
+    apps.insert(0, AppEntry { label: String::new(), source: AppSource::Path(entry.clone()), prefix: None, managed: None, migrations: None });
+    let installed = Installed::from(packages.iter().map(|p| (p.0.to_owned(), p.2.clone())).collect::<std::collections::BTreeMap<_, _>>()).with_database(database)?.with_apps(apps);
+    let out = dsl::compile_project_file_with(&entry, &installed).map(|project| project.ir);
+    let _ = std::fs::remove_dir_all(&dir);
+    out
 }

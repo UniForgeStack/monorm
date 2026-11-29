@@ -45,7 +45,7 @@ _skippable: dict[Database, frozenset[str]] = {}
 # The `scope.<name>` values of default filters.
 _scope: ContextVar[dict[str, Any]] = ContextVar("monorm_scope", default={})
 _value_bypass: set[Database] = set()  # the databases whose bypass is one value for all keys
-_list_form: set[Database] = set()  # the databases whose datasource sets `scope_prefix`: a key may hold a list
+_list_form: set[Database] = set()  # the databases whose `[database]` table sets `scope_prefix`: a key may hold a list
 # For each open database: the scope keys its schema reads or writes. `scope()` accepts these only.
 _declared: dict[Database, frozenset[str] | None] = {}  # None: a hook reads the scope, so any key is valid
 # For each database with an open transaction: the on_commit callbacks of the innermost one.
@@ -176,7 +176,7 @@ class Database:
     def _with_settings(self, engine: _native.Engine, *, hard: bool = False) -> _native.Engine:
         """``engine`` with the database settings of the current blocks: the keys of
         `unscoped()`, the extensions of `skip_triggers()` and, for a hard delete (``hard``),
-        the `hard_delete_setting` of the datasource. Inside a Postgres transaction it
+        the `hard_delete_setting` of the `[database]` table. Inside a Postgres transaction it
         is always an engine with settings, so that a setting that a block no longer sets
         is reset before the next statement."""
         names: list[str] = []
@@ -764,7 +764,7 @@ def scope(**values: Any) -> AbstractContextManager[None]:
     whose default filter reads a value that no enclosing ``scope()`` sets raises
     ``QueryError``. Inner values replace outer ones; tasks started in the block get them.
 
-    A key takes a list of values (``scope(shop=[1, 2])``) when the datasource sets ``scope_prefix``;
+    A key takes a list of values (``scope(shop=[1, 2])``) when the `[database]` table sets ``scope_prefix``;
     a read then matches the rows of any of them, and a write needs a cell that is one of them.
 
     Raises ``ValueError`` for a key that no open database's schema declares, for ``None``, for an
@@ -796,7 +796,7 @@ def unscoped(*keys: str) -> AbstractContextManager[None]:
     database. A write that needs a key that is neither open nor set raises :class:`~monorm.ScopeMissing`.
 
     Needs at least one key, and each key must be declared by the schema of an open database
-    (``ValueError`` otherwise). With no key it opens every key, for a database whose datasource
+    (``ValueError`` otherwise). With no key it opens every key, for a database whose `[database]` table
     sets ``scope_bypass``. A nested block adds its keys to those of the outer block. With
     ``scope_bypass`` a statement raises ``ValueError`` when the open keys are not all keys."""
     _need_app_module("unscoped")
@@ -865,7 +865,7 @@ def check_scope(values: Mapping[str, Any]) -> None:
             raise ValueError(f"scope({key}=None): a scope value is never None; leave the key out to set no value")
         if isinstance(value, (list, tuple, set, frozenset)):
             if _declared and not _list_form:
-                raise ValueError(f"scope({key}=[...]): a list of values needs scope_prefix in the datasource; a scope key takes one value")
+                raise ValueError(f"scope({key}=[...]): a list of values needs scope_prefix in [database]; a scope key takes one value")
             texts = [_setting_text(v) for v in value]
             if any(v is None for v in value):
                 raise ValueError(f"scope({key}=...): a scope value is never None; leave the item out")

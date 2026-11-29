@@ -1,4 +1,5 @@
 // Frame and embed configuration and requests on SQLite and PostgreSQL.
+import { writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,12 +15,7 @@ const API = `${BASE}/api`;
 const ITEMS = `${API}/resources/FrameItem`;
 const EMBED = `${API}/embeds/health`;
 const SPECIAL = "é /?#%&=+";
-const schema = (provider: string) => `datasource db {
-  provider = "${provider}"
-}
-import "app:auth" (prefix: "auth_")
-import "app:admin" (prefix: "admin_")
-
+const schema = (provider: string) => `
 model FrameOwner {
   id    Int @id
   name  String
@@ -50,10 +46,9 @@ async function withWorld(provider: string, run: (world: World) => Promise<void>)
   let db: Database | undefined;
   try {
     writeFileSync(join(dir, "package.json"), "{}");
-    const path = join(dir, "schema.prisma");
-    writeFileSync(path, schema(provider));
+    writeFileSync(join(dir, "schema.prisma"), schema(provider));
     const registry = new Registry();
-    const models = load(path, { registry }) as unknown as Record<string, Loose>;
+    const models = load(writeSettings(dir), { database: { provider: provider }, registry }) as unknown as Record<string, Loose>;
     try {
       db = await connect(provider === "sqlite" ? "sqlite://:memory:" : PG_URL, { registry, default: false });
     } catch (error) {

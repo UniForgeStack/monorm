@@ -37,9 +37,13 @@ CHECK = (
 )
 
 
+SQLITE = "// sqlite\n"  # marks a source that loads as SQLite
+
+
 def models(source: str) -> Registry:
     reg = Registry()
-    monorm.loads(source, registry=reg)
+    provider = "sqlite" if source.startswith(SQLITE) else "postgresql"
+    monorm.loads(source.removeprefix(SQLITE), registry=reg, database={"provider": provider})
     return reg
 
 
@@ -133,7 +137,7 @@ def test_a_second_make_after_a_check_change_finds_nothing(tmp_path):
 
 
 def test_a_second_make_on_sqlite_finds_nothing(tmp_path):
-    source = 'datasource db { provider = "sqlite" }\n' + V1
+    source = SQLITE + V1
     assert Migrations(tmp_path, models(source)).make()
     assert Migrations(tmp_path, models(source)).make() is None
 
@@ -174,7 +178,6 @@ model Shop {
 JSON_V2 = JSON_V1.replace("  lat Float\n", "  lat Float\n  alt Float @default(0)\n").replace(
     "  city String\n", '  city String\n  zip  String @default("0")\n'
 )
-SQLITE = 'datasource db { provider = "sqlite" }\n'
 
 
 def test_a_new_required_json_subfield_with_a_default_fills_the_rows_that_lack_it(tmp_path):
@@ -553,7 +556,7 @@ def seen(rows):
 async def connected(dialect, source, tmp_path):
     """A connection, bound to the models of `source`, on a database that outlives the connection."""
     registry = Registry()
-    classes = monorm.loads(source, registry=registry)
+    classes = monorm.loads(source.removeprefix(SQLITE), registry=registry, database={"provider": "sqlite" if dialect == "sqlite" else "postgresql"})
     url = f"sqlite://{tmp_path / 'live.db'}" if dialect == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False, max_connections=2)

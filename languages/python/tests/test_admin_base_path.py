@@ -7,6 +7,7 @@ import os
 import pytest
 
 import monorm
+from _settings import load_project
 from monorm import admin
 from monorm_auth import UserMethods, UserQueries, make_password
 
@@ -14,19 +15,13 @@ PG_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@l
 SECRET_A = "a" * 40
 SECRET_B = "b" * 40
 SU = {"is_superuser": True}
-SCHEMA = """datasource db {
-  provider = "%s"
-}
-import "app:monorm-auth" (prefix: "auth_")
-import "app:monorm-admin" (prefix: "admin_")
-"""
+SCHEMA = """"""
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
 async def world(request, tmp_path):
-    (tmp_path / "schema.prisma").write_text(SCHEMA % request.param)
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"auth.User": UserMethods})
+    models = load_project(tmp_path, request.param, SCHEMA, registry=registry, model_methods={"auth.User": UserMethods})
     monorm.use_query_set(models["auth.User"], UserQueries)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:

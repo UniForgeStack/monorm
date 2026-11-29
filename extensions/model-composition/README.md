@@ -11,11 +11,9 @@ The Rust crate is `monorm-composition` (`publish = false`; the directory is `mod
 
 ## Smallest example
 
-```prisma
-datasource db {
-  provider = "sqlite"
-}
+With `[database] provider = "sqlite"` in the settings file (or `database={"provider": "sqlite"}` in `loads`):
 
+```prisma
 model Person {
   id   Int    @id @default(autoincrement())
   name String

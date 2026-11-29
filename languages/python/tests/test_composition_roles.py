@@ -38,10 +38,8 @@ model Manager {{
 
 
 async def connect(dialect: str, source: str) -> tuple[monorm.Database, dict]:
-    if dialect == "sqlite":
-        source = 'datasource db { provider = "sqlite" }\n' + source
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": "sqlite" if dialect == "sqlite" else "postgresql"})
     url = "sqlite://:memory:" if dialect == "sqlite" else os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
     db = await monorm.connect(url, registry=registry, default=False)
     await db.drop_tables()
@@ -138,7 +136,7 @@ model Employee {{
 }}
 """
     with pytest.raises(Exception, match="declare it on Person"):
-        monorm.loads('datasource db {\n provider = "sqlite"\n}\n' + source, registry=monorm.Registry())
+        monorm.loads(source, registry=monorm.Registry(), database={"provider": "sqlite"})
 
 
 async def watch(db):

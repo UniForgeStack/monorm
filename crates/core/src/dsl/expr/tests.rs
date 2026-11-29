@@ -38,10 +38,6 @@ model Author {
 "#;
 
 const SQLITE: &str = r#"
-datasource db {
-  provider = "sqlite"
-}
-
 model Post {
   id    BigInt @id
   title String
@@ -75,7 +71,7 @@ fn error_on(model: &str, context: Context, text: &str) -> Error {
 }
 
 fn sqlite_error(text: &str) -> Error {
-    error_in(&compile(SQLITE, None).unwrap_or_else(|e| panic!("{e}")), "Post", Context::Check, text)
+    error_in(&crate::dsl::test_support::compile(SQLITE, crate::dsl::test_support::LITE).unwrap_or_else(|e| panic!("{e}")), "Post", Context::Check, text)
 }
 
 #[test]

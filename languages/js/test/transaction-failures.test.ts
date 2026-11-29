@@ -235,8 +235,7 @@ for (const applicationError of [false, true]) {
     }));
 }
 
-const followSource = `datasource db { provider = "sqlite" }
-model Person {
+const followSource = `model Person {
   id Int @id @default(autoincrement())
   name String
   following Person[] @relation(through: Follow, through_fields: [follower, followee])
@@ -277,7 +276,7 @@ async function runLinked(body: (c: Linked) => Promise<void>): Promise<void> {
     links: async () => (await PostTag.objects.all()).map((l) => l.tagId),
   });
   const registry = new Registry();
-  const models = loads(followSource, { registry }) as Record<string, any>;
+  const models = loads(followSource, { database: { provider: "sqlite" }, registry }) as Record<string, any>;
   const lite = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await lite.createTables();

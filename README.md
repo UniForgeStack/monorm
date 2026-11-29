@@ -173,7 +173,7 @@ npm install monorm@npm:@ufstack/monorm
 
 The `monorm[postgres]` and `monorm[sqlite]` extras are gone: the wheel has both drivers.
 Two copies of one extension id stop the load with the error "installed twice", which names the package to uninstall.
-In a schema, `import "app:monorm-auth"` is the Python name of the auth app and `import "app:auth"` is the Node name.
+In `[apps]`, `auth = "app:monorm-auth"` is the Python name of the auth app and `auth = "app:auth"` is the Node name.
 Change the imports in your code from `@ufstack/monorm` to `monorm` and from `@ufstack/monorm-<name>` to `monorm/extensions/<name>`.
 
 You need `uv`, Rust (`cargo`), and Node 20.19+ or 22.12+ (or Bun) for the TypeScript package.

@@ -5,16 +5,13 @@ import os
 import pytest
 
 import monorm
+from _settings import load_project
 from artifact_caps import has_extension
 from monorm import admin
 
 PG_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
 
-SCHEMA = """datasource db {
-  provider = "%(provider)s"
-}
-import "app:monorm-admin" (prefix: "admin_")
-
+SCHEMA = """
 model FBook {
   id    Int     @id @default(autoincrement())
   title String  @db.VarChar(20)
@@ -25,11 +22,7 @@ model FBook {
 }
 """
 
-GUARDED = """datasource db {
-  provider = "%(provider)s"
-}
-import "app:monorm-admin" (prefix: "admin_")
-
+GUARDED = """
 model FGuard {
   id    Int    @id @default(autoincrement())
   title String @db.VarChar(20)
@@ -39,13 +32,12 @@ model FGuard {
 """
 
 SU = {"key": 1, "is_superuser": True}
-BOOKS = "/admin/api/resources/FBook"
+BOOKS = "/admin/api/resources/main.FBook"
 
 
 async def open_world(provider, tmp_path, schema):
-    (tmp_path / "schema.prisma").write_text(schema % {"provider": provider})
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry)
+    models = load_project(tmp_path, provider, schema, apps=("admin",), registry=registry)
     url = "sqlite://:memory:" if provider == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -72,7 +64,7 @@ def site_of(registry, models, config, **options):
 
 
 def form_of(meta, name):
-    resource = next(r for r in meta["resources"] if r["name"] == "FBook")
+    resource = next(r for r in meta["resources"] if r["name"] == "main.FBook")
     return resource, {f["name"]: f for f in resource["form"]}
 
 
@@ -84,7 +76,7 @@ async def test_sections_and_widgets_reach_the_form_metadata(world):
     }
     site = site_of(registry, models, config, widgets={"String": "email"})
     meta = (await site.test_client(db, user=SU).get("/admin/api/resources")).json()
-    resource, fields = form_of(meta, "FBook")
+    resource, fields = form_of(meta, "main.FBook")
     assert resource["sections"]["create"][0] == {"title": "Main", "fields": ["title", "pages"], "collapsed": False, "other": False}
     assert resource["sections"]["create"][1]["title"] is None and "blurb" in resource["sections"]["create"][1]["fields"]
     assert resource["sections"]["create"][1]["other"] is True
@@ -99,7 +91,7 @@ async def test_only_the_added_section_is_marked_other_and_an_author_untitled_sec
     registry, models, db = world
     config = {"form": [{"title": "Main", "fields": ["title"]}, {"fields": ["pages"]}]}
     meta = (await site_of(registry, models, config).test_client(db, user=SU).get("/admin/api/resources")).json()
-    resource, _ = form_of(meta, "FBook")
+    resource, _ = form_of(meta, "main.FBook")
     for part in ("create", "edit"):
         main, untitled, rest = resource["sections"][part]
         assert (main["other"], untitled["other"], rest["other"]) == (False, False, True)
@@ -109,7 +101,7 @@ async def test_only_the_added_section_is_marked_other_and_an_author_untitled_sec
 async def test_a_read_only_field_is_a_422_on_create_and_on_update_and_nothing_is_written(world):
     registry, models, db = world
     client = site_of(registry, models, {"readonly": ["pages"]}).test_client(db, user=SU)
-    _, fields = form_of((await client.get("/admin/api/resources")).json(), "FBook")
+    _, fields = form_of((await client.get("/admin/api/resources")).json(), "main.FBook")
     assert fields["pages"]["readonly"] is True and fields["title"]["readonly"] is False
     r = await client.post(BOOKS, json={"set": {"title": "T", "pages": 5}})
     assert (r.status, r.json()["fields"]["pages"]) == (422, ["This field is read-only."]), r.text
@@ -149,12 +141,12 @@ async def test_the_form_module_comes_back_to_staff_as_javascript(world, tmp_path
     module = tmp_path / "form.js"
     module.write_text("export default (React) => function Form() { return null; };")
     client = site_of(registry, models, {"form_component": str(module)}).test_client(db, user=SU)
-    assert form_of((await client.get("/admin/api/resources")).json(), "FBook")[0]["form_component"] is True
-    r = await client.get("/admin/api/forms/FBook")
+    assert form_of((await client.get("/admin/api/resources")).json(), "main.FBook")[0]["form_component"] is True
+    r = await client.get("/admin/api/forms/main.FBook")
     assert r.status == 200 and "export default" in r.text
-    assert (await site_of(registry, models, {"form_component": str(module)}).test_client(db).get("/admin/api/forms/FBook")).status == 401
+    assert (await site_of(registry, models, {"form_component": str(module)}).test_client(db).get("/admin/api/forms/main.FBook")).status == 401
     plain = site_of(registry, models, {}).test_client(db, user=SU)
-    assert (await plain.get("/admin/api/forms/FBook")).status == 404
+    assert (await plain.get("/admin/api/forms/main.FBook")).status == 404
 
 
 @pytest.mark.skipif(not has_extension("monorm.locking"), reason="requires locking")
@@ -166,7 +158,7 @@ async def test_a_read_only_guard_field_is_still_compared_and_never_written(provi
         site = admin.Admin(registry)
         site.register(models["FGuard"], {"readonly": ["version"]})
         client = site.test_client(db, user=SU)
-        url = "/admin/api/resources/FGuard/1"
+        url = "/admin/api/resources/main.FGuard/1"
         r = await client.patch(url, json={"set": {"version": 9}, "loaded": {"version": 0}})
         assert (r.status, r.json()["fields"]["version"]) == (422, ["This field is read-only."]), r.text
         r = await client.patch(url, json={"set": {"title": "Two"}, "loaded": {"title": "One", "version": 5}})

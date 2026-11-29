@@ -8,10 +8,6 @@ import { native } from "../src/native.js";
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 
 const SOURCE = `
-datasource db {
-  provider = "%(provider)s"
-}
-
 model AdmAuthor {
   id    BigInt   @id @default(autoincrement())
   name  String
@@ -36,7 +32,7 @@ const SU = { is_superuser: true };
 const PROVIDERS = ["sqlite", "postgres"] as const;
 
 function source(provider: string): string {
-  return SOURCE.replace("%(provider)s", provider).replace("%(decimal)s", provider === "postgres" ? "Decimal" : "Float");
+  return SOURCE.replace("%(decimal)s", provider === "postgres" ? "Decimal" : "Float");
 }
 
 // Models are loose here: the columns are reached by name.
@@ -44,7 +40,7 @@ type Loose = any;
 
 async function world(provider: (typeof PROVIDERS)[number], run: (w: { site: Admin; db: Awaited<ReturnType<typeof connect>>; Author: Loose; Post: Loose }) => Promise<void>): Promise<void> {
   const registry = new Registry();
-  const classes = loads(source(provider), { registry }) as Record<string, Loose>;
+  const classes = loads(source(provider), { database: { provider }, registry }) as Record<string, Loose>;
   const db = await connect(provider === "sqlite" ? "sqlite://:memory:" : PG_URL, { registry, default: false });
   try {
     await db.dropTables();
@@ -137,14 +133,14 @@ for (const provider of PROVIDERS) {
 
 test("the native site rejects an unknown field", () => {
   const registry = new Registry();
-  loads(source("sqlite"), { registry });
+  loads(source("sqlite"), { database: { provider: "sqlite" }, registry });
   const config = '{"resources":[{"model":"AdmPost","list":{"columns":["nope"]}}]}';
   assert.throws(() => native().adminSite(registry.native(), config), /nope/);
 });
 
 test("a column of another model is refused", () => {
   const registry = new Registry();
-  const classes = loads(source("sqlite"), { registry }) as Record<string, Loose>;
+  const classes = loads(source("sqlite"), { database: { provider: "sqlite" }, registry }) as Record<string, Loose>;
   const site = new Admin(registry);
   site.register(classes["AdmPost"], { list: { columns: [classes["AdmAuthor"].name] } });
   assert.throws(() => site.check(), (e: Error) => e instanceof AdminConfigError && /not to AdmPost/.test(e.message));
@@ -152,7 +148,7 @@ test("a column of another model is refused", () => {
 
 test("a model registers once", () => {
   const registry = new Registry();
-  const classes = loads(source("sqlite"), { registry }) as Record<string, Loose>;
+  const classes = loads(source("sqlite"), { database: { provider: "sqlite" }, registry }) as Record<string, Loose>;
   const site = new Admin(registry);
   site.register(classes["AdmPost"]);
   assert.throws(() => site.register(classes["AdmPost"]), /already registered/);

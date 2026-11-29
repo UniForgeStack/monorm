@@ -8,17 +8,14 @@ import uuid
 import pytest
 
 import monorm
+from _settings import load_project
 from monorm import admin, param
 from monorm.adapters import register_field_adapter
 from monorm.errors import ValidationError, VersionConflict
 
 PG_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
 
-SCHEMA = """datasource db {
-  provider = "%(provider)s"
-}
-import "app:monorm-admin" (prefix: "admin_")
-
+SCHEMA = """
 model SNote {
   id    Int    @id @default(autoincrement())
   owner Int    @default(1)
@@ -47,16 +44,15 @@ model SBig {
 }
 """
 
-NOTES = "/admin/api/resources/SNote"
-LOCKED = "/admin/api/resources/SLocked"
+NOTES = "/admin/api/resources/main.SNote"
+LOCKED = "/admin/api/resources/main.SLocked"
 SU = {"key": 1, "is_superuser": True}
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
 async def world(request, tmp_path):
-    (tmp_path / "schema.prisma").write_text(SCHEMA % {"provider": request.param})
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry)
+    models = load_project(tmp_path, request.param, SCHEMA, apps=("admin",), registry=registry)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -367,7 +363,7 @@ async def test_a_service_is_a_plain_function_that_a_unit_test_calls_with_no_admi
     made = await config["create"](ctx, {"title": "Unit"})  # no admin: the context is built by hand
     assert (made.owner, made.title) == (7, "Unit")
     rows = await audit(db, models)
-    assert [(r.user_key, r.action, r.resource, r.record_key) for r in rows] == [("7", "service", "SNote", str(made.id))]
+    assert [(r.user_key, r.action, r.resource, r.record_key) for r in rows] == [("7", "service", "main.SNote", str(made.id))]
     assert rows[0].changes["request_id"] == "r1"
 
 
@@ -424,9 +420,9 @@ async def test_a_service_audit_on_a_key_that_needs_escaping_gets_the_rust_key_te
     site.register(code, {"create": create, "update": update})
     client = site.test_client(db, user=SU)
     for key in ("a b", "a,b"):
-        r = await client.post("/admin/api/resources/SCode", json={"set": {"code": key, "note": "n"}})
+        r = await client.post("/admin/api/resources/main.SCode", json={"set": {"code": key, "note": "n"}})
         assert r.status == 201, r.text
-        r = await client.patch(f"/admin/api/resources/SCode/{r.json()['key']}", json={"set": {"note": "m"}, "loaded": {"note": "n"}})
+        r = await client.patch(f"/admin/api/resources/main.SCode/{r.json()['key']}", json={"set": {"note": "m"}, "loaded": {"note": "n"}})
         assert r.status == 200, r.text
     rows = await audit(db, models)
     assert [(a.action, a.record_key) for a in rows] == [("create", "a%20b"), ("update", "a%20b"), ("create", "a%2Cb"), ("update", "a%2Cb")]
@@ -445,7 +441,7 @@ async def test_a_bigint_value_sent_as_a_string_reaches_the_service_as_an_int(wor
     site = admin.Admin(registry)
     site.register(big, {"create": create})
     client = site.test_client(db, user=SU)
-    r = await client.post("/admin/api/resources/SBig", json={"set": {"big": "9007199254740993"}})
+    r = await client.post("/admin/api/resources/main.SBig", json={"set": {"big": "9007199254740993"}})
     assert r.status == 201, r.text
     assert seen["big"] == 9007199254740993
 
@@ -472,8 +468,8 @@ async def test_a_route_audit_gets_the_rust_key_text_of_the_model_of_its_record(w
     rows = await audit(db, models)
     children = [str(n.id) for n in await models["SNote"].objects.using(db).filter(models["SNote"].title == "child").order_by(models["SNote"].id)]
     assert [(a.action, a.resource, a.record_key) for a in rows] == [
-        ("service", "SCode", "a%20b"), ("service", "SNote", children[0]), ("service", "", ""),
-        ("service", "SCode", "a%2Cb"), ("service", "SNote", children[1]), ("service", "", ""),
+        ("service", "main.SCode", "a%20b"), ("service", "main.SNote", children[0]), ("service", "", ""),
+        ("service", "main.SCode", "a%2Cb"), ("service", "main.SNote", children[1]), ("service", "", ""),
     ]
 
 
@@ -488,7 +484,7 @@ async def test_a_bigint_value_that_is_not_a_number_is_a_422_that_names_the_field
 
     site = admin.Admin(registry)
     site.register(big, {"create": create})
-    r = await site.test_client(db, user=SU).post("/admin/api/resources/SBig", json={"set": {"big": "abc"}})
+    r = await site.test_client(db, user=SU).post("/admin/api/resources/main.SBig", json={"set": {"big": "abc"}})
     assert r.status == 422, r.text
     assert r.json()["fields"]["big"] == ["Must be a whole number"]
     assert calls == []
@@ -509,4 +505,4 @@ async def test_ctx_audit_of_a_record_of_another_model_writes_the_key_of_that_mod
     r = await client.post(NOTES, json={"set": {"title": "Made"}})
     assert r.status == 201, r.text
     (row,) = await audit(db, models)
-    assert (row.resource, row.record_key) == ("SCode", "c-1")
+    assert (row.resource, row.record_key) == ("main.SCode", "c-1")

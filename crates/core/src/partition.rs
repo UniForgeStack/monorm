@@ -204,12 +204,13 @@ default = true
             (LIST.replace("values = [\"a\"]", "default = true"), "second default"),
             (LIST.replace("@@partition(list: [kind])", ""), "has no @@partition"),
             (LIST.split("partition reward_a").next().unwrap().to_owned(), "no partition"),
-            (format!("datasource db {{ provider = \"sqlite\" }}\n{LIST}"), "requires PostgreSQL"),
             (LIST.replace("of = Reward", "of = Unknown"), "unknown or cyclic"),
         ] {
             let error = dsl::compile(&source, None).unwrap_err();
             assert!(error.contains(message), "wanted {message}: {error}");
         }
+        let error = dsl::test_support::compile(LIST, dsl::test_support::LITE).unwrap_err();
+        assert!(error.contains("requires PostgreSQL"), "{error}");
     }
     #[test]
     fn partition_default_overlap_warnings() {

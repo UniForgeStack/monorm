@@ -56,10 +56,6 @@ unsafe impl GlobalAlloc for Counting {
 static ALLOC: Counting = Counting;
 
 const SOURCE: &str = r#"
-datasource db {
-  provider = "sqlite"
-}
-
 model Item {
   id Int @id
 }
@@ -69,7 +65,7 @@ const CHUNK: usize = 16 * 1024;
 
 fn schema() -> Arc<Schema> {
     let source = format!("{SOURCE}\n{}", common::ADMIN);
-    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
+    Arc::new(dsl::check(common::compile(&source, common::SQLITE).unwrap()).unwrap().1)
 }
 
 /// A host that makes each chunk when asked, so that it holds no stream itself.

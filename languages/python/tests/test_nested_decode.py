@@ -62,7 +62,6 @@ model TLC {
 }
 """
 
-SQLITE = 'datasource db { provider = "sqlite" }\n'
 WHEN = dt.datetime(2024, 1, 2, 3, 4, 5, tzinfo=dt.UTC)
 LEAVES = {"price": Decimal("12.50"), "at": WHEN, "big": 2**60 + 1, "color": "RED"}
 
@@ -70,7 +69,7 @@ LEAVES = {"price": Decimal("12.50"), "at": WHEN, "big": 2**60 + 1, "color": "RED
 async def open_world(request, schema, drop=True):
     registry = monorm.Registry()
     if request == "sqlite":
-        classes = monorm.loads(SQLITE + schema, registry=registry)
+        classes = monorm.loads(schema, registry=registry, database={"provider": "sqlite"})
         db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     else:
         classes = monorm.loads(schema, registry=registry)

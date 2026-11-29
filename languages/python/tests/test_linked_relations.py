@@ -67,8 +67,8 @@ model Comment {
 @pytest.fixture(params=["sqlite", "postgres"])
 async def data(request):
     registry = monorm.Registry()
-    source = SCHEMA if request.param == "postgres" else 'datasource db {\n  provider = "sqlite"\n}\n' + SCHEMA
-    m = monorm.loads(source, registry=registry)
+    source = SCHEMA
+    m = monorm.loads(source, registry=registry, database=_database(request.param))
     url = "sqlite://:memory:" if request.param == "sqlite" else DATABASE_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -254,8 +254,8 @@ model LhBookTag {
 @pytest.fixture(params=["sqlite", "postgres"])
 async def chain(request):
     registry = monorm.Registry()
-    source = CHAIN if request.param == "postgres" else 'datasource db {\n  provider = "sqlite"\n}\n' + CHAIN
-    m = monorm.loads(source, registry=registry)
+    source = CHAIN
+    m = monorm.loads(source, registry=registry, database=_database(request.param))
     url = "sqlite://:memory:" if request.param == "sqlite" else DATABASE_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -322,8 +322,8 @@ model Node {
 @pytest.fixture(params=["sqlite", "postgres"])
 async def tree(request):
     registry = monorm.Registry()
-    source = TREE if request.param == "postgres" else 'datasource db {\n  provider = "sqlite"\n}\n' + TREE
-    m = monorm.loads(source, registry=registry)
+    source = TREE
+    m = monorm.loads(source, registry=registry, database=_database(request.param))
     url = "sqlite://:memory:" if request.param == "sqlite" else DATABASE_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -365,7 +365,7 @@ async def test_a_linked_relation_repeats_one_relation_of_a_self_tree(tree):
 
 
 def _constraint_schema(directory: Path, dialect: str, *, constraint: str = "constraint: false") -> Path:
-    head = 'datasource db { provider = "sqlite" }\n' if dialect == "sqlite" else ""
+    head = ""
     extra = f", {constraint}" if constraint else ""
     path = directory / "schema.prisma"
     path.write_text(head + f"""
@@ -395,12 +395,16 @@ model LcStat {{
     return path
 
 
+def _database(dialect):
+    return {"provider": "sqlite" if dialect == "sqlite" else "postgresql"}
+
+
 @pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
 async def test_constraint_false_reads_and_writes_without_a_foreign_key(dialect, tmp_path):
     schema = _constraint_schema(tmp_path, dialect)
     registry = monorm.Registry()
-    m = monorm.load(schema, registry=registry)
-    sql = Migrations(tmp_path / "migrations", schema).make().up_sql
+    m = monorm.load(schema, registry=registry, database=_database(dialect))
+    sql = Migrations(tmp_path / "migrations", registry).make().up_sql
     assert "lc_stat" in sql and "FOREIGN KEY" not in sql and "REFERENCES" not in sql
     url = "sqlite://:memory:" if dialect == "sqlite" else DATABASE_URL
     try:
@@ -430,16 +434,18 @@ async def test_constraint_false_reads_and_writes_without_a_foreign_key(dialect, 
 
 @pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
 def test_the_migration_diff_follows_the_constraint_flag(dialect, tmp_path):
-    schema = _constraint_schema(tmp_path, dialect, constraint="")
-    migrations = Migrations(tmp_path / "migrations", schema)
-    first = migrations.make().up_sql
+    def migrations(constraint):
+        schema = _constraint_schema(tmp_path, dialect, constraint=constraint)
+        registry = monorm.Registry()
+        monorm.load(schema, registry=registry, database=_database(dialect))
+        return Migrations(tmp_path / "migrations", registry)
+
+    first = migrations("").make().up_sql
     # a foreign key to a table, none to a view that cannot hold one
     assert "REFERENCES" in first
-    _constraint_schema(tmp_path, dialect, constraint="constraint: false")
-    drop = migrations.make("drop_fk")
+    drop = migrations("constraint: false").make("drop_fk")
     assert ("DROP CONSTRAINT" in drop.up_sql) if dialect == "postgres" else ("REFERENCES" not in drop.up_sql)
-    _constraint_schema(tmp_path, dialect, constraint="")
-    add = migrations.make("add_fk")
+    add = migrations("").make("add_fk")
     assert "REFERENCES" in add.up_sql
 
 
@@ -447,7 +453,7 @@ def test_the_migration_diff_follows_the_constraint_flag(dialect, tmp_path):
 def test_constraint_false_refuses_a_database_action(bad):
     source = SCHEMA.replace("author    User      @relation(fields: [author_id], references: [id])", f"author    User      @relation(fields: [author_id], references: [id], constraint: false, {bad})", 1)
     with pytest.raises(Exception, match="constraint"):
-        monorm.loads(source, registry=monorm.Registry())
+        monorm.loads(source, registry=monorm.Registry(), database={"provider": "postgresql"})
 
 
 GUARD = """
@@ -492,8 +498,8 @@ async def guard(request):
     if not has_extension("monorm.soft-delete"):
         pytest.skip("requires the soft-delete package")
     registry = monorm.Registry()
-    source = GUARD if request.param == "postgres" else 'datasource db {\n  provider = "sqlite"\n}\n' + GUARD
-    m = monorm.loads(source, registry=registry)
+    source = GUARD
+    m = monorm.loads(source, registry=registry, database=_database(request.param))
     url = "sqlite://:memory:" if request.param == "sqlite" else DATABASE_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)

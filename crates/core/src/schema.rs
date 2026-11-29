@@ -188,7 +188,7 @@ pub struct Schema {
     model_index: HashMap<String, usize>,
     storage: Option<Box<Schema>>,
     pub owner_links: Vec<crate::behavior::PreparedOwnerLink>,
-    /// The roles of the datasource's `bypass_roles`: the skip guard of a skippable trigger names them.
+    /// The roles of the `[database]` table's `bypass_roles`: the skip guard of a skippable trigger names them.
     pub bypass_roles: Vec<String>,
     pub write_rules: Vec<monorm::writes::WriteRule>,
     published_scope_keys: std::collections::BTreeSet<String>,
@@ -301,7 +301,7 @@ impl Schema {
         self.published_scope_keys.iter().map(|key| (key.as_str(), self.scope_settings.key_setting(key)))
     }
 
-    /// The setting a hard delete sets to `'on'` in its transaction; empty when the datasource names none.
+    /// The setting a hard delete sets to `'on'` in its transaction; empty when the `[database]` table names none.
     pub fn hard_delete_setting(&self) -> &str {
         &self.hard_delete_setting
     }
@@ -335,7 +335,7 @@ impl Schema {
         }
     }
 
-    /// True when the datasource sets `scope_prefix`: a scope key can then hold a list of values.
+    /// True when the `[database]` table sets `scope_prefix`: a scope key can then hold a list of values.
     pub fn scope_list_form(&self) -> bool {
         self.scope_settings.list_form()
     }
@@ -344,7 +344,7 @@ impl Schema {
     /// A list is an error without `scope_prefix`, when it is empty, or when a value is empty or has a `,`.
     pub fn scope_list_text(&self, key: &str, items: &[String]) -> Result<String> {
         if !self.scope_settings.list_form() {
-            return Err(format!("scope({key}=[...]): a list of values needs scope_prefix in the datasource; without it a scope key takes one value"));
+            return Err(format!("scope({key}=[...]): a list of values needs scope_prefix in [database]; without it a scope key takes one value"));
         }
         if items.is_empty() {
             return Err(format!("scope({key}=[...]): a list of values has at least one value"));

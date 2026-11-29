@@ -12,11 +12,6 @@ from monorm import SchemaError
 
 pytestmark = pytest.mark.skipif(not has_extension("monorm.history", "monorm.timestamps"), reason="requires the history and timestamps packages")
 
-SOURCES = {
-    "postgresql": 'datasource db {\n provider = "postgresql"\n}\n',
-    "sqlite": 'datasource db {\n provider = "sqlite"\n}\n',
-}
-
 SCHEMA = """
 model Post {
  id Int @id @default(autoincrement())
@@ -70,10 +65,10 @@ def url(provider):
 
 @pytest.fixture(params=["sqlite", "postgresql"])
 async def world(request):
-    bypass = ' bypass_roles = ["postgres"]\n' if request.param == "postgresql" and "a_skip_outside" not in request.node.name else ""
-    datasource = SOURCES[request.param].replace("}", bypass + "}")
+    bypass = request.param == "postgresql" and "a_skip_outside" not in request.node.name
+    database = {"provider": request.param, **({"bypass_roles": ["postgres"]} if bypass else {})}
     registry = monorm.Registry()
-    models = monorm.loads(datasource + SCHEMA, registry=registry)
+    models = monorm.loads(SCHEMA, database=database, registry=registry)
     db = await monorm.connect(url(request.param), registry=registry, default=False)
     await db.drop_tables()
     await db.create_tables()
@@ -331,9 +326,9 @@ async def test_a_skip_outside_the_bypass_roles_still_writes_events(world):
 async def test_a_skip_for_a_bypass_role_writes_no_event():
     if not os.environ.get("ORM_TEST_DATABASE_URL"):
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
-    source = SOURCES["postgresql"].replace('provider = "postgresql"', 'provider = "postgresql"\n bypass_roles = ["postgres"]') + SCHEMA
+    source = SCHEMA
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": "postgresql", "bypass_roles": ["postgres"]})
     db = await monorm.connect(url("postgresql"), registry=registry, default=False)
     await db.drop_tables()
     await db.create_tables()
@@ -352,9 +347,9 @@ async def test_a_skip_for_a_bypass_role_writes_no_event():
 async def test_a_decimal_keeps_every_digit_in_the_event_and_in_a_restore_on_postgresql():
     if not os.environ.get("ORM_TEST_DATABASE_URL"):
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
-    source = SOURCES["postgresql"] + 'model Price {\n id Int @id @default(autoincrement())\n amount Decimal\n @@history.track\n @@map("hx_prices")\n}\n'
+    source = 'model Price {\n id Int @id @default(autoincrement())\n amount Decimal\n @@history.track\n @@map("hx_prices")\n}\n'
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": "postgresql"})
     db = await monorm.connect(url("postgresql"), registry=registry, default=False)
     await db.drop_tables()
     await db.create_tables()
@@ -375,12 +370,12 @@ async def test_a_decimal_keeps_every_digit_in_the_event_and_in_a_restore_on_post
 async def test_restore_gives_uuid_time_and_big_integers_back_on_postgresql():
     if not os.environ.get("ORM_TEST_DATABASE_URL"):
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
-    source = SOURCES["postgresql"] + (
+    source = (
         'model Wide {\n id Int @id @default(autoincrement())\n ref String @db.Uuid\n at DateTime @db.Time\n big BigInt\n'
         ' @@history.track\n @@map("hx_wide")\n}\n'
     )
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": "postgresql"})
     db = await monorm.connect(url("postgresql"), registry=registry, default=False)
     await db.drop_tables()
     await db.create_tables()
@@ -425,7 +420,7 @@ model Doc {
 @pytest.fixture(params=["sqlite", "postgresql"])
 async def scoped(request):
     registry = monorm.Registry()
-    models = monorm.loads(SOURCES[request.param] + SCOPED, registry=registry)
+    models = monorm.loads(SCOPED, registry=registry, database={"provider": request.param})
     db = await monorm.connect(url(request.param), registry=registry, default=False)
     await db.drop_tables()
     await db.create_tables()
@@ -450,7 +445,7 @@ async def test_the_scope_values_are_stored_on_postgresql_and_null_without_a_valu
 
 
 def test_a_composed_model_cannot_be_tracked():
-    source = SOURCES["sqlite"] + """
+    source = """
 model Base {
  id Int @id @default(autoincrement())
  name String
@@ -464,11 +459,11 @@ model Child {
 }
 """
     with pytest.raises(SchemaError, match="composed model"):
-        monorm.loads(source, registry=monorm.Registry())
+        monorm.loads(source, registry=monorm.Registry(), database={"provider": "postgresql"})
 
 
 def test_when_without_the_update_event_is_an_error():
-    source = SOURCES["sqlite"] + """
+    source = """
 model Thing {
  id Int @id @default(autoincrement())
  name String
@@ -477,11 +472,11 @@ model Thing {
 }
 """
     with pytest.raises(SchemaError, match="when applies to update events"):
-        monorm.loads(source, registry=monorm.Registry())
+        monorm.loads(source, registry=monorm.Registry(), database={"provider": "postgresql"})
 
 
 def test_two_trackers_with_the_same_trigger_suffix_are_an_error():
-    source = SOURCES["sqlite"] + """
+    source = """
 model Thing {
  id Int @id @default(autoincrement())
  name String
@@ -491,11 +486,11 @@ model Thing {
 }
 """
     with pytest.raises(SchemaError, match="already uses the trigger names"):
-        monorm.loads(source, registry=monorm.Registry())
+        monorm.loads(source, registry=monorm.Registry(), database={"provider": "postgresql"})
 
 
 def test_two_trackers_with_the_same_event_model_name_are_an_error():
-    source = SOURCES["sqlite"] + """
+    source = """
 model Thing {
  id Int @id @default(autoincrement())
  name String
@@ -505,10 +500,10 @@ model Thing {
 }
 """
     with pytest.raises(SchemaError, match="@@history.track"):
-        monorm.loads(source, registry=monorm.Registry())
+        monorm.loads(source, registry=monorm.Registry(), database={"provider": "postgresql"})
 
 
-MIGRATION_V1 = 'datasource db {\n provider = "postgresql"\n}\nmodel Item {\n id Int @id @default(autoincrement())\n name String\n @@history.track\n @@map("hm_items")\n}\n'
+MIGRATION_V1 = 'model Item {\n id Int @id @default(autoincrement())\n name String\n @@history.track\n @@map("hm_items")\n}\n'
 MIGRATION_V2 = MIGRATION_V1.replace("@@history.track", '@@history.track(events: [update], fields: [name])')
 MIGRATION_V3 = MIGRATION_V1.replace("@@history.track", '@@history.track\n @@history.track(model: "ItemAudit", events: [delete])')
 MIGRATION_V4 = MIGRATION_V1.replace(" @@history.track\n", "")
@@ -520,7 +515,7 @@ def test_migrations_create_change_add_and_drop_the_event_table_and_triggers(tmp_
 
     def registry(source):
         reg = monorm.Registry()
-        monorm.loads(source, registry=reg)
+        monorm.loads(source, registry=reg, database={"provider": "postgresql"})
         return reg
 
     def up_down(source):

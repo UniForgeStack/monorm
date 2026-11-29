@@ -263,9 +263,8 @@ mod backends {
     }
 
     fn run_schema(dialect: Dialect) -> Schema {
-        let head = if dialect == Dialect::Sqlite { "datasource db {\n provider = \"sqlite\"\n}\n" } else { "" };
-        let source = format!("{head}model Post {{\n id BigInt @id\n title String\n views Int\n @@map(\"posts\")\n}}\n");
-        dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1
+        let source = format!("model Post {{\n id BigInt @id\n title String\n views Int\n @@map(\"posts\")\n}}\n");
+        dsl::check(dsl::compile_with_database(&source, if dialect == Dialect::Sqlite { "provider = \"sqlite\"" } else { "provider = \"postgresql\"" }).unwrap()).unwrap().1
     }
 
     async fn exercise(url: &str, dialect: Dialect) {

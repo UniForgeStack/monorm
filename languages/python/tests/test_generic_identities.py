@@ -32,12 +32,12 @@ def generate(path):
 async def test_runtime_and_generated_identities_roundtrip(tmp_path, url, provider):
     schema = tmp_path / "schema.prisma"
     schema.write_text(
-        f'datasource db {{\nprovider = "{provider}"\n}}\nmodel Post {{\nid Int @id\n@@map("identity08_posts")\n}}\nmodel Tag {{\nid Int @id\nkind ContentType\nobject_id Int\n@@map("identity08_tags")\n}}'
+        f'model Post {{\nid Int @id\n@@map("identity08_posts")\n}}\nmodel Tag {{\nid Int @id\nkind ContentType\nobject_id Int\n@@map("identity08_tags")\n}}'
     )
     generate(schema)
     frozen = schema.with_name("monorm.identities.json").read_bytes()
     registry = monorm.Registry()
-    models = monorm.load(schema, registry=registry)
+    models = monorm.load(schema, registry=registry, database={"provider": provider})
     assert registry.ir()["identities"] == json.loads(frozen)
     assert models["ContentType"].Post.value == 1
     assert models["ContentType"].Tag.value == 2
@@ -73,14 +73,14 @@ def test_missing_stale_or_conflicting_manifest_fails_before_definition(tmp_path)
     schema = tmp_path / "schema.prisma"
     schema.write_text("model Post {\nid Int @id\n}\nmodel Tag {\nid Int @id\nkind ContentType\n}")
     with pytest.raises(monorm.SchemaError, match="monorm identities"):
-        monorm.load(schema, registry=monorm.Registry())
+        monorm.load(schema, registry=monorm.Registry(), database={"provider": "sqlite"})
     generate(schema)
     manifest_path = schema.with_name("monorm.identities.json")
     manifest = json.loads(manifest_path.read_text())
     manifest["entries"][1]["id"] = manifest["entries"][0]["id"]
     manifest_path.write_text(json.dumps(manifest))
     with pytest.raises(monorm.SchemaError, match="duplicate ContentType ID"):
-        monorm.load(schema, registry=monorm.Registry())
+        monorm.load(schema, registry=monorm.Registry(), database={"provider": "sqlite"})
 
 
 @pytest.mark.parametrize(
@@ -102,13 +102,13 @@ async def test_retirement_migration_requires_reference_cleanup(tmp_path, url, pr
     from monorm.migrations import Migrations, Migrator
 
     schema = tmp_path / "schema.prisma"
-    header = f'datasource db {{\nprovider = "{provider}"\n}}\n'
+    header = ''
     post = 'model Post {\nid Int @id\n@@map("identity08_migration_posts")\n}\n'
     tag = 'model Tag {\nid Int @id\nkind ContentType\nobject_id Int\n@@map("identity08_migration_tags")\n}'
     schema.write_text(header + post + tag)
     generate(schema)
     old = monorm.Registry()
-    models = monorm.load(schema, registry=old)
+    models = monorm.load(schema, registry=old, database={"provider": provider})
     directory = str(tmp_path / "migrations")
     Migrations(directory, old).make("initial")
     db = await monorm.connect(url, registry=old, default=False)
@@ -122,7 +122,7 @@ async def test_retirement_migration_requires_reference_cleanup(tmp_path, url, pr
         schema.write_text(header + tag)
         generate(schema)
         current = monorm.Registry()
-        monorm.load(schema, registry=current)
+        monorm.load(schema, registry=current, database={"provider": provider})
         Migrations(directory, current).make("retire_post")
         with pytest.raises(monorm.DatabaseError):
             await runner.upgrade()
@@ -142,13 +142,13 @@ async def test_a_generic_relation_schema_loads_and_round_trips(tmp_path):
 
     schema = tmp_path / "schema.prisma"
     schema.write_text(
-        'datasource db {\nprovider = "sqlite"\n}\nmodel Post {\nid Int @id\n@@map("generic08_posts")\n}\n'
+        'model Post {\nid Int @id\n@@map("generic08_posts")\n}\n'
         "model Tag {\nid Int @id\ncontent_type ContentType?\nobject_id Int?\n"
         '@@generic.relation("target", type: "content_type", key: "object_id", targets: ["Post"])\n@@map("generic08_tags")\n}'
     )
     generate(schema)
     registry = monorm.Registry()
-    models = monorm.load(schema, registry=registry)
+    models = monorm.load(schema, registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
         await db.create_tables()
@@ -160,7 +160,7 @@ async def test_a_generic_relation_schema_loads_and_round_trips(tmp_path):
         await db.close()
 
 
-GENERIC_HEADER = 'datasource db {\nprovider = "sqlite"\n}\nmodel Post {\nid Int @id\ntags Tag[] @generic.reverse\n@@map("generic_field_posts")\n}\nmodel Photo {\nid Int @id\n@@map("generic_field_photos")\n}\n'
+GENERIC_HEADER = 'model Post {\nid Int @id\ntags Tag[] @generic.reverse\n@@map("generic_field_posts")\n}\nmodel Photo {\nid Int @id\n@@map("generic_field_photos")\n}\n'
 
 
 @pytest.mark.case("identities::a_generic_field_creates_its_pair_its_index_and_the_reverse_field")
@@ -179,7 +179,7 @@ async def test_generic_field_form_creates_the_pair_and_the_reverse(tmp_path, pro
 
     schema = tmp_path / "schema.prisma"
     schema.write_text(
-        GENERIC_HEADER.replace('"sqlite"', f'"{provider}"').replace(
+        GENERIC_HEADER.replace(
             'tags Tag[]', 'title String\nhidden Boolean @default(false)\nshop_id Int\n'
             '@@query.defaults(filter: hidden == false)\n@@scope.by(shop: shop_id)\ntags Tag[]',
         )
@@ -187,7 +187,7 @@ async def test_generic_field_form_creates_the_pair_and_the_reverse(tmp_path, pro
     )
     generate(schema)
     registry = monorm.Registry()
-    models = monorm.load(schema, registry=registry)
+    models = monorm.load(schema, registry=registry, database={"provider": provider})
     out = tmp_path / "models.py"
     assert cli(["--schema", str(schema), "generate", "python", "-o", str(out)]) == 0
     stub = out.with_suffix(".pyi").read_text()
@@ -286,7 +286,7 @@ async def test_a_union_relation_refuses_what_is_not_a_target_and_what_is_not_who
     )
     generate(schema)
     registry = monorm.Registry()
-    models = monorm.load(schema, registry=registry)
+    models = monorm.load(schema, registry=registry, database={"provider": "sqlite"})
     Post, Tag = models["Post"], models["Tag"]
     types = models["ContentType"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
@@ -322,14 +322,14 @@ async def test_a_union_relation_refuses_what_is_not_a_target_and_what_is_not_who
 async def test_a_union_relation_loads_targets_with_string_keys(tmp_path):
     schema = tmp_path / "schema.prisma"
     schema.write_text(
-        'datasource db {\nprovider = "sqlite"\n}\n'
+        ''
         'model Post {\nid String @id\ntags Tag[] @generic.reverse\n@@map("generic_str_posts")\n}\n'
         'model Photo {\nid String @id\n@@map("generic_str_photos")\n}\n'
         'model Tag {\nid Int @id\ntarget Generic? @generic.relation(targets: ["Post", "Photo"])\n@@map("generic_str_tags")\n}'
     )
     generate(schema)
     registry = monorm.Registry()
-    models = monorm.load(schema, registry=registry)
+    models = monorm.load(schema, registry=registry, database={"provider": "sqlite"})
     Post, Photo, Tag = (models[name] for name in ("Post", "Photo", "Tag"))
     types = models["ContentType"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
@@ -375,7 +375,7 @@ def test_moving_to_the_generic_field_form_keeps_the_columns(tmp_path):
         )
         generate(schema)
         registry = monorm.Registry()
-        monorm.load(schema, registry=registry)
+        monorm.load(schema, registry=registry, database={"provider": "sqlite"})
         migrations = Migrations(directory, registry)
         made = migrations.make("initial")
         assert made is not None
@@ -393,7 +393,7 @@ async def test_a_proxy_that_keeps_a_generic_field_fails_and_one_without_it_loads
         schema.write_text(GENERIC_HEADER + tag + f"model NotedTag {{\n@@proxy.of(Tag)\n@@proxy.fields({fields})\n}}")
         generate(schema)
         registry = monorm.Registry()
-        models = monorm.load(schema, registry=registry)
+        models = monorm.load(schema, registry=registry, database={"provider": "sqlite"})
         db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
         try:
             await db.create_tables()
@@ -408,7 +408,7 @@ async def test_a_proxy_that_keeps_a_generic_field_fails_and_one_without_it_loads
     # The identity manifest of the same models stays; a full proxy keeps the Generic field.
     schema.write_text(GENERIC_HEADER + tag + "model NotedTag {\n@@proxy.of(Tag)\n}")
     with pytest.raises(monorm.SchemaError, match="Tag.target: NotedTag keeps the Generic field"):
-        monorm.load(schema, registry=monorm.Registry())
+        monorm.load(schema, registry=monorm.Registry(), database={"provider": "sqlite"})
 
 
 @pytest.mark.case("identities::models_generated_for_contract_2_ask_for_regeneration")

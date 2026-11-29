@@ -73,6 +73,7 @@ def add_code(migrations: Migrations, migration, file: str, text: str, reverse="n
 
 def write_versions(tmp_path: Path) -> Migrations:
     schema = tmp_path / "schema.prisma"
+    (tmp_path / "monorm.toml").write_text('[database]\nprovider = "sqlite"\n')
     migrations = Migrations(tmp_path / "migrations", schema)
     schema.write_text(V1)
     migrations.make()
@@ -123,8 +124,6 @@ async def test_a_data_step_with_a_sync_run_is_refused(tmp_path):
         await db.close()
 
 
-SQLITE = 'datasource db {\n  provider = "sqlite"\n}\n'
-
 SEED = """
 async def run(db):
     await db.execute("INSERT INTO author (name, slug) VALUES ('Ann', '')")
@@ -134,10 +133,11 @@ async def run(db):
 
 def test_cli_migrate_runs_data_steps(tmp_path):
     schema = tmp_path / "schema.prisma"
+    (tmp_path / "monorm.toml").write_text('[database]\nprovider = "sqlite"\n')
     migrations = Migrations(tmp_path / "migrations", schema)
-    schema.write_text(SQLITE + V1)
+    schema.write_text(V1)
     migrations.make()
-    schema.write_text(SQLITE + V2)
+    schema.write_text(V2)
     second = migrations.make("slug")
     add_code(migrations, second, "0002_slug.py", SEED)
 
@@ -206,6 +206,7 @@ async def run(db):
 
 async def fresh(tmp_path: Path) -> tuple[monorm.Database, Migrations]:
     schema = tmp_path / "schema.prisma"
+    (tmp_path / "monorm.toml").write_text('[database]\nprovider = "sqlite"\n')
     migrations = Migrations(tmp_path / "migrations", schema)
     schema.write_text(V1)
     migrations.make()
@@ -288,8 +289,9 @@ async def test_concurrent_upgrades_run_a_data_step_once(tmp_path):
 
 def test_cli_migrate_needs_no_schema_file_and_skips_applied_data_steps(tmp_path):
     schema = tmp_path / "schema.prisma"
+    (tmp_path / "monorm.toml").write_text('[database]\nprovider = "sqlite"\n')
     migrations = Migrations(tmp_path / "migrations", schema)
-    schema.write_text(SQLITE + V1)
+    schema.write_text(V1)
     migrations.make()
     # an applied data step whose import fails today must not stop later migrations
     old = data_migration(migrations, "0002_old", "data.py", "import gone_module\n\nasync def run(db):\n    pass\n")
@@ -333,6 +335,7 @@ async def test_an_edited_data_step_loads_again_in_the_same_process(tmp_path):
 @pytest.mark.case("data_migrations::npx_monorm_migrate_with_a_data_step_and_no_database_is_a_usage_error")
 def test_cli_migrate_with_a_data_step_and_no_database_is_a_usage_error(tmp_path):
     schema = tmp_path / "schema.prisma"
+    (tmp_path / "monorm.toml").write_text('[database]\nprovider = "sqlite"\n')
     migrations = Migrations(tmp_path / "migrations", schema)
     schema.write_text(V1)
     migrations.make()

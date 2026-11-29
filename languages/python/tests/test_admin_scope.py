@@ -12,10 +12,6 @@ from monorm import admin, param
 PG_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
 
 SOURCE = """
-datasource db {
-  provider = "%(provider)s"
-}
-
 model ScopeOwner {
   id    Int         @id
   name  String
@@ -46,7 +42,7 @@ def titles(response):
 
 async def build(provider, extra=""):
     registry = monorm.Registry()
-    models = monorm.loads(SOURCE % {"provider": provider, "extra": extra}, registry=registry)
+    models = monorm.loads(SOURCE % {"extra": extra}, database={"provider": provider}, registry=registry)
     url = "sqlite://:memory:" if provider == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)

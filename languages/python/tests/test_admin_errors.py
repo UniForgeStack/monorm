@@ -3,23 +3,18 @@
 import pytest
 
 import monorm
+from _settings import load_project
 from monorm import admin
 from monorm_auth import UserMethods
 
 SECRET = "s" * 40
-SCHEMA = """datasource db {
-  provider = "sqlite"
-}
-import "app:monorm-auth" (prefix: "auth_")
-import "app:monorm-admin" (prefix: "admin_")
-"""
+SCHEMA = """"""
 
 
 @pytest.fixture
 async def world(tmp_path):
-    (tmp_path / "schema.prisma").write_text(SCHEMA)
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry, model_methods={"auth.User": UserMethods})
+    models = load_project(tmp_path, "sqlite", SCHEMA, registry=registry, model_methods={"auth.User": UserMethods})
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()
     yield admin.Admin(registry), db, models

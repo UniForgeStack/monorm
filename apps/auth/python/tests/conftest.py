@@ -10,7 +10,7 @@ from auth_support import VARIANTS, Auth
 from monorm_auth import UserMethods, UserQueries
 
 POSTGRES_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
-HEADER = 'datasource db {\n  provider = "%s"\n}\nimport "app:monorm-auth" (prefix: "auth_")\n'
+SETTINGS = '[database]\nprovider = "%s"\n\n[apps]\nmain = "schema.prisma"\nauth = "app:monorm-auth"\n'
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
@@ -31,8 +31,9 @@ async def make_auth(tmp_path: Path, provider: str, variant: str) -> AsyncIterato
         registry = monorm.Registry()
         schema = tmp_path / "schema.prisma"
         kind = VARIANTS[variant]
-        schema.write_text(HEADER % provider + kind.schema)
-        models = monorm.load(schema, registry=registry, model_methods={kind.model: UserMethods})
+        schema.write_text(kind.schema)
+        (tmp_path / "monorm.toml").write_text(SETTINGS % provider)
+        models = monorm.load(tmp_path / "monorm.toml", registry=registry, model_methods={kind.model: UserMethods})
         monorm.use_query_set(models[kind.model], UserQueries)
         url = POSTGRES_URL if provider == "postgres" else "sqlite://:memory:"
         try:

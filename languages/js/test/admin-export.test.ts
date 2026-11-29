@@ -1,4 +1,5 @@
 // Admin CSV export: the list state as a stream of keyset batches, the cells, the audit row, on PostgreSQL and SQLite.
+import { writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,11 +12,7 @@ import { connect, func, load, param, Registry, type Database } from "../src/inde
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 const PROVIDERS = ["sqlite", "postgres"] as const;
 
-const SCHEMA = (provider: string) => `datasource db {
-  provider = "${provider}"
-}
-import "app:admin" (prefix: "admin_")
-
+const SCHEMA = (provider: string) => `
 model ExpOwner {
   id    Int       @id
   name  String
@@ -53,7 +50,7 @@ async function world(t: TestContext, provider: (typeof PROVIDERS)[number], run: 
   writeFileSync(join(dir, "package.json"), "{}");
   writeFileSync(join(dir, "schema.prisma"), SCHEMA(provider));
   const registry = new Registry();
-  const models = load(join(dir, "schema.prisma"), { registry }) as unknown as Record<string, Loose>;
+  const models = load(writeSettings(dir, ["admin"]), { database: { provider: provider }, registry }) as unknown as Record<string, Loose>;
   let db: Database;
   try {
     db = await connect(provider === "sqlite" ? "sqlite://:memory:" : PG_URL, { registry, default: false });

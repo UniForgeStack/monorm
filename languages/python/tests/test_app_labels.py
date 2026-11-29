@@ -7,29 +7,36 @@ import pytest
 import monorm
 from monorm import Registry
 
-PROJECT = 'datasource db {\n  provider = "sqlite"\n}\nimport "app:monorm-auth" (prefix: "auth_")\nmodel Post {\n  id Int @id\n}\n'
+SETTINGS = '[database]\nprovider = "sqlite"\n[apps]\nmain = "schema.prisma"\nauth = "app:monorm-auth"\n'
+POST = "model Post {\n  id Int @id\n}\n"
+
+
+def project(root: Path) -> Path:
+    (root / "schema.prisma").write_text(POST)
+    (root / "monorm.toml").write_text(SETTINGS)
+    return root / "monorm.toml"
 
 
 def test_an_installed_app_gives_its_models_the_identity_label_name(tmp_path: Path) -> None:
-    schema = tmp_path / "schema.prisma"
-    schema.write_text(PROJECT)
+    schema = project(tmp_path)
     registry = Registry()
     models = monorm.load(schema, registry=registry)
     user = models["auth.User"]
     assert (user._meta.name, user._meta.app_label, user._meta.label) == ("User", "auth", "auth.User")
-    post = models["Post"]
-    assert (post._meta.name, post._meta.app_label, post._meta.label) == ("Post", "", "Post")
+    post = models["main.Post"]
+    assert (post._meta.name, post._meta.app_label, post._meta.label) == ("Post", "main", "main.Post")
     assert registry.get("auth.User") is user
-    assert registry.get("Post") is post
+    assert registry.get("main.Post") is post
     with pytest.raises(LookupError):
         registry.get("User")
+    with pytest.raises(LookupError):
+        registry.get("Post")
     with pytest.raises(LookupError):
         registry.get("blog.User")
 
 
 async def test_a_labelled_model_reads_and_writes_through_its_identity(tmp_path: Path) -> None:
-    schema = tmp_path / "schema.prisma"
-    schema.write_text(PROJECT)
+    schema = project(tmp_path)
     registry = Registry()
     models = monorm.load(schema, registry=registry)
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
@@ -43,6 +50,6 @@ async def test_a_labelled_model_reads_and_writes_through_its_identity(tmp_path: 
         assert names == ["editor"]
         loaded = [r async for r in role.objects.using(db).load(role.permissions).order_by(role.id)]
         assert [[p.codename for p in r.permissions.cached] for r in loaded] == [["edit"], []]
-        assert await models["Post"].objects.using(db).count() == 0
+        assert await models["main.Post"].objects.using(db).count() == 0
     finally:
         await db.close()

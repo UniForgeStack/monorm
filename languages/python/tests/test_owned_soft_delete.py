@@ -177,7 +177,6 @@ model Node {
 }
 """
 
-SQLITE = 'datasource db {\n  provider = "sqlite"\n}\n'
 T1 = "'2020-01-01 00:00:00.000'"
 T2 = "'2020-01-02 00:00:00.000'"
 T3 = "'2020-01-03 00:00:00.000'"
@@ -187,10 +186,9 @@ def url_of(kind):
     return "sqlite://:memory:" if kind == "sqlite" else DATABASE_URL
 
 
-async def open_db(kind, schema, header=""):
+async def open_db(kind, schema, database=None):
     registry = monorm.Registry()
-    source = (SQLITE if kind == "sqlite" else header) + schema
-    m = monorm.loads(source, registry=registry)
+    m = monorm.loads(schema, registry=registry, database={"provider": "sqlite"} if kind == "sqlite" else database)
     try:
         db = await monorm.connect(url_of(kind), registry=registry, default=False)
     except monorm.DatabaseError as e:
@@ -583,8 +581,7 @@ async def test_sweep_owned_models_filter_and_a_model_that_is_no_target(chain):
 
 
 async def test_sweep_owned_refuses_a_role_that_is_not_a_superuser_or_a_bypass_role():
-    header = 'datasource db {\n  provider = "postgresql"\n  bypass_roles = ["os_bypass"]\n}\n'
-    e = await open_db("postgres", SCHEMA, header)
+    e = await open_db("postgres", SCHEMA, {"provider": "postgresql", "bypass_roles": ["os_bypass"]})
     db = e.db
     try:
         await db.execute("DROP ROLE IF EXISTS os_plain")

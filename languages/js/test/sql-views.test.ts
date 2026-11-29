@@ -18,7 +18,7 @@ type Open = { objects: any; id: any } & Record<string, any>;
 
 function schemaFile(dialect: Dialect): string {
   const dir = scratch("monorm-sql-views-");
-  let text = dialect === "sqlite" ? 'datasource db { provider = "sqlite" }\n' : "";
+  let text = dialect === "sqlite" ? '' : "";
   text += `
 model User {
   id     Int @id
@@ -69,7 +69,7 @@ async function privateUrl(): Promise<string> {
 async function open(dialect: Dialect, at = url) {
   const registry = new Registry();
   const path = schemaFile(dialect);
-  const models = load(path, { registry }) as unknown as Record<string, Open>;
+  const models = load(path, { database: { provider: "sqlite" }, registry }) as unknown as Record<string, Open>;
   const db = await connect(dialect === "sqlite" ? "sqlite://:memory:" : at, { registry, default: false });
   await db.dropTables();
   await db.createTables();
@@ -187,8 +187,8 @@ for (const dialect of ["sqlite", "postgres"] as const) {
 
 async function emptyDatabase(dialect: Dialect, schema?: string) {
   const registry = new Registry();
-  if (schema !== undefined) load(schema, { registry });
-  else if (dialect === "sqlite") loads('datasource db { provider = "sqlite" }', { registry });
+  if (schema !== undefined) load(schema, { database: { provider: "sqlite" }, registry });
+  else if (dialect === "sqlite") loads('', { database: { provider: "sqlite" }, registry });
   const db = await connect(dialect === "sqlite" ? "sqlite://:memory:" : await privateUrl(),
     { registry, default: false, maxConnections: 1 });
   if (dialect === "postgres") await db.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public");
@@ -197,7 +197,7 @@ async function emptyDatabase(dialect: Dialect, schema?: string) {
 
 function migrationSchema(dir: string, dialect: Dialect, field = "Int", body?: string, extra = "") {
   const path = join(dir, "schema.prisma");
-  writeFileSync(path, (dialect === "sqlite" ? 'datasource db { provider = "sqlite" }\n' : "") + `
+  writeFileSync(path, (dialect === "sqlite" ? '' : "") + `
 model ReviewItem {
   id Int @id
   value ${field}
@@ -226,7 +226,7 @@ for (const change of ["body", "column_type", "table"] as const) {
       migrations.make();
       const migrator = new Migrator(db, migrations);
       await migrator.upgrade();
-      const models = load(schema, { registry: new Registry() }) as unknown as Record<string, Open>;
+      const models = load(schema, { database: { provider: "sqlite" }, registry: new Registry() }) as unknown as Record<string, Open>;
       await models.ReviewItem!.objects.using(db).insertMany([{ id: 1, value: 7 }, { id: 2, value: 9 }]);
       if (change === "body") migrationSchema(dir, "postgres", "Int", "SELECT id, value::text AS value FROM sv_review_items");
       else if (change === "column_type") migrationSchema(dir, "postgres", "BigInt");
@@ -258,7 +258,7 @@ test("sqlite rebuild under a view copies rows with legacy alter table off", asyn
     migrations.make();
     const migrator = new Migrator(db, migrations);
     await migrator.upgrade();
-    const models = load(schema, { registry: new Registry() }) as unknown as Record<string, Open>;
+    const models = load(schema, { database: { provider: "sqlite" }, registry: new Registry() }) as unknown as Record<string, Open>;
     await models.ReviewItem!.objects.using(db).insertMany([{ id: 1, value: 7 }, { id: 2, value: 9 }]);
     migrationSchema(dir, "sqlite", "Int", undefined, "@@check(value >= 0)");
     const migration = migrations.make("rebuild")!;
@@ -296,7 +296,7 @@ for (const dialect of ["sqlite", "postgres"] as const) {
         assert.ok(pulled.schema.includes("@@depends_on([SvPullView])"));
         assert.ok(readFileSync(join(sidecars, "SvPullTotals.sql"), "utf8").includes("sv_pull_view"));
       }
-      load(schema, { registry: new Registry() });
+      load(schema, { database: { provider: "sqlite" }, registry: new Registry() });
       const migrator = new Migrator(db, new Migrations(join(dir, "migrations"), schema));
       await migrator.baseline();
       assert.deepEqual((await migrator.drift()).steps, []);

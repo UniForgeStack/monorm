@@ -6,8 +6,7 @@ import pytest
 import monorm
 from monorm import _native
 
-SCHEMA = """datasource db { provider = "sqlite" }
-model Doc {
+SCHEMA = """model Doc {
   id    Int @id
   views Int @default(0)
 }"""
@@ -118,7 +117,7 @@ class _Unreadable:
 
 async def test_an_error_that_user_code_raises_during_conversion_comes_back_unchanged():
     registry = monorm.Registry()
-    models = monorm.loads(SCHEMA, registry=registry)
+    models = monorm.loads(SCHEMA, registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
         await db.create_tables()

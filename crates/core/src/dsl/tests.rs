@@ -1,6 +1,35 @@
 use serde_json::json;
 
+use super::test_support::{self as ts, LITE, PG};
 use super::*;
+
+const MODEL_A: &str = "model A {\n  id BigInt @id\n}\n";
+
+fn database_ok(keys: &str) -> SchemaIr {
+    ts::compile(MODEL_A, &format!("{PG}\n{keys}")).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn database_fails(keys: &str) -> String {
+    ts::compile(MODEL_A, &format!("{PG}\n{keys}")).err().expect("expected an error")
+}
+
+/// A source whose first line is `// db: <keys>` compiles with those `[database]` keys (`|` is a line break); any other source on PostgreSQL.
+const SQLITE_MARK: &str = "// db: provider = \"sqlite\"\n";
+
+fn db_mark(provider: &str, extra: &str) -> String {
+    let provider = if provider == "postgresql" { String::new() } else { format!("provider = \"{provider}\" | ") };
+    if provider.is_empty() && extra.is_empty() { String::new() } else { format!("// db: {provider}{extra}\n") }
+}
+
+fn database_of(src: &str) -> Installed {
+    let keys = src.strip_prefix("// db: ").and_then(|rest| rest.lines().next()).unwrap_or("").replace(" | ", "\n");
+    let keys = if keys.contains("provider") { keys } else { format!("{PG}\n{keys}") };
+    Installed::new().with_database(&keys).unwrap()
+}
+
+fn compile(src: &str, _origin: Option<&Path>) -> Result<SchemaIr, String> {
+    compile_project_with(src, None, &database_of(src)).map(|project| project.ir)
+}
 
 fn ok(src: &str) -> SchemaIr {
     compile(src, None).unwrap_or_else(|e| panic!("{e}"))
@@ -15,67 +44,60 @@ fn fails(src: &str) -> String {
 
 #[test]
 fn bypass_roles_name_the_database_roles_that_skip_triggers() {
-    let src = |roles: &str| format!("datasource db {{\n  provider = \"postgresql\"\n  {roles}\n}}\nmodel A {{\n  id BigInt @id\n}}\n");
-    assert!(ok(&src("")).bypass_roles.is_empty());
-    assert_eq!(ok(&src(r#"bypass_roles = ["app_admin", "ops", "ops"]"#)).bypass_roles, ["app_admin", "ops"]);
-    assert!(fails(&src(r#"bypass_roles = "app_admin""#)).contains("bypass_roles takes a list of role names"));
-    assert!(fails(&src(r#"bypass_roles = [""]"#)).contains("a bypass role is a non-empty string"));
+    assert!(database_ok("").bypass_roles.is_empty());
+    assert_eq!(database_ok(r#"bypass_roles = ["app_admin", "ops", "ops"]"#).bypass_roles, ["app_admin", "ops"]);
+    assert!(database_fails(r#"bypass_roles = "app_admin""#).contains("database.bypass_roles"));
+    assert!(database_fails(r#"bypass_roles = [""]"#).contains("a non-empty string for each role"));
 }
 
 #[test]
-fn the_scope_keys_of_the_datasource_name_the_settings_of_scope() {
-    let src = |keys: &str| format!("datasource db {{\n  provider = \"postgresql\"\n  {keys}\n}}\nmodel A {{\n  id BigInt @id\n}}\n");
-    assert!(ok(&src("")).scope_settings.is_default());
-    let ir = ok(&src("scope_prefix = \"tenant\"\n  scope_bypass = { setting = \"tenant.bypass\", value = \"on\" }\n  scope_role_check = true"));
+fn the_scope_keys_of_the_database_table_name_the_settings_of_scope() {
+    assert!(database_ok("").scope_settings.is_default());
+    let ir = database_ok("scope_prefix = \"tenant\"\nscope_bypass = { setting = \"tenant.bypass\", value = \"on\" }\nscope_role_check = true");
     let s = &ir.scope_settings;
     assert_eq!((s.key_setting("shop").as_str(), s.bypass_setting(), s.bypass_value(), s.role_check, s.list_form()), ("tenant.shop", "tenant.bypass", Some("on"), true, true));
-    let colon = ok(&src("scope_bypass = { setting: \"b.x\", value: \"1\" }"));
-    assert_eq!((colon.scope_settings.bypass_setting(), colon.scope_settings.bypass_value()), ("b.x", Some("1")));
-    assert!(ok(&src("scope_role_check = false")).scope_settings.is_default());
+    assert!(database_ok("scope_role_check = false").scope_settings.is_default());
     for (keys, message) in [
-        ("scope_prefix = \"\"", "scope_prefix is a non-empty string"),
-        ("scope_prefix = 3", "scope_prefix is a non-empty string"),
-        ("scope_bypass = \"on\"", "scope_bypass is { setting"),
-        ("scope_bypass = { setting = \"b\" }", "scope_bypass is { setting"),
-        ("scope_bypass = { setting = \"b\", value = \"\" }", "scope_bypass `value` is a non-empty string"),
-        ("scope_bypass = { setting = \"b\", value = \"x\", extra = \"y\" }", "scope_bypass has no key `extra`"),
-        ("scope_role_check = \"yes\"", "scope_role_check"),
+        ("scope_prefix = \"\"", "database.scope_prefix"),
+        ("scope_prefix = 3", "database.scope_prefix"),
+        ("scope_bypass = \"on\"", "database.scope_bypass"),
+        ("scope_bypass = { setting = \"b\" }", "database.scope_bypass"),
+        ("scope_bypass = { setting = \"b\", value = \"\" }", "database.scope_bypass.value"),
+        ("scope_bypass = { setting = \"b\", value = \"x\", extra = \"y\" }", "database.scope_bypass.extra"),
+        ("scope_role_check = \"yes\"", "database.scope_role_check"),
     ] {
-        let err = fails(&src(keys));
+        let err = database_fails(keys);
         assert!(err.contains(message), "{keys}: {err}");
     }
 }
 
 #[test]
-fn the_hard_delete_setting_of_the_datasource_is_lowered_and_stamps_the_contract() {
-    let src = |keys: &str| format!("datasource db {{\n  provider = \"postgresql\"\n  {keys}\n}}\nmodel A {{\n  id BigInt @id\n}}\n");
-    let mut plain = ok(&src(""));
+fn the_hard_delete_setting_of_the_database_table_is_lowered_and_stamps_the_contract() {
+    let mut plain = database_ok("");
     assert!(plain.hard_delete_setting.is_empty());
     plain.stamp_schema_contract();
     assert!(plain.behavior.schema_contract_minor < 13, "a schema with no key stays at the old contract");
-    let mut keyed = ok(&src("hard_delete_setting = \"rules.hard_deletion\""));
+    let mut keyed = database_ok("hard_delete_setting = \"rules.hard_deletion\"");
     assert_eq!(keyed.hard_delete_setting, "rules.hard_deletion");
     keyed.stamp_schema_contract();
     assert_eq!(keyed.behavior.schema_contract_minor, 13);
     for keys in ["hard_delete_setting = \"\"", "hard_delete_setting = 3"] {
-        assert!(fails(&src(keys)).contains("hard_delete_setting is a non-empty string"), "{keys}");
+        assert!(database_fails(keys).contains("database.hard_delete_setting"), "{keys}");
     }
 }
 
 #[test]
 fn exempt_roles_name_the_database_roles_that_read_every_row() {
-    let src = |roles: &str| format!("datasource db {{\n  provider = \"postgresql\"\n  {roles}\n}}\nmodel A {{\n  id BigInt @id\n}}\n");
-    assert!(ok(&src("")).exempt_roles.is_empty());
-    assert_eq!(ok(&src(r#"exempt_roles = ["reporting", "etl", "etl"]"#)).exempt_roles, ["reporting", "etl"]);
-    assert!(fails(&src(r#"exempt_roles = "reporting""#)).contains("exempt_roles takes a list of role names"));
-    assert!(fails(&src(r#"exempt_roles = [""]"#)).contains("an exempt role is a non-empty string"));
+    assert!(database_ok("").exempt_roles.is_empty());
+    assert_eq!(database_ok(r#"exempt_roles = ["reporting", "etl", "etl"]"#).exempt_roles, ["reporting", "etl"]);
+    assert!(database_fails(r#"exempt_roles = "reporting""#).contains("database.exempt_roles"));
+    assert!(database_fails(r#"exempt_roles = [""]"#).contains("a non-empty string for each role"));
 }
 
 #[test]
 fn sqlite_targets_and_feature_checks() {
-    let prefix = "datasource db {\n  provider = \"sqlite\"\n}\n";
-    let source = format!("{prefix}model Item {{\n  id BigInt @id @default(autoincrement())\n  title String\n}}\n");
-    let (ir, schema) = check(ok(&source)).unwrap();
+    let source = "model Item {\n  id BigInt @id @default(autoincrement())\n  title String\n}\n";
+    let (ir, schema) = check(ts::compile(source, LITE).unwrap()).unwrap();
     assert_eq!(ir.dialect, crate::dialect::Dialect::Sqlite);
     let snapshot = crate::migrate::snapshot(&schema).unwrap();
     assert_eq!(snapshot.dialect, ir.dialect);
@@ -90,7 +112,7 @@ fn sqlite_targets_and_feature_checks() {
         ("model Item {\n  id BigInt @id\n  @@index([id], type: Gin)\n}", "IndexMethods"),
         ("model Item {\n  id BigInt @id\n  @@unique([id], deferrable: deferred)\n}", "DeferrableUnique"),
     ] {
-        assert!(fails(&format!("{prefix}{body}")).contains(message), "{message}");
+        assert!(ts::compile(body, LITE).and_then(check).err().expect("an error").contains(message), "{message}");
     }
     let legacy: crate::ir::SchemaIr = serde_json::from_str(r#"{"models":[]}"#).unwrap();
     assert_eq!(legacy.dialect, crate::dialect::Dialect::Postgres);
@@ -148,13 +170,7 @@ fn blog_schema_compiles_to_the_ir_the_engine_expects() {
 
 #[test]
 fn every_feature() {
-    let ir = ok(r#"
-datasource db {
-  provider   = "postgresql"
-  url        = env("DATABASE_URL")
-  extensions = [postgis(schema: "ext", version: "3.4"), uuid_ossp(map: "uuid-ossp")]
-}
-
+    let ir = ts::compile(r#"
 generator client {
   provider = "prisma-client-js"
 }
@@ -201,7 +217,10 @@ model Booking {
 
   @@exclude([room_id(op: "="), sql("tstzrange(starts, ends)", op: "&&")], where: "starts < ends")
 }
-"#);
+"#,
+        &format!("{PG}\nextensions = [{{ name = \"postgis\", schema = \"ext\", version = \"3.4\" }}, {{ name = \"uuid_ossp\", map = \"uuid-ossp\" }}]"),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
     let (ir, schema) = check(ir).unwrap();
     let v = serde_json::to_value(&ir).unwrap();
     let room = &v["models"][0];
@@ -348,7 +367,6 @@ fn errors_point_at_the_problem() {
         ("enum E {\n  a\n}\nmodel A {\n  id BigInt @id\n  e E @client_default(b)\n}".into(), "A.e: E has no value b"),
         ("model A {\n  id BigInt @id\n  j Json @default(\"{oops\")\n}".into(), "JSON text"),
         (format!("{b}\n{b}"), "declared twice"),
-        ("datasource db {\n  provider = \"mysql\"\n}".into(), "provider must be \"postgresql\""),
         ("enum Role {\n  A\n  A\n}".into(), "A is declared twice"),
         ("enum Role {\n  A @value(1)\n}".into(), "@value(n) is for @@storage(int)"),
         ("enum Role {\n  A\n  @@storage(int)\n}".into(), "need @value(n)"),
@@ -432,7 +450,7 @@ fn a_through_name_with_the_model_placeholder_lowers_on_a_deferred_model_only() {
 fn documented_schemas_parse() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let blog = std::fs::read_to_string(root.join("examples/blog/schema.prisma")).unwrap();
-    let blog = &blog[blog.find("datasource").unwrap()..];
+    let blog = &blog[blog.find("model User").unwrap()..];
     let mut blog_documented = false;
     for doc in ["docs/schema/prisma-syntax.md", "docs/schema/schema.md"] {
         let text = std::fs::read_to_string(root.join(doc)).unwrap();
@@ -621,12 +639,13 @@ model Follow {
 fn schema_imports_share_root_settings_and_preserve_ownership() {
     let dir = std::env::temp_dir().join(format!("monorm-imports-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("billing/nested")).unwrap();
+    let lite = Installed::new().with_database(LITE).unwrap();
     let root = dir.join("schema.prisma");
     let child = dir.join("billing/schema.prisma");
-    std::fs::write(&root, "datasource db {\n provider = \"sqlite\"\n}\nimport \"billing/schema.prisma\" (prefix: \"billing_\")\nmodel User {\n id Int @id\n invoices Invoice[]\n}\n").unwrap();
-    std::fs::write(&child, "import \"nested/schema.prisma\" (prefix: \"old_\")\nenum Status {\n open\n @@storage(text)\n}\nmodel Invoice {\n id Int @id\n user_id Int\n user User @relation(fields: [user_id], references: [id])\n status Status\n @@map(\"invoices\")\n @@renamed_from(\"old_invoices\")\n}\n").unwrap();
+    std::fs::write(&root, "import \"billing/schema.prisma\"\nmodel User {\n id Int @id\n invoices Invoice[]\n}\n").unwrap();
+    std::fs::write(&child, "import \"nested/schema.prisma\"\nenum Status {\n open\n @@storage(text)\n}\nmodel Invoice {\n id Int @id\n user_id Int\n user User @relation(fields: [user_id], references: [id])\n status Status\n @@map(\"invoices\")\n @@renamed_from(\"old_invoices\")\n}\n").unwrap();
     std::fs::write(dir.join("billing/nested/schema.prisma"), "model Record {\n id Int @id\n}\n").unwrap();
-    let project = compile_project_file(&root).unwrap();
+    let project = compile_project_file_with(&root, &lite).unwrap();
     assert_eq!(project.units.len(), 3);
     assert_eq!(project.units[0].models, ["User"]);
     assert_eq!(project.units[1].models, ["Invoice"]);
@@ -634,30 +653,30 @@ fn schema_imports_share_root_settings_and_preserve_ownership() {
     let (ir, schema) = check(project.ir).unwrap();
     assert_eq!(ir.dialect, crate::dialect::Dialect::Sqlite);
     let invoice = ir.models.iter().find(|m| m.name == "Invoice").unwrap();
-    assert_eq!(invoice.table, "billing_invoices");
+    assert_eq!(invoice.table, "invoices");
     assert!(invoice.mapped);
     assert!(!ir.models.iter().find(|m| m.name == "Record").unwrap().mapped);
-    assert_eq!(invoice.renamed_from.as_deref(), Some("billing_old_invoices"));
-    assert_eq!(ir.models.iter().find(|m| m.name == "Record").unwrap().table, "billing_old_record");
+    assert_eq!(invoice.renamed_from.as_deref(), Some("old_invoices"));
+    assert_eq!(ir.models.iter().find(|m| m.name == "Record").unwrap().table, "record");
     let sql = crate::migrate::create_all(&schema).unwrap().join("\n");
-    assert!(sql.contains("billing_invoices"));
+    assert!(sql.contains("\"invoices\""));
     assert!(sql.contains("REFERENCES \"user\""));
     std::fs::write(&child, "datasource db {\n provider = \"sqlite\"\n}\n").unwrap();
-    let error = compile_file(&root).unwrap_err();
+    let error = compile_file_with(&root, &lite).unwrap_err();
     assert!(error.contains("billing/schema.prisma:1:1"), "{error}");
-    assert!(error.contains("only allowed in the main schema"));
+    assert!(error.contains("datasource is not a schema block"), "{error}");
     std::fs::write(&child, "model Invoice {\n id Strin @id\n}\n").unwrap();
-    assert!(compile_file(&root).unwrap_err().contains("billing/schema.prisma:2:"));
+    assert!(compile_file_with(&root, &lite).unwrap_err().contains("billing/schema.prisma:2:"));
     std::fs::write(&child, "import \"../schema.prisma\"\n").unwrap();
-    assert!(compile_file(&root).unwrap_err().contains("cyclic schema import"));
+    assert!(compile_file_with(&root, &lite).unwrap_err().contains("cyclic schema import"));
     std::fs::write(&child, "model User {\n id Int @id\n}\n").unwrap();
-    assert!(compile_file(&root).unwrap_err().contains("declared twice"));
+    assert!(compile_file_with(&root, &lite).unwrap_err().contains("declared twice"));
     std::fs::write(&root, "import \"billing/nested/schema.prisma\"\nimport \"billing/nested/../nested/schema.prisma\"\n").unwrap();
-    let twice = compile_file(&root).unwrap_err();
+    let twice = compile_file_with(&root, &lite).unwrap_err();
     assert!(twice.contains("imported more than once, by import \"billing/nested/schema.prisma\" in "), "{twice}");
     assert!(twice.contains("and by import \"billing/nested/../nested/schema.prisma\" in ") && twice.contains("import a shared app once"), "{twice}");
     std::fs::write(&root, "import \"missing.prisma\"\n").unwrap();
-    assert!(compile_file(&root).unwrap_err().contains("import \"missing.prisma\""));
+    assert!(compile_file_with(&root, &lite).unwrap_err().contains("import \"missing.prisma\""));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -666,30 +685,31 @@ fn a_warning_in_an_imported_file_names_that_file_and_its_own_line() {
     let dir = std::env::temp_dir().join(format!("monorm-import-warning-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("billing")).unwrap();
     let root = dir.join("schema.prisma");
-    std::fs::write(&root, "datasource db {\n provider = \"postgresql\"\n}\nimport \"billing/schema.prisma\"\nmodel User {\n id Int @id\n age Int @check(\"age > 0\")\n}\n").unwrap();
+    std::fs::write(&root, "import \"billing/schema.prisma\"\nmodel User {\n id Int @id\n age Int @check(\"age > 0\")\n}\n").unwrap();
     std::fs::write(dir.join("billing/schema.prisma"), "// one\n// two\nmodel Invoice {\n id Int @id\n total Int\n @@check(\"total >= 0\")\n}\n").unwrap();
-    let project = compile_project_file(&root).unwrap();
+    let project = compile_project_file_with(&root, &Installed::new().with_database(PG).unwrap()).unwrap();
     let at = |file: &str| project.warnings.iter().filter(|w| w.file.ends_with(file)).collect::<Vec<_>>();
     let (billing, main) = (at("billing/schema.prisma"), at("schema.prisma").into_iter().filter(|w| !w.file.contains("billing")).collect::<Vec<_>>());
     assert_eq!(project.warnings.len(), 2, "{:?}", project.warnings);
     assert_eq!((billing[0].span.line, billing[0].span.column), (6, 10), "{:?}", billing[0]);
-    assert_eq!(main[0].span.line, 7, "{:?}", main[0]);
+    assert_eq!(main[0].span.line, 4, "{:?}", main[0]);
     assert!(billing[0].message.contains("raw("));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn imported_models_use_main_extension_definitions() {
+    let acme = Installed::new().with_database(&format!("{PG}\nextensions = [{{ name = \"acme\", version = \"1.0\" }}]")).unwrap();
     let dir = std::env::temp_dir().join(format!("monorm-import-types-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("library")).unwrap();
     std::fs::write(dir.join("acme.toml"), "name = \"acme\"\n[types.money]\nsql = \"numeric(12, 2)\"\nvalue = \"text\"\n").unwrap();
-    std::fs::write(dir.join("schema.prisma"), "import \"library/schema.prisma\"\nimport \"acme.toml\"\ndatasource db {\n provider = \"postgresql\"\n extensions = [acme(version: \"1.0\")]\n}\n").unwrap();
+    std::fs::write(dir.join("schema.prisma"), "import \"library/schema.prisma\"\nimport \"acme.toml\"\n").unwrap();
     std::fs::write(dir.join("library/schema.prisma"), "model Price {\n id BigInt @id\n amount Unsupported(\"money\")\n}\n").unwrap();
-    let (ir, _) = check(compile_file(&dir.join("schema.prisma")).unwrap()).unwrap();
+    let (ir, _) = check(compile_file_with(&dir.join("schema.prisma"), &acme).unwrap()).unwrap();
     assert_eq!(ir.models[0].fields[1].requires, ["acme"]);
     assert_eq!(ir.extensions[0].version.as_deref(), Some("1.0"));
     std::fs::write(dir.join("library/schema.prisma"), "import \"../acme.toml\"\n").unwrap();
-    assert!(compile_file(&dir.join("schema.prisma")).unwrap_err().contains("extension imports belong in the main schema"));
+    assert!(compile_file_with(&dir.join("schema.prisma"), &acme).unwrap_err().contains("extension imports belong in the main schema"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1005,7 +1025,7 @@ fn composite_key_errors() {
         let e = fails(src);
         assert!(e.contains(message), "{src}: {e}");
     }
-    let sqlite = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n{COMPOSITE}");
+    let sqlite = format!("{SQLITE_MARK}{COMPOSITE}");
     assert!(fails(&sqlite).contains("SQLite has no autoincrement in a primary key of several columns"));
     let (_, schema) = check(ok(&sqlite.replace("id    BigInt @default(autoincrement())", "id    BigInt"))).unwrap();
     assert!(crate::migrate::create_all(&schema).unwrap().join("\n").contains("PRIMARY KEY (\"shop\", \"id\")"));
@@ -1238,7 +1258,7 @@ fn root_required_marks_the_leaves_of_a_non_null_columns_group() {
 fn a_list_of_scalars_in_a_type_stays_one_column_and_sqlite_rejects_it() {
     let src = "type T {\n  tags String[]\n  n Int\n}\n\nmodel Shop {\n  id Int @id\n  t T\n}\n";
     assert!(nested_sql(src).contains("\"t_tags\" text[]"));
-    let sqlite = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n{src}");
+    let sqlite = format!("{SQLITE_MARK}{src}");
     assert!(fails(&sqlite).contains("sqlite does not support Arrays"));
 }
 
@@ -1259,7 +1279,7 @@ fn an_index_on_a_json_subfield_is_an_expression_key_with_the_planner_text() {
             (None, Some("((\"address\") ->> 'city')".to_owned()), false),
         ]
     );
-    let sqlite = json_index("datasource db {\n  provider = \"sqlite\"\n}\n", "  @@index([address.geo.lat])\n");
+    let sqlite = json_index(SQLITE_MARK, "  @@index([address.geo.lat])\n");
     assert_eq!(sqlite, [(None, Some("json_extract(\"address\", '$.\"geo\".\"lat\"')".to_owned()), false)]);
 }
 
@@ -1310,45 +1330,57 @@ fn a_rename_hint_on_a_json_subfield_is_kept_for_the_migration() {
 }
 
 #[test]
-fn app_imports_read_the_schema_an_installed_app_declares() {
+fn installed_apps_read_the_schema_their_package_declares() {
     use crate::codegen::lookup::{target, ClassKind, Language};
-    let dir = std::env::temp_dir().join(format!("monorm-app-imports-{}", std::process::id()));
-    std::fs::remove_dir_all(&dir).ok();
-    // a Python app (a package with __init__.py) that imports an npm-style app, as a project would see them
+    let toml = format!("{DATABASE}[apps]\nmain = \"schema.prisma\"\nauth = \"app:monorm-auth\"\nbilling = \"app:monorm-billing\"\n");
+    let (mut installed, root, dir) = apps_project("installed-modules", &toml, &[("schema.prisma", "model Post {\n id Int @id\n}\n")]);
+    // a Python app (a package with __init__.py) and an npm-style app, as a project would see them
     let auth = dir.join("site-packages/monorm_auth");
-    let billing = dir.join("project/node_modules/monorm-billing");
+    let billing = dir.join("node_modules/monorm-billing");
     std::fs::create_dir_all(&auth).unwrap();
     std::fs::create_dir_all(&billing).unwrap();
     std::fs::write(auth.join("__init__.py"), "").unwrap();
-    std::fs::write(auth.join("schema.prisma"), "import \"app:monorm-billing\" (prefix: \"b_\")\nmodel User {\n id Int @id\n invoices Invoice[]\n @@query_set(\"UserQueries\")\n}\n").unwrap();
+    std::fs::write(auth.join("schema.prisma"), "app settings {\n label = \"auth\"\n}\nmodel User {\n id Int @id\n invoices Invoice[]\n @@query_set(\"UserQueries\")\n}\n").unwrap();
     std::fs::write(billing.join("package.json"), "{\"name\": \"monorm-billing\"}").unwrap();
-    std::fs::write(billing.join("schema.prisma"), "model Invoice {\n id Int @id\n user_id Int\n user User @relation(fields: [user_id], references: [id])\n @@query_set(\"InvoiceQueries\")\n}\n").unwrap();
-    let root = dir.join("project/schema.prisma");
-    std::fs::write(&root, "datasource db {\n provider = \"sqlite\"\n}\nimport \"app:monorm-auth\" (prefix: \"auth_\")\nmodel Post {\n id Int @id\n}\n").unwrap();
-    let installed: Installed = [("monorm-auth".to_owned(), auth.join("schema.prisma")), ("monorm-billing".to_owned(), billing.join("schema.prisma"))].into();
+    std::fs::write(billing.join("schema.prisma"), "app settings {\n label = \"billing\"\n}\nmodel Invoice {\n id Int @id\n user_id Int\n user User @relation(fields: [user_id], references: [id])\n @@query_set(\"InvoiceQueries\")\n}\n").unwrap();
+    installed.apps.insert("monorm-auth".to_owned(), auth.join("schema.prisma"));
+    installed.apps.insert("monorm-billing".to_owned(), billing.join("schema.prisma"));
     let project = compile_project_file_with(&root, &installed).unwrap();
-    let tables: Vec<_> = project.ir.models.iter().map(|m| (m.name.as_str(), m.table.as_str())).collect();
-    assert_eq!(tables, [("Invoice", "auth_b_invoice"), ("User", "auth_user"), ("Post", "post")]);
-    assert!(check(project.ir).is_ok());
+    let mut tables: Vec<_> = project.ir.models.iter().map(|m| (m.name.as_str(), m.table.as_str())).collect();
+    tables.sort();
+    assert_eq!(tables, [("Invoice", "billing_invoice"), ("Post", "post"), ("User", "auth_user")]);
+    assert!(check(project.ir.clone()).is_ok());
     // the module lookup starts from the resolved schema path, not from the importing project
-    let units = &project.units;
-    assert_eq!(units[1].path, auth.join("schema.prisma").canonicalize().unwrap());
-    let out = dir.join("project");
-    assert_eq!(target(Language::Python, &units[1].path, &out, ClassKind::QuerySet, "UserQueries").unwrap(), "monorm_auth.queries:UserQueries");
-    assert_eq!(target(Language::TypeScript, &units[2].path, &out, ClassKind::QuerySet, "InvoiceQueries").unwrap(), "monorm-billing/queries.js#InvoiceQueries");
+    let path_of = |file: &Path| project.units.iter().find(|u| u.path.canonicalize().ok() == file.canonicalize().ok()).unwrap().path.clone();
+    assert_eq!(target(Language::Python, &path_of(&auth.join("schema.prisma")), &dir, ClassKind::QuerySet, "UserQueries").unwrap(), "monorm_auth.queries:UserQueries");
+    assert_eq!(target(Language::TypeScript, &path_of(&billing.join("schema.prisma")), &dir, ClassKind::QuerySet, "InvoiceQueries").unwrap(), "monorm-billing/queries.js#InvoiceQueries");
     std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
-fn an_app_import_without_an_installed_app_names_the_package() {
-    let dir = std::env::temp_dir().join(format!("monorm-app-missing-{}", std::process::id()));
+fn an_app_import_in_a_schema_file_is_an_error_that_points_to_the_apps_table() {
+    let dir = std::env::temp_dir().join(format!("monorm-app-import-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let root = dir.join("schema.prisma");
     std::fs::write(&root, "model A {\n id Int @id\n}\nimport \"app:monorm-auth\"\n").unwrap();
     let error = compile_file(&root).unwrap_err();
-    assert!(error.contains("schema.prisma:4:") && error.contains("app:monorm-auth") && error.contains("install the `monorm-auth` package"), "{error}");
+    assert!(error.contains("schema.prisma:4:") && error.contains("app:monorm-auth") && error.contains("monorm-auth = \"app:monorm-auth\""), "{error}");
     let installed: Installed = [("monorm-auth".to_owned(), dir.join("gone.prisma"))].into();
-    assert!(compile_file_with(&root, &installed).unwrap_err().contains("gone.prisma"));
+    assert!(compile_file_with(&root, &installed).unwrap_err().contains("list the app in [apps]"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn import_options_are_an_error_that_points_to_the_apps_entry() {
+    let dir = std::env::temp_dir().join(format!("monorm-import-options-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("part.prisma"), "model P {\n id Int @id\n}\n").unwrap();
+    let root = dir.join("schema.prisma");
+    for options in ["(prefix: \"x_\")", "(managed: false)", "(prefix: \"x_\", managed: true)"] {
+        std::fs::write(&root, format!("model A {{\n id Int @id\n}}\nimport \"part.prisma\" {options}\n")).unwrap();
+        let error = compile_file(&root).unwrap_err();
+        assert!(error.contains("schema.prisma:4:") && error.contains("import options prefix: and managed: are gone") && error.contains("[apps]"), "{options}: {error}");
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -1430,7 +1462,7 @@ fn a_generated_field_refuses_other_value_sources_and_bad_arguments() {
 
 fn views(source: &str, bodies: &[(&str, &str)]) -> Result<SchemaIr, String> {
     let overrides = bodies.iter().map(|(path, text)| (PathBuf::from(path), text.to_string())).collect();
-    compile_with_overrides(source, None, &overrides).and_then(|ir| check(ir).map(|(ir, _)| ir))
+    compile_installed_with_overrides(source, None, &database_of(source), &overrides).and_then(|ir| check(ir).map(|(ir, _)| ir))
 }
 
 #[test]
@@ -1447,9 +1479,9 @@ fn a_view_block_takes_its_body_from_a_sidecar_file() {
 
 #[test]
 fn sqlite_reads_the_main_directory() {
-    let source = "datasource db {\n  provider = \"sqlite\"\n}\nview V {\n  id Int @id\n}\n";
-    assert!(views(source, &[("views/main/V.sql", "SELECT 1 AS id")]).is_ok());
-    assert!(views(source, &[("views/public/V.sql", "SELECT 1 AS id")]).unwrap_err().contains("views/main/V.sql is missing"));
+    let source = format!("{SQLITE_MARK}view V {{\n  id Int @id\n}}\n");
+    assert!(views(&source, &[("views/main/V.sql", "SELECT 1 AS id")]).is_ok());
+    assert!(views(&source, &[("views/public/V.sql", "SELECT 1 AS id")]).unwrap_err().contains("views/main/V.sql is missing"));
 }
 
 #[test]
@@ -1464,15 +1496,15 @@ fn a_view_is_checked_at_compile_time() {
     assert!(one("view V {\n  id Int @id\n  @@depends_on([W])\n}\nview W {\n  id Int @id\n  @@depends_on([V])\n}", "SELECT 1").contains("makes a cycle"));
     assert!(one("model V {\n  id Int @id\n  @@materialized\n}", "SELECT 1").contains("belongs on a `view` block"));
     assert!(one("view V {\n  id Int @id\n  @@materialized(1)\n}", "SELECT 1").contains("takes no arguments"));
-    let sqlite = "datasource db {\n  provider = \"sqlite\"\n}\nview V {\n  id Int @id\n  @@materialized\n}\n";
-    assert!(views(sqlite, &[("views/main/V.sql", "SELECT 1")]).unwrap_err().contains("@@materialized requires PostgreSQL"));
+    let sqlite = format!("{SQLITE_MARK}view V {{\n  id Int @id\n  @@materialized\n}}\n");
+    assert!(views(&sqlite, &[("views/main/V.sql", "SELECT 1")]).unwrap_err().contains("@@materialized requires PostgreSQL"));
 }
 
 #[test]
 fn a_model_view_cannot_take_a_sql_view_as_its_root() {
     let source = "view V {\n  id Int @id\n}\nmodel M {\n  id Int @id\n}\n";
     let overrides = [(PathBuf::from("views/public/V.sql"), "SELECT 1 AS id".to_string())].into();
-    let mut ir = compile_with_overrides(source, None, &overrides).unwrap();
+    let mut ir = compile_installed_with_overrides(source, None, &database_of(source), &overrides).unwrap();
     ir.behavior.model_views.push(monorm::extension::ModelView { model: "M".into(), source: "V".into(), root: "V".into(), row_filter: None, insert_table: None });
     let error = crate::schema::validate_sql_views(&ir).unwrap_err();
     assert!(error.contains("cannot have the SQL view V as its source or root"), "{error}");
@@ -1530,7 +1562,7 @@ fn deprecated_attribute_added_or_removed_makes_no_migration_and_the_line_deleted
 }
 
 fn deprecated_sqlite(legacy_line: &str) -> String {
-    format!("datasource db {{\n  provider = \"sqlite\"\n}}\n{}", deprecated_source(legacy_line, true))
+    format!("{SQLITE_MARK}{}", deprecated_source(legacy_line, true))
 }
 
 #[test]
@@ -1960,10 +1992,10 @@ fn a_duration_compares_and_orders_but_is_no_number() {
 
 #[test]
 fn string_with_byte_a_still_compiles_with_a_deprecation_warning() {
-    let project = compile_project("datasource db {\n provider = \"postgresql\"\n}\nmodel A {\n  id BigInt @id\n  raw String @db.ByteA\n}", None).unwrap();
+    let project = compile_project("model A {\n  id BigInt @id\n  raw String @db.ByteA\n}", None).unwrap();
     assert_eq!(project.ir.models[0].fields[1].ty, crate::ir::ColType::String);
     assert!(project.warnings.iter().any(|w| w.message.contains("`String @db.ByteA` is deprecated")), "{:?}", project.warnings);
-    let bytes = compile_project("datasource db {\n provider = \"postgresql\"\n}\nmodel A {\n  id BigInt @id\n  raw Bytes\n}", None).unwrap();
+    let bytes = compile_project("model A {\n  id BigInt @id\n  raw Bytes\n}", None).unwrap();
     assert!(bytes.warnings.is_empty(), "{:?}", bytes.warnings);
 }
 
@@ -2088,7 +2120,8 @@ fn a_marker_that_a_pass_wrapped_is_an_error() {
 
 fn owning_src(provider: &str, owner_extra: &str, relation: &str) -> String {
     format!(
-        "datasource db {{\n  provider = \"{provider}\"\n}}\nmodel Guitar {{\n  id BigInt @id\n  spec_id BigInt\n  spec Spec {relation}\n{owner_extra}}}\nmodel Spec {{\n  id BigInt @id\n  code String @unique\n  guitars Guitar[]\n}}\n"
+        "{mark}model Guitar {{\n  id BigInt @id\n  spec_id BigInt\n  spec Spec {relation}\n{owner_extra}}}\nmodel Spec {{\n  id BigInt @id\n  code String @unique\n  guitars Guitar[]\n}}\n",
+        mark = db_mark(provider, "")
     )
 }
 
@@ -2112,7 +2145,7 @@ fn an_owning_relation_takes_every_on_delete_value() {
         let rel = format!("@relation(fields: [spec_id], references: [id], onDelete: {action}, owns: true)");
         check(ok(&owning_src("postgresql", "", &rel))).unwrap_or_else(|e| panic!("{action}: {e}"));
     }
-    let nullable = "datasource db {\n  provider = \"postgresql\"\n}\nmodel Guitar {\n  id BigInt @id\n  spec_id BigInt?\n  spec Spec? @relation(fields: [spec_id], references: [id], onDelete: SetNull, owns: true)\n}\nmodel Spec {\n  id BigInt @id\n  guitars Guitar[]\n}\n";
+    let nullable = "model Guitar {\n  id BigInt @id\n  spec_id BigInt?\n  spec Spec? @relation(fields: [spec_id], references: [id], onDelete: SetNull, owns: true)\n}\nmodel Spec {\n  id BigInt @id\n  guitars Guitar[]\n}\n";
     check(ok(nullable)).unwrap();
 }
 
@@ -2120,9 +2153,9 @@ fn an_owning_relation_takes_every_on_delete_value() {
 fn owns_goes_on_a_to_one_side_with_fields() {
     let list = fails(&owning_src("postgresql", "", "@relation(fields: [spec_id], references: [id], owns: true)").replace("guitars Guitar[]", "guitars Guitar[] @relation(owns: true)"));
     assert!(list.contains("owns: goes on a to-one side that has fields: and references:, not on Guitar[]"), "{list}");
-    let back = "datasource db {\n  provider = \"postgresql\"\n}\nmodel Guitar {\n  id BigInt @id\n  spec_id BigInt @unique\n  spec Spec @relation(fields: [spec_id], references: [id])\n}\nmodel Spec {\n  id BigInt @id\n  guitar Guitar? @relation(owns: true)\n}\n";
+    let back = "model Guitar {\n  id BigInt @id\n  spec_id BigInt @unique\n  spec Spec @relation(fields: [spec_id], references: [id])\n}\nmodel Spec {\n  id BigInt @id\n  guitar Guitar? @relation(owns: true)\n}\n";
     assert!(fails(back).contains("owns: goes on a to-one side"));
-    let through = "datasource db {\n  provider = \"postgresql\"\n}\nmodel A {\n  id BigInt @id\n  bs B[] @relation(through: AB, owns: true)\n}\nmodel B {\n  id BigInt @id\n}\nmodel AB {\n  a_id BigInt\n  b_id BigInt\n  a A @relation(fields: [a_id], references: [id])\n  b B @relation(fields: [b_id], references: [id])\n  @@id([a_id, b_id])\n}\n";
+    let through = "model A {\n  id BigInt @id\n  bs B[] @relation(through: AB, owns: true)\n}\nmodel B {\n  id BigInt @id\n}\nmodel AB {\n  a_id BigInt\n  b_id BigInt\n  a A @relation(fields: [a_id], references: [id])\n  b B @relation(fields: [b_id], references: [id])\n  @@id([a_id, b_id])\n}\n";
     assert!(fails(through).contains("not on a many-to-many relation"));
     assert!(fails(&owning_src("postgresql", "", "@relation(fields: [spec_id], references: [id], owns: 1)")).contains("owns must be true or false"));
 }
@@ -2149,7 +2182,7 @@ fn an_owning_relation_keeps_the_scope_of_the_owned_row() {
 #[test]
 fn a_model_owns_itself_on_postgresql_only() {
     let own = |provider: &str| {
-        format!("datasource db {{\n  provider = \"{provider}\"\n}}\nmodel Node {{\n  id BigInt @id\n  next_id BigInt?\n  next Node? @relation(\"next\", fields: [next_id], references: [id], owns: true)\n  prev Node[] @relation(\"next\")\n}}\n")
+        format!("{}model Node {{\n  id BigInt @id\n  next_id BigInt?\n  next Node? @relation(\"next\", fields: [next_id], references: [id], owns: true)\n  prev Node[] @relation(\"next\")\n}}\n", db_mark(provider, ""))
     };
     check(ok(&own("postgresql"))).unwrap();
     let e = check(ok(&own("sqlite"))).err().expect("an error");
@@ -2158,21 +2191,21 @@ fn a_model_owns_itself_on_postgresql_only() {
 
 #[test]
 fn an_owning_cycle_of_any_length_is_refused_on_sqlite_only() {
-    let ring = |provider: &str| format!("datasource db {{\n  provider = \"{provider}\"\n}}\n\
+    let ring = |provider: &str| format!("{}\
         model A {{\n  id BigInt @id\n  b_id BigInt?\n  b B? @relation(\"ab\", fields: [b_id], references: [id], owns: true)\n  from_c C[] @relation(\"ca\")\n}}\n\
         model B {{\n  id BigInt @id\n  c_id BigInt?\n  c C? @relation(\"bc\", fields: [c_id], references: [id], owns: true)\n  from_a A[] @relation(\"ab\")\n}}\n\
-        model C {{\n  id BigInt @id\n  a_id BigInt?\n  a A? @relation(\"ca\", fields: [a_id], references: [id], owns: true)\n  from_b B[] @relation(\"bc\")\n}}\n");
+        model C {{\n  id BigInt @id\n  a_id BigInt?\n  a A? @relation(\"ca\", fields: [a_id], references: [id], owns: true)\n  from_b B[] @relation(\"bc\")\n}}\n", db_mark(provider, ""));
     check(ok(&ring("postgresql"))).unwrap();
     let e = check(ok(&ring("sqlite"))).err().expect("an error");
     assert!(e.contains("an owning cycle (") && e.contains("is not allowed on SQLite"), "{e}");
 }
 
-const LINKED: &str = "datasource db {\n  provider = \"postgresql\"\n}\n\
+const LINKED: &str = "\
 model User {\n  id BigInt @id\n  name String\n  posts Post[]\n  comments Comment[]\n  commenters User[] @relation(path: [posts, comments, author])\n}\n\
 model Post {\n  id BigInt @id\n  author_id BigInt\n  author User @relation(fields: [author_id], references: [id])\n  comments Comment[]\n}\n\
 model Comment {\n  id BigInt @id\n  post_id BigInt\n  author_id BigInt\n  post Post @relation(fields: [post_id], references: [id])\n  author User @relation(fields: [author_id], references: [id])\n}\n";
 
-const CHAIN: &str = "datasource db {\n  provider = \"postgresql\"\n}\n\
+const CHAIN: &str = "\
 model Post {\n  id BigInt @id\n  address_id BigInt\n  address Address @relation(fields: [address_id], references: [id])\n  country Country? @relation(path: [address, city, country])\n}\n\
 model Address {\n  id BigInt @id\n  city_id BigInt\n  city City @relation(fields: [city_id], references: [id])\n  posts Post[]\n}\n\
 model City {\n  id BigInt @id\n  country_id BigInt\n  country Country @relation(fields: [country_id], references: [id])\n  addresses Address[]\n}\n\
@@ -2257,8 +2290,9 @@ fn constraint_false_sets_the_flag_and_refuses_the_actions() {
 
 fn trigger_schema(provider: &str, extra: &str, attrs: &str) -> String {
     format!(
-        "datasource db {{\n  provider = \"{provider}\"\n  {extra}\n}}\nfunction f {{\nreturns = trigger\nlanguage = plpgsql\nbody = \"\"\"\nBEGIN RETURN NULL; END;\n\"\"\"\n}}\n\
-         model Item {{\n  id BigInt @id\n  title String\n  stock Int\n  updated_at DateTime\n  {attrs}\n}}\n"
+        "{}function f {{\nreturns = trigger\nlanguage = plpgsql\nbody = \"\"\"\nBEGIN RETURN NULL; END;\n\"\"\"\n}}\n\
+         model Item {{\n  id BigInt @id\n  title String\n  stock Int\n  updated_at DateTime\n  {attrs}\n}}\n",
+        db_mark(provider, extra)
     )
 }
 
@@ -2471,32 +2505,6 @@ fn sqlite_refuses_the_postgresql_trigger_features() {
 }
 
 #[test]
-fn outermost_managed_import_option_wins() {
-    let dir = std::env::temp_dir().join(format!("monorm-managed-imports-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let root = dir.join("schema.prisma");
-    let app = dir.join("app.prisma");
-    let leaf = dir.join("leaf.prisma");
-    std::fs::write(&leaf, "model Leaf {\n id Int @id\n @@managed(false)\n}").unwrap();
-    let mut installed = Installed::new();
-    installed.apps.insert("example".into(), app.clone());
-    for (inner, options, expected) in [
-        (false, "", vec!["plain"]),
-        (true, " (managed: false)", vec![]),
-        (false, " (managed: true)", vec!["plain", "leaf"]),
-    ] {
-        std::fs::write(&app, format!("import \"leaf.prisma\" (managed: {inner})\nmodel Plain {{ id Int @id }}")).unwrap();
-        let source = format!("import \"app:example\"{options}");
-        let (_, schema) = check(compile_project_with(&source, Some(&root), &installed).unwrap().ir).unwrap();
-        let sql = crate::migrate::create_all(&schema).unwrap().join("\n");
-        for table in ["plain", "leaf"] {
-            assert_eq!(sql.contains(&format!("\"{table}\"")), expected.contains(&table), "{sql}");
-        }
-    }
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
 fn managed_options_and_attributes_report_each_misuse() {
     let model = |attr: &str| format!("model A {{\n id Int @id\n {attr}\n}}");
     for (attr, expected) in [
@@ -2540,17 +2548,6 @@ fn managed_true_equals_the_default() {
     assert!(sql.contains("CREATE TABLE IF NOT EXISTS \"a\""), "{sql}");
 }
 
-#[test]
-fn managed_is_refused_on_an_extension_import() {
-    let dir = std::env::temp_dir().join(format!("monorm-managed-extension-import-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("acme.toml"), "name = \"acme\"\n[types.money]\nsql = \"numeric(12, 2)\"\nvalue = \"text\"\n").unwrap();
-    std::fs::write(dir.join("schema.prisma"), "import \"acme.toml\" (managed: false)\nmodel A {\n id Int @id\n}\n").unwrap();
-    let error = compile_file(&dir.join("schema.prisma")).unwrap_err();
-    assert!(error.contains("managed is only allowed on schema imports"), "{error}");
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 fn database_project(name: &str, toml: &str, schema: &str) -> (Installed, PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!("monorm-database-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -2562,15 +2559,14 @@ fn database_project(name: &str, toml: &str, schema: &str) -> (Installed, PathBuf
 }
 
 #[test]
-fn the_database_table_fills_the_ir_like_a_datasource_block() {
+fn the_database_table_fills_the_ir() {
     let model = "model Post {\n id Int @id\n tenant_id Int\n}\n";
     let keys = "bypass_roles = [\"app_admin\"]\nexempt_roles = [\"reporting\"]\nscope_prefix = \"tenant\"\nscope_bypass = { setting = \"tenant.bypass\", value = \"on\" }\nscope_role_check = true\nhard_delete_setting = \"rules.hard_deletion\"\nextensions = [\"citext\", { name = \"postgis\", schema = \"ext\", version = \"3.4\" }]\n";
     let (installed, file, dir) = database_project("fills", &format!("[database]\nprovider = \"postgresql\"\n{keys}"), model);
-    let from_table = compile_project_file_with(&file, &installed).unwrap().ir;
-    std::fs::write(&file, format!("datasource db {{\n provider = \"postgresql\"\n bypass_roles = [\"app_admin\"]\n exempt_roles = [\"reporting\"]\n scope_prefix = \"tenant\"\n scope_bypass = {{ setting = \"tenant.bypass\", value = \"on\" }}\n scope_role_check = true\n hard_delete_setting = \"rules.hard_deletion\"\n extensions = [citext, postgis(schema: \"ext\", version: \"3.4\")]\n}}\n{model}")).unwrap();
-    let from_block = compile_project_file(&file).unwrap().ir;
-    assert_eq!(serde_json::to_value(&from_table).unwrap(), serde_json::to_value(&from_block).unwrap());
-    assert_eq!((from_table.bypass_roles.clone(), from_table.scope_settings.prefix.as_str(), from_table.extensions.len()), (vec!["app_admin".to_owned()], "tenant", 2));
+    let ir = compile_project_file_with(&file, &installed).unwrap().ir;
+    assert_eq!((ir.bypass_roles.clone(), ir.exempt_roles.clone(), ir.scope_settings.prefix.as_str(), ir.scope_settings.role_check), (vec!["app_admin".to_owned()], vec!["reporting".to_owned()], "tenant", true));
+    assert_eq!((ir.hard_delete_setting.as_str(), ir.extensions.len()), ("rules.hard_deletion", 2));
+    assert_eq!(ir.extensions[1].version.as_deref(), Some("3.4"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -2587,19 +2583,18 @@ fn the_database_provider_sets_the_dialect_and_the_view_body_folder() {
 }
 
 #[test]
-fn a_datasource_block_with_a_database_table_is_an_error_that_names_the_file() {
-    let (installed, file, dir) = database_project("both", "[database]\nprovider = \"sqlite\"\n", "datasource db {\n provider = \"sqlite\"\n}\nmodel A {\n id Int @id\n}\n");
+fn a_datasource_block_is_an_error_that_names_the_settings_file_and_the_line() {
+    let (installed, file, dir) = database_project("block", "[database]\nprovider = \"sqlite\"\n", "model A {\n id Int @id\n}\n\ndatasource db {\n provider = \"sqlite\"\n}\n");
     let error = compile_project_file_with(&file, &installed).err().unwrap();
-    assert!(error.contains("a datasource block is not allowed when monorm.toml has a [database] table"), "{error}");
-    assert!(error.contains("schema.prisma:1:"), "{error}");
+    assert!(error.contains("schema.prisma:5:") && error.contains("datasource is not a schema block; put provider and the other keys under [database] in monorm.toml"), "{error}");
+    // the same without a settings file
+    assert!(compile("datasource db {\n provider = \"postgresql\"\n}\nmodel A {\n id Int @id\n}\n", None).unwrap_err().contains("under [database] in monorm.toml"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
-fn without_a_database_table_the_datasource_block_and_the_defaults_stay() {
-    let (installed, file, dir) = database_project("none", "migrations = \"db\"\n", "datasource db {\n provider = \"sqlite\"\n}\nmodel A {\n id Int @id\n}\n");
-    assert_eq!(compile_project_file_with(&file, &installed).unwrap().ir.dialect, crate::dialect::Dialect::Sqlite);
-    std::fs::write(&file, "model A {\n id Int @id\n}\n").unwrap();
+fn without_a_database_table_the_dialect_defaults_to_postgresql() {
+    let (installed, file, dir) = database_project("none", "migrations = \"db\"\n", "model A {\n id Int @id\n}\n");
     assert_eq!(compile_project_file_with(&file, &installed).unwrap().ir.dialect, crate::dialect::Dialect::Postgres);
     std::fs::remove_dir_all(dir).unwrap();
 }

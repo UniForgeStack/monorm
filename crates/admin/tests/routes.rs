@@ -21,8 +21,8 @@ use serde_json::{json, Value};
 const ADMIN: &str = common::ADMIN_AUTH;
 
 fn schema() -> Arc<Schema> {
-    let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n{ADMIN}");
-    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
+    let source = format!("model Note {{\n  id Int @id\n}}\n{ADMIN}");
+    Arc::new(dsl::check(common::compile(&source, common::SQLITE).unwrap()).unwrap().1)
 }
 
 /// Answers each route function with a canned envelope, and holds the streams that it opened.
@@ -80,9 +80,9 @@ async fn world_with(config: Value) -> World {
         conn.batch(step.sql).await.unwrap();
     }
     for sql in [
-        "INSERT INTO \"User\" (id, username) VALUES (1, 'ann'), (2, 'bob'), (3, 'cy')",
-        "INSERT INTO \"Permission\" (id, label, codename, name) VALUES (1, 'admin', 'access', 'a'), (2, 'admin', 'run_report', 'b')",
-        "INSERT INTO \"UserPermission\" (user_id, permission_id) VALUES (1, 1), (1, 2), (2, 1)",
+        "INSERT INTO \"auth_user\" (id, username) VALUES (1, 'ann'), (2, 'bob'), (3, 'cy')",
+        "INSERT INTO \"auth_permission\" (id, label, codename, name) VALUES (1, 'admin', 'access', 'a'), (2, 'admin', 'run_report', 'b')",
+        "INSERT INTO \"auth_userpermission\" (user_id, permission_id) VALUES (1, 1), (1, 2), (2, 1)",
     ] {
         conn.batch(sql.into()).await.unwrap();
     }
@@ -118,7 +118,7 @@ impl World {
     }
 
     async fn audit(&self) -> Vec<(String, String, Value)> {
-        let rows = self.conn.query_text("SELECT action, resource, changes FROM \"AdminLogEntry\" ORDER BY id".into()).await.unwrap();
+        let rows = self.conn.query_text("SELECT action, resource, changes FROM admin_adminlogentry ORDER BY id".into()).await.unwrap();
         rows.into_iter().map(|r| (r[0].clone().unwrap(), r[1].clone().unwrap_or_default(), serde_json::from_str(r[2].as_deref().unwrap_or("null")).unwrap_or(Value::Null))).collect()
     }
 }
@@ -306,8 +306,8 @@ fn build_rejects_a_wrong_route() {
 
 #[test]
 fn a_route_under_a_second_label_is_allowed_when_a_resource_uses_it() {
-    let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\n{}{ADMIN}", common::SHOP);
-    let schema = Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1);
+    let source = format!("{}{ADMIN}", common::SHOP);
+    let schema = Arc::new(dsl::check(common::compile(&source, common::SQLITE).unwrap()).unwrap().1);
     let config = json!({"routes": [{"method": "GET", "path": "a", "permission": "shop.sync"}], "resources": [{"model": "shop.Note"}]});
     let site = Site::build(schema, &config.to_string()).unwrap_or_else(|e| panic!("{}", e.message));
     assert!(site.permission_names().contains(&"shop.sync".to_owned()));
@@ -360,8 +360,8 @@ async fn the_statements_do_not_grow_with_the_grants_of_the_user() {
     let before = w.statements().len();
     let permissions: Vec<String> = (10..60).map(|i| format!("({i}, 'shop', 'p{i}', 'n{i}')")).collect();
     let grants: Vec<String> = (10..60).map(|i| format!("(1, {i})")).collect();
-    w.conn.batch(format!("INSERT INTO \"Permission\" (id, label, codename, name) VALUES {}", permissions.join(", "))).await.unwrap();
-    w.conn.batch(format!("INSERT INTO \"UserPermission\" (user_id, permission_id) VALUES {}", grants.join(", "))).await.unwrap();
+    w.conn.batch(format!("INSERT INTO \"auth_permission\" (id, label, codename, name) VALUES {}", permissions.join(", "))).await.unwrap();
+    w.conn.batch(format!("INSERT INTO \"auth_userpermission\" (user_id, permission_id) VALUES {}", grants.join(", "))).await.unwrap();
     assert_eq!(w.json("GET", "reports/1", Some(1), None).await.0, 200);
     assert_eq!(w.statements().len(), before);
 }
@@ -436,11 +436,11 @@ async fn a_client_that_leaves_a_stream_stops_the_pulls_and_closes_it() {
     assert_eq!(*host.pulls.lock().unwrap(), pulled, "no pull after the close");
 }
 
-const ROUTE_ROW: &str = "INSERT INTO \"AdminLogEntry\" (id, user_key, action, resource, record_key, record_label, changes) VALUES (41, '2', 'service', 'Note', '', '', '{}')";
+const ROUTE_ROW: &str = "INSERT INTO admin_adminlogentry (id, user_key, action, resource, record_key, record_label, changes) VALUES (41, '2', 'service', 'Note', '', '', '{}')";
 
 impl World {
     async fn route_keys(&self) -> Vec<String> {
-        let rows = self.conn.query_text("SELECT record_key FROM \"AdminLogEntry\" WHERE id = 41".into()).await.unwrap();
+        let rows = self.conn.query_text("SELECT record_key FROM admin_adminlogentry WHERE id = 41".into()).await.unwrap();
         rows.into_iter().map(|r| r[0].clone().unwrap_or_default()).collect()
     }
 }

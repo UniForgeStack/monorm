@@ -5,10 +5,6 @@ import { Admin, AdminConfigError } from "../src/admin.js";
 import { connect, loads, Registry } from "../src/index.js";
 
 const SOURCE = `
-datasource db {
-  provider = "sqlite"
-}
-
 model UiAuthor {
   id   BigInt @id @default(autoincrement())
   name String
@@ -41,7 +37,7 @@ type Loose = any;
 
 async function world(run: (w: { registry: Registry; classes: Record<string, Loose>; db: Awaited<ReturnType<typeof connect>> }) => Promise<void>): Promise<void> {
   const registry = new Registry();
-  const classes = loads(SOURCE, { registry }) as Record<string, Loose>;
+  const classes = loads(SOURCE, { database: { provider: "sqlite" }, registry }) as Record<string, Loose>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();

@@ -14,11 +14,7 @@ const SU = { key: 1, is_superuser: true };
 const API = "/admin/api";
 const scratch = scratchDir("node-admin-links-");
 
-const SCHEMA = `datasource db {
-  provider = "sqlite"
-}
-
-model GPost {
+const SCHEMA = `model GPost {
   id   Int    @id @default(autoincrement())
   name String
   tags GTag[] @generic.reverse
@@ -48,7 +44,7 @@ async function world(run: (client: Loose) => Promise<void>): Promise<void> {
   writeFileSync(path, SCHEMA);
   assert.equal(await cli(["--schema", path, "identities"]), 0);
   const registry = new Registry();
-  const models = load(path, { registry }) as unknown as Record<string, Loose>;
+  const models = load(path, { database: { provider: "sqlite" }, registry }) as unknown as Record<string, Loose>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();

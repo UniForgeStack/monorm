@@ -10,10 +10,7 @@ from monorm import debug
 
 pytest_plugins = ["monorm.testing", "pytester"]
 
-SOURCE = """datasource db {
-  provider = "sqlite"
-}
-model Person {
+SOURCE = """model Person {
   id        Int        @id
   name      String
   customers Customer[]
@@ -29,7 +26,7 @@ model Customer {
 @pytest.fixture
 async def shop():
     registry = monorm.Registry()
-    models = monorm.loads(SOURCE, registry=registry)
+    models = monorm.loads(SOURCE, registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()
     Person, Customer = models["Person"], models["Customer"]
@@ -50,7 +47,7 @@ async def test_a_loader_in_a_loop_throws_with_the_shape_the_call_site_and_the_fi
     [shape] = report.repeated
     assert shape.count == 8
     assert shape.sql.startswith("SELECT ") and '"person"' in shape.sql and "?" in shape.sql and "7" not in shape.sql
-    assert shape.site.endswith("test_n_plus_one.py:48")
+    assert shape.site.endswith("test_n_plus_one.py:45")
     assert shape.fix == "load(Customer.person)"
     assert "8 queries with one shape `SELECT " in str(raised.value)
     assert "use load(Customer.person)" in str(raised.value)
@@ -89,7 +86,7 @@ model PersonTag {
 """
     ).replace("  customers Customer[]", "  customers Customer[]\n  tags      Tag[]      @relation(through: PersonTag)")
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": "sqlite"})
     Person = models["Person"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()
@@ -165,7 +162,7 @@ SOURCE = {SOURCE!r}
 
 async def test_loop(n_plus_one):
     registry = monorm.Registry()
-    Person = monorm.loads(SOURCE, registry=registry)["Person"]
+    Person = monorm.loads(SOURCE, registry=registry, database={{"provider": "sqlite"}})["Person"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()
     for i in range(6):

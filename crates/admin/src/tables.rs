@@ -16,7 +16,7 @@ pub const REVOCATION: &str = "admin.AdminSessionRevocation";
 pub async fn check(schema: &Schema, conn: &dyn Executor) -> Result<(), String> {
     for name in MODELS {
         let Ok(idx) = schema.model_idx(name) else {
-            return Err(format!("the schema has no model {name}: import the admin app in schema.prisma (`import \"app:monorm-admin\"` in Python, `import \"app:admin\"` in TypeScript), then run makemigrations and migrate"));
+            return Err(format!("the schema has no model {name}: list the admin app in [apps] (`admin = \"app:monorm-admin\"` in Python, `admin = \"app:admin\"` in TypeScript), then run makemigrations and migrate"));
         };
         let model = schema.model(idx);
         let columns: Vec<String> = model.fields().iter().map(|f| quote(&f.column)).collect();

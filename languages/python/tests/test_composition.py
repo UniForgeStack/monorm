@@ -38,7 +38,7 @@ async def test_composed_create_attach_update_and_delete(provider):
     if not url:
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
     registry = monorm.Registry()
-    models = monorm.loads(f'datasource db {{\n provider = "{provider}"\n}}\n' + SOURCE, registry=registry)
+    models = monorm.loads(SOURCE, registry=registry, database={"provider": provider})
     Person, Employee, Manager, Customer = (models[k] for k in ("Person", "Employee", "Manager", "Customer"))
     db = await monorm.connect(url, registry=registry, default=False)
     await db.drop_tables()
@@ -101,7 +101,7 @@ async def test_a_delete_through_a_child_model_removes_every_level_and_counts_lik
     if not url:
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
     registry = monorm.Registry()
-    models = monorm.loads(f'datasource db {{\n provider = "{provider}"\n}}\n' + SOURCE, registry=registry)
+    models = monorm.loads(SOURCE, registry=registry, database={"provider": provider})
     Person, Employee, Manager = (models[k] for k in ("Person", "Employee", "Manager"))
     db = await monorm.connect(url, registry=registry, default=False)
     await db.drop_tables()
@@ -128,7 +128,7 @@ async def test_a_delete_through_a_child_model_over_tables_without_a_cascade_fail
     if not url:
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
     registry = monorm.Registry()
-    models = monorm.loads(f'datasource db {{\n provider = "{provider}"\n}}\n' + SOURCE, registry=registry)
+    models = monorm.loads(SOURCE, registry=registry, database={"provider": provider})
     Person, Employee, Manager = (models[k] for k in ("Person", "Employee", "Manager"))
     db = await monorm.connect(url, registry=registry, default=False)
     await db.drop_tables()
@@ -176,7 +176,7 @@ async def test_a_delete_of_the_root_model_over_tables_without_a_cascade_fails_an
     if not url:
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
     registry = monorm.Registry()
-    models = monorm.loads(f'datasource db {{\n provider = "{provider}"\n}}\n' + SOURCE, registry=registry)
+    models = monorm.loads(SOURCE, registry=registry, database={"provider": provider})
     Person, Employee, Manager = (models[k] for k in ("Person", "Employee", "Manager"))
     db = await monorm.connect(url, registry=registry, default=False)
     try:
@@ -204,7 +204,7 @@ async def test_a_composed_delete_checks_the_cascades_again_after_a_script_change
     if not url:
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
     registry = monorm.Registry()
-    models = monorm.loads(f'datasource db {{\n provider = "{provider}"\n}}\n' + SOURCE, registry=registry)
+    models = monorm.loads(SOURCE, registry=registry, database={"provider": provider})
     Manager = models["Manager"]
     db = await monorm.connect(url, registry=registry, default=False)
     plain = "id INTEGER PRIMARY KEY REFERENCES composition06_employees (id)"
@@ -229,7 +229,7 @@ async def test_a_composed_delete_checks_the_cascades_again_after_a_script_change
 
 async def test_a_composed_delete_compares_key_names_without_case_and_needs_foreign_keys_on_sqlite():
     registry = monorm.Registry()
-    models = monorm.loads('datasource db {\n provider = "sqlite"\n}\n' + SOURCE, registry=registry)
+    models = monorm.loads(SOURCE, registry=registry, database={"provider": "sqlite"})
     Manager = models["Manager"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
@@ -255,7 +255,7 @@ async def test_a_failed_composed_insert_marks_the_enclosing_transaction(provider
     if not url:
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
     registry = monorm.Registry()
-    models = monorm.loads(f'datasource db {{\n provider = "{provider}"\n}}\n' + SOURCE, registry=registry)
+    models = monorm.loads(SOURCE, registry=registry, database={"provider": provider})
     Person, Manager = models["Person"], models["Manager"]
     db = await monorm.connect(url, registry=registry, default=False)
     await db.drop_tables()
@@ -310,7 +310,7 @@ async def test_composed_writes_read_the_scope(provider):
     if not url:
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
     registry = monorm.Registry()
-    models = monorm.loads(f'datasource db {{\n provider = "{provider}"\n}}\n' + SCOPED, registry=registry)
+    models = monorm.loads(SCOPED, registry=registry, database={"provider": provider})
     Employee = models["Employee"]
     db = await monorm.connect(url, registry=registry, default=False)
     await db.drop_tables()
@@ -359,7 +359,7 @@ model Employee {{
 }}
 """
     with pytest.raises(Exception, match="below the root of its ownership chain; declare it on Person"):
-        monorm.loads('datasource db {\n provider = "sqlite"\n}\n' + source, registry=monorm.Registry())
+        monorm.loads(source, registry=monorm.Registry(), database={"provider": "sqlite"})
 
 
 COMPUTED = """
@@ -386,7 +386,7 @@ model Staff {
 @pytest.mark.skipif(not has_extension("acme.outside"), reason="requires the acme.outside test extension")
 async def test_a_composed_write_returns_the_computed_field():
     registry = monorm.Registry()
-    models = monorm.loads('datasource db {\n provider = "sqlite"\n}\n' + COMPUTED, registry=registry)
+    models = monorm.loads(COMPUTED, registry=registry, database={"provider": "sqlite"})
     Staff = models["Staff"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()
@@ -420,7 +420,7 @@ model Staff {
 @pytest.mark.skipif(not has_extension("monorm.query-defaults"), reason="requires the monorm.query-defaults package")
 async def test_a_multi_table_write_returns_the_default_selection_or_the_named_columns(observe_queries):
     registry = monorm.Registry()
-    models = monorm.loads('datasource db {\n provider = "sqlite"\n}\n' + RETURNED, registry=registry)
+    models = monorm.loads(RETURNED, registry=registry, database={"provider": "sqlite"})
     Staff = models["Staff"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()

@@ -60,7 +60,7 @@ for (const provider of ["sqlite", "postgresql"]) {
   const url = provider === "sqlite" ? "sqlite://:memory:" : (process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test");
   test(`composed create, attach, update and delete (${provider})`, { skip: !enabled || !url }, async () => {
     const registry = new Registry();
-    const models = loads(`datasource db {\n provider = "${provider}"\n}\n${source}`, { registry });
+    const models = loads(`${source}`, { database: { provider: provider }, registry });
     const [Person, Employee, Manager, Customer] = ["Person", "Employee", "Manager", "Customer"].map((name) => models[name]!);
     const field = (model: unknown, name: string) => (model as Record<string, { eq(value: unknown): unknown }>)[name]!;
     const db = await connect(url!, { registry, default: false });
@@ -114,7 +114,7 @@ for (const provider of ["sqlite", "postgresql"]) {
   });
   test(`a delete through a child model removes every level and counts like the root (${provider})`, { skip: !enabled || !url }, async () => {
     const registry = new Registry();
-    const models = loads(`datasource db {\n provider = "${provider}"\n}\n${source}`, { registry });
+    const models = loads(`${source}`, { database: { provider: provider }, registry });
     const [Person, Employee, Manager] = ["Person", "Employee", "Manager"].map((name) => models[name]!);
     const field = (model: unknown, name: string) => (model as Record<string, { eq(value: unknown): unknown }>)[name]!;
     const db = await connect(url!, { registry, default: false });
@@ -137,7 +137,7 @@ for (const provider of ["sqlite", "postgresql"]) {
   });
   test(`a delete through a child model over tables without a cascade fails and deletes nothing (${provider})`, { skip: !enabled || !url }, async () => {
     const registry = new Registry();
-    const models = loads(`datasource db {\n provider = "${provider}"\n}\n${source}`, { registry });
+    const models = loads(`${source}`, { database: { provider: provider }, registry });
     const [Person, Employee, Manager] = ["Person", "Employee", "Manager"].map((name) => models[name]!);
     const field = (model: unknown, name: string) => (model as Record<string, { eq(value: unknown): unknown }>)[name]!;
     const db = await connect(url!, { registry, default: false });
@@ -163,7 +163,7 @@ for (const provider of ["sqlite", "postgresql"]) {
   });
   test(`a delete of the root model over tables without a cascade fails and deletes nothing (${provider})`, { skip: !enabled || !url }, async () => {
     const registry = new Registry();
-    const models = loads(`datasource db {\n provider = "${provider}"\n}\n${source}`, { registry });
+    const models = loads(`${source}`, { database: { provider: provider }, registry });
     const [Person, Employee, Manager] = ["Person", "Employee", "Manager"].map((name) => models[name]!);
     const field = (model: unknown, name: string) => (model as Record<string, { eq(value: unknown): unknown }>)[name]!;
     const db = await connect(url!, { registry, default: false });
@@ -187,7 +187,7 @@ for (const provider of ["sqlite", "postgresql"]) {
   });
   test(`a composed delete checks the cascades again after a script changes them (${provider})`, { skip: !enabled || !url }, async () => {
     const registry = new Registry();
-    const models = loads(`datasource db {\n provider = "${provider}"\n}\n${source}`, { registry });
+    const models = loads(`${source}`, { database: { provider: provider }, registry });
     const Manager = models["Manager"]!;
     const db = await connect(url!, { registry, default: false });
     const remove = () => (Manager as unknown as { objects: { using(db: unknown): Objects } }).objects.using(db).filter(name(Manager)).delete();
@@ -211,7 +211,7 @@ for (const provider of ["sqlite", "postgresql"]) {
   });
   test(`a composed delete compares key names without case and needs foreign_keys on sqlite (${provider})`, { skip: !enabled || provider !== "sqlite" }, async () => {
     const registry = new Registry();
-    const models = loads(`datasource db {\n provider = "sqlite"\n}\n${source}`, { registry });
+    const models = loads(`${source}`, { database: { provider: "sqlite" }, registry });
     const Manager = models["Manager"]!;
     const remove = (db: unknown) => (Manager as unknown as { objects: { using(db: unknown): Objects } }).objects.using(db).filter(name(Manager)).delete();
     const db = await connect("sqlite://:memory:", { registry, default: false });
@@ -234,7 +234,7 @@ for (const provider of ["sqlite", "postgresql"]) {
   });
   test(`a failed composed insert marks the enclosing transaction (${provider})`, { skip: !enabled || !url }, async () => {
     const registry = new Registry();
-    const models = loads(`datasource db {\n provider = "${provider}"\n}\n${source}`, { registry });
+    const models = loads(`${source}`, { database: { provider: provider }, registry });
     const [Person, Manager] = ["Person", "Manager"].map((name) => models[name]!);
     const db = await connect(url!, { registry, default: false });
     const objects = (model: unknown) => (model as { objects: { using(db: unknown): Objects } }).objects.using(db);
@@ -272,8 +272,7 @@ for (const [attribute, extension] of [
   ['@@timestamps.updated_at("changed")', "monorm.timestamps"],
 ] as const) {
   test(`a tracking attribute below the root of a composed model is rejected (${extension}) (${extension})`, { skip: !enabled || !hasExtension(extension) }, () => {
-    const roleSource = `datasource db {\n provider = "sqlite"\n}
-model Person {
+    const roleSource = `model Person {
  id Int @id
  name String
  @@map("composition06_node_role_people")
@@ -285,7 +284,7 @@ model Employee {
  @@map("composition06_node_role_employees")
 }
 `;
-    assert.throws(() => loads(roleSource, { registry: new Registry() }), /below the root of its ownership chain; declare it on Person/);
+    assert.throws(() => loads(roleSource, { database: { provider: "sqlite" }, registry: new Registry() }), /below the root of its ownership chain; declare it on Person/);
   });
 }
 
@@ -311,7 +310,7 @@ model Staff {
 
 test("a composed write returns the computed field", { skip: !enabled || !hasExtension("acme.outside") }, async () => {
   const registry = new Registry();
-  const models = loads(`datasource db {\n provider = "sqlite"\n}\n${computedSource}`, { registry });
+  const models = loads(`${computedSource}`, { database: { provider: "sqlite" }, registry });
   const Staff = models["Staff"] as unknown as { objects: { using(db: unknown): Objects }; id: { eq(value: unknown): unknown } };
   const db = await connect("sqlite://:memory:", { registry, default: false });
   await db.createTables();
@@ -344,7 +343,7 @@ model Staff {
 
 test("a multi-table write returns the default selection or the named columns", { skip: !enabled || !hasExtension("monorm.query-defaults") }, async () => {
   const registry = new Registry();
-  const models = loads(`datasource db {\n provider = "sqlite"\n}\n${returnedSource}`, { registry });
+  const models = loads(`${returnedSource}`, { database: { provider: "sqlite" }, registry });
   type Returned<T> = { returning(...columns: unknown[]): Promise<T> };
   type StaffObjects = {
     withoutDefaults(): StaffObjects;
@@ -399,7 +398,7 @@ for (const provider of ["sqlite", "postgresql"]) {
   const url = provider === "sqlite" ? "sqlite://:memory:" : process.env["ORM_TEST_DATABASE_URL"];
   test(`composed writes read the scope (${provider})`, { skip: !enabled || !hasExtension("monorm.query-defaults") || !url }, async () => {
     const registry = new Registry();
-    const models = loads(`datasource db {\n provider = "${provider}"\n}\n${scopedSource}`, { registry });
+    const models = loads(`${scopedSource}`, { database: { provider: provider }, registry });
     const Employee = models["Employee"] as unknown as { objects: { using(db: unknown): Objects & { withoutDefaults(): Objects } }; name: { eq(value: unknown): unknown } };
     const db = await connect(url!, { registry, default: false });
     await db.dropTables();

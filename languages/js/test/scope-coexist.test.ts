@@ -10,14 +10,14 @@ import { hasExtension } from "./artifact-caps.js";
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-const SCHEMA = (check: string, admin: string) => `
-datasource db {
- provider = "postgresql"
- scope_prefix = "tenant"
- scope_bypass = { setting = "tenant.bypass", value = "on" }
- bypass_roles = ["${admin}"]
- scope_role_check = ${check}
-}
+const DATABASE = (check: string, admin: string): Record<string, unknown> => ({
+  provider: "postgresql",
+  scope_prefix: "tenant",
+  scope_bypass: { setting: "tenant.bypass", value: "on" },
+  bypass_roles: [admin],
+  scope_role_check: check === "true",
+});
+const SCHEMA = `
 model Order {
  id Int @id @default(autoincrement())
  shop_id Int
@@ -78,7 +78,7 @@ async function world(check: string, body: (w: World) => Promise<void>): Promise<
   const tag = randomBytes(4).toString("hex");
   const names = Object.fromEntries(["app", "admin", "boss"].map((k) => [k, `co_js_${k}_${tag}`])) as Record<string, string>;
   const registry = new Registry();
-  const models = loads(SCHEMA(check, names["admin"]!), { registry }) as Record<string, Any>;
+  const models = loads(SCHEMA, { database: DATABASE(check, names["admin"]!), registry }) as Record<string, Any>;
   const owner = await connect(base!, { registry, default: false });
   const opened: Database[] = [];
   const dropFixture = async () => {
@@ -239,13 +239,12 @@ scenario("a scope list with an empty list or an item that holds a comma raises",
 test("a scope list raises at scope when no datasource sets the prefix", { skip: !hasExtension("monorm.scope") }, async () => {
   const registry = new Registry();
   loads(
-    `datasource db { provider = "sqlite" }
-model Order {
+    `model Order {
  id Int @id @default(autoincrement())
  shop_id Int
  @@scope.by(shop: shop_id)
 }`,
-    { registry },
+    { database: { provider: "sqlite" }, registry },
   );
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
@@ -297,8 +296,6 @@ scenario("with the role check on only a member of bypass roles opens the bypass"
 }, "true");
 
 test("an unmanaged scoped model needs a key in the datasource", () => {
-  const source = SCHEMA("false", "a")
-    .replace(' scope_prefix = "tenant"\n', "")
-    .replace(' scope_bypass = { setting = "tenant.bypass", value = "on" }\n', "");
-  assert.throws(() => loads(source, { registry: new Registry() }), /Guitar.*unmanaged.*`scope_prefix` or `scope_bypass`/);
+  const { scope_prefix: _p, scope_bypass: _b, ...database } = DATABASE("false", "a");
+  assert.throws(() => loads(SCHEMA, { database, registry: new Registry() }), /Guitar.*unmanaged.*`scope_prefix` or `scope_bypass`/);
 });

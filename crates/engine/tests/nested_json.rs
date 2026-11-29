@@ -26,16 +26,15 @@ impl Params for Lits {
 }
 
 fn source(dialect: Dialect) -> String {
-    let prefix = if dialect == Dialect::Sqlite { "datasource db {\n  provider = \"sqlite\"\n}\n" } else { "" };
     let rent = if dialect == Dialect::Sqlite { "" } else { "  rent Decimal\n" };
-    format!("{prefix}type Geo {{\n  lat Float\n  lng Float?\n}}\n\n\
+    format!("type Geo {{\n  lat Float\n  lng Float?\n}}\n\n\
         type Address {{\n  city String\n  floor Int\n  big BigInt\n  open Boolean\n{rent}  opened DateTime\n  geo Geo\n}}\n\n\
         model JShop {{\n  id Int @id\n  address Address @storage(json)\n  @@map(\"jshop\")\n}}\n\n\
         model CShop {{\n  id Int @id\n  address Address\n  @@map(\"cshop\")\n}}\n")
 }
 
 pub fn schema(dialect: Dialect) -> Schema {
-    dsl::check(dsl::compile(&source(dialect), None).unwrap()).unwrap().1
+    dsl::check(dsl::compile_with_database(&source(dialect), if dialect == Dialect::Sqlite { "provider = \"sqlite\"" } else { "provider = \"postgresql\"" }).unwrap()).unwrap().1
 }
 
 // id, city, floor, big, open, rent, lng, lat

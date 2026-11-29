@@ -283,7 +283,7 @@ export interface NativeEngine extends NativeInspector {
   scopeKeysOpen(): boolean;
   /** Each scope key that an object of the database reads, with the setting that carries its value. */
   publishedScopeSettings(): { key: string; setting: string }[];
-  /** The setting a hard delete sets to `'on'`; empty when the datasource names none. */
+  /** The setting a hard delete sets to `'on'`; empty when `[database]` names none. */
   hardDeleteSetting(): string;
   /** The setting that lists the keys an `unscoped` block opens. */
   bypassSetting(): string;
@@ -363,13 +363,13 @@ interface Addon {
   prepareSchema(schemaJson: string, contextJson?: string): string;
   nativeArtifact(): string;
   profileMetadata(): string;
-  compileSchema(source: string, path?: string | null, extensions?: Record<string, string> | null): string;
-  compileSchemaFile(path: string, apps?: Record<string, string> | null, extensions?: Record<string, string> | null): string;
-  compileProjectDir(dir: string, apps?: Record<string, string> | null, extensions?: Record<string, string> | null): string;
+  compileSchema(source: string, path?: string | null, extensions?: Record<string, string> | null, database?: string | null): string;
+  compileSchemaFile(path: string, apps?: Record<string, string> | null, extensions?: Record<string, string> | null, database?: string | null): string;
+  compileProjectDir(dir: string, apps?: Record<string, string> | null, extensions?: Record<string, string> | null, database?: string | null): string;
   projectPackages(dir: string): string[];
-  compileSchemaStaged(source: string, path?: string | null, extensions?: Record<string, string> | null): NativeStaged;
-  compileSchemaFileStaged(path: string, apps?: Record<string, string> | null, extensions?: Record<string, string> | null): NativeStaged;
-  compileProjectDirStaged(dir: string, apps?: Record<string, string> | null, extensions?: Record<string, string> | null): NativeStaged;
+  compileSchemaStaged(source: string, path?: string | null, extensions?: Record<string, string> | null, database?: string | null): NativeStaged;
+  compileSchemaFileStaged(path: string, apps?: Record<string, string> | null, extensions?: Record<string, string> | null, database?: string | null): NativeStaged;
+  compileProjectDirStaged(dir: string, apps?: Record<string, string> | null, extensions?: Record<string, string> | null, database?: string | null): NativeStaged;
   generateTypescript(path: string, runtime?: string | null, querySets?: Record<string, string> | null, modelMethods?: Record<string, string> | null, apps?: Record<string, string> | null, extensions?: Record<string, string> | null): string;
   setDecimalClass(ctor: unknown): void;
   setValidationClass(ctor: unknown): void;

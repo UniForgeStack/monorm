@@ -14,7 +14,7 @@ from urllib.parse import urlsplit, urlunsplit
 import pytest
 from conftest import DATABASE_URL
 from _planned import append_op, write_migration
-from test_migrations import ONLINE_ITEM, ONLINE_ITEM_FK, ONLINE_PLAIN, ONLINE_SHOP_WITH_ITEMS, V1, V2, models
+from test_migrations import SQLITE_MARK, ONLINE_ITEM, ONLINE_ITEM_FK, ONLINE_PLAIN, ONLINE_SHOP_WITH_ITEMS, V1, V2, models
 
 import monorm
 from monorm import Registry
@@ -255,7 +255,7 @@ async def test_enum_migrations(tmp_path):
         await db.close()
 
 
-GATE_SQLITE = 'datasource db { provider = "sqlite" }\n'
+GATE_SQLITE = SQLITE_MARK
 GATE_KEEP = 'model Keep {\n  id BigInt @id @default(autoincrement())\n\n  @@map("keep")\n}\n'
 GATE_SHOP = 'model Shop {\n  id   BigInt @id @default(autoincrement())\n  name String\n  note String?\n\n  @@map("shop")\n}\n'
 GATE_TABLES = ("item", "shop", "venue", "keep", "ghost_done", "after_tx", "half", "extra", "monorm_migrations")

@@ -93,8 +93,8 @@ model Ring2 {
 @pytest.fixture(params=["sqlite", "postgres"])
 async def models(request):
     registry = monorm.Registry()
-    source = SCHEMA if request.param == "postgres" else 'datasource db {\n  provider = "sqlite"\n}\n' + SCHEMA
-    m = monorm.loads(source, registry=registry)
+    source = SCHEMA
+    m = monorm.loads(source, registry=registry, database={"provider": "postgresql" if request.param == "postgres" else "sqlite"})
     url = "sqlite://:memory:" if request.param == "sqlite" else DATABASE_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -199,7 +199,7 @@ async def test_a_two_model_cycle_deletes_both_rows(request):
 def test_an_owning_cycle_is_refused_on_sqlite(schema):
     # A trigger does not fire again while it runs on SQLite, so a longer chain of the cycle would leave an orphan.
     with pytest.raises(Exception, match="owning cycle"):
-        monorm.loads('datasource db {\n  provider = "sqlite"\n}\n' + schema, registry=monorm.Registry())
+        monorm.loads(schema, registry=monorm.Registry(), database={"provider": "sqlite"})
 
 
 async def test_two_concurrent_deletes_of_the_owners_delete_the_shared_row():

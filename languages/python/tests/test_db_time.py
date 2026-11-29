@@ -42,11 +42,9 @@ WHEN = dt.time(7, 8, 9, 123456)
 async def world(request):
     reg = monorm.Registry()
     schema = SCHEMA
-    if request.param == 'sqlite':
-        schema = 'datasource db { provider = "sqlite" }\n' + schema
-    else:
+    if request.param != 'sqlite':
         schema = schema.replace('  zone DateTime?', '  times DateTime[] @db.Time\n  zones DateTime[] @db.Timetz\n  zone DateTime?')
-    classes = monorm.loads(schema, registry=reg)
+    classes = monorm.loads(schema, registry=reg, database={"provider": "sqlite" if request.param == "sqlite" else "postgresql"})
     db = await monorm.connect('sqlite://:memory:' if request.param == 'sqlite' else os.environ['ORM_TEST_DATABASE_URL'], registry=reg, default=False)
     await db.drop_tables()
     await db.create_tables()

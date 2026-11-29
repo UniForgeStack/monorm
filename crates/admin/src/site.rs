@@ -1358,7 +1358,9 @@ fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Stra
     let title = match &config.title {
         Some(t) if t.trim().is_empty() || t.chars().count() > 80 => return invalid_in(&name, "title has 1 to 80 characters".to_string()),
         Some(t) => t.clone(),
-        None => meta::humanize(&name),
+        // The plain model name, and the identity only when two apps hold a model of that name.
+        None if schema.models.iter().filter(|m| m.ir.name == model.ir.name).count() > 1 => meta::humanize(&name),
+        None => meta::humanize(&model.ir.name),
     };
     if config.group.as_ref().is_some_and(|g| g.trim().is_empty()) {
         return invalid_in(&name, "group is empty".to_string());

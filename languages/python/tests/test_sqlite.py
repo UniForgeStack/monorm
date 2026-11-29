@@ -15,7 +15,7 @@ SOURCE = Path(__file__).resolve().parents[3].joinpath("examples/sqlite/schema.pr
 
 def models(source=SOURCE):
     registry = monorm.Registry()
-    return registry, monorm.loads(source, registry=registry)
+    return registry, monorm.loads(source, registry=registry, database={"provider": "sqlite"})
 
 
 @pytest.fixture
@@ -146,7 +146,6 @@ async def test_bulk_writes(sqlite, observe_queries):
 
 
 PEOPLE = """
-    datasource db { provider = "sqlite" }
     model Person {
       id     BigInt  @id @default(autoincrement())
       name   String
@@ -302,7 +301,7 @@ async def test_string_functions_and_concatenation():
     from monorm import func
 
     registry, m = models(
-        'datasource db { provider = "sqlite" }\nmodel Note {\n  id BigInt @id @default(autoincrement())\n  title String\n  tag String?\n}'
+        'model Note {\n  id BigInt @id @default(autoincrement())\n  title String\n  tag String?\n}'
     )
     Note = m["Note"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
@@ -336,7 +335,7 @@ async def test_split_part_is_refused_and_random_and_substr_expressions_run():
     from monorm import QueryError, func
 
     registry, m = models(
-        'datasource db { provider = "sqlite" }\nmodel Note {\n  id BigInt @id @default(autoincrement())\n  title String\n}'
+        'model Note {\n  id BigInt @id @default(autoincrement())\n  title String\n}'
     )
     Note = m["Note"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
@@ -357,7 +356,7 @@ async def test_case_expression():
     from monorm import func
 
     registry, m = models(
-        'datasource db { provider = "sqlite" }\nmodel Note {\n  id BigInt @id @default(autoincrement())\n  n Int\n}'
+        'model Note {\n  id BigInt @id @default(autoincrement())\n  n Int\n}'
     )
     Note = m["Note"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
@@ -377,7 +376,7 @@ async def test_aggregate_filter():
     from monorm import func
 
     registry, m = models(
-        'datasource db { provider = "sqlite" }\nmodel Note {\n  id BigInt @id @default(autoincrement())\n  n Int\n}'
+        'model Note {\n  id BigInt @id @default(autoincrement())\n  n Int\n}'
     )
     Note = m["Note"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
@@ -482,7 +481,6 @@ async def test_uuid_date_timestamp_and_inline_trigger():
     from uuid import UUID
 
     source = """
-    datasource db { provider = "sqlite" }
     model Event {
       id String @id @db.Uuid
       day DateTime @db.Date
@@ -602,7 +600,6 @@ async def test_cyclic_fks_table_rename_and_empty_sequence(tmp_path):
     from monorm.migrations import Migrations, Migrator
 
     source = """
-    datasource db { provider = "sqlite" }
     model A {
       id BigInt @id @default(autoincrement())
       b_id BigInt?
@@ -651,9 +648,6 @@ async def test_cyclic_fks_table_rename_and_empty_sequence(tmp_path):
 
 
 FOLLOW = """
-datasource db {
-  provider = "sqlite"
-}
 
 model Person {
   id        BigInt   @id @default(autoincrement())
@@ -757,7 +751,6 @@ async def test_aggregate_filter_through_relations(sqlite):
 
 
 PARTIAL = """
-datasource db { provider = "sqlite" }
 model Account {
   id     BigInt  @id @default(autoincrement())
   email  String

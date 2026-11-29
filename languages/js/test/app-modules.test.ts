@@ -172,3 +172,21 @@ test("the generated modules of two apps with one model name type check", async (
   const errors = ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
   assert.deepEqual(errors, []);
 });
+
+// case: apps::dash_o_names_the_module_of_the_one_app_that_has_models
+test("-o names the module of the one app that has models", async (t) => {
+  const dir = scratch("node-dash-o-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "package.json"), '{"type":"module"}');
+  writeFileSync(join(dir, "schema-ts.prisma"), "");
+  writeFileSync(join(dir, "monorm.toml"), '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "schema-ts.prisma"\nauth = "app:auth"\n');
+  const before = process.cwd();
+  process.chdir(dir);
+  try {
+    assert.equal(await cli(["generate", "typescript", "-o", "models.ts", "--import", runtime]), 0);
+  } finally {
+    process.chdir(before);
+  }
+  assert.match(readFileSync(join(dir, "models.ts"), "utf8"), /User/);
+  assert.throws(() => readFileSync(join(dir, "monorm_apps", "auth.ts")));
+});

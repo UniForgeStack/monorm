@@ -25,17 +25,16 @@ impl Params for Lits {
 
 fn source(dialect: Dialect) -> String {
     let sqlite = dialect == Dialect::Sqlite;
-    let prefix = if sqlite { "datasource db {\n  provider = \"sqlite\"\n}\n" } else { "" };
     let rent = if sqlite { "" } else { "  rent Decimal\n" };
     let src_rent = if sqlite { "" } else { "  src_rent Decimal\n" };
     let model = |name: &str, storage: &str, table: &str| format!(
         "model {name} {{\n  id Int @id\n  address Address {storage}\n  src_big BigInt\n  src_open Boolean\n  src_opened DateTime\n{src_rent}  src_meta Json\n  @@map(\"{table}\")\n}}\n\n");
-    format!("{prefix}type Address {{\n  city String\n  country String\n  floor Int\n  big BigInt\n  open Boolean\n  opened DateTime\n{rent}  meta Json\n}}\n\n{}{}",
+    format!("type Address {{\n  city String\n  country String\n  floor Int\n  big BigInt\n  open Boolean\n  opened DateTime\n{rent}  meta Json\n}}\n\n{}{}",
         model("JShop", "@storage(json)", "jshop"), model("CShop", "", "cshop"))
 }
 
 fn schema(dialect: Dialect) -> Schema {
-    dsl::check(dsl::compile(&source(dialect), None).unwrap()).unwrap().1
+    dsl::check(dsl::compile_with_database(&source(dialect), if dialect == Dialect::Sqlite { "provider = \"sqlite\"" } else { "provider = \"postgresql\"" }).unwrap()).unwrap().1
 }
 
 fn inserts(dialect: Dialect) -> String {

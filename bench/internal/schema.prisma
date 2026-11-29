@@ -1,9 +1,5 @@
 // The User and Post models of examples/blog without its Postgres-only parts (enum, arrays, GIN index),
-// so one schema runs on both backends. `BACKEND` becomes `postgresql` or `sqlite` per run.
-
-datasource db {
-  provider = "BACKEND"
-}
+// so one schema runs on both backends. The runners give the provider (`postgresql` or `sqlite`) in the settings file or the `database` argument.
 
 model User {
   id         BigInt   @id @default(autoincrement())

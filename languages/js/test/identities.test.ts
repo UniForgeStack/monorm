@@ -21,7 +21,7 @@ for (const [provider, url] of [
   test(`ContentType identity roundtrip and frozen generation (${provider})`, { skip: provider === "postgresql" && !url }, async () => {
     const dir = mkdtempSync(join(scratch, "schema-"));
     const path = join(dir, "schema.prisma");
-    writeFileSync(path, `datasource db {\nprovider = "${provider}"\n}\nmodel Post {\nid Int @id\n@@map("identity08_node_posts")\n}\nmodel Tag {\nid Int @id\nkind ContentType\nobject_id Int\n@@map("identity08_node_tags")\n}`);
+    writeFileSync(path, `model Post {\nid Int @id\n@@map("identity08_node_posts")\n}\nmodel Tag {\nid Int @id\nkind ContentType\nobject_id Int\n@@map("identity08_node_tags")\n}`);
     assert.equal(await cli(["--schema", path, "identities"]), 0);
     const frozen = readFileSync(join(dir, "monorm.identities.json"), "utf8");
     const registry = new Registry();
@@ -74,7 +74,7 @@ test("a generic relation schema loads and round-trips", async () => {
   const dir = mkdtempSync(join(scratch, "generic-"));
   const path = join(dir, "schema.prisma");
   try {
-    writeFileSync(path, `datasource db {\nprovider = "sqlite"\n}\nmodel Post {\nid Int @id\n@@map("generic08_node_posts")\n}\nmodel Tag {\nid Int @id\ncontent_type ContentType?\nobject_id Int?\n@@generic.relation("target", type: "content_type", key: "object_id", targets: ["Post"])\n@@map("generic08_node_tags")\n}`);
+    writeFileSync(path, `model Post {\nid Int @id\n@@map("generic08_node_posts")\n}\nmodel Tag {\nid Int @id\ncontent_type ContentType?\nobject_id Int?\n@@generic.relation("target", type: "content_type", key: "object_id", targets: ["Post"])\n@@map("generic08_node_tags")\n}`);
     assert.equal(await cli(["--schema", path, "identities"]), 0);
     const registry = new Registry();
     const models = load(path, { registry });
@@ -91,7 +91,7 @@ test("a generic relation schema loads and round-trips", async () => {
   } finally { rmSync(dir, { recursive: true }); }
 });
 
-const genericHeader = `datasource db {\nprovider = "sqlite"\n}\nmodel Post {\nid Int @id\ntags Tag[] @generic.reverse\n@@map("generic_field_node_posts")\n}\nmodel Photo {\nid Int @id\n@@map("generic_field_node_photos")\n}\n`;
+const genericHeader = `model Post {\nid Int @id\ntags Tag[] @generic.reverse\n@@map("generic_field_node_posts")\n}\nmodel Photo {\nid Int @id\n@@map("generic_field_node_photos")\n}\n`;
 
 for (const [provider, url] of [
   ["sqlite", "sqlite://:memory:"],
@@ -233,7 +233,7 @@ test("a union relation loads targets with string keys", async () => {
   const dir = mkdtempSync(join(scratch, "generic-strings-"));
   const path = join(dir, "schema.prisma");
   try {
-    writeFileSync(path, `datasource db {\nprovider = "sqlite"\n}\n`
+    writeFileSync(path, ``
       + `model Post {\nid String @id\ntags Tag[] @generic.reverse\n@@map("generic_str_node_posts")\n}\n`
       + `model Photo {\nid String @id\n@@map("generic_str_node_photos")\n}\n`
       + `model Tag {\nid Int @id\ntarget Generic? @generic.relation(targets: ["Post", "Photo"])\n@@map("generic_str_node_tags")\n}`);
@@ -300,7 +300,7 @@ for (const [provider, url] of [
   test(`retirement migration requires reference cleanup (${provider})`, { skip: !url }, async () => {
     const dir = mkdtempSync(join(scratch, "retire-"));
     const path = join(dir, "schema.prisma");
-    const header = `datasource db {\nprovider = "${provider}"\n}\n`;
+    const header = ``;
     const post = 'model Post {\nid Int @id\n@@map("identity08_migration_posts")\n}\n';
     const tag = 'model Tag {\nid Int @id\nkind ContentType\nobject_id Int\n@@map("identity08_migration_tags")\n}';
     writeFileSync(path, header + post + tag);

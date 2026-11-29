@@ -15,16 +15,18 @@ pip install monorm      # Python: import monorm_auth
 npm install monorm      # TypeScript: import ... from "monorm/auth"
 ```
 
-Import the schema in your main schema file:
+List the app in the settings file:
 
-```prisma
-import "app:<name>" (prefix: "auth_")
+```toml
+[apps]
+main = "schema.prisma"
+auth = "app:<name>"
 ```
 
 The tables are `auth_user`, `auth_role`, `auth_permission`, `auth_rolepermission`, `auth_user_roles` and `auth_user_permissions`.
-The prefix is optional.
+The label is `auth`, and the table prefix `auth_` comes from it.
 `<name>` is `monorm-auth` in a Python project and `auth` in a TypeScript project.
-See [Installed app import](../schema/schema.md#installed-app-import) for how the import resolves.
+See [Installed apps](../schema/schema.md#installed-apps) for how the entry resolves.
 Run `monorm generate` and `monorm makemigrations` as usual.
 
 ## Models
@@ -56,8 +58,6 @@ The methods, `with_perm` and the permission rules are the same in both ways.
 Add the fields that you need in a model that overrides `User`:
 
 ```prisma
-import "app:<name>" (prefix: "auth_")
-
 model MyUser {
   bio String?
   @@inherit.override("User")

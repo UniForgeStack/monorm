@@ -6,11 +6,11 @@ fn main() {
     println!("cargo:rerun-if-changed=examples/loading.prisma");
     let source = std::fs::read_to_string("examples/schema.prisma").unwrap()
         + &std::fs::read_to_string("examples/loading.prisma").unwrap();
-    let ir = policy(monorm_core::dsl::compile(&source, None).unwrap());
+    let ir = policy(monorm_core::dsl::compile_with_database(&source, "provider = \"sqlite\"").unwrap());
     let (ir, schema) = monorm_core::dsl::check(ir).unwrap();
-    let postgres = source.replace("sqlite", "postgresql") + "\nmodel Extra {\n id Int @id\n amount Decimal\n tags String[]\n priorities Priority[]\n @@map(\"rust_read_extra\")\n}\n";
+    let postgres = source + "\nmodel Extra {\n id Int @id\n amount Decimal\n tags String[]\n priorities Priority[]\n @@map(\"rust_read_extra\")\n}\n";
     let (pg_ir, pg_schema) =
-        monorm_core::dsl::check(policy(monorm_core::dsl::compile(&postgres, None).unwrap())).unwrap();
+        monorm_core::dsl::check(policy(monorm_core::dsl::compile_with_database(&postgres, "provider = \"postgresql\"").unwrap())).unwrap();
     std::fs::write(
         std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("postgres.rs"),
         monorm_core::codegen::rust::generate(&pg_ir, &pg_schema).unwrap(),

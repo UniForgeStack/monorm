@@ -19,9 +19,9 @@ model Doc {
 URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
 
 
-def load(source: str = SOURCE):
+def load(source: str = SOURCE, database: dict | None = None):
     registry = monorm.Registry()
-    return registry, monorm.loads(source, registry=registry)["Doc"]
+    return registry, monorm.loads(source, registry=registry, database=database or {"provider": "postgresql"})["Doc"]
 
 
 @pytest.fixture
@@ -182,12 +182,9 @@ KEYS_DOCS = [
 
 @pytest.fixture(params=["postgres", "sqlite"])
 async def keys(request):
-    if request.param == "sqlite":
-        source = 'datasource db { provider = "sqlite" }\n' + KEYS_SOURCE
-        url = "sqlite://:memory:"
-    else:
-        source, url = KEYS_SOURCE, URL
-    registry, Doc = load(source)
+    sqlite = request.param == "sqlite"
+    url = "sqlite://:memory:" if sqlite else URL
+    registry, Doc = load(KEYS_SOURCE, database={"provider": "sqlite" if sqlite else "postgresql"})
     try:
         db = await monorm.connect(url, registry=registry, default=False, max_connections=2)
     except monorm.DatabaseError as e:
@@ -270,7 +267,7 @@ def test_json_key_lists_take_a_list_of_strings():
 
 async def test_json_operators_on_sqlite_are_an_error():
     registry, Doc = load(
-        'datasource db { provider = "sqlite" }\n' + SOURCE.replace("  tags  String[] @default([])\n", "")
+        SOURCE.replace("  tags  String[] @default([])\n", ""), database={"provider": "sqlite"}
     )
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
@@ -297,9 +294,9 @@ model Article {
 """
 
 
-def load_articles(source: str = ARTICLES):
+def load_articles(source: str = ARTICLES, provider: str = "postgresql"):
     registry = monorm.Registry()
-    return registry, monorm.loads(source, registry=registry)["Article"]
+    return registry, monorm.loads(source, registry=registry, database={"provider": provider})["Article"]
 
 
 @pytest.mark.case("sql::full_text_search_sql")
@@ -443,10 +440,10 @@ async def test_full_text_search_on_sqlite_is_an_error():
     from monorm import func
 
     registry, Article = load_articles(
-        'datasource db { provider = "sqlite" }\n'
-        + ARTICLES.replace(
+        ARTICLES.replace(
             '  @@index([sql("to_tsvector(\'english\', body)")], type: Gin, name: "articles_body_search")\n', ""
-        )
+        ),
+        "sqlite",
     )
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
@@ -463,7 +460,7 @@ async def test_case_of_plain_strings_takes_the_enum_type_of_the_column_it_is_ass
         "model Member {\n  id BigInt @id @default(autoincrement())\n  n Int\n  level Level @default(basic)\n  @@map(\"expr_members_py\")\n}"
     )
     registry = monorm.Registry()
-    Member = monorm.loads(source, registry=registry)["Member"]
+    Member = monorm.loads(source, registry=registry, database={"provider": "postgresql"})["Member"]
     pg = await monorm.connect(URL, default=False, registry=registry, max_connections=1)
     try:
         await pg.drop_tables()

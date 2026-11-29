@@ -13,14 +13,12 @@ from urllib.parse import urlsplit, urlunsplit
 import pytest
 
 import monorm
+from _settings import settings_toml
 from artifact_caps import has_extension
 
 pytestmark = pytest.mark.skipif(not has_extension("monorm.soft-delete"), reason="requires the soft-delete package")
 
 SCHEMA = """
-datasource db {{
- provider = "postgresql"
-{key}}}
 model Spec {{
  id Int @id @default(autoincrement())
  name String
@@ -68,7 +66,12 @@ PICK = """model Pick {
 }
 """
 
-KEY = ' hard_delete_setting = "rules.hard_deletion"\n'
+KEY = "rules.hard_deletion"
+
+
+def database(key):
+    return {"provider": "postgresql", **({"hard_delete_setting": key} if key else {})}
+
 
 # What the other ORM keeps in its own migrations: a table, a rule and a trigger that cascades the stamp.
 PICKS = """
@@ -97,7 +100,7 @@ ALWAYS_RULE = "CREATE RULE sd_pick_always AS ON DELETE TO sd_pick DO INSTEAD UPD
 
 
 def schema(key):
-    return SCHEMA.format(key=key, pick=PICK if key else "")
+    return SCHEMA.format(pick=PICK if key else "")
 
 
 async def build(key):
@@ -105,7 +108,7 @@ async def build(key):
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
     source = schema(key)
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database=database(key))
     db = await monorm.connect(os.environ["ORM_TEST_DATABASE_URL"], registry=registry, default=False)
     await db.execute(DROP_PICKS)
     await db.drop_tables()
@@ -306,8 +309,8 @@ async def test_the_guard_of_a_child_skips_when_the_setting_is_on(world):
 
 async def test_an_unmanaged_soft_delete_model_needs_the_key_in_the_datasource():
     with pytest.raises(Exception, match=r"Pick.*unmanaged.*`hard_delete_setting`"):
-        monorm.loads(SCHEMA.format(key="", pick=PICK), registry=monorm.Registry())
-    monorm.loads(schema(KEY), registry=monorm.Registry())
+        monorm.loads(SCHEMA.format(pick=PICK), registry=monorm.Registry(), database=database(""))
+    monorm.loads(schema(KEY), registry=monorm.Registry(), database=database(KEY))
 
 
 def objects_of(node, table):
@@ -339,12 +342,13 @@ async def test_an_unmanaged_soft_delete_table_gives_no_operation_no_drift_and_a_
     url = urlunsplit((parts.scheme, parts.netloc, "/" + name, parts.query, parts.fragment))
     source = schema(KEY)
     registry = monorm.Registry()
-    monorm.loads(source, registry=registry)
+    monorm.loads(source, registry=registry, database=database(KEY))
     db = await monorm.connect(url, registry=registry, default=False)
     try:
         await db.create_tables()
         await db.execute(PICKS)
         (tmp_path / "schema.prisma").write_text(source)
+        (tmp_path / "monorm.toml").write_text(settings_toml(database(KEY)))
         env = {**os.environ, "MONORM_DATABASE_URL": url}
         done = cli(tmp_path, env, "baseline")
         assert done.returncode == 0, done.stdout + done.stderr

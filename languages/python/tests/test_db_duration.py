@@ -26,8 +26,8 @@ VALUES = [
 @pytest.fixture(params=['postgres', 'sqlite'])
 async def world(request):
     reg = monorm.Registry()
-    schema = SCHEMA if request.param == 'postgres' else 'datasource db { provider = "sqlite" }\n' + SCHEMA
-    classes = monorm.loads(schema, registry=reg)
+    schema = SCHEMA
+    classes = monorm.loads(schema, registry=reg, database={"provider": "postgresql" if request.param == 'postgres' else "sqlite"})
     db = await monorm.connect('sqlite://:memory:' if request.param == 'sqlite' else os.environ['ORM_TEST_DATABASE_URL'], registry=reg, default=False)
     await db.drop_tables()
     await db.create_tables()

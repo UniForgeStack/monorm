@@ -189,7 +189,7 @@ def test_subquery_shapes_are_reported_per_use():
     assert lateral.inspect().statements[0] == monorm.StatementInspection(joins_count=1, derived_correlated=1)
     # A different registry inspects offline even with a PostgreSQL default pool.
     source = Path(__file__).resolve().parents[3].joinpath("examples/sqlite/schema.prisma").read_text()
-    sqlite = monorm.loads(source, registry=monorm.Registry())["Author"]
+    sqlite = monorm.loads(source, registry=monorm.Registry(), database={"provider": "sqlite"})["Author"]
     shared = sqlite.objects.select(monorm.func.count(sqlite.books), monorm.func.max(sqlite.books.pages))
     assert shared.inspect().statements[0] == monorm.StatementInspection(scalar_correlated=2)
 
@@ -197,7 +197,7 @@ def test_subquery_shapes_are_reported_per_use():
 async def test_sqlite_inspection_and_actual_batched_writes_share_the_same_planner():
     source = Path(__file__).resolve().parents[3].joinpath("examples/sqlite/schema.prisma").read_text()
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": "sqlite"})
     Author, Book = models["Author"], models["Book"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:

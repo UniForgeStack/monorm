@@ -1,6 +1,7 @@
 use monorm_core::{codegen::rust, dsl};
-fn generate(source: &str) -> Result<String, String> {
-    let (ir, schema) = dsl::check(dsl::compile(source, None)?)?;
+fn generate(source: &str) -> Result<String, String> { generate_for(source, "provider = \"postgresql\"") }
+fn generate_for(source: &str, database: &str) -> Result<String, String> {
+    let (ir, schema) = dsl::check(dsl::compile_with_database(source, database)?)?;
     rust::generate(&ir, &schema)
 }
 #[test]
@@ -80,9 +81,9 @@ fn extension_type_without_rust_support_is_rejected() {
 fn unsupported_sqlite_types_fail_before_database_access() {
     for field in ["tags String[]", "amount Decimal"] {
         let source = format!(
-            "datasource db {{\n provider = \"sqlite\"\n}}\nmodel A {{\n id Int @id\n {field}\n}}"
+            "model A {{\n id Int @id\n {field}\n}}"
         );
-        assert!(generate(&source)
+        assert!(generate_for(&source, "provider = \"sqlite\"")
             .unwrap_err()
             .contains("sqlite does not support"));
     }

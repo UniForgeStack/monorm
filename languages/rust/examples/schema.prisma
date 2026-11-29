@@ -1,6 +1,3 @@
-datasource db {
- provider = "sqlite"
-}
 model User {
  id Int @id
  email String @unique

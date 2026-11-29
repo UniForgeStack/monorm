@@ -1,10 +1,6 @@
 // Source of truth for examples/blog. models.py / models.pyi next to this file are
 // generated from it:  python -m monorm generate   (models.ts: npx monorm generate)
 
-datasource db {
-  provider = "postgresql"
-}
-
 model User {
   id         BigInt    @id @default(autoincrement())
   email      String    @unique @db.VarChar(254)

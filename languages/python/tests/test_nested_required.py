@@ -39,14 +39,11 @@ model Opt {
 }
 """
 
-SQLITE = 'datasource db { provider = "sqlite" }\n'
-
-
 @pytest.fixture(params=["postgres", "sqlite"])
 async def world(request):
     registry = monorm.Registry()
     if request.param == "sqlite":
-        classes = monorm.loads(SQLITE + SCHEMA, registry=registry)
+        classes = monorm.loads(SCHEMA, registry=registry, database={"provider": "sqlite"})
         db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     else:
         classes = monorm.loads(SCHEMA, registry=registry)

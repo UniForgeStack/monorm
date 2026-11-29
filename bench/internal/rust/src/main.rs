@@ -140,8 +140,8 @@ async fn main() {
     let rounds: usize = arg("--rounds").map_or(15, |r| r.parse().expect("--rounds"));
     let backend = if url.starts_with("sqlite") { "sqlite" } else { "postgresql" };
     let dump: Json = serde_json::from_str(&std::fs::read_to_string(arg("--dump").expect("--dump")).unwrap()).unwrap();
-    let source = std::fs::read_to_string(arg("--schema").expect("--schema")).unwrap().replace("BACKEND", backend);
-    let schema = Schema::from_ir(monorm_core::dsl::compile(&source, None).unwrap()).unwrap();
+    let source = std::fs::read_to_string(arg("--schema").expect("--schema")).unwrap();
+    let schema = Schema::from_ir(monorm_core::dsl::compile_with_database(&source, &format!("provider = \"{backend}\"")).unwrap()).unwrap();
     let db = monorm_engine::db::connect(&url, 1).await.unwrap();
     let mut environment = environment::collect(db.as_ref()).await;
     environment["language"] = json!("rust");

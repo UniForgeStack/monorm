@@ -11,7 +11,7 @@ assert.ok('monorm.query-defaults' in resolveExtensions(), 'run `npm run assemble
 
 async function run(provider, url) {
   const registry = new Registry();
-  const { Policy, Scoped, Notice, Draft, Archive } = loads(fixture.replace('"sqlite"', `"${provider}"`), { registry });
+  const { Policy, Scoped, Notice, Draft, Archive } = loads(fixture, { registry, database: { provider } });
   const db = await connect(url, { registry, default: false });
   await db.dropTables();
   await db.createTables();

@@ -9,7 +9,7 @@ use monorm_engine::db;
 use serde_json::{json, Value};
 
 const ADMIN: &str = common::ADMIN;
-const MODELS: &str = "datasource db {\n  provider = \"postgresql\"\n}\n\nmodel HsLocked {\n  id Int @id @default(autoincrement())\n  x  Int\n  @@map(\"hs_locked\")\n}\n";
+const MODELS: &str = "model HsLocked {\n  id Int @id @default(autoincrement())\n  x  Int\n  @@map(\"hs_locked\")\n}\n";
 
 /// The host reads the setting inside the transaction it gets, then writes the row as the default writer does.
 struct Host {
@@ -39,7 +39,7 @@ async fn a_host_write_sees_the_db_settings_of_the_request() {
     };
     let source = format!("{MODELS}\n{ADMIN}");
     let schema = Arc::new({
-        let mut ir = common::compile(&source).unwrap();
+        let mut ir = common::compile(&source, common::PG).unwrap();
         ir.behavior.write_rules.push(serde_json::from_value(serde_json::json!({
             "source": "test", "model": "HsLocked", "name": "protect",
             "operations": ["insert", "update", "delete"], "layer": "app"

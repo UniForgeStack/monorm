@@ -91,5 +91,7 @@ extra-paths = ["languages/python", "examples"]
 
 # `python -m monorm ...` from the repo root works on the blog example.
 [tool.monorm]
-schema = "examples/blog/schema.prisma"
 migrations = "examples/blog/migrations"
+
+[tool.monorm.apps]
+main = "examples/blog/schema.prisma"

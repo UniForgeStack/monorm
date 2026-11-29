@@ -162,7 +162,7 @@ test("file database and target mismatch", async () => {
   })!;
   const source = readFileSync(join(root, "examples/sqlite/schema.prisma"), "utf8");
   const reg = new Registry();
-  loads(source, { registry: reg });
+  loads(source, { database: { provider: "sqlite" }, registry: reg });
   const dir = mkdtempSync(join(tmpdir(), "monorm-sqlite-"));
   const migrations = new Migrations(join(dir, "migrations"), reg);
   migrations.make("initial");
@@ -180,7 +180,7 @@ test("file database and target mismatch", async () => {
       await new Migrator(reopened, migrations).downgrade({ target: "zero", allowDestructive: true });
     } finally { await reopened.close(); }
     await assert.rejects(connect("sqlite://:memory:", { registry: new Registry(), default: false }), (e: unknown) => e instanceof SchemaError && /schema targets postgres, connection uses sqlite/.test(e.message));
-    assert.throws(() => loads(source.replace("provider = \"sqlite\"", "provider = \"postgresql\""), { registry: reg }), /same database/);
+    assert.throws(() => loads(source.replace("provider = \"sqlite\"", "provider = \"postgresql\""), { database: { provider: "sqlite" }, registry: reg }), /same database/);
   } finally {
     await db.close();
     rmSync(dir, { recursive: true, force: true });
@@ -196,7 +196,7 @@ test("kept rename hints do not redirect later rebuilds", async () => {
     .replace("  title     String", "  name      String @renamed_from(\"title\")").replace("@@index([title]", "@@index([name]");
   const regs = [source, renamed, renamed.replace("  pages     Int", "  added     Int @default(42)\n  pages     Int")].map((text) => {
     const reg = new Registry();
-    loads(text, { registry: reg });
+    loads(text, { database: { provider: "sqlite" }, registry: reg });
     return reg;
   });
   const dir = mkdtempSync(join(tmpdir(), "monorm-sqlite-"));
@@ -242,7 +242,7 @@ test("related sets use the database of their instance", async () => {
     assert.deepEqual((await alice.books.all()).map((b) => b.title), ["one"]);
     assert.equal(await alice.books.filter(Book.pages.eq(0)).count(), 1);
     const registry = new Registry();
-    const { Person } = loads(FOLLOW, { registry }) as Record<string, Any>;
+    const { Person } = loads(FOLLOW, { database: { provider: "sqlite" }, registry }) as Record<string, Any>;
     const followDb = await connect("sqlite://:memory:", { registry, default: false });
     try {
       await followDb.createTables();
@@ -256,12 +256,11 @@ test("related sets use the database of their instance", async () => {
 test("string functions and concatenation", async () => {
   const registry = new Registry();
   const Note = loads(`
-    datasource db { provider = "sqlite" }
-    model Note {
+        model Note {
       id BigInt @id @default(autoincrement())
       title String
       tag String?
-    }`, { registry })["Note"] as any;
+    }`, { database: { provider: "sqlite" }, registry })["Note"] as any;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();
@@ -281,11 +280,10 @@ test("string functions and concatenation", async () => {
 test("split_part is refused and random and substr expressions run", async () => {
   const registry = new Registry();
   const Note = loads(`
-    datasource db { provider = "sqlite" }
-    model Note {
+        model Note {
       id BigInt @id @default(autoincrement())
       title String
-    }`, { registry })["Note"] as any;
+    }`, { database: { provider: "sqlite" }, registry })["Note"] as any;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();
@@ -301,13 +299,12 @@ test("split_part is refused and random and substr expressions run", async () => 
 test("onConflict infers the partial unique index", async () => {
   const registry = new Registry();
   const Account = loads(`
-    datasource db { provider = "sqlite" }
-    model Account {
+        model Account {
       id BigInt @id @default(autoincrement())
       email String
       active Boolean @default(true)
       @@index([email], unique: true, where: raw("active"))
-    }`, { registry })["Account"] as any;
+    }`, { database: { provider: "sqlite" }, registry })["Account"] as any;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();
@@ -325,11 +322,10 @@ test("onConflict infers the partial unique index", async () => {
 test("CASE expression", async () => {
   const registry = new Registry();
   const Note = loads(`
-    datasource db { provider = "sqlite" }
-    model Note {
+        model Note {
       id BigInt @id @default(autoincrement())
       n Int
-    }`, { registry })["Note"] as any;
+    }`, { database: { provider: "sqlite" }, registry })["Note"] as any;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();
@@ -345,11 +341,10 @@ test("CASE expression", async () => {
 test("aggregate FILTER", async () => {
   const registry = new Registry();
   const Note = loads(`
-    datasource db { provider = "sqlite" }
-    model Note {
+        model Note {
       id BigInt @id @default(autoincrement())
       n Int
-    }`, { registry })["Note"] as any;
+    }`, { database: { provider: "sqlite" }, registry })["Note"] as any;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();
@@ -383,15 +378,14 @@ test("aggregate FILTER through relations", async () => {
 test("UUID, date, timestamp and inline trigger", async () => {
   const registry = new Registry();
   const Event = loads(`
-    datasource db { provider = "sqlite" }
-    model Event {
+        model Event {
       id String @id @db.Uuid
       day DateTime @db.Date
       at DateTime
       name String
       @@trigger(uppercase, when: after, operation: [insert], func: "UPDATE event SET name = upper(NEW.name) WHERE id = NEW.id")
     }
-  `, { registry })["Event"]!;
+  `, { database: { provider: "sqlite" }, registry })["Event"]!;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();
@@ -410,7 +404,7 @@ test("UUID, date, timestamp and inline trigger", async () => {
 test("full-text search on SQLite is an error", async () => {
   const lite = new Registry();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const Note = loads(`datasource db { provider = "sqlite" }\nmodel Note {\n  id Int @id\n  body String\n}`, { registry: lite })["Note"] as any;
+  const Note = loads(`model Note {\n  id Int @id\n  body String\n}`, { database: { provider: "sqlite" }, registry: lite })["Note"] as any;
   const db = await connect("sqlite://:memory:", { registry: lite, default: false });
   try {
     await db.createTables();
@@ -502,8 +496,7 @@ test("indexed relation labels", async () => {
     const rows = await Author.objects.using(db).orderBy(Author.id).load(
       Author.books.objects.at(0).label("firstBook"),
       Author.books.objects.at(1).label("secondBook"),
-      Author.books.objects.at(-1).label("lastBook"),
-    );
+      Author.books.objects.at(-1).label("lastBook"),);
     assert.deepEqual(rows.map((a) => [a.firstBook?.title ?? null, a.secondBook?.title ?? null, a.lastBook?.title ?? null]), [
       ["one", "two", "three"], ["other", null, "other"], [null, null, null],
     ]);
@@ -569,10 +562,6 @@ test("bulk writes", async () => {
 });
 
 const FOLLOW = `
-datasource db {
-  provider = "sqlite"
-}
-
 model Person {
   id        BigInt   @id @default(autoincrement())
   name      String
@@ -595,7 +584,7 @@ model Follow {
 
 test("self many to many has both sides", async () => {
   const registry = new Registry();
-  const { Person, Follow } = loads(FOLLOW, { registry }) as Record<string, Any>;
+  const { Person, Follow } = loads(FOLLOW, { database: { provider: "sqlite" }, registry }) as Record<string, Any>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();

@@ -5,8 +5,7 @@ import type { ModelMeta } from "../src/model.js";
 
 interface DocModel { readonly _meta: ModelMeta }
 
-const source = `datasource db { provider = "sqlite" }
-model Doc {
+const source = `model Doc {
   id Int @id
   title String
   body Json?
@@ -37,7 +36,7 @@ class Counting {
 
 async function open(extra?: Counting, body: Counting = new Counting("body")) {
   const registry = new Registry();
-  const models = loads(source, { registry }) as Record<string, any>;
+  const models = loads(source, { database: { provider: "sqlite" }, registry }) as Record<string, any>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   await db.createTables();
   registerFieldAdapter(models.Doc._meta, "body", body);
@@ -242,7 +241,7 @@ class Parallel extends Counting {
 test("batch prepare calls run in parallel up to the limit", async () => {
   const body = new Parallel("body");
   const registry = new Registry();
-  const models = loads(source, { registry }) as Record<string, any>;
+  const models = loads(source, { database: { provider: "sqlite" }, registry }) as Record<string, any>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();
@@ -385,8 +384,7 @@ test("inspect on an adapted batch shows the placeholder statement and calls no p
   } finally { await db.close(); }
 });
 
-const m2mSource = `datasource db { provider = "sqlite" }
-model Post {
+const m2mSource = `model Post {
   id Int @id
   tags Tag[] @relation(through: PostTag, through_fields: [post, tag])
 }
@@ -406,7 +404,7 @@ model PostTag {
 
 test("a related insert on a many-to-many prepares before the transaction", async () => {
   const registry = new Registry();
-  const models = loads(m2mSource, { registry }) as Record<string, any>;
+  const models = loads(m2mSource, { database: { provider: "sqlite" }, registry }) as Record<string, any>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();
@@ -429,7 +427,7 @@ test("a related insert on a many-to-many prepares before the transaction", async
 
 test("through defaults prepare once before the transaction", async () => {
   const registry = new Registry();
-  const models = loads(m2mSource.replace("  tag_id Int\n", "  tag_id Int\n  file Json?\n"), { registry }) as Record<string, any>;
+  const models = loads(m2mSource.replace("  tag_id Int\n", "  tag_id Int\n  file Json?\n"), { database: { provider: "sqlite" }, registry }) as Record<string, any>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();
@@ -454,7 +452,7 @@ test("through defaults prepare once before the transaction", async () => {
 
 test("add and set with every link present run no prepare", async () => {
   const registry = new Registry();
-  const models = loads(m2mSource.replace("  tag_id Int\n", "  tag_id Int\n  file Json?\n"), { registry }) as Record<string, any>;
+  const models = loads(m2mSource.replace("  tag_id Int\n", "  tag_id Int\n  file Json?\n"), { database: { provider: "sqlite" }, registry }) as Record<string, any>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();
@@ -476,7 +474,7 @@ test("add and set with every link present run no prepare", async () => {
 test("a copy prepares the pending values, then loads the stored ones", async () => {
   const url = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
   const registry = new Registry();
-  const models = loads(source.replace('"sqlite"', '"postgresql"').replaceAll("Doc", "JsCopyDoc").replaceAll("Locked", "JsCopyLocked"), { registry }) as Record<string, any>;
+  const models = loads(source.replace('"sqlite"', '"postgresql"').replaceAll("Doc", "JsCopyDoc").replaceAll("Locked", "JsCopyLocked"), { database: { provider: "sqlite" }, registry }) as Record<string, any>;
   const db = await connect(url, { registry, default: false });
   try {
     await db.dropTables();

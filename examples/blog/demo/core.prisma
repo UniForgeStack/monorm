@@ -1,5 +1,5 @@
 // The core section of demo.py / demo.ts: no extension attribute, so every build runs it.
-// The demos put `datasource db { provider = "sqlite" | "postgresql" }` in front.
+// The demos pass the provider ("sqlite" or "postgresql") as the `database` option.
 
 enum Role {
   member

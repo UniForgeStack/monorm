@@ -1,10 +1,6 @@
 // The shared benchmark schema: the `orm` and Prisma runners read this file; Django and Rust mirror it.
 // schema.sql is the same schema as SQL.
 
-datasource db {
-  provider = "postgresql"
-}
-
 model User {
   id         BigInt   @id @default(autoincrement())
   email      String   @unique @db.VarChar(254)

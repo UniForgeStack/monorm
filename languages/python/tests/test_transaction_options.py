@@ -16,7 +16,7 @@ import pytest
 import monorm
 
 DATABASE_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
-SQLITE = 'datasource db { provider = "sqlite" }\nmodel Unused {\n  id Int @id\n}\n'
+SQLITE = 'model Unused {\n  id Int @id\n}\n'
 TIMEOUT = 0.3
 # A statement that runs for a long time and stops only when the engine interrupts it.
 LONG = {
@@ -37,7 +37,7 @@ class Backend:
     async def open(self, max_connections=4):
         registry = monorm.Registry()
         if self.kind == "sqlite":
-            monorm.loads(SQLITE, registry=registry)
+            monorm.loads(SQLITE, registry=registry, database={"provider": "sqlite"})
         db = await monorm.connect(self.url, registry=registry, default=False, max_connections=max_connections)
         self.opened.append(db)
         return db

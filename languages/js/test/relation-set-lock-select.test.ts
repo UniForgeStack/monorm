@@ -11,8 +11,7 @@ useDatabase();
 
 type Dynamic = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-const SQLITE_SOURCE = `datasource db { provider = "sqlite" }
-model Author {
+const SQLITE_SOURCE = `model Author {
   id    BigInt @id @default(autoincrement())
   email String @unique
   name  String
@@ -113,8 +112,7 @@ test("a lock cannot follow a per-parent slice", async () => {
 test("a selected relation set gives rows per parent", async () => {
   await seed();
   const users = (await User.objects.orderBy(User.id).load(
-    User.posts.objects.select({ id: Post.id, title: func.lower(Post.title) }).orderBy(Post.id).label("titles"),
-  )) as Dynamic[];
+    User.posts.objects.select({ id: Post.id, title: func.lower(Post.title) }).orderBy(Post.id).label("titles"),)) as Dynamic[];
   assert.deepEqual(users.map((u) => u.titles.map((r: Dynamic) => r.title)), [["a1", "a2"], ["b1"], []]);
   assert.equal(typeof users[0].titles[0].id, "bigint");
 });
@@ -122,28 +120,24 @@ test("a selected relation set gives rows per parent", async () => {
 test("a selected relation set filters, orders and slices per parent", async () => {
   await seed();
   const users = (await User.objects.orderBy(User.id).load(
-    User.posts.objects.filter(Post.views.gt(10)).select({ title: Post.title }).orderBy(Post.views.desc()).limit(1).label("top"),
-  )) as Dynamic[];
+    User.posts.objects.filter(Post.views.gt(10)).select({ title: Post.title }).orderBy(Post.views.desc()).limit(1).label("top"),)) as Dynamic[];
   assert.deepEqual(users.map((u) => u.top.map((r: Dynamic) => r.title)), [["A1"], [], []]);
   const second = (await User.objects.orderBy(User.id).load(
-    User.posts.objects.select({ title: Post.title }).orderBy(Post.views.desc()).offset(1).limit(1).label("second"),
-  )) as Dynamic[];
+    User.posts.objects.select({ title: Post.title }).orderBy(Post.views.desc()).offset(1).limit(1).label("second"),)) as Dynamic[];
   assert.deepEqual(second.map((u) => u.second.map((r: Dynamic) => r.title)), [["A2"], [], []]);
 });
 
 test("a grouped relation select groups per parent", async () => {
   await seed();
   const users = (await User.objects.orderBy(User.id).load(
-    User.posts.objects.select({ n: func.count(), views: func.sum(Post.views) }).groupBy(Post.published).label("stats"),
-  )) as Dynamic[];
+    User.posts.objects.select({ n: func.count(), views: func.sum(Post.views) }).groupBy(Post.published).label("stats"),)) as Dynamic[];
   assert.deepEqual(users.map((u) => u.stats.map((r: Dynamic) => [Number(r.n), Number(r.views)])), [[[2, 120]], [[1, 5]], []]);
 });
 
 test("a selected relation set loads beside another relation", async () => {
   await seed();
   const users = (await User.objects.orderBy(User.id).load(
-    User.posts.objects.select({ title: Post.title }).orderBy(Post.id).label("titles"), User.profile,
-  )) as Dynamic[];
+    User.posts.objects.select({ title: Post.title }).orderBy(Post.id).label("titles"), User.profile,)) as Dynamic[];
   assert.deepEqual(users.map((u) => u.titles.length), [2, 1, 0]);
   assert.equal(users[0].profile, null);
 });
@@ -174,7 +168,7 @@ test("an instance load takes a selected relation set", async () => {
 
 test("sqlite selected relation set", async () => {
   const registry = new Registry();
-  const { Author, Book } = loads(SQLITE_SOURCE, { registry }) as Dynamic;
+  const { Author, Book } = loads(SQLITE_SOURCE, { database: { provider: "sqlite" }, registry }) as Dynamic;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();
@@ -183,13 +177,11 @@ test("sqlite selected relation set", async () => {
       { authorId: a.id, title: "one" }, { authorId: a.id, title: "two" }, { authorId: b.id, title: "three" },
     ]);
     const authors = await Author.objects.using(db).orderBy(Author.id).load(
-      Author.books.objects.select({ title: Book.title }).orderBy(Book.id).label("titles"),
-    );
+      Author.books.objects.select({ title: Book.title }).orderBy(Book.id).label("titles"),);
     assert.deepEqual(authors.map((x: Dynamic) => x.titles.map((r: Dynamic) => r.title)), [["one", "two"], ["three"]]);
     await assert.rejects(async () => { await Author.objects.using(db).load(Author.books.objects.lock()); }, TransactionRequired);
     const grouped = await Author.objects.using(db).orderBy(Author.id).load(
-      Author.books.objects.select({ n: func.count() }).groupBy(Book.status).label("stats"),
-    );
+      Author.books.objects.select({ n: func.count() }).groupBy(Book.status).label("stats"),);
     assert.deepEqual(grouped.map((x: Dynamic) => x.stats.map((r: Dynamic) => Number(r.n))), [[2], [1]]);
   } finally {
     await db.close();

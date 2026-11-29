@@ -11,7 +11,7 @@ async def inference(request):
     provider = request.param
     registry = monorm.Registry()
     models = monorm.loads(
-        f'datasource db {{ provider = "{provider}" }}' + """
+        """
         model Mixed {
           id BigInt @id @default(autoincrement())
           slug String
@@ -37,7 +37,7 @@ async def inference(request):
           @@map("oci_single_inference")
         }
         """,
-        registry=registry,
+        registry=registry, database={"provider": provider},
     )
     db = await monorm.connect("sqlite://:memory:" if provider == "sqlite" else DATABASE_URL, registry=registry, default=False)
     try:

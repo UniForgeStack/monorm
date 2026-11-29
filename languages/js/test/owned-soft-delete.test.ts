@@ -179,10 +179,10 @@ const PG = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres
 
 type Env = { db: any; m: any; provider: string; now: string; registry: Registry };
 
-async function open(provider: string, schema: string, header = ""): Promise<Env> {
+async function open(provider: string, schema: string, extra: Record<string, unknown> = {}): Promise<Env> {
   const registry = new Registry();
-  const head = provider === "sqlite" ? 'datasource db {\n  provider = "sqlite"\n}\n' : header;
-  const m: any = loads(head + schema, { registry });
+  const database = provider === "sqlite" ? { provider } : { provider, ...extra };
+  const m: any = loads(schema, { database, registry });
   const db = await connect(provider === "sqlite" ? "sqlite://:memory:" : PG, { registry, default: false });
   await db.dropTables();
   await db.createTables();
@@ -239,13 +239,13 @@ model Own {
   @@soft_delete.deleted_at("deleted")
 }
 `;
-  assert.throws(() => loads(source, { registry: new Registry() }), /keeps the Plain rows/);
+  assert.throws(() => loads(source, { database: { provider: "sqlite" }, registry: new Registry() }), /keeps the Plain rows/);
 });
 
 for (const provider of ["sqlite", "postgresql"]) {
-  async function run(name: string, body: (e: Env) => Promise<void>, schema = SCHEMA, header = ""): Promise<void> {
+  async function run(name: string, body: (e: Env) => Promise<void>, schema = SCHEMA, extra: Record<string, unknown> = {}): Promise<void> {
     test(`${name} (${provider})`, { skip }, async () => {
-      const e = await open(provider, schema, header);
+      const e = await open(provider, schema, extra);
       try {
         await body(e);
       } finally {
@@ -574,6 +574,6 @@ for (const provider of ["sqlite", "postgresql"]) {
         await db.execute("DROP OWNED BY os_plain, os_member, os_bypass");
         await db.execute("DROP ROLE IF EXISTS os_plain, os_member, os_bypass");
       }
-    }, SCHEMA, 'datasource db {\n  provider = "postgresql"\n  bypass_roles = ["os_bypass"]\n}\n');
+    }, SCHEMA, { bypass_roles: ["os_bypass"] });
   }
 }

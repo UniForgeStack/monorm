@@ -10,10 +10,6 @@ use serde_json::{json, Value};
 const ADMIN: &str = common::ADMIN_AUTH;
 // The shape of apps/auth without its extension attributes.
 const MODELS: &str = r#"
-datasource db {
-  provider = "sqlite"
-}
-
 model Order {
   id      Int         @id @default(autoincrement())
   number  String      @unique @db.VarChar(10)
@@ -57,7 +53,7 @@ model Book {
 
 fn schema() -> Arc<Schema> {
     let source = format!("{MODELS}\n{ADMIN}");
-    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
+    Arc::new(dsl::check(common::compile(&source, common::SQLITE).unwrap()).unwrap().1)
 }
 
 fn build(config: Value) -> Result<Site, String> {
@@ -84,9 +80,9 @@ async fn database(schema: &Schema) -> Arc<dyn Executor> {
     let seed = "INSERT INTO \"Order\" (id, number) VALUES (1, 'A1'), (2, 'B2');
         INSERT INTO \"OrderLine\" (id, order_id, sku, qty) VALUES (1, 1, 'S1', 1), (2, 1, 'S2', 2), (3, 1, 'S3', 3), (4, 2, 'X', 9);
         INSERT INTO \"Note\" (id, order_id, body) VALUES (1, 1, 'first'), (2, 2, 'other');
-        INSERT INTO \"User\" (id, username) VALUES (1, 'ann'), (2, 'bob'), (3, 'cy'), (4, 'di'), (5, 'ed'), (6, 'flo');
-        INSERT INTO \"Permission\" (id, label, codename, name) VALUES (1, 'admin', 'access', 'a'), (2, 'admin', 'read_order', 'b'), (3, 'admin', 'manage_order', 'c'), (4, 'admin', 'delete_order', 'd'), (5, 'admin', 'edit_lines', 'f'), (6, 'admin', 'view_order', 'g'), (7, 'admin', 'change_order', 'h'), (8, 'admin', 'view_orderline', 'i'), (9, 'admin', 'change_orderline', 'j');
-        INSERT INTO \"UserPermission\" (user_id, permission_id) VALUES (1, 1), (1, 2), (2, 1), (2, 2), (2, 3), (3, 1), (3, 2), (3, 5), (4, 1), (4, 2), (4, 3), (4, 5), (5, 1), (5, 6), (5, 7), (6, 1), (6, 6), (6, 7), (6, 8), (6, 9);";
+        INSERT INTO \"auth_user\" (id, username) VALUES (1, 'ann'), (2, 'bob'), (3, 'cy'), (4, 'di'), (5, 'ed'), (6, 'flo');
+        INSERT INTO \"auth_permission\" (id, label, codename, name) VALUES (1, 'admin', 'access', 'a'), (2, 'admin', 'read_order', 'b'), (3, 'admin', 'manage_order', 'c'), (4, 'admin', 'delete_order', 'd'), (5, 'admin', 'edit_lines', 'f'), (6, 'admin', 'view_order', 'g'), (7, 'admin', 'change_order', 'h'), (8, 'admin', 'view_orderline', 'i'), (9, 'admin', 'change_orderline', 'j');
+        INSERT INTO \"auth_userpermission\" (user_id, permission_id) VALUES (1, 1), (1, 2), (2, 1), (2, 2), (2, 3), (3, 1), (3, 2), (3, 5), (4, 1), (4, 2), (4, 3), (4, 5), (5, 1), (5, 6), (5, 7), (6, 1), (6, 6), (6, 7), (6, 8), (6, 9);";
     conn.batch(seed.into()).await.unwrap();
     conn
 }
@@ -129,7 +125,7 @@ impl World {
     }
 
     async fn audit(&self) -> Vec<Vec<Option<String>>> {
-        self.rows("SELECT action, resource, record_key, record_label, changes FROM \"AdminLogEntry\" ORDER BY id").await
+        self.rows("SELECT action, resource, record_key, record_label, changes FROM admin_adminlogentry ORDER BY id").await
     }
 
     async fn lines(&self) -> Vec<String> {

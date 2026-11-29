@@ -7,10 +7,7 @@ import { instrument, type Span, type Tracer } from "../src/otel.js";
 import { Comment, Post, User } from "./blog/models.js";
 import { useDatabase } from "./helpers.js";
 
-const source = `datasource db {
-  provider = "sqlite"
-}
-model Person {
+const source = `model Person {
   id        Int        @id
   name      String     @unique
   customers Customer[]
@@ -262,10 +259,7 @@ test("the N plus one finder counts the traced SQL", async () => {
 });
 
 const postgresUrl = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
-const blog = `datasource db {
-  provider = "postgresql"
-}
-model Account {
+const blog = `model Account {
   id    Int    @id @default(autoincrement())
   email String @unique
 }

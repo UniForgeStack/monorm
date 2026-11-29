@@ -32,8 +32,7 @@ BUILT_IN = {
     "monorm.proto": "monorm_proto",
 }
 
-SCHEMA = """datasource db { provider = "PROVIDER" }
-model Base {
+SCHEMA = """model Base {
   id Int @id
   @@inherit.abstract
   @@timestamps.updated_at("changed", mode: "application")
@@ -74,8 +73,7 @@ model Report {
 }
 """
 # `monorm identities` lists an abstract model that `generate` skips, so the generic models get their own schema.
-GENERIC = """datasource db { provider = "sqlite" }
-model Photo {
+GENERIC = """model Photo {
   id   Int     @id
   tags Label[] @generic.reverse
 }
@@ -84,8 +82,7 @@ model Label {
   target Generic? @generic.relation(targets: ["Photo"])
 }
 """
-PLAIN = """datasource db { provider = "sqlite" }
-model Probe {
+PLAIN = """model Probe {
   id   Int    @id
   name String
 }
@@ -109,9 +106,10 @@ def loaded_extension_libraries():
     return None if libraries is None else sorted(Path(name).name for name in libraries if "monorm_" in Path(name).name)
 
 
-def generate(work, name, source, identities=False):
+def generate(work, name, source, provider="sqlite", identities=False):
     schema = work / f"{name}.prisma"
     schema.write_text(source)
+    (work / "monorm.toml").write_text(f'[database]\nprovider = "{provider}"\n')
     commands = ([["identities"]] if identities else []) + [["generate", "python", "-o", str(work / f"{name}.py")]]
     for command in commands:
         subprocess.run([sys.executable, "-m", "monorm", "--schema", str(schema), *command], check=True, cwd=work)
@@ -185,7 +183,7 @@ def check_distribution():
 def check_plain():
     """A schema with no extension attribute loads no extension library."""
     before = loaded_extension_libraries()
-    monorm.loads(PLAIN, registry=monorm.Registry())
+    monorm.loads(PLAIN, database={"provider": "sqlite"}, registry=monorm.Registry())
     after = loaded_extension_libraries()
     if before is None:
         print("skipped: this platform cannot list loaded libraries")
@@ -195,7 +193,7 @@ def check_plain():
 
 def check_libraries_load_on_use():
     """Compiling a schema with an extension attribute opens the library of that extension only."""
-    monorm.loads(SCHEMA.replace("PROVIDER", "sqlite"), registry=monorm.Registry())
+    monorm.loads(SCHEMA, database={"provider": "sqlite"}, registry=monorm.Registry())
     loaded = loaded_extension_libraries()
     if loaded is not None:
         assert any("timestamps" in name for name in loaded) and any("inherit" in name for name in loaded), loaded
@@ -221,7 +219,7 @@ else:
         if sys.argv[1] == "main":
             postgres = sys.argv[2] == "postgres"
             provider, url = ("postgresql", os.environ["ORM_TEST_DATABASE_URL"]) if postgres else ("sqlite", "sqlite://:memory:")
-            models = generate(work, "main", SCHEMA.replace("PROVIDER", provider))
+            models = generate(work, "main", SCHEMA, provider)
             asyncio.run(run_main(models, url, work))
         else:
-            asyncio.run(run_generic(generate(work, "generic", GENERIC, True)))
+            asyncio.run(run_generic(generate(work, "generic", GENERIC, identities=True)))

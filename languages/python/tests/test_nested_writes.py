@@ -51,7 +51,6 @@ model Clock {
 }
 """
 
-SQLITE = 'datasource db { provider = "sqlite" }\n'
 WHEN = dt.datetime(2024, 1, 2, 3, 4, 5, tzinfo=dt.UTC)
 
 
@@ -60,7 +59,7 @@ async def world(request):
     registry = monorm.Registry()
     schema = COLUMNS + DAY + MOMENT
     if request.param == "sqlite":
-        classes = monorm.loads(SQLITE + schema, registry=registry)
+        classes = monorm.loads(schema, registry=registry, database={"provider": "sqlite"})
         db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     else:
         classes = monorm.loads(schema, registry=registry)

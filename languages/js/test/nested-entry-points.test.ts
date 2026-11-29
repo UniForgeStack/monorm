@@ -34,7 +34,7 @@ model CShop {
 }
 `;
 
-const SQLITE = 'datasource db { provider = "sqlite" }\n';
+const SQLITE = '';
 const WHEN = new Date("2024-01-02T03:04:05.000Z");
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -42,7 +42,7 @@ type Any = any;
 
 async function world(kind: "postgres" | "sqlite"): Promise<{ db: Database; classes: Any }> {
   const registry = new Registry();
-  const classes = loads((kind === "sqlite" ? SQLITE : "") + SCHEMA, { registry }) as Any;
+  const classes = loads((kind === "sqlite" ? SQLITE : "") + SCHEMA, { database: { provider: "sqlite" }, registry }) as Any;
   const db = await connect(kind === "sqlite" ? "sqlite://:memory:" : DATABASE_URL, { registry, default: false, maxConnections: 2 });
   await db.dropTables();
   await db.createTables();

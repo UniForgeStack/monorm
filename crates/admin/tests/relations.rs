@@ -9,10 +9,6 @@ use serde_json::{json, Value};
 
 const ADMIN: &str = common::ADMIN;
 const MODELS: &str = r#"
-datasource db {
-  provider = "sqlite"
-}
-
 model Author {
   id     Int     @id @default(autoincrement())
   name   String
@@ -49,7 +45,7 @@ model BookTag {
 
 fn schema() -> Arc<Schema> {
     let source = format!("{MODELS}\n{ADMIN}");
-    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
+    Arc::new(dsl::check(common::compile(&source, common::SQLITE).unwrap()).unwrap().1)
 }
 
 async fn database(schema: &Schema) -> Arc<dyn Executor> {
@@ -199,7 +195,7 @@ async fn the_chips_add_and_remove_links_in_the_save_with_one_audit_row() {
     assert_eq!(status, 200, "{body}");
     let rows = w.rows("SELECT tag_id FROM \"BookTag\" WHERE book_id = 1 ORDER BY tag_id").await;
     assert_eq!(rows.iter().map(|r| text(&r[0])).collect::<Vec<_>>(), ["2", "3", "4"]);
-    let audit = w.rows("SELECT action, changes FROM \"AdminLogEntry\"").await;
+    let audit = w.rows("SELECT action, changes FROM admin_adminlogentry").await;
     assert_eq!(audit.len(), 1, "one audit row for the field and the links");
     let changes: Value = serde_json::from_str(text(&audit[0][1])).unwrap();
     assert_eq!(changes["diff"]["links.tags"]["removed"], json!([1]));
@@ -223,7 +219,7 @@ async fn a_create_takes_chips_in_the_same_transaction() {
     let (status, _) = w.send("POST", "/resources/Book", Some(json!({"set": {"author_id": 1, "title": "Bad"}, "links": {"tags": {"add": [99]}}}))).await;
     assert_eq!(status, 422);
     assert_eq!(w.rows("SELECT COUNT(*) FROM \"Book\"").await[0][0].as_deref(), Some("2"), "the book of the failed save is not stored");
-    assert_eq!(w.rows("SELECT COUNT(*) FROM \"AdminLogEntry\"").await[0][0].as_deref(), Some("1"));
+    assert_eq!(w.rows("SELECT COUNT(*) FROM admin_adminlogentry").await[0][0].as_deref(), Some("1"));
 }
 
 struct Host {
@@ -289,7 +285,7 @@ async fn an_upload_stores_the_reference_and_a_download_sends_it_as_an_attachment
     }
     let stored = w.rows("SELECT cover FROM \"Book\" WHERE id = 1").await;
     assert!(text(&stored[0][0]).contains("\"k1\""));
-    let audit = w.rows("SELECT action, changes FROM \"AdminLogEntry\"").await;
+    let audit = w.rows("SELECT action, changes FROM admin_adminlogentry").await;
     assert_eq!(audit.len(), 1);
     assert_eq!(text(&audit[0][0]), "update");
 
@@ -326,7 +322,7 @@ async fn a_plain_set_of_a_file_field_is_a_422_and_a_bad_upload_stores_nothing() 
     let (status, ..) = call_full(w.site.clone(), w.conn.clone(), "POST", "/admin/api/files/Book/1/cover", user, Some(auth(host.clone())), Some((&format!("multipart/form-data; boundary={BOUNDARY}"), b"not multipart".to_vec()))).await;
     assert_eq!(status, 400);
     assert!(host.seen.lock().unwrap().is_empty(), "the host stored nothing");
-    assert_eq!(w.rows("SELECT COUNT(*) FROM \"AdminLogEntry\"").await[0][0].as_deref(), Some("0"));
+    assert_eq!(w.rows("SELECT COUNT(*) FROM admin_adminlogentry").await[0][0].as_deref(), Some("0"));
 }
 
 #[tokio::test]

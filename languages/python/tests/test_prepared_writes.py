@@ -202,7 +202,7 @@ async def pg():
     if not url:
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
     registry = monorm.Registry()
-    models = monorm.loads('datasource db {\n provider = "postgresql"\n}\n' + SCHEMA, registry=registry)
+    models = monorm.loads(SCHEMA, registry=registry, database={"provider": "postgresql"})
     db = await monorm.connect(url, registry=registry, default=False)
     await db.drop_tables()
     await db.create_tables()
@@ -289,10 +289,10 @@ async def test_the_write_guard_and_protected_write_run_per_call(pg):
 async def test_timestamp_hooks_run_per_call(pg):
     registry = monorm.Registry()
     models = monorm.loads(
-        'datasource db {\n provider = "postgresql"\n}\n'
+        ''
         'model Stamp {\n id Int @id\n views Int @default(0)\n'
         ' @@timestamps.updated_at("changed", mode: "application")\n @@map("pw_stamp")\n}\n',
-        registry=registry,
+        registry=registry, database={"provider": "postgresql"},
     )
     db = await monorm.connect(os.environ["ORM_TEST_DATABASE_URL"], registry=registry, default=False)
     try:
@@ -318,11 +318,11 @@ async def test_a_multi_table_insert_runs_the_same_statements_as_the_plain_insert
     db, _ = pg
     registry = monorm.Registry()
     models = monorm.loads(
-        'datasource db {\n provider = "postgresql"\n}\n'
+        ''
         'model Person {\n id Int @id @default(autoincrement())\n name String\n @@map("pw_people")\n}\n'
         'model Staff {\n salary Int\n'
         ' @@composition.model(parent: "Person", parentRef: "person", childRef: "staff")\n @@map("pw_staff")\n}\n',
-        registry=registry,
+        registry=registry, database={"provider": "postgresql"},
     )
     db = await monorm.connect(os.environ["ORM_TEST_DATABASE_URL"], registry=registry, default=False)
     try:

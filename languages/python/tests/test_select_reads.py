@@ -295,7 +295,7 @@ def test_a_select_has_no_lock():
 
 async def test_sqlite_select_reads():
     registry = monorm.Registry()
-    m = monorm.loads(SQLITE_SOURCE, registry=registry)
+    m = monorm.loads(SQLITE_SOURCE, registry=registry, database={"provider": "sqlite"})
     Author, Book = m["Author"], m["Book"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()

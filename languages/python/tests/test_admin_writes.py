@@ -7,16 +7,13 @@ import os
 import pytest
 
 import monorm
+from _settings import load_project
 from artifact_caps import has_extension
 from monorm import admin, param
 
 PG_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
 
-SCHEMA = """datasource db {
-  provider = "%(provider)s"
-}
-import "app:monorm-admin" (prefix: "admin_")
-
+SCHEMA = """
 enum WStatus {
   draft
   published
@@ -75,16 +72,15 @@ model WMoney {
 }
 """
 
-BOOKS = "/admin/api/resources/WBook"
-AUTHORS = "/admin/api/resources/WAuthor"
+BOOKS = "/admin/api/resources/main.WBook"
+AUTHORS = "/admin/api/resources/main.WAuthor"
 SU = {"key": 1, "is_superuser": True}
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
 async def world(request, tmp_path):
-    (tmp_path / "schema.prisma").write_text(SCHEMA % {"provider": request.param, "storage": "@@storage(text)" if request.param == "sqlite" else "", "money": "" if request.param == "sqlite" else MONEY})
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry)
+    models = load_project(tmp_path, request.param, SCHEMA % {"storage": "@@storage(text)" if request.param == "sqlite" else "", "money": "" if request.param == "sqlite" else MONEY}, apps=("admin",), registry=registry)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -119,7 +115,7 @@ async def test_a_create_stores_the_row_and_writes_one_audit_row_with_the_diff(wo
     assert (book.author_id, book.title, book.pages, str(book.status.value if hasattr(book.status, "value") else book.status), book.meta) == (2, "Second", 0, "published", {"a": [1]})
     rows = await audit(db, models)
     assert len(rows) == 1
-    assert (rows[0].action, rows[0].resource, rows[0].record_key, rows[0].record_label) == ("create", "WBook", "2", "Second")
+    assert (rows[0].action, rows[0].resource, rows[0].record_key, rows[0].record_label) == ("create", "main.WBook", "2", "Second")
     changes = rows[0].changes
     assert changes["diff"]["title"] == {"from": None, "to": "Second"}
     assert all(isinstance(changes[k], str) for k in ("request_id", "ip", "user_agent"))
@@ -189,7 +185,7 @@ async def opened(world):
     return site.test_client(db, user=SU), db, models
 
 
-LOCKED = "/admin/api/resources/WLocked"
+LOCKED = "/admin/api/resources/main.WLocked"
 
 
 async def test_a_failed_host_write_leaves_no_audit_row_and_a_good_one_leaves_exactly_one(world, monkeypatch):
@@ -226,9 +222,9 @@ async def test_a_stale_loaded_value_is_a_409_with_the_default_writer_and_the_oth
     assert await audit(db, models) == []
 
 
-CODED = "/admin/api/resources/WCoded"
-MONEY_URL = "/admin/api/resources/WMoney"
-CHORE_URL = "/admin/api/resources/WChore"
+CODED = "/admin/api/resources/main.WCoded"
+MONEY_URL = "/admin/api/resources/main.WMoney"
+CHORE_URL = "/admin/api/resources/main.WChore"
 
 
 async def test_a_host_create_with_a_key_that_needs_escaping_writes_the_audit_row_under_the_rust_key_text(world):
@@ -296,7 +292,7 @@ async def test_a_bulk_delete_through_the_host_writer_deletes_the_query_set_and_w
     client, db, models = await opened(world)
     with monorm.allow_writes(models["WLocked"]):
         await models["WLocked"].objects.using(db).insert_many([{"x": 2}, {"x": 3}])
-    r = await client.post("/admin/api/actions/WLocked/bulk_delete", json={"keys": ["1", "2"], "inputs": {}})
+    r = await client.post("/admin/api/actions/main.WLocked/bulk_delete", json={"keys": ["1", "2"], "inputs": {}})
     assert r.status == 200, r.text
     assert [row.x for row in await models["WLocked"].objects.using(db).order_by(models["WLocked"].id)] == [3]
     assert [a.action for a in await audit(db, models)] == ["bulk_delete"]
@@ -331,13 +327,13 @@ async def test_a_delete_removes_the_row_and_a_referenced_row_is_a_form_message(w
 async def test_a_protected_model_is_read_only_with_the_reason_and_the_metadata_says_so(world):
     site, db, _ = world
     client = site.test_client(db, user=SU)
-    r = await client.post("/admin/api/resources/WLocked", json={"set": {"x": 1}})
+    r = await client.post("/admin/api/resources/main.WLocked", json={"set": {"x": 1}})
     assert (r.status, r.json()["error"]["kind"]) == (403, "ReadOnly")
     assert "write-protected" in r.json()["error"]["message"]
     resources = {m["name"]: m for m in (await client.get("/admin/api/resources")).json()["resources"]}
-    assert resources["WLocked"]["writable"] is False
-    assert resources["WBook"]["writable"] is True
-    assert isinstance(resources["WLocked"]["read_only_reason"], str)
+    assert resources["main.WLocked"]["writable"] is False
+    assert resources["main.WBook"]["writable"] is True
+    assert isinstance(resources["main.WLocked"]["read_only_reason"], str)
 
 
 async def test_an_operation_that_the_resource_does_not_allow_is_a_403_with_an_audit_row(world):
@@ -399,11 +395,7 @@ async def test_a_check_message_for_a_missing_check_fails_the_build(world):
         site.check()
 
 
-GUARDED = """datasource db {
-  provider = "%(provider)s"
-}
-import "app:monorm-admin" (prefix: "admin_")
-
+GUARDED = """
 model GBook {
   id    Int    @id @default(autoincrement())
   title String @db.VarChar(20)
@@ -417,9 +409,8 @@ model GBook {
 @pytest.mark.skipif(not has_extension("monorm.locking", "monorm.timestamps"), reason="requires locking and timestamps")
 @pytest.mark.parametrize("provider", ["sqlite", "postgres"])
 async def test_an_update_of_a_locked_model_needs_its_version_and_bumps_it(provider, tmp_path):
-    (tmp_path / "schema.prisma").write_text(GUARDED % {"provider": provider})
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry)
+    models = load_project(tmp_path, provider, GUARDED, apps=("admin",), registry=registry)
     try:
         db = await monorm.connect("sqlite://:memory:" if provider == "sqlite" else PG_URL, registry=registry, default=False)
     except monorm.DatabaseError as e:
@@ -431,7 +422,7 @@ async def test_an_update_of_a_locked_model_needs_its_version_and_bumps_it(provid
         site = admin.Admin(registry)
         site.register(models["GBook"])
         client = site.test_client(db, user=SU)
-        url = "/admin/api/resources/GBook/1"
+        url = "/admin/api/resources/main.GBook/1"
         r = await client.patch(url, json={"set": {"title": "Two"}, "loaded": {"title": "One"}})
         assert r.status == 400 and 'needs the guard field "version"' in r.json()["error"]["message"], r.text
         r = await client.patch(url, json={"set": {"title": "Two"}, "loaded": {"title": "One", "version": 5}})

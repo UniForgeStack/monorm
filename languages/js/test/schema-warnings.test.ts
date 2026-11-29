@@ -8,7 +8,7 @@ import { load, loads, Registry } from "../src/index.js";
 import { native } from "../src/native.js";
 
 const schema = (check: string) =>
-  `datasource db { provider = "sqlite" }\nmodel Stock {\n  id Int @id\n  qty Int\n  @@check(${check})\n}\n`;
+  `model Stock {\n  id Int @id\n  qty Int\n  @@check(${check})\n}\n`;
 
 /** The warnings of type `SchemaWarning` that `run` emits (`process` emits them on a later tick). */
 async function schemaWarnings(run: () => void): Promise<Error[]> {
@@ -31,7 +31,7 @@ test("a plain string check warns with file, line and column, and names raw()", a
   try {
     const file = join(dir, "schema.prisma");
     writeFileSync(file, schema('"qty > 0"'));
-    const seen = await schemaWarnings(() => void load(file, { registry: new Registry() }));
+    const seen = await schemaWarnings(() => void load(file, { database: { provider: "sqlite" }, registry: new Registry() }));
     assert.equal(seen.length, 1);
     assert.match(seen[0]?.message ?? "", /schema\.prisma:5:11: warning: .*raw\(/);
   } finally {
@@ -55,8 +55,8 @@ test("generateTypescript emits the schema warnings", async () => {
 
 test("a native or raw() check does not warn", async () => {
   const seen = await schemaWarnings(() => {
-    loads(schema("qty > 0"), { registry: new Registry() });
-    loads(schema('raw("qty > 0")'), { registry: new Registry() });
+    loads(schema("qty > 0"), { database: { provider: "sqlite" }, registry: new Registry() });
+    loads(schema('raw("qty > 0")'), { database: { provider: "sqlite" }, registry: new Registry() });
   });
   assert.deepEqual(seen, []);
 });
@@ -67,7 +67,7 @@ test("native adoption survives registry IR and unrelated migration snapshots", a
   const dir = mkdtempSync(join(tmpdir(), "monorm-native-adoption-"));
   const registry = (check: string, extra = "") => {
     const reg = new Registry();
-    loads(schema(check).replace("  qty Int", `${extra}  qty Int`), { registry: reg });
+    loads(schema(check).replace("  qty Int", `${extra}  qty Int`), { database: { provider: "sqlite" }, registry: reg });
     return reg;
   };
   try {

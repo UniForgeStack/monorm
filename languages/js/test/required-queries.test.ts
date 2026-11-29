@@ -6,12 +6,11 @@ import { connect, DoesNotExist, loads, MultipleObjectsReturned, param, Registry 
 async function fixture() {
   const registry = new Registry();
   const Note = loads(`
-    datasource db { provider = "sqlite" }
-    model Note {
+        model Note {
       id Int @id
       n Int?
     }
-  `, { registry })["Note"] as any;
+  `, { database: { provider: "sqlite" }, registry })["Note"] as any;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   await db.createTables();
   await Note.objects.using(db).insertMany([{ id: 1, n: null }, { id: 2, n: 5 }]);

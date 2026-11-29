@@ -261,7 +261,7 @@ async function writeLog(db: Database, user: string, action: string, resource: st
   try {
     db.registry.get("admin.AdminLogEntry");
   } catch {
-    throw new Error("the admin log needs the AdminLogEntry model: import the admin app schema");
+    throw new Error("the admin log needs the AdminLogEntry model: list the admin app in [apps]");
   }
   const entry = { user_key: user, action, resource, record_key: recordKey, record_label: label, changes };
   const text = JSON.stringify(entry, (_key, v) => (typeof v === "bigint" ? v.toString() : v));

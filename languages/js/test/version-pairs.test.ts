@@ -39,7 +39,7 @@ const DOCS = LOCKED + PAGES;
 
 async function open(dialect: string): Promise<[Database, Models, string[]]> {
   const registry = new Registry();
-  const models = await loads((dialect === "sqlite" ? 'datasource db { provider = "sqlite" }\n' : "") + DOCS, { registry }) as unknown as Models;
+  const models = await loads((dialect === "sqlite" ? '' : "") + DOCS, { database: { provider: "sqlite" }, registry }) as unknown as Models;
   const url = dialect === "sqlite" ? "sqlite://:memory:" : process.env.ORM_TEST_DATABASE_URL ?? "postgres://postgres:postgres@localhost/orm_test";
   const db = await connect(url, { registry, default: false });
   await db.dropTables();
@@ -52,7 +52,7 @@ async function open(dialect: string): Promise<[Database, Models, string[]]> {
 /** Load a schema through the `models.ts` that `monorm generate` writes, as an application does, on SQLite. */
 async function openGenerated(schema: string): Promise<[Database, Models, string[]]> {
   const root = scratch("monorm-version-pairs-");
-  writeFileSync(join(root, "schema.prisma"), 'datasource db { provider = "sqlite" }\n' + schema);
+  writeFileSync(join(root, "schema.prisma"), '' + schema);
   assert.equal(await cli(["--schema", join(root, "schema.prisma"), "generate", "typescript", "-o", join(root, "models.ts"), "--import", "monorm"]), 0);
   const src = join(import.meta.dirname, "..", "src");
   const imports: Record<string, string> = { '"monorm"': JSON.stringify(pathToFileURL(join(src, "index.js")).href), '"monorm/ext"': JSON.stringify(pathToFileURL(join(src, "ext.js")).href) };

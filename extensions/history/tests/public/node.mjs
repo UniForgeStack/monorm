@@ -12,8 +12,8 @@ const { history } = await import('../../../../languages/js/extensions/history/in
 
 async function run(provider, url) {
   const registry = new Registry();
-  const providerLine = `"${provider}"` + (provider === "postgresql" ? '\n  bypass_roles = ["postgres"]' : "");
-  const { Post, BundleVersion } = loads(fixture.replace('"sqlite"', providerLine), { registry });
+  const database = { provider, ...(provider === "postgresql" ? { bypass_roles: ["postgres"] } : {}) };
+  const { Post, BundleVersion } = loads(fixture, { registry, database });
   const db = await connect(url, { registry, default: false });
   await db.dropTables();
   await db.createTables();

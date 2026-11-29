@@ -14,9 +14,6 @@ from artifact_caps import has_extension
 from monorm import QueryError, pagination
 
 SCHEMA = """
-datasource db {
-  provider = "sqlite"
-}
 model Owner {
   id BigInt @id @default(autoincrement())
   name String
@@ -43,7 +40,7 @@ T0 = datetime(2026, 10, 1, tzinfo=timezone.utc)
 async def items(request):
     registry = monorm.Registry()
     provider = "postgresql" if request.param == "postgres" else "sqlite"
-    models = monorm.loads(SCHEMA.replace('"sqlite"', f'"{provider}"'), registry=registry)
+    models = monorm.loads(SCHEMA, registry=registry, database={"provider": provider})
     Owner, Item = models["Owner"], models["Item"]
     url = (
         "sqlite://:memory:"
@@ -250,7 +247,7 @@ model Coded {
 async def test_a_nullable_unique_order_gets_the_primary_key(dialect):
     registry = monorm.Registry()
     provider = "postgresql" if dialect == "postgres" else "sqlite"
-    Coded = monorm.loads(f'datasource db {{ provider = "{provider}" }}\n' + NULLABLE_UNIQUE, registry=registry)["Coded"]
+    Coded = monorm.loads(NULLABLE_UNIQUE, registry=registry, database={"provider": provider})["Coded"]
     url = (
         "sqlite://:memory:"
         if dialect == "sqlite"
@@ -305,8 +302,8 @@ async def test_a_char_column_from_ir_without_write_sql():
     """A generated module embeds compiled IR; its `char(n)` column has no `write_sql`."""
     source = monorm.Registry()
     monorm.loads(
-        'datasource db {\n  provider = "postgresql"\n}\nmodel Padded {\n  id Int @id\n  k String @db.Char(4)\n  @@map("page07_padded_ir")\n}',
-        registry=source,
+        'model Padded {\n  id Int @id\n  k String @db.Char(4)\n  @@map("page07_padded_ir")\n}',
+        registry=source, database={"provider": "postgresql"},
     )
     ir = source.ir()
     for f in ir["models"][0]["fields"]:

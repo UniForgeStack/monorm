@@ -13,7 +13,7 @@ assert "monorm.scope" in resolve_extensions(), "install the monorm-scope package
 
 async def run(provider: str, url: str) -> None:
     registry = monorm.Registry()
-    models = monorm.loads(FIXTURE.replace('"sqlite"', f'"{provider}"'), registry=registry)
+    models = monorm.loads(FIXTURE, database={"provider": provider}, registry=registry)
     Order = models["Order"]
     db = await monorm.connect(url, registry=registry, default=False)
     await db.drop_tables()

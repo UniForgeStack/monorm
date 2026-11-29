@@ -12,6 +12,7 @@ import pytest
 from monorm.__main__ import main as cli
 
 SECRET = "s" * 40
+INSTALLED = '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "schema.prisma"\nadmin = "app:monorm-admin"\n\n'
 SETTINGS = '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "schema.prisma"\n'
 SCHEMA = 'model Book {\n  id    BigInt @id @default(autoincrement())\n  title String\n\n  @@map("books")\n}\n'
 
@@ -94,19 +95,17 @@ def test_monorm_admin_names_the_wrong_setting_and_the_missing_database(tmp_path,
     url = project(tmp_path, monkeypatch)
     code, err = run_to_end(start(tmp_path, ""))
     assert code == 1 and "MONORM_DATABASE_URL" in err, err
-    (tmp_path / "monorm.toml").write_text('[admin]\napp = "admin:admin"\nthreads = 4\n')
+    (tmp_path / "monorm.toml").write_text(INSTALLED + '[admin]\napp = "admin:admin"\nthreads = 4\n')
     code, err = run_to_end(start(tmp_path, url))
     assert code == 2 and "`admin.threads` is not a setting" in err, err
-    (tmp_path / "monorm.toml").write_text('[admin]\napp = "admin:nothing"\n')
+    (tmp_path / "monorm.toml").write_text(INSTALLED + '[admin]\napp = "admin:nothing"\n')
     code, err = run_to_end(start(tmp_path, url))
     assert code == 1 and "admin.app `admin:nothing`" in err, err
 
 
 def test_the_url_variable_of_the_database_table_connects_the_admin(tmp_path, monkeypatch):
     url = project(tmp_path, monkeypatch)
-    schema = tmp_path / "schema.prisma"
-    schema.write_text(schema.read_text().replace('datasource db {\n  provider = "sqlite"\n}\n\n', ""))
-    (tmp_path / "monorm.toml").write_text('[database]\nprovider = "sqlite"\nurl_env = "APP_DATABASE_URL"\n\n[admin]\napp = "admin:admin"\n')
+    (tmp_path / "monorm.toml").write_text(INSTALLED.replace('provider = "sqlite"', 'provider = "sqlite"\nurl_env = "APP_DATABASE_URL"') + '[admin]\napp = "admin:admin"\n')
     code, err = run_to_end(start(tmp_path, "", APP_DATABASE_URL=""))
     assert code == 1 and "APP_DATABASE_URL" in err, err
     proc = start(tmp_path, "", APP_DATABASE_URL=url)
@@ -120,7 +119,7 @@ def test_the_url_variable_of_the_database_table_connects_the_admin(tmp_path, mon
 def test_the_setup_hook_connects_the_database_instead_of_the_environment(tmp_path, monkeypatch):
     url = project(tmp_path, monkeypatch)
     (tmp_path / "hooks.py").write_text(f"import monorm\n\nasync def setup():\n    await monorm.connect({url!r})\n")
-    (tmp_path / "monorm.toml").write_text('[admin]\napp = "admin:admin"\nsetup = "hooks:setup"\n')
+    (tmp_path / "monorm.toml").write_text(INSTALLED + '[admin]\napp = "admin:admin"\nsetup = "hooks:setup"\n')
     proc = start(tmp_path, "")
     try:
         assert get(f"{listening(proc)}/readyz")[0] == 200
@@ -134,7 +133,7 @@ def test_the_base_path_of_the_settings_file_wins_over_the_option_of_the_object(t
     source = (tmp_path / "admin.py").read_text()
     assert "admin = Admin()" in source
     (tmp_path / "admin.py").write_text(source.replace("admin = Admin()", 'admin = Admin(base_path="/object")'))
-    (tmp_path / "monorm.toml").write_text('[admin]\napp = "admin:admin"\nbase_path = "/bundler/admin"\n')
+    (tmp_path / "monorm.toml").write_text(INSTALLED + '[admin]\napp = "admin:admin"\nbase_path = "/bundler/admin"\n')
     proc = start(tmp_path, url)
     try:
         base = listening(proc)
@@ -146,7 +145,7 @@ def test_the_base_path_of_the_settings_file_wins_over_the_option_of_the_object(t
     assert run_to_end(proc)[0] == 0
 
 
-SWITCHER_TOML = (
+SWITCHER_TOML = INSTALLED + (
     '[admin]\napp = "admin:admin"\n\n[admin.switcher]\ncurrent = "shop"\n\n'
     '[[admin.switcher.services]]\nkey = "shop"\ntitle = "Shop"\n\n'
     '[[admin.switcher.services]]\nkey = "ops"\ntitle = "Ops"\nurl = "https://ops.example.com/admin"\n\n'

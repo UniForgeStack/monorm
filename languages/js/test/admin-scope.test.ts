@@ -9,10 +9,6 @@ import { hasExtension } from "./artifact-caps.js";
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 
 const SOURCE = `
-datasource db {
-  provider = "%(provider)s"
-}
-
 model ScopeOwner {
   id    Int         @id
   name  String
@@ -52,7 +48,7 @@ const titles = (response: { status: number; json(): any }): string[] => {
 
 async function world(provider: (typeof PROVIDERS)[number], run: (w: World) => Promise<void>, extra = "", after?: (w: World) => Promise<void>): Promise<void> {
   const registry = new Registry();
-  const models = loads(SOURCE.replace("%(provider)s", provider).replace("%(extra)s", extra), { registry }) as Record<string, Loose>;
+  const models = loads(SOURCE.replace("%(extra)s", extra), { database: { provider }, registry }) as Record<string, Loose>;
   const db = await connect(provider === "sqlite" ? "sqlite://:memory:" : PG_URL, { registry, default: false });
   try {
     await db.dropTables();

@@ -51,7 +51,7 @@ model Stall {
 `;
 
 test("a nested column behind a path keeps the alias and the rule", () => {
-  const Stall: any = loads(`datasource db {\n  provider = "sqlite"\n}\n${nested}`, { registry: new Registry() })["Stall"];
+  const Stall: any = loads(`${nested}`, { database: { provider: "sqlite" }, registry: new Registry() })["Stall"];
   const same = Stall.objects.filter(Stall.shop.geo.city.eq("a"), Stall.shop.geo.zip.eq("b")).sql() as string;
   const other = Stall.objects.filter(Stall.shop.geo.city.eq("a"), Stall.shop.alias().geo.zip.eq("b")).sql() as string;
   assert.equal(same.split("EXISTS").length, 2, same);
@@ -62,7 +62,7 @@ test("a nested column behind a path keeps the alias and the rule", () => {
 
 async function withData(provider: string, url: string, run: (names: (qs: any) => Promise<string[]>, Author: any) => Promise<void>): Promise<void> {
   const registry = new Registry();
-  const models = loads(`datasource db {\n  provider = "${provider}"\n}\n${source}`, { registry });
+  const models = loads(`${source}`, { database: { provider: provider }, registry });
   const db = await connect(url, { registry, default: false });
   await db.dropTables();
   await db.createTables();

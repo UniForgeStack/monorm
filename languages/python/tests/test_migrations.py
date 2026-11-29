@@ -63,9 +63,14 @@ model Book {
 """
 
 
+SQLITE_MARK = "// provider: sqlite\n"
+
+
 def models(source: str) -> Registry:
+    """A registry of the schema text; a text that starts with SQLITE_MARK targets SQLite."""
     reg = Registry()
-    monorm.loads(source, registry=reg)
+    provider = "sqlite" if source.startswith(SQLITE_MARK) else "postgresql"
+    monorm.loads(source, registry=reg, database={"provider": provider})
     return reg
 
 
@@ -278,7 +283,7 @@ def test_online_makemigrations_leaves_a_new_table_alone(tmp_path):
 
 
 def test_online_makemigrations_changes_nothing_on_sqlite(tmp_path):
-    source = 'datasource db { provider = "sqlite" }\n'
+    source = SQLITE_MARK
     on, off = tmp_path / "on", tmp_path / "off"
     on.mkdir()
     off.mkdir()

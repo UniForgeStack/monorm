@@ -1346,28 +1346,41 @@ function settingsFolder(path: string): string | undefined {
   return ["monorm.toml", "package.json", "pyproject.toml"].includes(basename(path)) ? dirname(path) : undefined;
 }
 
+/** Options of {@link load} and {@link loads}. `database` holds the `[database]` keys of the settings file (`provider`, `extensions`, ...) and wins over the file. */
+export interface LoadOptions {
+  readonly registry?: Registry;
+  readonly database?: Readonly<Record<string, unknown>>;
+}
+
+function databaseJson(database: LoadOptions["database"]): string | null {
+  return database === undefined ? null : JSON.stringify(database);
+}
+
 /**
  * Compiles a project and builds its models, without generated code (and so without static types:
  * generate the modules for those). `path` is a schema file (a project of that one app), or a settings
  * file or folder (the project of its `[apps]`). The record holds each model by its `label.Model`
  * identity, and by its name where that name is unique.
  */
-export function load(path: string, options: { readonly registry?: Registry } = {}): Models {
+export function load(path: string, options: LoadOptions = {}): Models {
+  const { database: keys, ...options_ } = options;
+  const database = databaseJson(keys);
   const folder = settingsFolder(path);
   if (folder !== undefined) {
-    const apps = resolveApps(folder, call(() => native().projectPackages(folder)));
+    const apps = resolveApps(call(() => native().projectPackages(folder)));
     const anchor = join(folder, "monorm.toml");
-    const staged = call(() => native().compileProjectDirStaged(folder, apps, resolveExtensions(anchor)));
-    return define(staged.ir, { ...options, extensionSchema: anchor, staged });
+    const staged = call(() => native().compileProjectDirStaged(folder, apps, resolveExtensions(anchor), database));
+    return define(staged.ir, { ...options_, extensionSchema: anchor, staged });
   }
-  const staged = call(() => native().compileSchemaFileStaged(path, resolveApps(path), resolveExtensions(path)));
-  return define(staged.ir, { ...options, extensionSchema: path, staged });
+  const staged = call(() => native().compileSchemaFileStaged(path, resolveApps(), resolveExtensions(path), database));
+  return define(staged.ir, { ...options_, extensionSchema: path, staged });
 }
 
-/** Like {@link load}, for schema source text. `import "app:<name>"` needs a file: use {@link load} or generate the models. */
-export function loads(source: string, options: { readonly registry?: Registry } = {}): Models {
-  const staged = call(() => native().compileSchemaStaged(source, null, resolveExtensions()));
-  return define(staged.ir, { ...options, staged });
+/** Like {@link load}, for schema source text. Installed apps need a settings file: use {@link load} or generate the models. */
+export function loads(source: string, options: LoadOptions = {}): Models {
+  const { database, ...options_ } = options;
+  const staged = call(() => native().compileSchemaStaged(source, null, resolveExtensions(), databaseJson(database)));
+  return define(staged.ir, { ...options_, staged });
 }
 
 /** The metadata of a model object, if `x` is one. */

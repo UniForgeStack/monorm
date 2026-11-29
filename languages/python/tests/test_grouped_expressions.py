@@ -17,9 +17,6 @@ model Item {
 }
 """
 SQLITE = """
-datasource db {
-  provider = "sqlite"
-}
 """
 JSON = """
 model Doc {
@@ -32,7 +29,7 @@ model Doc {
 
 async def connect(source: str, name: str, url: str):
     registry = monorm.Registry()
-    model = monorm.loads(source, registry=registry)[name]
+    model = monorm.loads(source, registry=registry, database={"provider": "sqlite" if url.startswith("sqlite") else "postgresql"})[name]
     db = await monorm.connect(url, registry=registry, default=False, max_connections=2)
     await db.drop_tables()
     await db.create_tables()

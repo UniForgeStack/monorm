@@ -9,7 +9,7 @@ type Models = Record<string, { objects: any; [key: string]: any }>;
 
 async function open(dialect: string, source: string): Promise<[Database, Models]> {
   const registry = new Registry();
-  const models = await loads((dialect === "sqlite" ? 'datasource db { provider = "sqlite" }\n' : "") + source, { registry }) as unknown as Models;
+  const models = await loads((dialect === "sqlite" ? '' : "") + source, { database: { provider: "sqlite" }, registry }) as unknown as Models;
   const url = dialect === "sqlite" ? "sqlite://:memory:" : process.env.ORM_TEST_DATABASE_URL ?? "postgres://postgres:postgres@localhost/orm_test";
   const db = await connect(url, { registry, default: false });
   await db.dropTables();
@@ -689,7 +689,7 @@ model Grandchild {
 }`;
 const trackingFields = async (source: string) => {
   const registry = new Registry();
-  const models = await loads('datasource db { provider = "sqlite" }\n' + source, { registry }) as unknown as Models;
+  const models = await loads('' + source, { database: { provider: "sqlite" }, registry }) as unknown as Models;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();
@@ -706,12 +706,12 @@ for (const { extension, attribute, name, field, customName, customField } of TRA
 
   test(`${attribute}: a field of the same name is an error that names both (${attribute})`, { skip: !hasExtension(extension) }, () => {
     const source = `model Story {\n  id Int @id\n  ${customName} Int\n  ${attribute}("${customName}")\n}\n`;
-    assert.throws(() => loads(source, { registry: new Registry() }), (e: Error) => e.message.includes(`Story.${customName}`) && e.message.includes(attribute.slice(2)) && e.message.includes("already exists"));
+    assert.throws(() => loads(source, { database: { provider: "sqlite" }, registry: new Registry() }), (e: Error) => e.message.includes(`Story.${customName}`) && e.message.includes(attribute.slice(2)) && e.message.includes("already exists"));
   });
 
   test(`${attribute}: a field on the same column is an error that names both (${attribute})`, { skip: !hasExtension(extension) }, () => {
     const source = `model Story {\n  id Int @id\n  taken Int @map("${name}")\n  ${attribute}\n}\n`;
-    assert.throws(() => loads(source, { registry: new Registry() }), (e: Error) => e.message.includes(`adds the field Story.${name}, but the field Story.taken already uses the column ${name}`));
+    assert.throws(() => loads(source, { database: { provider: "sqlite" }, registry: new Registry() }), (e: Error) => e.message.includes(`adds the field Story.${name}, but the field Story.taken already uses the column ${name}`));
   });
 
   test(`${attribute}: a tracking attribute on a base reaches each concrete child (${attribute})`, { skip: !hasExtension(extension, "monorm.inherit") }, async () => {
@@ -863,7 +863,7 @@ const OLD_FIELD_ATTRIBUTES = [
 for (const { extension, attribute, old, field, line, note } of OLD_FIELD_ATTRIBUTES) {
   test(`the old field attribute "${old}" fails with the replacement line`, { skip: !hasExtension(extension) }, () => {
     assert.throws(
-      () => loads(`model Story {\n  id Int @id\n  ${old}\n}\n`, { registry: new Registry() }),
+      () => loads(`model Story {\n  id Int @id\n  ${old}\n}\n`, { database: { provider: "sqlite" }, registry: new Registry() }),
       (e: Error) => e.message.endsWith(`@${attribute}: a field attribute is no longer supported; delete the field Story.${field} and write ${line} in the model block${note}`),
     );
   });
@@ -882,7 +882,7 @@ function cascadeSchema(mode: string, noteAttributes = "", relationAttributes = "
 test("a soft delete parent with a cascading child without soft delete fails the load", { skip: !hasExtension("monorm.soft-delete") }, () => {
   for (const mode of ["database", "application"]) {
     assert.throws(
-      () => loads(cascadeSchema(mode), { registry: new Registry() }),
+      () => loads(cascadeSchema(mode), { database: { provider: "sqlite" }, registry: new Registry() }),
       (e: Error) =>
         e.message.includes("Author is soft-deleted, but Note.author cascades deletes (onDelete: Cascade) and Note has no soft delete")
         && e.message.includes("add @@soft_delete.deleted_at to Note")
@@ -894,32 +894,32 @@ test("a soft delete parent with a cascading child without soft delete fails the 
 test("the cascade check follows several levels", { skip: !hasExtension("monorm.soft-delete") }, () => {
   const source = cascadeSchema("database", '@@soft_delete.deleted_at(mode: "database")', "", true);
   assert.throws(
-    () => loads(source, { registry: new Registry() }),
+    () => loads(source, { database: { provider: "sqlite" }, registry: new Registry() }),
     (e: Error) => e.message.includes("Note is soft-deleted, but Page.note cascades deletes"),
   );
 });
 
 test("the keep child rows attribute lets the schema load", { skip: !hasExtension("monorm.soft-delete") }, async () => {
   for (const mode of ["database", "application"]) {
-    const models = await loads(cascadeSchema(mode, "", "@soft_delete.keep_child_rows"), { registry: new Registry() });
+    const models = await loads(cascadeSchema(mode, "", "@soft_delete.keep_child_rows"), { database: { provider: "sqlite" }, registry: new Registry() });
     assert.ok("Note" in models);
   }
 });
 
 test("a soft delete child and a non cascading child load", { skip: !hasExtension("monorm.soft-delete") }, async () => {
   const softChild = cascadeSchema("database", '@@soft_delete.deleted_at(mode: "database")');
-  assert.ok("Note" in (await loads(softChild, { registry: new Registry() })));
+  assert.ok("Note" in (await loads(softChild, { database: { provider: "sqlite" }, registry: new Registry() })));
   const restrict = cascadeSchema("database").replace("onDelete: Cascade", "onDelete: Restrict");
-  assert.ok("Note" in (await loads(restrict, { registry: new Registry() })));
+  assert.ok("Note" in (await loads(restrict, { database: { provider: "sqlite" }, registry: new Registry() })));
 });
 
 test("the keep child rows attribute is checked for its place and arguments", { skip: !hasExtension("monorm.soft-delete") }, () => {
   assert.throws(
-    () => loads(cascadeSchema("database", "@@soft_delete.keep_child_rows"), { registry: new Registry() }),
+    () => loads(cascadeSchema("database", "@@soft_delete.keep_child_rows"), { database: { provider: "sqlite" }, registry: new Registry() }),
     (e: Error) => e.message.includes("invalid declaration target"),
   );
   assert.throws(
-    () => loads(cascadeSchema("database", "", '@soft_delete.keep_child_rows("x")'), { registry: new Registry() }),
+    () => loads(cascadeSchema("database", "", '@soft_delete.keep_child_rows("x")'), { database: { provider: "sqlite" }, registry: new Registry() }),
     (e: Error) => e.message.includes("too many positional arguments"),
   );
 });
@@ -931,9 +931,9 @@ model Doc {
   @@soft_delete.deleted_at("deleted", mode: "database", rule: "soft_delete")
   @@map("tracking_rule_docs")
 }`;
-  assert.ok("Doc" in loads(source, { registry: new Registry() }));
+  assert.ok("Doc" in loads(source, { database: { provider: "sqlite" }, registry: new Registry() }));
   assert.throws(
-    () => loads('datasource db { provider = "sqlite" }\n' + source, { registry: new Registry() }),
+    () => loads('' + source, { database: { provider: "sqlite" }, registry: new Registry() }),
     (e: Error) => e.message.includes("SQLite has no rules to replace"),
   );
 });

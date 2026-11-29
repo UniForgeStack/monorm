@@ -15,6 +15,7 @@ from conftest import DATABASE_URL
 
 import monorm
 from monorm import Registry
+from monorm.__main__ import main as cli
 from artifact_caps import has_extension
 from monorm.migrations import Migrations, Migrator, pull
 
@@ -204,7 +205,7 @@ async def test_bytea_pulls_as_bytes_without_drift(tmp_path):
 
 async def test_a_sqlite_blob_pulls_as_bytes_without_drift(tmp_path, monkeypatch):
     registry = Registry()
-    monorm.loads('datasource db { provider = "sqlite" }\nmodel Keep { id Int @id }', registry=registry)
+    monorm.loads('model Keep { id Int @id }', registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect(f"sqlite://{tmp_path / 'live.db'}", default=False, registry=registry)
     try:
         await db.execute("CREATE TABLE blobs (id INTEGER PRIMARY KEY, data BLOB)")
@@ -235,7 +236,7 @@ async def test_sqlite_generated_columns_pull_back_without_drift(tmp_path, monkey
         folder.mkdir()
         monkeypatch.chdir(folder)
         registry = Registry()
-        monorm.loads('datasource db { provider = "sqlite" }\nmodel Keep { id Int @id }', registry=registry)
+        monorm.loads('model Keep { id Int @id }', registry=registry, database={"provider": "sqlite"})
         db = await monorm.connect(f"sqlite://{folder / 'live.db'}", default=False, registry=registry)
         try:
             await db.execute(
@@ -254,7 +255,7 @@ async def test_sqlite_generated_columns_pull_back_without_drift(tmp_path, monkey
 
 async def test_sqlite_triggers_pull_back_as_trigger_attributes_without_drift(tmp_path):
     registry = Registry()
-    monorm.loads('datasource db { provider = "sqlite" }\nmodel Keep { id Int @id }', registry=registry)
+    monorm.loads('model Keep { id Int @id }', registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect(f"sqlite://{tmp_path / 'live.db'}", default=False, registry=registry)
     try:
         await db.execute(
@@ -356,9 +357,6 @@ async def test_a_database_made_by_the_orm_pulls_back_without_differences(tmp_pat
 
 
 SQLITE = """
-datasource db {
-  provider = "sqlite"
-}
 
 enum Color {
   red
@@ -392,7 +390,7 @@ async def test_sqlite_pull_baseline_and_drift(tmp_path, monkeypatch):
     source.write_text(SQLITE)
     url = f"sqlite://{tmp_path / 'live.db'}"
     registry = Registry()
-    monorm.load(source, registry=registry)
+    monorm.load(source, registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect(url, default=False, registry=registry)
     try:
         made = Migrations(tmp_path / "made", source)
@@ -805,8 +803,8 @@ model BundleVersion {
 @pytest.mark.parametrize("provider", ["sqlite", "postgresql"])
 async def test_history_and_timestamps_pull_back_as_attributes_without_drift(provider, tmp_path):
     registry = Registry()
-    source = f'datasource db {{ provider = "{provider}" }}\n' + EXTENSION_MODELS
-    monorm.loads(source, registry=registry)
+    source = EXTENSION_MODELS
+    monorm.loads(source, registry=registry, database={"provider": provider})
     url = f"sqlite://{tmp_path / 'live.db'}" if provider == "sqlite" else PULL_URL
     db = await monorm.connect(url, max_connections=2, default=False, registry=registry)
     try:
@@ -838,7 +836,7 @@ async def test_history_and_timestamps_pull_back_as_attributes_without_drift(prov
 async def pulled_from(provider, tmp_path, models):
     """Create the tables of `models` in an empty database, and pull them back."""
     registry = Registry()
-    monorm.loads(f'datasource db {{ provider = "{provider}" }}\n' + models, registry=registry)
+    monorm.loads(models, registry=registry, database={"provider": provider})
     url = f"sqlite://{tmp_path / 'live.db'}" if provider == "sqlite" else PULL_URL
     db = await monorm.connect(url, max_connections=2, default=False, registry=registry)
     try:
@@ -920,8 +918,8 @@ async def test_a_version_model_with_scope_pulls_back_with_the_scope_column_as_a_
 async def test_a_failing_rule_claim_is_named_when_object_claims_were_tried_with_it(tmp_path):
     registry = Registry()
     monorm.loads(
-        'datasource db { provider = "postgresql" }\nmodel Post {\n id Int @id @default(autoincrement())\n title String\n @@history.track\n @@map("pl_posts")\n}',
-        registry=registry,
+        'model Post {\n id Int @id @default(autoincrement())\n title String\n @@history.track\n @@map("pl_posts")\n}',
+        registry=registry, database={"provider": "postgresql"},
     )
     db = await monorm.connect(PULL_URL, max_connections=2, default=False, registry=registry)
     try:
@@ -950,29 +948,38 @@ CREATE RULE soft_delete AS ON DELETE TO sdm_x
 
 
 @pytest.mark.parametrize("dialect", ["postgresql", "sqlite"])
-async def test_services_share_unmanaged_models(tmp_path, dialect):
+async def test_services_share_unmanaged_models(tmp_path, dialect, monkeypatch, capfd):
     postgres = dialect == "postgresql"
     url = PULL_URL if postgres else f"sqlite://{tmp_path / 'shared.db'}"
-    datasource = f'datasource db {{ provider = "{dialect}" }}\n'
-    (tmp_path / "shared.prisma").write_text("model Account {\n id Int @id\n label String\n}")
-    owner = tmp_path / "owner.prisma"
-    owner.write_text(datasource + 'import "shared.prisma" (prefix: "shared_")\n')
-    consumer = tmp_path / "consumer.prisma"
-    consumer_source = (
-        datasource
-        + """import "shared.prisma" (prefix: "shared_", managed: false)
-model Task {
+    provider = f'[database]\nprovider = "{dialect}"\n'
+    shared = "model Account {\n id Int @id\n label String\n}"
+    owner_dir, consumer_dir = tmp_path / "owner", tmp_path / "consumer"
+    owner_dir.mkdir()
+    consumer_dir.mkdir()
+    (owner_dir / "shared.prisma").write_text(shared)
+    owner = owner_dir / "monorm.toml"
+    owner.write_text(provider + '[apps]\nshared = { path = "shared.prisma", prefix = "shared_" }\n')
+    (consumer_dir / "shared.prisma").write_text(shared)
+    consumer = consumer_dir / "consumer.prisma"
+    consumer_source = """model Task {
   id Int @id
   account_id Int
   account Account @relation(fields: [account_id], references: [id])
 }
 """
-    )
     consumer.write_text(consumer_source)
-    owner_migrations = Migrations(tmp_path / "owner", owner)
-    initial = owner_migrations.make()
+    settings = consumer_dir / "monorm.toml"
+    settings.write_text(provider + '[apps]\nmain = "consumer.prisma"\nshared = { path = "shared.prisma", prefix = "shared_", managed = false }\n')
+    monkeypatch.chdir(owner_dir)
+    assert cli(["makemigrations"]) == 0
+    capfd.readouterr()
+    assert cli(["sqlmigrate", "shared/0001_initial"]) == 0
+    owner_sql = capfd.readouterr().out
+    owner_registry = Registry()
+    monorm.load(owner, registry=owner_registry)
+    owner_migrations = Migrations(owner_dir / "migrations", owner_registry)
     registry = Registry()
-    Account = monorm.load(consumer, registry=registry)["Account"]
+    Account = monorm.load(settings, registry=registry)["shared.Account"]
     db = await monorm.connect(url, max_connections=1, default=False, registry=registry)
     try:
         if postgres:
@@ -984,12 +991,16 @@ model Task {
             await db.execute("SET search_path TO managed_consumer, managed_owner")
         else:
             # SQLite has one namespace. Apply the owner's generated DDL before starting the consumer ledger.
-            await db.execute(initial.up_sql)
+            await db.execute(owner_sql)
         await db.execute("CREATE INDEX outside_index ON shared_account (label)")
-        consumer_migrations = Migrations(tmp_path / "consumer", consumer)
-        migration = consumer_migrations.make()
-        assert 'REFERENCES "shared_account"' in migration.up_sql
-        assert 'CREATE TABLE "shared_account"' not in migration.up_sql
+        monkeypatch.chdir(consumer_dir)
+        assert cli(["makemigrations"]) == 0
+        consumer_migrations = Migrations(consumer_dir / "migrations", registry)
+        capfd.readouterr()
+        assert cli(["sqlmigrate", "main/0001_initial"]) == 0
+        up_sql = capfd.readouterr().out
+        assert 'REFERENCES "shared_account"' in up_sql
+        assert 'CREATE TABLE "shared_account"' not in up_sql
         await Migrator(db, consumer_migrations).upgrade()
 
         accounts = Account.objects.using(db)
@@ -999,7 +1010,10 @@ model Task {
         with pytest.raises(monorm.IntegrityError):
             await db.execute("INSERT INTO task (id, account_id) VALUES (2, 99)")
         consumer.write_text(consumer_source.replace("  id Int @id", "  id Int @id\n  note String?"))
-        consumer_migrations.make()
+        assert cli(["makemigrations"]) == 0
+        registry = Registry()
+        monorm.load(settings, registry=registry)
+        consumer_migrations = Migrations(consumer_dir / "migrations", registry)
         migrator = Migrator(db, consumer_migrations)
         await migrator.upgrade()
         drift = await migrator.drift()

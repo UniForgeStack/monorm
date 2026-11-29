@@ -400,7 +400,7 @@ pub enum Item {
     /// `type Name { ... }`: parsed like a model.
     Type(ModelDecl),
     Enum(EnumDecl),
-    Datasource { pos: Pos, props: Props },
+    Datasource { pos: Pos },
     /// `app settings { label = ... }`: the keys of the app block of an entry file (checked by the loader).
     AppSettings { pos: Pos, props: Props },
     /// `generator name { ... }`: only the `extensions` key is read.
@@ -512,7 +512,8 @@ impl<'a> Parser<'a> {
                     self.eq_keys = true;
                     let props = self.props("datasource");
                     self.eq_keys = false;
-                    items.push(Item::Datasource { pos, props: props? });
+                    props?;
+                    items.push(Item::Datasource { pos });
                 }
                 "app" => {
                     let (name_pos, name) = self.ident("`settings`")?;
@@ -1049,8 +1050,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(items.len(), 5);
-        let Item::Datasource { props, .. } = &items[0] else { panic!() };
-        assert_eq!(props[0].2, Value::Str("postgresql".into()));
+        assert!(matches!(&items[0], Item::Datasource { .. }));
         assert!(matches!(&items[1], Item::Generator { .. }));
         let Item::Model(m) = &items[2] else { panic!() };
         assert_eq!(m.members[1].ty.name, "String");

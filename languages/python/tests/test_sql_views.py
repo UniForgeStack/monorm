@@ -20,7 +20,7 @@ BODIES = {
 
 
 def _schema(directory: Path, dialect: str) -> Path:
-    head = 'datasource db { provider = "sqlite" }\n' if dialect == "sqlite" else ""
+    head = ""
     text = head + """
 model User {
   id     Int @id
@@ -68,9 +68,13 @@ async def _private_url() -> str:
     return urlunsplit(parts._replace(path="/" + name))
 
 
+def _database(dialect):
+    return {"provider": "sqlite" if dialect == "sqlite" else "postgresql"}
+
+
 async def _open(tmp_path: Path, dialect: str, url: str = URL):
     registry = monorm.Registry()
-    models = monorm.load(_schema(tmp_path, dialect), registry=registry)
+    models = monorm.load(_schema(tmp_path, dialect), registry=registry, database=_database(dialect))
     db = await monorm.connect("sqlite://:memory:" if dialect == "sqlite" else url, registry=registry, default=False)
     await db.drop_tables()
     await db.create_tables()
@@ -190,9 +194,9 @@ async def test_related_set_insert_into_a_view_is_refused_before_sql(dialect, tmp
 async def _empty_database(dialect, schema=None):
     registry = monorm.Registry()
     if schema is not None:
-        monorm.load(schema, registry=registry)
+        monorm.load(schema, registry=registry, database=_database(dialect))
     elif dialect == "sqlite":
-        monorm.loads('datasource db { provider = "sqlite" }', registry=registry)
+        monorm.loads('', registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect("sqlite://:memory:" if dialect == "sqlite" else await _private_url(),
                               registry=registry, default=False, max_connections=1)
     if dialect == "postgres":
@@ -202,7 +206,7 @@ async def _empty_database(dialect, schema=None):
 
 def _migration_schema(directory, dialect, *, field="Int", body=None, extra=""):
     path = directory / "schema.prisma"
-    path.write_text(('datasource db { provider = "sqlite" }\n' if dialect == "sqlite" else "") + f'''
+    path.write_text(('' if dialect == "sqlite" else "") + f'''
 model ReviewItem {{
   id Int @id
   value {field}
@@ -254,7 +258,9 @@ async def test_postgres_recreates_a_view_and_runs_the_migration(change, tmp_path
         await db.close()
 
 
-async def test_sqlite_rebuild_under_a_view_copies_rows_with_legacy_alter_table_off(tmp_path):
+async def test_sqlite_rebuild_under_a_view_copies_rows_with_legacy_alter_table_off(tmp_path, monkeypatch):
+    (tmp_path / "monorm.toml").write_text('[database]\nprovider = "sqlite"\n')
+    monkeypatch.chdir(tmp_path)
     schema = _migration_schema(tmp_path, "sqlite")
     db = await _empty_database("sqlite", schema)
     try:
@@ -264,7 +270,7 @@ async def test_sqlite_rebuild_under_a_view_copies_rows_with_legacy_alter_table_o
         migrations.make()
         migrator = Migrator(db, migrations)
         await migrator.upgrade()
-        models = monorm.load(schema, registry=monorm.Registry())
+        models = monorm.load(schema, registry=monorm.Registry(), database=_database("sqlite"))
         await models["ReviewItem"].objects.using(db).insert_many([{"id": 1, "value": 7}, {"id": 2, "value": 9}])
         _migration_schema(tmp_path, "sqlite", extra="@@check(value >= 0)")
         migration = migrations.make("rebuild")

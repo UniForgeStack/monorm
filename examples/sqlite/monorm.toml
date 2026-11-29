@@ -1,0 +1,5 @@
+[database]
+provider = "sqlite"
+
+[apps]
+main = "schema.prisma"

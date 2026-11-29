@@ -58,7 +58,7 @@ model TLC {
 }
 `;
 
-const SQLITE = 'datasource db { provider = "sqlite" }\n';
+const SQLITE = '';
 const WHEN = new Date("2024-01-02T03:04:05.000Z");
 const BIG = 2n ** 60n + 1n;
 const PLAIN = { at: WHEN, big: BIG, color: "RED" };
@@ -68,7 +68,7 @@ type Any = any;
 
 async function world(kind: "postgres" | "sqlite", schema: string) {
   const registry = new Registry();
-  const models = loads((kind === "sqlite" ? SQLITE : "") + schema, { registry }) as Any;
+  const models = loads((kind === "sqlite" ? SQLITE : "") + schema, { database: { provider: "sqlite" }, registry }) as Any;
   const db = await connect(kind === "sqlite" ? "sqlite://:memory:" : DATABASE_URL, { registry, default: false, maxConnections: 2 });
   await db.dropTables();
   await db.createTables();

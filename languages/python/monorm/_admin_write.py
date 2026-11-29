@@ -267,7 +267,7 @@ async def _write_log(db: Any, user_key: str, action: str, resource: str, record_
     try:
         db._registry.get("admin.AdminLogEntry")
     except Exception:
-        raise RuntimeError("the admin log needs the AdminLogEntry model: import the admin app schema") from None
+        raise RuntimeError("the admin log needs the AdminLogEntry model: list the admin app in [apps]") from None
     entry = {"user_key": user_key, "action": action, "resource": resource, "record_key": record_key, "record_label": label, "changes": None if changes is None else dict(changes)}
     return cast(int, await db._admin_log(json.dumps(entry, default=str)))
 

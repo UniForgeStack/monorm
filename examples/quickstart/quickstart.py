@@ -24,7 +24,7 @@ model Post {
 async def main():
     url = sys.argv[1] if len(sys.argv) > 1 else "sqlite://:memory:"
     provider = "sqlite" if url.startswith("sqlite:") else "postgresql"
-    models = monorm.loads(f'datasource db {{\n  provider = "{provider}"\n}}\n' + SCHEMA)
+    models = monorm.loads(SCHEMA, database={"provider": provider})
     User, Post = models["User"], models["Post"]
     db = await monorm.connect(url)
     try:

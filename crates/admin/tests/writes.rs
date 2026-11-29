@@ -9,10 +9,6 @@ use serde_json::{json, Value};
 
 const ADMIN: &str = common::ADMIN;
 const MODELS: &str = r#"
-datasource db {
-  provider = "sqlite"
-}
-
 enum Status {
   draft
   published
@@ -72,7 +68,7 @@ model Gated {
 fn schema() -> Arc<Schema> {
     let source = format!("{MODELS}\n{ADMIN}");
     Arc::new({
-        let mut ir = common::compile(&source).unwrap();
+        let mut ir = common::compile(&source, common::SQLITE).unwrap();
         ir.behavior.write_rules.push(serde_json::from_value(serde_json::json!({
             "source": "test", "model": "Locked", "name": "protect",
             "operations": ["insert", "update", "delete"], "layer": "app"
@@ -130,7 +126,7 @@ impl World {
     }
 
     async fn audit(&self) -> Vec<Vec<Option<String>>> {
-        self.rows("SELECT action, resource, record_key, record_label, changes FROM \"AdminLogEntry\" ORDER BY id").await
+        self.rows("SELECT action, resource, record_key, record_label, changes FROM admin_adminlogentry ORDER BY id").await
     }
 }
 
@@ -362,10 +358,10 @@ async fn a_duration_writes_and_filters_on_postgres() {
         eprintln!("skipped: ORM_RUST_TEST_POSTGRES_URL is not set");
         return;
     };
-    let models = "datasource db {\n  provider = \"postgresql\"\n}\n\nmodel PChore {\n  id Int @id @default(autoincrement())\n  every Duration?\n  @@map(\"p_chores\")\n}\n";
-    let schema = Arc::new(dsl::check(common::compile(&format!("{models}\n{ADMIN}")).unwrap()).unwrap().1);
+    let models = "model PChore {\n  id Int @id @default(autoincrement())\n  every Duration?\n  @@map(\"p_chores\")\n}\n";
+    let schema = Arc::new(dsl::check(common::compile(&format!("{models}\n{ADMIN}"), common::PG).unwrap()).unwrap().1);
     let conn = db::connect(&url, 2).await.unwrap();
-    conn.batch("DROP TABLE IF EXISTS p_chores; DROP TABLE IF EXISTS adminlogentry, userpreference, adminsessionrevocation".into()).await.unwrap();
+    conn.batch("DROP TABLE IF EXISTS p_chores; DROP TABLE IF EXISTS admin_adminlogentry, admin_userpreference, admin_adminsessionrevocation".into()).await.unwrap();
     for step in migrate::plan(&schema, &Default::default()).unwrap().up {
         conn.batch(step.sql).await.unwrap();
     }

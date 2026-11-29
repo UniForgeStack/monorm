@@ -10,7 +10,7 @@ process.chdir(new URL('../../../../languages/js/', import.meta.url).pathname);
 
 async function run(provider, url) {
   const registry = new Registry();
-  const { MyUser, Admin, Role, Team, UserTeam, AdminTeam, ...rest } = loads(fixture.replace('"sqlite"', `"${provider}"`), { registry });
+  const { MyUser, Admin, Role, Team, UserTeam, AdminTeam, ...rest } = loads(fixture, { registry, database: { provider } });
   assert.deepEqual(Object.keys(rest), []);
   assert.equal(modelFor('User', registry), MyUser);
   assert.equal(modelFor('Admin', registry), Admin);

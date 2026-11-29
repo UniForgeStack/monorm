@@ -47,7 +47,6 @@ model Memo {{
 }}
 """
 
-SQLITE = 'datasource db {\n  provider = "sqlite"\n}\n'
 T1 = "'2020-01-01 00:00:00.000'"
 T2 = "'2020-01-02 00:00:00.000'"
 
@@ -55,7 +54,7 @@ T2 = "'2020-01-02 00:00:00.000'"
 @pytest.fixture(params=["sqlite", "postgres"])
 async def env(request):
     registry = monorm.Registry()
-    m = monorm.loads((SQLITE if request.param == "sqlite" else "") + SCHEMA, registry=registry)
+    m = monorm.loads(SCHEMA, registry=registry, database={"provider": "sqlite" if request.param == "sqlite" else "postgresql"})
     try:
         db = await monorm.connect("sqlite://:memory:" if request.param == "sqlite" else DATABASE_URL, registry=registry, default=False)
     except monorm.DatabaseError as e:

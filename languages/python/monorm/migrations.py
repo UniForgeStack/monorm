@@ -138,7 +138,7 @@ def _native_schema(schema: Schema) -> _native.Schema:
         return schema
     if isinstance(schema, Registry):
         return schema.prepare()
-    return _native.Schema.from_file(os.fspath(schema), resolve_apps(schema), resolve_extensions())
+    return _native.Schema.from_file(os.fspath(schema), resolve_apps(_native.project_packages(os.fspath(schema)) or _native.project_packages(os.curdir)), resolve_extensions())
 
 
 class Migrations:
@@ -175,7 +175,7 @@ class Migrations:
             else:
                 path = source if source is not None else os.fspath(schema)  # type: ignore[arg-type]
                 self._histories = _native.migration_layout(
-                    str(self.directory), path, resolve_apps(path, _native.project_packages(path) or _native.project_packages(os.curdir)), resolve_extensions()
+                    str(self.directory), path, resolve_apps(_native.project_packages(path) or _native.project_packages(os.curdir)), resolve_extensions()
                 )
         return self._histories
 

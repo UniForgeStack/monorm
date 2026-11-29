@@ -11,8 +11,7 @@ useDatabase();
 
 type Dynamic = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-const SQLITE_SOURCE = `datasource db { provider = "sqlite" }
-model Author {
+const SQLITE_SOURCE = `model Author {
   id    BigInt @id @default(autoincrement())
   email String @unique
   name  String
@@ -294,7 +293,7 @@ test("unbound param and outer", async () => {
 
 test("sqlite select union", async () => {
   const registry = new Registry();
-  const { Author, Book } = loads(SQLITE_SOURCE, { registry }) as Dynamic;
+  const { Author, Book } = loads(SQLITE_SOURCE, { database: { provider: "sqlite" }, registry }) as Dynamic;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();

@@ -12,10 +12,6 @@ from monorm import admin
 PG_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
 
 SOURCE = """
-datasource db {
-  provider = "%(provider)s"
-}
-
 enum FltLevel {
   low
   high
@@ -56,7 +52,7 @@ def bodies(response):
 @pytest.fixture(params=["sqlite", "postgres"])
 async def world(request):
     registry = monorm.Registry()
-    models = monorm.loads(SOURCE % {"provider": request.param}, registry=registry)
+    models = monorm.loads(SOURCE, database={"provider": request.param}, registry=registry)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -419,10 +415,6 @@ async def test_an_order_by_that_does_not_fit_is_a_build_error(world):
 
 
 JSON_SOURCE = """
-datasource db {
-  provider = "sqlite"
-}
-
 model FltDoc {
   id   Int    @id
   name String
@@ -434,7 +426,7 @@ model FltDoc {
 
 async def test_a_json_column_takes_no_badge_and_no_order_by():
     registry = monorm.Registry()
-    Doc = monorm.loads(JSON_SOURCE, registry=registry)["FltDoc"]
+    Doc = monorm.loads(JSON_SOURCE, database={"provider": "sqlite"}, registry=registry)["FltDoc"]
     for config, text in [
         ({"columns": [Doc.name, Doc.data], "badges": {Doc.data: {"x": "blue"}}}, "has no badge"),
         ({"columns": [Doc.name], "computed": [{"name": "n", "type": "int", "nullable": False, "expr": monorm.func.length(Doc.name), "order_by": Doc.data}]}, "cannot order"),

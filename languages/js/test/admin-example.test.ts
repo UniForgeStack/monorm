@@ -1,6 +1,7 @@
 /** The example extension package (`examples/admin-package/rating.mjs`): one widget, one detail tab, one route and one action,
  * plugged in with `install(admin, model)`, through `admin.testClient` on PostgreSQL and SQLite. */
 
+import { writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,12 +28,7 @@ interface World {
 }
 
 function schema(provider: string): string {
-  return `datasource db {
-  provider = "${provider}"
-}
-import "app:auth" (prefix: "auth_")
-import "app:admin" (prefix: "admin_")
-
+  return `
 model Movie {
   id    BigInt @id @default(autoincrement())
   title String
@@ -47,7 +43,7 @@ async function world(provider: (typeof PROVIDERS)[number], run: (w: World) => Pr
   writeFileSync(join(dir, "package.json"), "{}");
   writeFileSync(join(dir, "schema.prisma"), schema(provider));
   const registry = new Registry();
-  const models = load(join(dir, "schema.prisma"), { registry }) as unknown as Record<string, Loose>;
+  const models = load(writeSettings(dir), { database: { provider: provider }, registry }) as unknown as Record<string, Loose>;
   useModelMethods(models["User"], UserMethods);
   useQuerySet(models["User"], UserQueries);
   let db: Database;

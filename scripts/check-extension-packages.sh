@@ -26,7 +26,7 @@ cp "$WORK/outside"/*.whl "$DIST"
 cargo run -q --manifest-path "$ROOT/Cargo.toml" -p monorm-extension-package -- package "$ROOT/tests/outside-extension" --out "$WORK/outside-newer" --tsc "$TSC" --features abi-newer
 uv venv --python "$PYTHON" "$WORK/venv-newer"
 uv pip install --python "$WORK/venv-newer/bin/python" "$DIST"/monorm-*.whl "$WORK/outside-newer"/*.whl
-sed "s/__DIALECT__/sqlite/" "$ROOT/scripts/tests/package_consumer.prisma" > "$WORK/newer.prisma"
+cp "$ROOT/scripts/tests/package_consumer.prisma" "$WORK/newer.prisma"
 if (cd "$WORK" && "$WORK/venv-newer/bin/python" -m monorm --schema newer.prisma generate python -o newer.py) 2> "$WORK/newer.err"; then
   echo "a library of ABI 0.3 must fail define()" >&2
   exit 1

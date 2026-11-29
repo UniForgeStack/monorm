@@ -13,12 +13,7 @@ export const SECRET = "smoke-secret-of-at-least-32-bytes!";
 // 2026-01-02T03:04:05Z in this zone is 6:34:05 AM (UTC+03:30, no daylight saving time since 2022).
 export const ZONE = "Asia/Tehran";
 
-export const SCHEMA = `datasource db {
-  provider = "sqlite"
-}
-import "app:monorm-auth" (prefix: "auth_")
-
-model Author {
+export const SCHEMA = `model Author {
   id    BigInt @id @default(autoincrement())
   name  String
   books Book[]
@@ -260,7 +255,7 @@ export async function startProject({ frame = false, embed = false } = {}) {
   writeFileSync(join(dir, "seed.py"), SEED);
   // The generated message classes of the proto field, and the map from the package to its module.
   cpSync(join(ROOT, "languages", "python", "tests", "proto_gen", "acme"), join(dir, "acme"), { recursive: true, filter: (f) => !f.includes("__pycache__") });
-  writeFileSync(join(dir, "monorm.toml"), '[proto.python]\n"acme" = "acme.note_pb2"\n');
+  writeFileSync(join(dir, "monorm.toml"), '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "schema.prisma"\nauth = "app:monorm-auth"\n\n[proto.python]\n"acme" = "acme.note_pb2"\n');
   run(dir, ["-m", "monorm", "admin", "init", "--models", "models"], env);
   // A search box on Book: the title is a plain column, so the search is "contains". A filter on its author.
   const module = readFileSync(join(dir, "admin.py"), "utf8");

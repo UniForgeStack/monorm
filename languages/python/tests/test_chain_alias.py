@@ -36,8 +36,8 @@ model Note {
 @pytest.fixture(params=["sqlite", "postgres"])
 async def data(request):
     registry = monorm.Registry()
-    source = SCHEMA if request.param == "postgres" else 'datasource db {\n  provider = "sqlite"\n}\n' + SCHEMA
-    m = monorm.loads(source, registry=registry)
+    source = SCHEMA
+    m = monorm.loads(source, registry=registry, database={"provider": "postgresql" if request.param == "postgres" else "sqlite"})
     url = "sqlite://:memory:" if request.param == "sqlite" else DATABASE_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -122,7 +122,7 @@ model Stall {
 
 
 def test_a_nested_column_behind_a_path_keeps_the_alias_and_the_rule():
-    m = monorm.loads('datasource db {\n  provider = "sqlite"\n}\n' + NESTED, registry=monorm.Registry())
+    m = monorm.loads(NESTED, registry=monorm.Registry(), database={"provider": "sqlite"})
     Stall = m["Stall"]
     same = Stall.objects.filter(Stall.shop.geo.city == "a", Stall.shop.geo.zip == "b").sql()
     other = Stall.objects.filter(Stall.shop.geo.city == "a", Stall.shop.alias().geo.zip == "b").sql()

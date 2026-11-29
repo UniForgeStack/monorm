@@ -1514,7 +1514,7 @@ impl Engine {
         self.schema.published_scope_settings().map(|(key, setting)| ScopeSetting { key: key.to_owned(), setting }).collect()
     }
 
-    /// The setting a hard delete sets to `'on'`; empty when the datasource names none.
+    /// The setting a hard delete sets to `'on'`; empty when the `[database]` table names none.
     #[napi]
     pub fn hard_delete_setting(&self) -> String {
         self.schema.hard_delete_setting().to_owned()
@@ -2018,16 +2018,16 @@ fn compiled(env: &Env, project: monorm_core::dsl::CompiledProject) -> napi::Resu
 }
 
 #[napi]
-pub fn compile_schema(env: &Env, source: String, path: Option<String>, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<String> {
-    let apps = installed(None, extensions)?;
+pub fn compile_schema(env: &Env, source: String, path: Option<String>, extensions: Option<std::collections::HashMap<String, String>>, database: Option<String>) -> napi::Result<String> {
+    let apps = installed_with(None, extensions, database.as_deref())?;
     let project = monorm_core::dsl::compile_project_with(&source, path.as_deref().map(std::path::Path::new), &apps).map_err(schema_err)?;
     compiled(env, project)
 }
 
 /// `compileSchema` with the logical stage of the compile.
 #[napi]
-pub fn compile_schema_staged(env: &Env, source: String, path: Option<String>, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<JsStaged> {
-    let apps = installed(None, extensions)?;
+pub fn compile_schema_staged(env: &Env, source: String, path: Option<String>, extensions: Option<std::collections::HashMap<String, String>>, database: Option<String>) -> napi::Result<JsStaged> {
+    let apps = installed_with(None, extensions, database.as_deref())?;
     let project = monorm_core::dsl::compile_project_with(&source, path.as_deref().map(std::path::Path::new), &apps).map_err(schema_err)?;
     let logical = project.logical.as_ref().ok_or_else(|| schema_err("this compile mode has no logical stage".to_owned()))?;
     let stage = migrate::logical::Project::of(logical, &project.ir, &apps.extensions).map_err(schema_err)?;
@@ -2114,16 +2114,31 @@ pub fn find_migration(layout: &MigrationLayout, name: String) -> napi::Result<Ve
 
 /// The installed apps and extension manifests that Node found, as the loader reads them.
 fn installed(apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<monorm_core::dsl::Installed> {
+    installed_with(apps, extensions, None)
+}
+
+/// The settings of the project in `dir`; `database` (a JSON table of the `[database]` keys) wins over the file.
+fn settings_of(dir: &Path, database: Option<&str>) -> napi::Result<monorm_core::settings::Settings> {
+    let mut settings = monorm_core::settings::Settings::load(dir).map_err(schema_err)?;
+    if let Some(json) = database {
+        let value: serde_json::Value = serde_json::from_str(json).map_err(|e| schema_err(format!("database: {e}")))?;
+        settings = settings.with_section("database", value);
+    }
+    Ok(settings)
+}
+
+fn installed_with(apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>, database: Option<&str>) -> napi::Result<monorm_core::dsl::Installed> {
     let mut installed: monorm_core::dsl::Installed = apps.unwrap_or_default().into_iter().map(|(name, file)| (name, file.into())).collect();
     let mut extensions: Vec<_> = extensions.unwrap_or_default().into_iter().map(|(id, file)| (id, file.into())).collect();
     extensions.sort();
     installed.extensions = extensions;
-    installed.with_settings_of(Path::new(".")).map_err(schema_err)
+    installed.database = settings_of(Path::new("."), database)?.database().map_err(schema_err)?;
+    Ok(installed)
 }
 
 #[napi]
-pub fn compile_schema_file(env: &Env, path: String, apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<String> {
-    let apps = installed(apps, extensions)?;
+pub fn compile_schema_file(env: &Env, path: String, apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>, database: Option<String>) -> napi::Result<String> {
+    let apps = installed_with(apps, extensions, database.as_deref())?;
     let project = monorm_core::dsl::compile_project_file_with(std::path::Path::new(&path), &apps).map_err(schema_err)?;
     compiled(env, project)
 }
@@ -2136,8 +2151,8 @@ pub fn project_packages(dir: String) -> napi::Result<Vec<String>> {
 }
 
 /// What the compile of the project of the settings in `dir` reads: its `[apps]`, its `[database]` and the installed apps.
-fn project_input(dir: &str, apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<monorm_core::dsl::Installed> {
-    let settings = monorm_core::settings::Settings::load(Path::new(dir)).map_err(schema_err)?;
+fn project_input(dir: &str, apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>, database: Option<&str>) -> napi::Result<monorm_core::dsl::Installed> {
+    let settings = settings_of(Path::new(dir), database)?;
     let entries = settings.apps().map_err(schema_err)?;
     if entries.is_empty() {
         return Err(schema_err(format!("{}: the settings have no [apps]; list the schema file as an app, e.g. main = \"schema.prisma\"", dir)));
@@ -2150,8 +2165,8 @@ fn project_input(dir: &str, apps: Option<std::collections::HashMap<String, Strin
 
 /// Compiles the project of the settings in `dir`: its `[apps]` and its `[database]`.
 #[napi]
-pub fn compile_project_dir(env: &Env, dir: String, apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<String> {
-    let installed = project_input(&dir, apps, extensions)?;
+pub fn compile_project_dir(env: &Env, dir: String, apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>, database: Option<String>) -> napi::Result<String> {
+    let installed = project_input(&dir, apps, extensions, database.as_deref())?;
     let project = monorm_core::dsl::compile_project_file_with(Path::new(&dir), &installed).map_err(schema_err)?;
     compiled(env, project)
 }
@@ -2167,14 +2182,14 @@ fn staged_compile(env: &Env, path: &Path, installed: &monorm_core::dsl::Installe
 
 /// `compileSchemaFile` with the logical stage of the compile, checked on each dialect.
 #[napi]
-pub fn compile_schema_file_staged(env: &Env, path: String, apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<JsStaged> {
-    staged_compile(env, Path::new(&path), &installed(apps, extensions)?)
+pub fn compile_schema_file_staged(env: &Env, path: String, apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>, database: Option<String>) -> napi::Result<JsStaged> {
+    staged_compile(env, Path::new(&path), &installed_with(apps, extensions, database.as_deref())?)
 }
 
 /// `compileProjectDir` with the logical stage of the compile, checked on each dialect.
 #[napi]
-pub fn compile_project_dir_staged(env: &Env, dir: String, apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>) -> napi::Result<JsStaged> {
-    staged_compile(env, Path::new(&dir), &project_input(&dir, apps, extensions)?)
+pub fn compile_project_dir_staged(env: &Env, dir: String, apps: Option<std::collections::HashMap<String, String>>, extensions: Option<std::collections::HashMap<String, String>>, database: Option<String>) -> napi::Result<JsStaged> {
+    staged_compile(env, Path::new(&dir), &project_input(&dir, apps, extensions, database.as_deref())?)
 }
 
 /// `models.ts` source for a schema file; the runtime is imported from `runtime`.

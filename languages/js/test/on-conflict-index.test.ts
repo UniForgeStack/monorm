@@ -33,7 +33,7 @@ const urls: Record<string, string | undefined> = { sqlite: "sqlite://:memory:", 
 
 async function setup(provider: string): Promise<{ db: Database; Note: Any; Solo: Any; events: QueryEvent[] }> {
   const registry = new Registry();
-  const models = loads(`datasource db {\n  provider = "${provider}"\n}\n${source}`, { registry }) as Record<string, Any>;
+  const models = loads(`${source}`, { database: { provider: provider }, registry }) as Record<string, Any>;
   const db = await connect(urls[provider]!, { registry, default: false, maxConnections: 1 });
   await db.dropTables();
   await db.createTables();
@@ -143,8 +143,7 @@ test("onConflict index list sends the AND of the predicates (postgresql)", { ski
   }
 });
 
-const people = `datasource db { provider = "sqlite" }
-model Person {
+const people = `model Person {
   id     BigInt  @id @default(autoincrement())
   name   String
   active Boolean @default(true)
@@ -156,7 +155,7 @@ model Person {
 // case: sqlite::on_conflict_index_matches_a_boolean_predicate_and_takes_one_index
 test("onConflict index matches a boolean predicate and takes one index (sqlite)", async () => {
   const registry = new Registry();
-  const { Person } = loads(people, { registry }) as Record<string, Any>;
+  const { Person } = loads(people, { database: { provider: "sqlite" }, registry }) as Record<string, Any>;
   const db = await connect("sqlite://:memory:", { registry, default: false, maxConnections: 1 });
   try {
     await db.createTables();
@@ -180,7 +179,7 @@ test("onConflict index matches a boolean predicate and takes one index (sqlite)"
 });
 
 test("a field named indexes keeps its column", () => {
-  const shadow = `datasource db {\n  provider = "sqlite"\n}\nmodel Shadow {\n  id      Int    @id\n  indexes String\n  @@index([indexes], unique: true, map: "shadow_indexes")\n}`;
-  const { Shadow } = loads(shadow, { registry: new Registry() }) as Record<string, Any>;
+  const shadow = `model Shadow {\n  id      Int    @id\n  indexes String\n  @@index([indexes], unique: true, map: "shadow_indexes")\n}`;
+  const { Shadow } = loads(shadow, { database: { provider: "sqlite" }, registry: new Registry() }) as Record<string, Any>;
   assert.ok(Shadow.indexes instanceof Column);
 });

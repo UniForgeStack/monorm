@@ -38,7 +38,7 @@ async def connect(provider):
     if not url:
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
     registry = monorm.Registry()
-    models = monorm.loads(f'datasource db {{\n provider = "{provider}"\n}}\n' + SCHEMA, registry=registry)
+    models = monorm.loads(SCHEMA, registry=registry, database={"provider": provider})
     db = await monorm.connect(url, registry=registry, default=False)
     await db.drop_tables()
     await db.create_tables()
@@ -207,7 +207,7 @@ model Staff {
 @pytest.mark.skipif(not has_extension("monorm.composition"), reason="requires the monorm.composition package")
 async def test_update_refuses_a_join_on_a_multi_table_model():
     registry = monorm.Registry()
-    models = monorm.loads('datasource db {\n provider = "sqlite"\n}\n' + COMPOSED, registry=registry)
+    models = monorm.loads(COMPOSED, registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()
     try:

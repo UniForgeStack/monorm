@@ -65,9 +65,9 @@ model Doc {
 const skip = !hasExtension("monorm.history", "monorm.timestamps");
 const urlOf = (provider: string) => (provider === "sqlite" ? "sqlite://:memory:" : (process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test"));
 
-async function withSchema(provider: string, schema: string, body: (db: Database, models: Record<string, Any>) => Promise<void>, datasource = ""): Promise<void> {
+async function withSchema(provider: string, schema: string, body: (db: Database, models: Record<string, Any>) => Promise<void>, database: Record<string, unknown> = {}): Promise<void> {
   const registry = new Registry();
-  const models = loads(`datasource db {\n  provider = "${provider}"\n${datasource}}\n${schema}`, { registry }) as Record<string, Any>;
+  const models = loads(schema, { database: { provider, ...database }, registry }) as Record<string, Any>;
   const db = await connect(urlOf(provider), { registry, default: false });
   await db.dropTables();
   await db.createTables();
@@ -86,7 +86,7 @@ const anyOf = (m: Any, name: string) => m[name].objects;
 
 for (const provider of ["sqlite", "postgresql"]) {
   const scenario = (what: string, body: (db: Database, models: Record<string, Any>) => Promise<void>) => {
-    const bypass = provider === "postgresql" && !what.startsWith("a skip outside") ? '  bypass_roles = ["postgres"]\n' : "";
+    const bypass = provider === "postgresql" && !what.startsWith("a skip outside") ? { bypass_roles: ["postgres"] } : {};
     return test(what, { skip }, () => withSchema(provider, SCHEMA, body, bypass));
   };
 
@@ -334,7 +334,7 @@ test("a skip for a bypass role writes no event", { skip: skip || !process.env["O
       await rows.update({ title: "c" });
       assert.deepEqual(await labels(post), ["insert", "update"]);
     },
-    '  bypass_roles = ["postgres"]\n',
+    { bypass_roles: ["postgres"] },
   ));
 
 test("a decimal keeps every digit in the event and in a restore on postgresql", { skip: skip || !process.env["ORM_TEST_DATABASE_URL"] }, () =>
@@ -371,8 +371,7 @@ test("restore gives uuid, time and big integers back on postgresql", { skip: ski
   ));
 
 test("when without the update event is an error", { skip }, () => {
-  const source = `datasource db {\n  provider = "sqlite"\n}
-model Thing {
+  const source = `model Thing {
   id Int @id @default(autoincrement())
   name String
   @@history.track(events: [insert], when: "new.name <> old.name")
@@ -383,8 +382,7 @@ model Thing {
 });
 
 test("two trackers with the same trigger suffix are an error", { skip }, () => {
-  const source = `datasource db {\n  provider = "sqlite"\n}
-model Thing {
+  const source = `model Thing {
   id Int @id @default(autoincrement())
   name String
   @@history.track
@@ -396,8 +394,7 @@ model Thing {
 });
 
 test("a composed model cannot be tracked", { skip }, () => {
-  const source = `datasource db {\n  provider = "sqlite"\n}
-model Base {
+  const source = `model Base {
   id Int @id @default(autoincrement())
   name String
   @@map("hx_js_base")
@@ -413,8 +410,7 @@ model Child {
 });
 
 test("two trackers with the same event model name are an error", { skip }, () => {
-  const source = `datasource db {\n  provider = "sqlite"\n}
-model Thing {
+  const source = `model Thing {
   id Int @id @default(autoincrement())
   name String
   @@history.track
@@ -427,7 +423,7 @@ model Thing {
 
 void QueryError;
 
-const MIGRATION_V1 = 'datasource db {\n provider = "postgresql"\n}\nmodel Item {\n id Int @id @default(autoincrement())\n name String\n @@history.track\n @@map("hm_js_items")\n}\n';
+const MIGRATION_V1 = 'model Item {\n id Int @id @default(autoincrement())\n name String\n @@history.track\n @@map("hm_js_items")\n}\n';
 const MIGRATION_V2 = MIGRATION_V1.replace("@@history.track", "@@history.track(events: [update], fields: [name])");
 const MIGRATION_V3 = MIGRATION_V1.replace("@@history.track", '@@history.track\n @@history.track(model: "ItemAudit", events: [delete])');
 const MIGRATION_V4 = MIGRATION_V1.replace(" @@history.track\n", "");

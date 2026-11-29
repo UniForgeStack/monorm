@@ -14,8 +14,7 @@ records why the syntax looks the way it does and how the `.orm` syntax maps onto
   `.orm` file mapped to the Prisma language gets highlighting but no diagnostics,
   completion or formatting.
 * **When Prisma has a syntax for something, we use it** (`@id`, `@default`,
-  `@relation`, `@@index(type:, where: raw())`, `@db.*`, `@map`, `@@map`, datasource
-  `extensions`). Those lines show no IDE error.
+  `@relation`, `@@index(type:, where: raw())`, `@db.*`, `@map`, `@@map`). Those lines show no IDE error.
 * **What Prisma lacks is a normal attribute or block with our name**, e.g.
   `@check(...)`, `@@trigger(...)`, `function name { ... }`. The IDE marks these lines
   as errors. That is accepted. Comments are never used to carry schema.
@@ -30,8 +29,7 @@ records why the syntax looks the way it does and how the `.orm` syntax maps onto
   syntax, the editor extension, and the Apache-2.0 engine source as a reference.
 * **No `generator monorm { }` block.** Prisma accepts generator blocks without error, but
   `provider = "monorm"` makes `prisma generate` look for a `monorm` generator program and
-  fail. We don't need a marker: the `monorm` CLI is given the schema path (flag or
-  `schema` in `monorm.toml`, `[tool.monorm]` in `pyproject.toml` or `"monorm"` in `package.json`), and settings stay where they are today.
+  fail. We don't need a marker: the `monorm` CLI is given the schema path (`--schema` or the `[apps]` table in `monorm.toml`, `[tool.monorm]` in `pyproject.toml` or `"monorm"` in `package.json`).
 
 ## Formatter rules (tested)
 
@@ -67,11 +65,11 @@ If two other apps have it, the build fails and the error names both `label.Name`
 
 | `.orm` | `.prisma` | |
 |---|---|---|
-| (implicit Postgres) | `datasource db { provider = "postgresql" }` | native |
-| `extension postgis(schema: "ext", version: "3.4")` | `extensions = [postgis(schema: "ext", version: "3.4")]` in `datasource` | native |
-| `extension "uuid-ossp"` | `extensions = [uuid_ossp(map: "uuid-ossp")]` | native |
+| (implicit Postgres) | `[database] provider = "postgresql"` in the settings file (the default) | settings |
+| `extension postgis(schema: "ext", version: "3.4")` | `extensions = [postgis(schema: "ext", version: "3.4")]` under `[database]` in the settings file | settings |
+| `extension "uuid-ossp"` | `extensions = [uuid_ossp(map: "uuid-ossp")]` under `[database]` | settings |
 | `import "extensions/acme.toml"` | `import "extensions/acme.toml"` | ours |
-| `function audit_row { returns: trigger ... }` | `function audit_row { returns = trigger ... }` (`key = value`, like `datasource`) | ours |
+| `function audit_row { returns: trigger ... }` | `function audit_row { returns = trigger ... }` (`key = value`) | ours |
 | `model Post @table("posts")` | `model Post { ... @@map("posts") }` | native |
 
 ### Fields
@@ -176,15 +174,11 @@ already does.
 [`examples/blog/schema.prisma`](../../examples/blog/schema.prisma), as the formatter
 leaves it. The IDE errors are the `@@check` line, the `through:` arguments of the
 many-to-many relations (with Prisma's complaint that they have no opposite side), and
-the `@value` / `@@storage` lines of the `Priority` enum. It doesn't list
-`extensions = [pg_trgm]`: the trigram index pulls the extension in, and listing it
-would add an explicit pin to the IR.
+the `@value` / `@@storage` lines of the `Priority` enum. It has no
+datasource block: the settings file holds the provider and the extensions, and the
+trigram index pulls `pg_trgm` in.
 
 ```prisma
-datasource db {
-  provider = "postgresql"
-}
-
 model User {
   id         BigInt    @id @default(autoincrement())
   email      String    @unique @db.VarChar(254)
@@ -289,11 +283,6 @@ enum Priority {
 ```prisma
 import "extensions/acme.toml"
 
-datasource db {
-  provider   = "postgresql"
-  extensions = [postgis(schema: "ext", version: "3.4"), uuid_ossp(map: "uuid-ossp"), citext, btree_gist]
-}
-
 function audit_row {
 returns  = trigger
 language = plpgsql
@@ -364,9 +353,9 @@ Where the mapping above leaves something open:
 * Prisma's other `@db.*` types set the column's SQL type, like `@db_type` did.
 * A to-many relation finds its key through the to-one relation on the other model,
   including composite foreign keys that reference a composite `@@id`.
-* `datasource` is optional and its `url` is ignored (the URL comes from
-  `MONORM_DATABASE_URL`). `generator` blocks are read and ignored, so a file can also
-  drive Prisma Client.
+* A `datasource` block is an error: the provider, the extensions and the URL variable
+  are `[database]` keys in the settings file. `generator` blocks are read and ignored,
+  so a file can also drive Prisma Client.
 * Comments are `//` only, as in Prisma.
 * Prisma Client makes `uuid()` and `cuid()`, not the database. So an imported
   `@default(uuid())` (also `uuid(4)`) becomes `@client_default(uuid())`, and

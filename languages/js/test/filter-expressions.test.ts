@@ -63,7 +63,7 @@ for (const provider of ["sqlite", "postgresql"]) {
 
   async function setup() {
     const registry = new Registry();
-    const models = loads(`datasource db {\n  provider = "${provider}"\n}\n${source}`, { registry }) as Record<string, Any>;
+    const models = loads(`${source}`, { database: { provider: provider }, registry }) as Record<string, Any>;
     const db = await connect(url, { registry, default: false });
     await db.dropTables();
     await db.createTables();
@@ -113,11 +113,7 @@ for (const provider of ["sqlite", "postgresql"]) {
   });
 }
 
-const warned = `datasource db {
-  provider = "sqlite"
-}
-
-model FxWarned {
+const warned = `model FxWarned {
   id   Int @id
   rank Int
   @@query.filter("big", "rank > 1")
@@ -144,11 +140,7 @@ test("a filter written as a string warns with its position and the native form",
   }
 });
 
-const shapes = `datasource db {
-  provider = "sqlite"
-}
-
-model FxBase {
+const shapes = `model FxBase {
   id     Int     @id
   active Boolean
   @@inherit.abstract
@@ -230,11 +222,7 @@ test("a proxy filter that names an omitted field fails with its position", { ski
   assert.throws(() => loads(source, { registry: new Registry() }), /\d+:\d+: @@query\.filter: unknown field `legacy` on model `FxProxy`/);
 });
 
-const parent = `datasource db {
-  provider = "sqlite"
-}
-
-model FxParent {
+const parent = `model FxParent {
   id     Int     @id
   active Boolean
   rank   Int
@@ -291,7 +279,7 @@ function shapeSource(provider: string): string {
     ([name, expression]) =>
       `model FxShape_${name} {\n  id Int @id\n  title String\n  rank Int\n  email String\n  status FxStatus\n  @@map("fx_shape_${name}")\n  @@query.filter("f", ${expression})\n}\n`,
   ).join("");
-  return `datasource db {\n  provider = "${provider}"\n}\nenum FxStatus {\n  ACTIVE\n  ARCHIVED\n  @@storage(text)\n}\n${models}`;
+  return `enum FxStatus {\n  ACTIVE\n  ARCHIVED\n  @@storage(text)\n}\n${models}`;
 }
 
 for (const provider of ["sqlite", "postgresql"]) {

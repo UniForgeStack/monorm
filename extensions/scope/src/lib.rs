@@ -1,7 +1,7 @@
 //! `@@scope.by(shop: shop_id, mode: livemode)`: each key names a scope value and the column that holds it.
 //! Every key adds a read default (`<column> = scope.<key>`) and a scoped field: the insert fill and the write check.
 //! `unscoped("<key>")` turns off both for one key.
-//! The datasource's `scope_prefix`, `scope_bypass` and `scope_role_check` (the `scope_settings` of the IR) choose the
+//! The `[database]` table's `scope_prefix`, `scope_bypass` and `scope_role_check` (the `scope_settings` of the IR) choose the
 //! names of the settings, the form of a key value (one value, or `,`-separated text) and the bypass.
 //! On PostgreSQL the same keys also give the table row-level security: the policy `monorm_scope`, a fill trigger and
 //! a read-only policy for each exempt role. A level table of a composed model joins to its parent.
@@ -208,7 +208,7 @@ pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {
     let published: Vec<_> = published.into_iter().map(|key| PublishedScopeKey { source: SOURCE.into(), key: key.clone() }).collect();
     ir.behavior.published_scope_keys.extend(published);
     for (owner, keys) in secured {
-        // A key in the datasource says that the policy of an unmanaged table already works: MonOrm adds no object to it.
+        // A key in `[database]` says that the policy of an unmanaged table already works: MonOrm adds no object to it.
         if model_of(ir, &owner).is_some_and(|m| !m.managed) {
             if !names.list_form() && names.bypass_value().is_none() {
                 return Err(format!("{owner}: @@scope.by on an unmanaged model adds a policy to a table that another service owns; set `scope_prefix` or `scope_bypass` in the settings file to say that its policy already works"));
@@ -401,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unmanaged_model_with_a_scope_key_in_the_datasource_gets_no_object() {
+    fn an_unmanaged_model_with_a_scope_key_in_database_gets_no_object() {
         for settings in [named("tenant", "", ""), named("", "tenant.bypass", "on")] {
             let mut ir = settings;
             unmanaged(&mut ir);
@@ -414,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unmanaged_model_with_no_scope_key_in_the_datasource_is_an_error_that_names_the_keys() {
+    fn an_unmanaged_model_with_no_scope_key_in_database_is_an_error_that_names_the_keys() {
         let mut ir = secured(serde_json::json!([]), serde_json::json!([]));
         unmanaged(&mut ir);
         let err = prepare(&mut ir).unwrap_err();

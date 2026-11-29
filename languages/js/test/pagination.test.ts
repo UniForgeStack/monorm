@@ -8,9 +8,6 @@ import { hasExtension } from "./artifact-caps.js";
 import { after } from "../src/pagination.js";
 
 const schema = `
-datasource db {
-  provider = "sqlite"
-}
 model Owner {
   id BigInt @id @default(autoincrement())
   name String
@@ -55,7 +52,7 @@ function edited(cursor: string, values: unknown[]): string {
 
 async function open(dialect: "sqlite" | "postgres") {
   const registry = new Registry();
-  const { Owner, Item } = loads(schema.replace('"sqlite"', dialect === "postgres" ? '"postgresql"' : '"sqlite"'), { registry }) as any;
+  const { Owner, Item } = loads(schema.replace('"sqlite"', dialect === "postgres" ? '"postgresql"' : '"sqlite"'), { database: { provider: "sqlite" }, registry }) as any;
   const url = dialect === "sqlite" ? "sqlite://:memory:" : process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
   const db = await connect(url, { registry, default: false });
   await db.dropTables(); await db.createTables();
@@ -238,7 +235,7 @@ for (const dialect of ["sqlite", "postgres"] as const) {
 
 async function postgres(source: string) {
   const registry = new Registry();
-  const models = loads(source, { registry }) as any;
+  const models = loads(source, { database: { provider: "sqlite" }, registry }) as any;
   const db = await connect(process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test", { registry, default: false });
   await db.dropTables(); await db.createTables();
   return { db, models };
@@ -276,7 +273,7 @@ test("non-finite float order values: postgres", async () => {
 
 test("a deep page has a leading bound", () => {
   const registry = new Registry();
-  const { Item } = loads(schema, { registry }) as any;
+  const { Item } = loads(schema, { database: { provider: "sqlite" }, registry }) as any;
   const sql = Item.objects.filter(after(Item._meta, [Item.score.desc(), Item.at.desc()], [3, new Date(T0)])).sql();
   assert.match(sql, /WHERE "page07_js_items"\."score" <= \S+ AND \(/);
   const nullable = Item.objects.filter(after(Item._meta, [Item.rank.asc({ nulls: "last" }), Item.id.asc()], [1, 1n])).sql();
@@ -352,8 +349,8 @@ for (const dialect of ["sqlite", "postgres"] as const) {
   // case: pagination::a_nullable_unique_order_gets_the_primary_key
   test(`a nullable unique order gets the primary key (${dialect})`, async () => {
     const registry = new Registry();
-    const source = `datasource db { provider = "${dialect === "postgres" ? "postgresql" : "sqlite"}" }\nmodel Coded {\n  id Int @id\n  code String? @unique\n  @@map("page07_coded_js")\n}`;
-    const { Coded } = loads(source, { registry }) as any;
+    const source = `model Coded {\n  id Int @id\n  code String? @unique\n  @@map("page07_coded_js")\n}`;
+    const { Coded } = loads(source, { database: { provider: dialect === "postgres" ? "postgresql" : "sqlite" }, registry }) as any;
     const url = dialect === "sqlite" ? "sqlite://:memory:" : process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
     const db = await connect(url, { registry, default: false });
     await db.dropTables(); await db.createTables();

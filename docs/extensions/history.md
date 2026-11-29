@@ -35,7 +35,7 @@ A tracker that lists `fields` writes an update event only when one of them chang
 Columns: `id`, `row_<key>` (one for each key field of the row), `label`, `data`, `created_at`, `xact_id`, and one column for each scope key.
 `data` is a JSON object that holds the tracked fields, keyed by the schema field name.
 `xact_id` is the PostgreSQL transaction id. SQLite stores `NULL`.
-History event tables are append-only. Updates and deletes fail with `WriteProtected` in the ORM and, on PostgreSQL, in raw SQL. For `purge` on PostgreSQL, connect with a role listed in the datasource’s `bypass_roles`. SQLite keeps the application rule and allows `purge` through that rule.
+History event tables are append-only. Updates and deletes fail with `WriteProtected` in the ORM and, on PostgreSQL, in raw SQL. For `purge` on PostgreSQL, connect with a role listed under `[database]` in the settings file’s `bypass_roles`. SQLite keeps the application rule and allows `purge` through that rule.
 
 A composed model has rows in several tables and cannot be tracked. Track each part model.
 The PostgreSQL trigger names of a tracker are `h_<suffix>_ins`, `h_<suffix>_upd` and `h_<suffix>_del`, with the functions `<table>_h_<suffix>_ins|upd|del`.
@@ -155,7 +155,7 @@ History publishes every key that it names, so `scope()` accepts it without a `@@
 
 ## Skip
 
-`skip_triggers("history")` skips the event triggers for a role in `bypass_roles` of the `datasource` block, on PostgreSQL.
+`skip_triggers("history")` skips the event triggers for a role in `bypass_roles` of `[database]`, on PostgreSQL.
 A role outside the list still writes events.
 SQLite has no skip: `skip_triggers("history")` raises `QueryError`.
 

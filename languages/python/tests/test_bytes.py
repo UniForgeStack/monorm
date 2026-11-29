@@ -15,8 +15,7 @@ EVERY_BYTE = bytes(range(256))
 @pytest.fixture(params=["sqlite", "postgres"])
 async def blob(request):
     registry = monorm.Registry()
-    source = ('datasource db {\n  provider = "sqlite"\n}\n' if request.param == "sqlite" else "") + SCHEMA
-    Blob = monorm.loads(source, registry=registry)["Blob"]
+    Blob = monorm.loads(SCHEMA, registry=registry, database={"provider": "sqlite" if request.param == "sqlite" else "postgresql"})["Blob"]
     try:
         db = await monorm.connect("sqlite://:memory:" if request.param == "sqlite" else URL, registry=registry, default=False)
     except monorm.DatabaseError as e:
@@ -93,9 +92,9 @@ async def test_order_range_like_and_aggregates_are_refused(blob):
 
 async def test_a_string_bytea_field_is_still_a_bytea_column_and_warns():
     registry = monorm.Registry()
-    schema = 'datasource db {\n  provider = "postgresql"\n}\nmodel Old {\n  id Int @id\n  raw String? @db.ByteA\n  @@map("bytes_old")\n}'
+    schema = 'model Old {\n  id Int @id\n  raw String? @db.ByteA\n  @@map("bytes_old")\n}'
     with pytest.warns(monorm.SchemaWarning, match="String @db.ByteA` is deprecated"):
-        Old = monorm.loads(schema, registry=registry)["Old"]
+        Old = monorm.loads(schema, registry=registry, database={"provider": "postgresql"})["Old"]
     try:
         db = await monorm.connect(URL, registry=registry, default=False)
     except monorm.DatabaseError as e:

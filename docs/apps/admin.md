@@ -2159,10 +2159,11 @@ Give the probes of the pod the root paths `/healthz` and `/readyz`, not the base
 
 ## Start the admin
 
-`monorm admin init` writes three things: the `[admin]` settings, an admin module, and the `import "app:..."` line in `schema.prisma`.
+`monorm admin init` writes three things: the `[admin]` settings, an admin module, and the admin app in `[apps]` of the settings file.
 The module has `admin = Admin()` and registers every concrete model that is not a view, with no config.
 The command refuses to run when the settings already have an `admin` section or when the admin module exists.
-It reads the schema from the global `--schema` option.
+It needs `[apps]` in the settings file, because it adds the admin app there; without `[apps]` it stops with a message.
+It leaves the schema files unchanged.
 
 ```
 python -m monorm admin init [--models MODULE]
@@ -2173,9 +2174,9 @@ monorm admin init --lang python|typescript [--models MODULE]
 The standalone `monorm` binary needs `--lang`.
 Under Python or Node, the host sets the default.
 
-The Python module is `admin.py`, with `app = "admin:admin"`, and it imports the models from the generated module of the schema file (`db.schema` for `db/schema.prisma` under `[apps]`; `models` for a `schema` key), so run `monorm generate` first, or pass `--models`.
+The Python module is `admin.py`, with `app = "admin:admin"`, and it imports the models from the generated module of the schema file (`db.schema` for `db/schema.prisma` under `[apps]`), so run `monorm generate` first, or pass `--models`.
 The TypeScript module is `admin.ts`, with `app = "./admin.ts:admin"`, and it loads the schema itself unless you pass `--models`.
-The schema import is `import "app:monorm-admin" (prefix: "admin_")` in Python and `import "app:admin" (prefix: "admin_")` in TypeScript.
+The `[apps]` entry is `admin = "app:monorm-admin"` in Python and `admin = "app:admin"` in TypeScript.
 It adds the tables `admin_adminlogentry`, `admin_userpreference` and `admin_adminsessionrevocation`.
 The admin tables hold the user as a text key, so the admin works with any user model.
 

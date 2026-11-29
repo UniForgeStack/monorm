@@ -11,7 +11,7 @@ for (const provider of ["sqlite", "postgresql"]) {
 
   async function setup(t: { skip(why: string): void }): Promise<{ db: any; Blob: any; qs: any } | undefined> {
     const registry = new Registry();
-    const Blob = (loads(`datasource db {\n  provider = "${provider}"\n}\n${SCHEMA}`, { registry }) as any)["Blob"];
+    const Blob = (loads(`${SCHEMA}`, { database: { provider: provider }, registry }) as any)["Blob"];
     let db: any;
     try {
       db = await connect(url, { registry, default: false });

@@ -4,9 +4,6 @@ import { test } from "node:test";
 import { connect, define, loads, NotLoaded, of, Registry } from "../src/index.js";
 
 const COMPOSITE = `
-datasource db {
-  provider = "postgresql"
-}
 model ReturnItem {
   shop  BigInt
   id    BigInt
@@ -198,7 +195,7 @@ test("a copy insert keeps the count and refuses returning", async () => {
 
 test("a write with columns keeps composite key fields", async () => {
   const registry = new Registry();
-  const models = loads(COMPOSITE, { registry }) as any;
+  const models = loads(COMPOSITE, { database: { provider: "postgresql" }, registry }) as any;
   const db = await connect(process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test", { registry, default: false });
   const Item = models["ReturnItem"];
   const items = Item.objects.using(db);

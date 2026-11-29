@@ -68,7 +68,7 @@ test("NUL key is rejected", () => {
 test("SQLite rejects JSON paths", async () => {
   const registry = new Registry();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const Doc = loads(`datasource db {\n  provider = "sqlite"\n}\n${SCHEMA}`, { registry })["KeyDoc"] as any;
+  const Doc = loads(`${SCHEMA}`, { database: { provider: "sqlite" }, registry })["KeyDoc"] as any;
   const db = await connect("sqlite://:memory:", { default: false, registry });
   try {
     await db.createTables();

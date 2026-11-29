@@ -68,7 +68,7 @@ def test_nul_key_is_rejected():
 
 async def test_sqlite_rejects_json_paths():
     registry = monorm.Registry()
-    Doc = monorm.loads('datasource db { provider = "sqlite" }\n' + SOURCE, registry=registry)["KeyDoc"]
+    Doc = monorm.loads(SOURCE, registry=registry, database={"provider": "sqlite"})["KeyDoc"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
         await db.create_tables()

@@ -52,7 +52,7 @@ async def load_relation(row, name, *, reload=False):
 async def references(request):
     dialect = request.param
     registry = monorm.Registry()
-    models = monorm.loads(f'datasource db {{\n provider = "{dialect}"\n}}\n' + SOURCE, registry=registry)
+    models = monorm.loads(SOURCE, registry=registry, database={"provider": dialect})
     url = "sqlite://:memory:" if dialect == "sqlite" else DATABASE_URL
     db = await monorm.connect(url, registry=registry, default=False)
     await db.drop_tables()

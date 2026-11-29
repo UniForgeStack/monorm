@@ -8,10 +8,7 @@ import pytest
 import monorm
 from blog.models import Post, User
 
-SOURCE = """datasource db {
-  provider = "sqlite"
-}
-model Person {
+SOURCE = """model Person {
   id   Int    @id
   name String @unique
 }
@@ -21,7 +18,7 @@ model Person {
 @pytest.fixture
 async def people():
     registry = monorm.Registry()
-    Person = monorm.loads(SOURCE, registry=registry)["Person"]
+    Person = monorm.loads(SOURCE, registry=registry, database={"provider": "sqlite"})["Person"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()
     await Person.objects.using(db).insert_many([{"id": i, "name": f"p{i}"} for i in range(3)])

@@ -10,10 +10,6 @@ use serde_json::{json, Value};
 
 const ADMIN: &str = common::ADMIN;
 const MODELS: &str = r#"
-datasource db {
-  provider = "sqlite"
-}
-
 model Book {
   id     Int    @id @default(autoincrement())
   title  String @db.VarChar(20)
@@ -39,7 +35,7 @@ model Vault {
 fn schema() -> Arc<Schema> {
     let source = format!("{MODELS}\n{ADMIN}");
     Arc::new({
-        let mut ir = common::compile(&source).unwrap();
+        let mut ir = common::compile(&source, common::SQLITE).unwrap();
         ir.behavior.write_rules.push(serde_json::from_value(serde_json::json!({
             "source": "test", "model": "Vault", "name": "protect",
             "operations": ["insert", "update", "delete"], "layer": "app"
@@ -146,7 +142,7 @@ impl World {
     }
 
     async fn audit(&self) -> Vec<(String, String, String, Value)> {
-        let rows = self.conn.query_text("SELECT action, resource, record_key, changes FROM \"AdminLogEntry\" ORDER BY id".into()).await.unwrap();
+        let rows = self.conn.query_text("SELECT action, resource, record_key, changes FROM admin_adminlogentry ORDER BY id".into()).await.unwrap();
         rows.into_iter().map(|r| (r[0].clone().unwrap(), r[1].clone().unwrap_or_default(), r[2].clone().unwrap_or_default(), serde_json::from_str(r[3].as_deref().unwrap_or("null")).unwrap_or(Value::Null))).collect()
     }
 }
@@ -407,7 +403,7 @@ async fn the_host_gets_allow_protected_for_a_protected_model_only_when_the_resou
     assert_eq!(w.seen()[0].1["allow_protected"], json!(false), "a model that is not protected");
 }
 
-const AUDIT_ROW: &str = "INSERT INTO \"AdminLogEntry\" (id, user_key, action, resource, record_key, record_label, changes) VALUES (41, '7', 'touch', 'Book', '', '', '{}')";
+const AUDIT_ROW: &str = "INSERT INTO admin_adminlogentry (id, user_key, action, resource, record_key, record_label, changes) VALUES (41, '7', 'touch', 'Book', '', '', '{}')";
 
 #[tokio::test]
 async fn an_action_that_fails_after_its_audit_row_rolls_the_row_back() {

@@ -12,10 +12,6 @@ from monorm import admin, param
 PG_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
 
 SOURCE = """
-datasource db {
-  provider = "%(provider)s"
-}
-
 model DtPerson {
   id     Int       @id
   name   String
@@ -45,7 +41,7 @@ MONTHS = "2026-01-01T00:00:00Z,2026-02-01T00:00:00Z,2026-03-01T00:00:00Z,2026-04
 @pytest.fixture(params=["sqlite", "postgres"])
 async def world(request):
     registry = monorm.Registry()
-    models = monorm.loads(SOURCE % {"provider": request.param}, registry=registry)
+    models = monorm.loads(SOURCE, database={"provider": request.param}, registry=registry)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)

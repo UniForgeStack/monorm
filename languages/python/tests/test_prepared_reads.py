@@ -11,11 +11,6 @@ from blog.models import Post, User
 import monorm
 from monorm import QueryError, func, param
 
-SOURCES = {
-    "postgresql": 'datasource db {\n provider = "postgresql"\n}\n',
-    "sqlite": 'datasource db {\n provider = "sqlite"\n}\n',
-}
-
 KINDS = """
 model Kind {
  id Int @id @default(autoincrement())
@@ -81,7 +76,7 @@ async def open_db(provider, source=KINDS):
     if provider == "sqlite":
         source = source.replace(" price Decimal\n", "")
     registry = monorm.Registry()
-    models = monorm.loads(SOURCES[provider] + source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": provider})
     db = await monorm.connect(url(provider), registry=registry, default=False)
     await db.drop_tables()
     await db.create_tables()
@@ -310,7 +305,7 @@ async def test_a_shape_that_cannot_be_a_slot_raises_at_prepare():
         "model Thing {\n id Int @id\n owner_id Int\n owner Owner @relation(fields: [owner_id], references: [id])\n @@map(\"pr_thing\")\n}\n"
     )
     registry = monorm.Registry()
-    models = monorm.loads(SOURCES["sqlite"] + source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": "sqlite"})
     Owner = models["Owner"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:

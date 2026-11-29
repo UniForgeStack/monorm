@@ -7,8 +7,7 @@ import pytest
 import monorm
 from monorm.adapters import AdapterWriteCancelled, AdapterWriteError, FieldAdapterError, Pending, register_field_adapter
 
-SCHEMA = """datasource db { provider = "sqlite" }
-model Doc {
+SCHEMA = """model Doc {
   id    Int     @id
   title String
   body  Json?
@@ -47,7 +46,7 @@ class Counting:
 
 async def setup(body=None, extra=None):
     registry = monorm.Registry()
-    models = monorm.loads(SCHEMA, registry=registry)
+    models = monorm.loads(SCHEMA, registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()
     body = body or Counting("body")
@@ -501,8 +500,7 @@ async def test_a_prepare_call_that_raises_cancelled_leaves_no_call_running():
         await db.close()
 
 
-M2M_SCHEMA = """datasource db { provider = "sqlite" }
-model Post {
+M2M_SCHEMA = """model Post {
   id   Int   @id
   tags Tag[] @relation(through: PostTag, through_fields: [post, tag])
 }
@@ -535,7 +533,7 @@ class InTransaction(Counting):
 
 async def test_a_related_insert_on_a_many_to_many_prepares_before_the_transaction():
     registry = monorm.Registry()
-    models = monorm.loads(M2M_SCHEMA, registry=registry)
+    models = monorm.loads(M2M_SCHEMA, registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
         await db.create_tables()
@@ -568,7 +566,7 @@ class StreamsInTransaction(Streams):
 
 async def test_through_defaults_prepare_once_before_the_transaction():
     registry = monorm.Registry()
-    models = monorm.loads(M2M_SCHEMA.replace("  tag_id  Int\n", "  tag_id  Int\n  file    Json?\n"), registry=registry)
+    models = monorm.loads(M2M_SCHEMA.replace("  tag_id  Int\n", "  tag_id  Int\n  file    Json?\n"), registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
         await db.create_tables()
@@ -590,7 +588,7 @@ async def test_through_defaults_prepare_once_before_the_transaction():
 
 async def test_add_and_set_with_every_link_present_run_no_prepare():
     registry = monorm.Registry()
-    models = monorm.loads(M2M_SCHEMA.replace("  tag_id  Int\n", "  tag_id  Int\n  file    Json?\n"), registry=registry)
+    models = monorm.loads(M2M_SCHEMA.replace("  tag_id  Int\n", "  tag_id  Int\n  file    Json?\n"), registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
         await db.create_tables()
@@ -616,7 +614,7 @@ async def test_add_and_set_with_every_link_present_run_no_prepare():
 async def test_a_copy_prepares_the_pending_values_then_loads_the_stored_ones():
     url = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
     registry = monorm.Registry()
-    models = monorm.loads(SCHEMA.replace('"sqlite"', '"postgresql"').replace("Doc", "PyCopyDoc").replace("Locked", "PyCopyLocked"), registry=registry)
+    models = monorm.loads(SCHEMA.replace("Doc", "PyCopyDoc").replace("Locked", "PyCopyLocked"), registry=registry, database={"provider": "postgresql"})
     db = await monorm.connect(url, registry=registry, default=False)
     try:
         await db.drop_tables()

@@ -48,7 +48,7 @@ class Store {
 
 async function withSchema(provider: string, body: (db: Database, models: Record<string, Any>, store: Store) => Promise<void>): Promise<void> {
   const registry = new Registry();
-  const models = loads(`datasource db {\n  provider = "${provider}"\n}\n${SCHEMA}`, { registry }) as Record<string, Any>;
+  const models = loads(`${SCHEMA}`, { database: { provider: provider }, registry }) as Record<string, Any>;
   const db = await connect(urlOf(provider), { registry, default: false });
   await db.dropTables();
   await db.createTables();
@@ -256,46 +256,37 @@ test("concurrent writers of one entity get distinct numbers on postgresql", { sk
 );
 
 test("a version model cannot also be a tracker", { skip }, () => {
-  const source = `datasource db {
-  provider = "sqlite"
-}
-model Both {
+  const source = `model Both {
   id Int @id @default(autoincrement())
   bundleId Int @map("bundle_id")
   @@history.versions(of: bundleId)
   @@history.track
   @@map("hv_js_both")
 }`;
-  assert.throws(() => loads(source, { registry: new Registry() }), /history/);
+  assert.throws(() => loads(source, { database: { provider: "sqlite" }, registry: new Registry() }), /history/);
 });
 
 test("of must name a field of the model", { skip }, () => {
-  const source = `datasource db {
-  provider = "sqlite"
-}
-model Bad {
+  const source = `model Bad {
   id Int @id @default(autoincrement())
   @@history.versions(of: nope)
   @@map("hv_js_bad")
 }`;
-  assert.throws(() => loads(source, { registry: new Registry() }), /nope/);
+  assert.throws(() => loads(source, { database: { provider: "sqlite" }, registry: new Registry() }), /nope/);
 });
 
 test("of cannot be the primary key", { skip }, () => {
-  const source = `datasource db {
-  provider = "sqlite"
-}
-model Bad {
+  const source = `model Bad {
   id Int @id @default(autoincrement())
   @@history.versions(of: id)
   @@map("hv_js_bad")
 }`;
-  assert.throws(() => loads(source, { registry: new Registry() }), /primary key/);
+  assert.throws(() => loads(source, { database: { provider: "sqlite" }, registry: new Registry() }), /primary key/);
 });
 
 test("migrations create the version table and the unique index", { skip }, () => {
   const registry = new Registry();
-  loads(`datasource db {\n  provider = "postgresql"\n}\n${SCHEMA}`, { registry });
+  loads(`${SCHEMA}`, { database: { provider: "postgresql" }, registry });
   const up = plannedUp(new Migrations(mkdtempSync(join(tmpdir(), "monorm-history-versions-")), registry));
   const table = up.find((x) => x.startsWith('CREATE TABLE "hv_js_bundle_versions"'));
   assert.ok(table !== undefined);
@@ -306,7 +297,7 @@ test("migrations create the version table and the unique index", { skip }, () =>
 
 test("migrations give restored_from a self reference foreign key on SQLite", { skip }, () => {
   const registry = new Registry();
-  loads(`datasource db {\n  provider = "sqlite"\n}\n${SCHEMA}`, { registry });
+  loads(`${SCHEMA}`, { database: { provider: "sqlite" }, registry });
   const up = plannedUp(new Migrations(mkdtempSync(join(tmpdir(), "monorm-history-versions-")), registry)).join("\n");
   assert.ok(up.includes('CONSTRAINT "hv_js_bundle_versions_restored_from_fkey" FOREIGN KEY ("restored_from") REFERENCES "hv_js_bundle_versions" ("id") ON DELETE SET NULL'));
 });

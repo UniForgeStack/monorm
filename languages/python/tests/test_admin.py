@@ -12,10 +12,6 @@ from monorm import _native, admin
 PG_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
 
 SOURCE = """
-datasource db {
-  provider = "%(provider)s"
-}
-
 model AdmAuthor {
   id    BigInt   @id @default(autoincrement())
   name  String
@@ -40,13 +36,13 @@ SU = {"is_superuser": True}
 
 
 def source(provider):
-    return SOURCE % {"provider": provider, "decimal": "Decimal" if provider == "postgres" else "Float"}
+    return SOURCE % {"decimal": "Decimal" if provider == "postgres" else "Float"}
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
 async def world(request):
     registry = monorm.Registry()
-    classes = monorm.loads(source(request.param), registry=registry)
+    classes = monorm.loads(source(request.param), database={"provider": request.param}, registry=registry)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -146,7 +142,7 @@ async def test_check_raises_one_precise_error_for_a_list_column_through_a_to_man
 
 def test_the_native_site_rejects_an_unknown_field():
     registry = monorm.Registry()
-    monorm.loads(source("sqlite"), registry=registry)
+    monorm.loads(source("sqlite"), database={"provider": "sqlite"}, registry=registry)
     config = '{"resources":[{"model":"main.AdmPost","list":{"columns":["nope"]}}]}'
     with pytest.raises(ValueError, match="nope"):
         _native.admin_site(registry.prepare(), config)
@@ -154,7 +150,7 @@ def test_the_native_site_rejects_an_unknown_field():
 
 def test_a_column_of_another_model_is_refused():
     registry = monorm.Registry()
-    classes = monorm.loads(source("sqlite"), registry=registry)
+    classes = monorm.loads(source("sqlite"), database={"provider": "sqlite"}, registry=registry)
     site = admin.Admin(registry)
     with pytest.raises(admin.AdminConfigError, match="not to main.AdmPost"):
         site.register(classes["AdmPost"], {"list": {"columns": [classes["AdmAuthor"].name]}})
@@ -163,7 +159,7 @@ def test_a_column_of_another_model_is_refused():
 
 def test_a_model_registers_once():
     registry = monorm.Registry()
-    classes = monorm.loads(source("sqlite"), registry=registry)
+    classes = monorm.loads(source("sqlite"), database={"provider": "sqlite"}, registry=registry)
     site = admin.Admin(registry)
     site.register(classes["AdmPost"])
     with pytest.raises(admin.AdminConfigError, match="already registered"):

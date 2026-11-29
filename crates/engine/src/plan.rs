@@ -1739,7 +1739,7 @@ impl<'s> Planner<'s> {
                         return Err(Error::query(format!("scope.{name} holds a list of values: it compares with == or != only")));
                     }
                     if !self.schema.scope_list_form() {
-                        return Err(Error::query(format!("scope.{name} holds a list of values, and the datasource has no scope_prefix: a scope key takes one value")));
+                        return Err(Error::query(format!("scope.{name} holds a list of values, and [database] has no scope_prefix: a scope key takes one value")));
                     }
                     return self.in_list(other, self.scope_param(name)?, matches!(op, CmpOp::Ne), &format!("scope.{name}"));
                 }

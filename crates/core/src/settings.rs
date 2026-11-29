@@ -7,7 +7,7 @@
 //! 3. `package.json`: the `"monorm"` object.
 //!
 //! A `pyproject.toml` without `[tool.monorm]` and a `package.json` without `"monorm"` hold no settings,
-//! so the lookup goes on. The settings are a table of keys. The `monorm` command reads `schema`, `database`, `migrations`,
+//! so the lookup goes on. The settings are a table of keys. The `monorm` command reads `database`, `apps`, `migrations`,
 //! `query_sets` and `model_methods` (`querySets` and `modelMethods` in `package.json`; the other spelling is an error, see [`Settings::reject_spelling`]);
 //! every other key (for example `[admin]`) belongs to its owner, which reads it with [`Settings::section`].
 
@@ -75,6 +75,12 @@ impl Settings {
         Ok(Settings { dir: dir.to_path_buf(), ..Default::default() })
     }
 
+    /// The settings of a `monorm.toml` text that lives in `dir`, for a host that holds the text in memory.
+    pub fn from_toml(text: &str, dir: &Path) -> Result<Settings, String> {
+        let root = parse(Source::MonormToml, text)?.unwrap_or_default();
+        Ok(Settings { found: Some((Source::MonormToml, root)), dir: dir.to_path_buf() })
+    }
+
     /// The folder of the settings file.
     pub fn dir(&self) -> &Path { &self.dir }
 
@@ -132,7 +138,7 @@ impl Settings {
     }
 
     /// The `[database]` table, or `None` when the project has none (the defaults of today: PostgreSQL, no extensions).
-    /// The keys and their checks are the keys of the old `datasource` block; `url_env` is new.
+    /// The keys and their checks are the keys of the old schema `datasource` block; `url_env` is new.
     /// An extension is a name or a table `{ name, map, schema, version }`, and `scope_bypass` a table `{ setting, value }`.
     pub fn database(&self) -> Result<Option<DatabaseConfig>, String> {
         let Some(section) = self.section("database") else { return Ok(None) };
@@ -202,13 +208,10 @@ impl Settings {
     /// The `[apps]` table: the apps of the project, sorted by label (the key).
     /// An entry is `label = "path/entry.prisma"`, `label = "app:<package>"` or `label = { path, prefix, managed, migrations }`
     /// (`path` takes a file or `app:<package>`). A relative path resolves against the folder of the settings file.
-    /// Empty when the project has no `[apps]`. A `schema` key next to `[apps]` is an error: `[apps]` replaces it.
+    /// Empty when the project has no `[apps]`. A `schema` key is an error in every settings file: `[apps]` replaces it.
     pub fn apps(&self) -> Result<Vec<AppEntry>, String> {
         let Some(section) = self.section("apps") else { return Ok(vec![]) };
         let Value::Object(table) = section else { return Err(self.wrong("apps", "must be a table of apps, e.g. orders = \"orders.prisma\"")) };
-        if self.section("schema").is_some() {
-            return Err(self.wrong("schema", "is not a setting when `[apps]` is set; `[apps]` replaces it: list the schema file as an app, e.g. main = \"schema.prisma\""));
-        }
         let mut out = vec![];
         for (label, value) in table {
             check_label(label).map_err(|m| self.wrong(&format!("apps.{label}"), &m))?;
@@ -466,6 +469,16 @@ pub struct MigrationsSettings {
 
 /// The settings table of `text`, or `None` when the file holds none (only `pyproject.toml` and `package.json` can).
 fn parse(source: Source, text: &str) -> Result<Option<serde_json::Map<String, Value>>, String> {
+    let table = parse_table(source, text)?;
+    if let Some(table) = &table {
+        if table.contains_key("schema") {
+            return Err(format!("{}: `{}schema` is not a setting; list the schema file under [apps], e.g. main = \"schema.prisma\"", source.file(), source.prefix()));
+        }
+    }
+    Ok(table)
+}
+
+fn parse_table(source: Source, text: &str) -> Result<Option<serde_json::Map<String, Value>>, String> {
     let file = source.file();
     match source {
         Source::MonormToml => {
@@ -521,14 +534,14 @@ mod tests {
         settings
     }
 
-    const PYPROJECT: &str = "[tool.monorm]\nschema = \"py.prisma\"\n";
-    const PACKAGE: &str = "{\"monorm\": {\"schema\": \"js.prisma\"}}";
+    const PYPROJECT: &str = "[tool.monorm]\nmigrations = \"py\"\n";
+    const PACKAGE: &str = "{\"monorm\": {\"migrations\": \"js\"}}";
 
     #[test]
     fn no_file_gives_empty_settings() {
         let settings = load(&[]).unwrap();
         assert_eq!(settings.source(), None);
-        assert_eq!(settings.string("schema").unwrap(), None);
+        assert_eq!(settings.string("migrations").unwrap(), None);
         assert!(settings.string_table("query_sets").unwrap().is_empty());
     }
 
@@ -536,15 +549,14 @@ mod tests {
     fn the_first_file_wins_in_the_documented_order_and_files_do_not_merge() {
         let both = [("package.json", PACKAGE), ("pyproject.toml", PYPROJECT)];
         let settings = load(&both).unwrap();
-        assert_eq!((settings.source(), settings.string("schema").unwrap().as_deref()), (Some(Source::Pyproject), Some("py.prisma")));
+        assert_eq!((settings.source(), settings.string("migrations").unwrap().as_deref()), (Some(Source::Pyproject), Some("py")));
 
         let all = [("package.json", PACKAGE), ("pyproject.toml", PYPROJECT), ("monorm.toml", "migrations = \"db\"\n")];
         let settings = load(&all).unwrap();
         assert_eq!(settings.source(), Some(Source::MonormToml));
         assert_eq!(settings.string("migrations").unwrap().as_deref(), Some("db"));
-        assert_eq!(settings.string("schema").unwrap(), None, "the schema of pyproject.toml must not leak in");
 
-        assert_eq!(load(&[("package.json", PACKAGE)]).unwrap().string("schema").unwrap().as_deref(), Some("js.prisma"));
+        assert_eq!(load(&[("package.json", PACKAGE)]).unwrap().string("migrations").unwrap().as_deref(), Some("js"));
     }
 
     #[test]
@@ -573,10 +585,18 @@ mod tests {
     }
 
     #[test]
+    fn a_schema_key_is_an_error_in_every_file() {
+        for (file, text) in [("monorm.toml", "schema = \"a.prisma\"\n"), ("pyproject.toml", "[tool.monorm]\nschema = \"a.prisma\"\n"), ("package.json", "{\"monorm\": {\"schema\": \"a.prisma\"}}")] {
+            let err = load(&[(file, text)]).unwrap_err();
+            assert!(err.starts_with(&format!("{file}: ")) && err.contains("schema` is not a setting; list the schema file under [apps]"), "{err}");
+        }
+    }
+
+    #[test]
     fn an_empty_monorm_toml_still_wins() {
         let files = [("monorm.toml", ""), ("pyproject.toml", PYPROJECT)];
         let settings = load(&files).unwrap();
-        assert_eq!((settings.source(), settings.string("schema").unwrap()), (Some(Source::MonormToml), None));
+        assert_eq!((settings.source(), settings.string("migrations").unwrap()), (Some(Source::MonormToml), None));
     }
 
     #[test]
@@ -599,12 +619,12 @@ mod tests {
 
     #[test]
     fn an_error_names_the_file_and_the_key() {
-        let err = load(&[("monorm.toml", "schema = 3\n")]).unwrap().string("schema").unwrap_err();
-        assert_eq!(err, "monorm.toml: `schema` must be a string");
-        let err = load(&[("pyproject.toml", "[tool.monorm]\nschema = 3\n")]).unwrap().string("schema").unwrap_err();
-        assert_eq!(err, "pyproject.toml: `tool.monorm.schema` must be a string");
-        let err = load(&[("package.json", "{\"monorm\": {\"schema\": []}}")]).unwrap().string("schema").unwrap_err();
-        assert_eq!(err, "package.json: `monorm.schema` must be a string");
+        let err = load(&[("monorm.toml", "migrations = 3\n")]).unwrap().string("migrations").unwrap_err();
+        assert_eq!(err, "monorm.toml: `migrations` must be a string");
+        let err = load(&[("pyproject.toml", "[tool.monorm]\nmigrations = 3\n")]).unwrap().string("migrations").unwrap_err();
+        assert_eq!(err, "pyproject.toml: `tool.monorm.migrations` must be a string");
+        let err = load(&[("package.json", "{\"monorm\": {\"migrations\": []}}")]).unwrap().string("migrations").unwrap_err();
+        assert_eq!(err, "package.json: `monorm.migrations` must be a string");
         let err = load(&[("monorm.toml", "[query_sets]\nPost = 1\n")]).unwrap().string_table("query_sets").unwrap_err();
         assert_eq!(err, "monorm.toml: `query_sets.Post` must be a string");
         let err = load(&[("monorm.toml", "query_sets = \"x\"\n")]).unwrap().string_table("query_sets").unwrap_err();
@@ -738,7 +758,7 @@ hard_delete_setting = "rules.hard_deletion"
     }
 
     fn apps(text: &str) -> Result<Vec<AppEntry>, String> {
-        load(&[("monorm.toml", text)]).unwrap().apps()
+        load(&[("monorm.toml", text)])?.apps()
     }
 
     #[test]
@@ -758,7 +778,7 @@ hard_delete_setting = "rules.hard_deletion"
     fn a_wrong_apps_table_names_the_file_and_the_key() {
         let cases = [
             ("apps = 3\n", "monorm.toml: `apps` must be a table"),
-            ("schema = \"a.prisma\"\n[apps]\nmain = \"a.prisma\"\n", "`schema` is not a setting when `[apps]` is set"),
+            ("schema = \"a.prisma\"\n[apps]\nmain = \"a.prisma\"\n", "`schema` is not a setting"),
             ("[apps]\n\"my-app\" = \"a.prisma\"\n", "`apps.my-app`"),
             ("[apps]\nproject = \"a.prisma\"\n", "`apps.project`"),
             ("[apps]\n\"1a\" = \"a.prisma\"\n", "`apps.1a`"),

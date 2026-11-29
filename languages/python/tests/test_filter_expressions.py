@@ -10,9 +10,6 @@ import monorm
 from artifact_caps import has_extension
 
 SOURCE = """
-datasource db {
-  provider = "%(provider)s"
-}
 
 model FxOwner {
   id     Int        @id
@@ -67,7 +64,7 @@ async def world(request):
     provider = request.param
     url = "sqlite://:memory:" if provider == "sqlite" else os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
     registry = monorm.Registry()
-    models = monorm.loads(SOURCE % {"provider": provider}, registry=registry)
+    models = monorm.loads(SOURCE, registry=registry, database={"provider": provider})
     try:
         db = await monorm.connect(url, registry=registry, default=False)
     except monorm.DatabaseError as e:
@@ -114,9 +111,6 @@ async def test_a_filter_written_as_a_string_still_filters(world):
 
 
 WARNED = """
-datasource db {
-  provider = "sqlite"
-}
 
 model FxWarned {
   id   Int @id
@@ -131,15 +125,12 @@ def test_a_filter_written_as_a_string_warns_with_its_position_and_the_native_for
         pytest.skip("requires a selected query-defaults native artifact")
     schema = tmp_path / "schema.prisma"
     schema.write_text(WARNED)
-    with pytest.warns(monorm.SchemaWarning, match=r"schema\.prisma:9:\d+: warning: this filter is a string; write the expression: rank > 1") as caught:
+    with pytest.warns(monorm.SchemaWarning, match=r"schema\.prisma:6:\d+: warning: this filter is a string; write the expression: rank > 1") as caught:
         monorm.load(schema, registry=monorm.Registry())
     assert len(caught) == 1
 
 
 SHAPES = """
-datasource db {
-  provider = "sqlite"
-}
 
 model FxBase {
   id     Int     @id
@@ -203,7 +194,7 @@ needs_shapes = pytest.mark.skipif(
 @needs_shapes
 async def test_a_filter_resolves_on_the_final_shape_of_every_kind_of_model():
     registry = monorm.Registry()
-    models = monorm.loads(SHAPES, registry=registry)
+    models = monorm.loads(SHAPES, registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()
     try:
@@ -228,14 +219,11 @@ async def test_a_filter_resolves_on_the_final_shape_of_every_kind_of_model():
 def test_a_proxy_filter_that_names_an_omitted_field_fails_with_its_position():
     source = SHAPES.replace('@@query.filter("on", active == true)\n}\n\nmodel FxPerson', '@@query.filter("on", legacy == 0)\n}\n\nmodel FxPerson')
     assert source != SHAPES
-    with pytest.raises(monorm.SchemaError, match=r":4\d:\d+: @@query.filter: unknown field `legacy` on model `FxProxy`"):
+    with pytest.raises(monorm.SchemaError, match=r":39:\d+: @@query.filter: unknown field `legacy` on model `FxProxy`"):
         monorm.loads(source, registry=monorm.Registry())
 
 
 PARENT = """
-datasource db {
-  provider = "sqlite"
-}
 
 model FxParent {
   id     Int     @id
@@ -257,7 +245,7 @@ model FxChild {
 @pytest.mark.skipif(not has_extension("monorm.query-defaults"), reason="requires the monorm.query-defaults package")
 async def test_a_child_filter_extends_the_filter_of_its_parent():
     registry = monorm.Registry()
-    models = monorm.loads(PARENT, registry=registry)
+    models = monorm.loads(PARENT, registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()
     try:
@@ -268,7 +256,7 @@ async def test_a_child_filter_extends_the_filter_of_its_parent():
         assert ids(await Child.objects.using(db).order_by(Child.id)) == [2]
         assert ids(await Child.objects.using(db).without_defaults("live").order_by(Child.id)) == [1, 2, 3]
         with pytest.raises(monorm.SchemaError, match="parent.default_filter has no inherited filter"):
-            monorm.loads(PARENT.replace('@@query.parent("FxParent")', ""), registry=monorm.Registry())
+            monorm.loads(PARENT.replace('@@query.parent("FxParent")', ""), registry=monorm.Registry(), database={"provider": "sqlite"})
     finally:
         await db.close()
 
@@ -299,7 +287,7 @@ def shape_source(provider):
         f'model FxShape_{name} {{\n  id Int @id\n  title String\n  rank Int\n  email String\n  status FxStatus\n  @@map("fx_shape_{name}")\n  @@query.filter("f", {expression})\n}}\n'
         for name, expression, _ in ROW_SHAPES
     )
-    return f'datasource db {{\n  provider = "{provider}"\n}}\nenum FxStatus {{\n  ACTIVE\n  ARCHIVED\n  @@storage(text)\n}}\n{models}'
+    return f'enum FxStatus {{\n  ACTIVE\n  ARCHIVED\n  @@storage(text)\n}}\n{models}'
 
 
 @pytest.fixture(params=["sqlite", "postgresql"])
@@ -307,7 +295,7 @@ async def shapes(request):
     provider = request.param
     url = "sqlite://:memory:" if provider == "sqlite" else os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
     registry = monorm.Registry()
-    models = monorm.loads(shape_source(provider), registry=registry)
+    models = monorm.loads(shape_source(provider), registry=registry, database={"provider": provider})
     try:
         db = await monorm.connect(url, registry=registry, default=False)
     except monorm.DatabaseError as e:

@@ -167,9 +167,6 @@ for (const dialect of ["sqlite", "postgres"] as const) {
 }
 
 const ordered = `
-datasource db {
-  provider = "sqlite"
-}
 model Topic {
   id Int @id @default(autoincrement())
   rank Int?
@@ -196,7 +193,7 @@ for (const dialect of ["sqlite", "postgres"] as const) {
       return;
     }
     const registry = new Registry();
-    const models = loads(ordered.replace('"sqlite"', dialect === "postgres" ? '"postgresql"' : '"sqlite"'), { registry }) as any;
+    const models = loads(ordered.replace('"sqlite"', dialect === "postgres" ? '"postgresql"' : '"sqlite"'), { database: { provider: "sqlite" }, registry }) as any;
     const { Topic, Note } = models;
     const url = dialect === "sqlite" ? "sqlite://:memory:" : process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
     const db = await connect(url, { registry, default: false });
@@ -321,11 +318,11 @@ test("schema default order: one source per option", (t) => {
     return;
   }
   const both = ordered.replace('@@query.defaults(order: ["-body"])', '@@query.defaults(order: ["-body"])\n  @@query.order("id")');
-  assert.throws(() => loads(both, { registry: new Registry() }), /Note: order is set by both @@query\.defaults\(order:\) at .* and @@query\.order at/);
-  assert.throws(() => loads(ordered.replace('"-body"', '"nope"'), { registry: new Registry() }), /order column "nope" is not a field/);
-  assert.throws(() => loads(ordered.replace('"-rank nulls last"', '"-rank"'), { registry: new Registry() }), /Topic: order column "rank" can be NULL: write "-rank nulls first" or "-rank nulls last"/);
-  assert.throws(() => loads(ordered.replace('"-rank nulls last", "id"', "-name"), { registry: new Registry() }), /elsewhere quote it: "-name"/);
-  assert.throws(() => loads(ordered.replace("  rank Int?\n", "  rank Int?\n  k Json @db.Json\n").replace('"-rank nulls last", "id"', '"k"').replace('"sqlite"', '"postgresql"'), { registry: new Registry() }), /order column "k" is json, which the database can't order/);
+  assert.throws(() => loads(both, { database: { provider: "sqlite" }, registry: new Registry() }), /Note: order is set by both @@query\.defaults\(order:\) at .* and @@query\.order at/);
+  assert.throws(() => loads(ordered.replace('"-body"', '"nope"'), { database: { provider: "sqlite" }, registry: new Registry() }), /order column "nope" is not a field/);
+  assert.throws(() => loads(ordered.replace('"-rank nulls last"', '"-rank"'), { database: { provider: "sqlite" }, registry: new Registry() }), /Topic: order column "rank" can be NULL: write "-rank nulls first" or "-rank nulls last"/);
+  assert.throws(() => loads(ordered.replace('"-rank nulls last", "id"', "-name"), { database: { provider: "sqlite" }, registry: new Registry() }), /elsewhere quote it: "-name"/);
+  assert.throws(() => loads(ordered.replace("  rank Int?\n", "  rank Int?\n  k Json @db.Json\n").replace('"-rank nulls last", "id"', '"k"').replace('"sqlite"', '"postgresql"'), { database: { provider: "sqlite" }, registry: new Registry() }), /order column "k" is json, which the database can't order/);
 });
 
 
@@ -356,9 +353,6 @@ for (const dialect of ["sqlite", "postgres"] as const) {
 }
 
 const unsetSource = `
-datasource db {
-  provider = "sqlite"
-}
 model UAuthor {
   id Int @id
   name String
@@ -395,7 +389,7 @@ async function openUnset(dialect: "sqlite" | "postgres", filtered: boolean, comp
     const start = source.indexOf("model UAuthor"), end = source.indexOf("model UBook");
     source = source.slice(0, start) + source.slice(end) + source.slice(start, end);
   }
-  const models = loads(source, { registry }) as any;
+  const models = loads(source, { database: { provider: "sqlite" }, registry }) as any;
   const url = dialect === "sqlite" ? "sqlite://:memory:" : process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
   const db = await connect(url, { registry, default: false });
   await db.dropTables(); await db.createTables();
@@ -569,7 +563,7 @@ for (const dialect of ["sqlite", "postgres"] as const) for (const composite of [
 for (const dialect of ["sqlite", "postgres"] as const) {
   test(`one row missing and required: ${dialect}`, async () => {
     const registry = new Registry();
-    const models = loads(ordered.replace('@@query.defaults(order: ["-body"])', "").replace('@@query.order("-rank nulls last", "id")', "").replace('"sqlite"', dialect === "postgres" ? '"postgresql"' : '"sqlite"'), { registry }) as any;
+    const models = loads(ordered.replace('@@query.defaults(order: ["-body"])', "").replace('@@query.order("-rank nulls last", "id")', "").replace('"sqlite"', dialect === "postgres" ? '"postgresql"' : '"sqlite"'), { database: { provider: "sqlite" }, registry }) as any;
     const { Topic } = models;
     const url = dialect === "sqlite" ? "sqlite://:memory:" : process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
     const db = await connect(url, { registry, default: false });

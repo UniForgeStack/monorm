@@ -12,17 +12,14 @@ from monorm.testing import isolated, run_on_commit
 
 pytest_plugins = ["monorm.testing"]
 
-SOURCE = """datasource db {{
-  provider = "{provider}"
-}}
-model Item {{
+SOURCE = """model Item {{
   id   Int    @id @default(autoincrement())
   name String
   @@map("iso_items")
 }}
 """
 registry = monorm.Registry()
-Item = monorm.loads(SOURCE, registry=registry)["Item"]
+Item = monorm.loads(SOURCE, registry=registry, database={{"provider": "{provider}"}})["Item"]
 
 
 @pytest.fixture(scope="session", autouse=True)

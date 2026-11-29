@@ -16,14 +16,12 @@ pytestmark = pytest.mark.skipif(not has_extension("monorm.proxy"), reason="requi
 @pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
 async def test_proxy_warning_rows_defaults_writes_and_relation_targets(dialect, capfd):
     source = SOURCE.replace("proxy_05_", "proxy_05_python_")
-    if dialect == "sqlite":
-        source = 'datasource db { provider = "sqlite" }\n' + source
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": "sqlite" if dialect == "sqlite" else "postgresql"})
     with pytest.raises(
         monorm.SchemaError, match=r":\d+:\d+: relation \w+\.\w+: [\w.]+ has no field missing after extension lowering"
     ):
-        monorm.loads(source.replace("references: [id]", "references: [missing]"), registry=monorm.Registry())
+        monorm.loads(source.replace("references: [id]", "references: [missing]"), registry=monorm.Registry(), database={"provider": "postgresql"})
     User, Active, Post, Status = (models[k] for k in ("User", "Active", "Post", "Status"))
     assert not Active._meta.fields["name"].has_server_value
     assert Active._meta.fields["name"].has_insert_default
@@ -96,9 +94,9 @@ model ActiveMember {
 )
 @pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
 async def test_proxy_with_query_defaults_is_a_filtered_view(dialect):
-    source = DEFAULTS_SOURCE if dialect == "postgres" else 'datasource db { provider = "sqlite" }\n' + DEFAULTS_SOURCE
+    source = DEFAULTS_SOURCE
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": "sqlite" if dialect == "sqlite" else "postgresql"})
     Member, Active = models["Member"], models["ActiveMember"]
     url = (
         "sqlite://:memory:"
@@ -158,9 +156,9 @@ model Named {
 
 @pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
 async def test_omitted_proxy_fields_are_not_part_of_the_model(dialect):
-    source = FIELDS_SOURCE if dialect == "postgres" else 'datasource db { provider = "sqlite" }\n' + FIELDS_SOURCE
+    source = FIELDS_SOURCE
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": "sqlite" if dialect == "sqlite" else "postgresql"})
     Member, Current, Named = models["Member"], models["Current"], models["Named"]
     assert list(Current._meta.fields) == ["id", "name"] and list(Named._meta.fields) == ["id", "name"]
     assert not hasattr(Current, "legacy") and hasattr(Member, "legacy")
@@ -198,7 +196,7 @@ def test_proxy_field_rules_fail_at_definition():
     for attribute, message in cases:
         source = FIELDS_SOURCE.replace('@@proxy.fields(exclude: ["legacy", "status"])', attribute)
         with pytest.raises(monorm.SchemaError, match=re.escape(message)):
-            monorm.loads(source, registry=monorm.Registry())
+            monorm.loads(source, registry=monorm.Registry(), database={"provider": "postgresql"})
     with pytest.raises(
         monorm.SchemaError, match=re.escape("an enum subset main.Status(...) is only allowed on a field of a view model")
     ):
@@ -228,9 +226,9 @@ model Draft {
 )
 @pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
 async def test_a_proxy_takes_the_roles_of_its_root(dialect):
-    source = ROLES_SOURCE if dialect == "postgres" else 'datasource db { provider = "sqlite" }\n' + ROLES_SOURCE
+    source = ROLES_SOURCE
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": "sqlite" if dialect == "sqlite" else "postgresql"})
     Doc, Draft = models["Doc"], models["Draft"]
     url = (
         "sqlite://:memory:"
@@ -256,4 +254,4 @@ async def test_a_proxy_takes_the_roles_of_its_root(dialect):
 def test_a_proxy_must_keep_the_soft_delete_field():
     source = ROLES_SOURCE.replace("@@proxy.of(Doc)", '@@proxy.of(Doc)\n  @@proxy.fields(exclude: ["deleted"])')
     with pytest.raises(Exception, match="proxy must keep the soft-delete field deleted"):
-        monorm.loads(source, registry=monorm.Registry())
+        monorm.loads(source, registry=monorm.Registry(), database={"provider": "postgresql"})

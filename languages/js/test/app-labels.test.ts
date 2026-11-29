@@ -6,8 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Registry, connect, load } from "../src/index.js";
 
-const PROJECT = `datasource db { provider = "sqlite" }
-import "app:auth" (prefix: "auth_")
+const PROJECT = `import "app:auth" (prefix: "auth_")
 model Post { id Int @id }
 `;
 
@@ -18,7 +17,7 @@ test("an installed app gives its models the identity label.name", (t) => {
   const schema = join(dir, "schema.prisma");
   writeFileSync(schema, PROJECT);
   const registry = new Registry();
-  const models = load(schema, { registry });
+  const models = load(schema, { database: { provider: "sqlite" }, registry });
   const user = models["User"]!;
   assert.deepEqual([user._meta.name, user._meta.appLabel, user._meta.label], ["User", "auth", "auth.User"]);
   const post = models["Post"]!;
@@ -36,7 +35,7 @@ test("a labelled model reads and writes through its identity", async (t) => {
   const schema = join(dir, "schema.prisma");
   writeFileSync(schema, PROJECT);
   const registry = new Registry();
-  const models = load(schema, { registry }) as unknown as Record<string, any>;
+  const models = load(schema, { database: { provider: "sqlite" }, registry }) as unknown as Record<string, any>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();

@@ -22,9 +22,9 @@ model Order {
 const skip = !hasExtension("monorm.scope", "monorm.timestamps");
 const urlOf = (provider: string) => (provider === "sqlite" ? "sqlite://:memory:" : (process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test"));
 
-async function withOrders(provider: string, body: (db: Database, Order: Any) => Promise<void>, datasource = ""): Promise<void> {
+async function withOrders(provider: string, body: (db: Database, Order: Any) => Promise<void>, database: Record<string, unknown> = {}): Promise<void> {
   const registry = new Registry();
-  const models = loads(`datasource db {\n  provider = "${provider}"\n${datasource}}\n${SCHEMA}`, { registry }) as Record<string, Any>;
+  const models = loads(SCHEMA, { database: { provider, ...database }, registry }) as Record<string, Any>;
   const db = await connect(urlOf(provider), { registry, default: false });
   await db.dropTables();
   await db.createTables();
@@ -205,4 +205,4 @@ test("skipTriggers switches the timestamps trigger off for a bypass role", { ski
     const kept = Number((await db.fetch(year))[0]!["y"]);
     assert.ok(touched > 2000, String(touched));
     assert.equal(kept, 2000);
-  }, '  bypass_roles = ["postgres"]\n'));
+  }, { bypass_roles: ["postgres"] }));

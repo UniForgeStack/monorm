@@ -25,7 +25,7 @@ model Child {
 
 async def open_db(provider, **options):
     registry = monorm.Registry()
-    models = monorm.loads(f'datasource db {{\n provider = "{provider}"\n}}\n' + SCHEMA, registry=registry)
+    models = monorm.loads(SCHEMA, registry=registry, database={"provider": provider})
     try:
         db = await monorm.connect(
             "sqlite://:memory:" if provider == "sqlite" else DATABASE_URL, registry=registry, default=False, **options
@@ -165,7 +165,7 @@ async def test_a_union_keeps_the_every_row_mark_of_either_side(provider):
 
 async def test_a_write_with_no_database_raises_not_connected_before_the_guard(monkeypatch):
     registry = monorm.Registry()
-    models = monorm.loads('datasource db {\n provider = "sqlite"\n}\n' + SCHEMA, registry=registry)
+    models = monorm.loads(SCHEMA, registry=registry, database={"provider": "sqlite"})
     monkeypatch.setattr("monorm.db._default", None)
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False, allow_unfiltered_writes=True)
     try:
@@ -179,9 +179,6 @@ async def test_a_write_with_no_database_raises_not_connected_before_the_guard(mo
 
 
 SOFT_DELETE_SCHEMA = """
-datasource db {
-  provider = "sqlite"
-}
 model Doc {
   id Int @id
   title String
@@ -190,9 +187,6 @@ model Doc {
 """
 
 EXTENSIONS_SCHEMA = """
-datasource db {
-  provider = "sqlite"
-}
 model Ledger {
   id Int @id
   shop_id Int
@@ -208,9 +202,6 @@ model Doc {
 """
 
 MANY_TO_MANY_SCHEMA = """
-datasource db {
-  provider = "sqlite"
-}
 model Post {
   id Int @id
   tags Tag[] @relation(through: PostTag, through_fields: [post, tag])
@@ -236,7 +227,7 @@ model PostTag {
 )
 async def test_a_query_default_the_scope_and_soft_delete_do_not_count_as_a_filter():
     registry = monorm.Registry()
-    models = monorm.loads(EXTENSIONS_SCHEMA, registry=registry)
+    models = monorm.loads(EXTENSIONS_SCHEMA, registry=registry, database={"provider": "sqlite"})
     Ledger, Doc = models["Ledger"], models["Doc"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
@@ -258,7 +249,7 @@ async def test_a_query_default_the_scope_and_soft_delete_do_not_count_as_a_filte
 
 async def test_a_many_to_many_set_counts_as_a_filter():
     registry = monorm.Registry()
-    models = monorm.loads(MANY_TO_MANY_SCHEMA, registry=registry)
+    models = monorm.loads(MANY_TO_MANY_SCHEMA, registry=registry, database={"provider": "sqlite"})
     Post, Tag, PostTag = models["Post"], models["Tag"], models["PostTag"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
@@ -278,7 +269,7 @@ async def test_a_many_to_many_set_counts_as_a_filter():
 @pytest.mark.skipif(not has_extension("monorm.soft-delete"), reason="requires the monorm.soft-delete package")
 async def test_undelete_passes_the_guard_and_hard_delete_does_not():
     registry = monorm.Registry()
-    models = monorm.loads(SOFT_DELETE_SCHEMA, registry=registry)
+    models = monorm.loads(SOFT_DELETE_SCHEMA, registry=registry, database={"provider": "sqlite"})
     Doc = models["Doc"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:

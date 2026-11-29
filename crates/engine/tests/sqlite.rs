@@ -42,7 +42,7 @@ async fn tx_down(db: &Arc<dyn Driver>, first: &monorm_core::schema::Schema, seco
 fn rebuilds_preserve_cascading_relations_and_autoincrement() {
     runtime().block_on(async {
         let source = include_str!("../../../examples/sqlite/schema.prisma");
-        let schema = |source: &str| dsl::check(dsl::compile(source, None).unwrap()).unwrap().1;
+        let schema = |source: &str| dsl::check(dsl::compile_with_database(source, "provider = \"sqlite\"").unwrap()).unwrap().1;
         let first = schema(source);
         let second = schema(&source.replace("  title     String", "  name      String @renamed_from(\"title\")").replace("  pages     Int", "  added     Int @default(42)\n  pages     Int").replace("@@index([title]", "@@index([name]"));
         let db = db::connect("sqlite://:memory:", 1).await.unwrap();
@@ -91,7 +91,7 @@ fn finished_nested_transaction_releases_abandoned_parent() {
 const SOURCE: &str = include_str!("../../../examples/sqlite/schema.prisma");
 
 fn project(source: &str) -> ddl::logical::Project {
-    let compiled = dsl::compile_project(source, None).unwrap();
+    let compiled = dsl::compile_project_with(source, None, &dsl::Installed::new().with_database("provider = \"sqlite\"").unwrap()).unwrap();
     ddl::logical::Project::of(&compiled.logical.clone().unwrap(), &compiled.ir, &[]).unwrap()
 }
 
@@ -117,7 +117,7 @@ async fn applied(db: &Arc<dyn Driver>, dir: &std::path::Path) -> Vec<bool> {
 #[test]
 fn cyclic_fks_table_rename_and_empty_sequence() {
     runtime().block_on(async {
-        let source = "datasource db { provider = \"sqlite\" }\nmodel A {\n  id BigInt @id @default(autoincrement())\n  b_id BigInt?\n  b B? @relation(\"AB\", fields: [b_id], references: [id])\n  bs B[] @relation(\"BA\")\n}\nmodel B {\n  id BigInt @id @default(autoincrement())\n  a_id BigInt?\n  a A? @relation(\"BA\", fields: [a_id], references: [id])\n  as A[] @relation(\"AB\")\n}\nmodel Empty {\n  id BigInt @id @default(autoincrement())\n}\n".to_string();
+        let source = "model A {\n  id BigInt @id @default(autoincrement())\n  b_id BigInt?\n  b B? @relation(\"AB\", fields: [b_id], references: [id])\n  bs B[] @relation(\"BA\")\n}\nmodel B {\n  id BigInt @id @default(autoincrement())\n  a_id BigInt?\n  a A? @relation(\"BA\", fields: [a_id], references: [id])\n  as A[] @relation(\"AB\")\n}\nmodel Empty {\n  id BigInt @id @default(autoincrement())\n}\n".to_string();
         let renamed = source.replace("  bs B[] @relation(\"BA\")", "  bs B[] @relation(\"BA\")\n  @@map(\"renamed_a\")\n  @@renamed_from(\"a\")");
         let (dir, db) = migrations("cyclic", &[source, renamed]).await;
         migrate::upgrade(&*db, &lowering(), &dir, Some("1"), None, true).await.unwrap();

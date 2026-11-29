@@ -241,7 +241,9 @@ async def generated(tmp_path, monkeypatch):
         root = tmp_path / package
         (root / package).mkdir(parents=True)
         (root / package / "__init__.py").write_text("")
-        (root / "schema.prisma").write_text('datasource db { provider = "sqlite" }\n' + schema)
+        (root / "schema.prisma").write_text(schema)
+        (root / "monorm.toml").write_text('[database]\nprovider = "sqlite"\n')
+        monkeypatch.chdir(root)
         args = ["--schema", str(root / "schema.prisma"), "generate", "python", "-o", str(root / package / "models.py")]
         assert cli(args) == 0
         registry = monorm.Registry()

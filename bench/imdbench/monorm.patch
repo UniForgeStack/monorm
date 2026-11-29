@@ -19,8 +19,8 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  _monorm/orm.mjs       |   2 +
  _monorm/package.json  |  12 ++
  _monorm/queries.py    | 279 +++++++++++++++++++++++++++++++++++++++++
- _monorm/schema.prisma |  85 +++++++++++++
- 8 files changed, 667 insertions(+)
+ _monorm/schema.prisma |  81 ++++++++++++
+ 8 files changed, 663 insertions(+)
  create mode 100644 _monorm/.gitignore
  create mode 100644 _monorm/__init__.py
  create mode 100644 _monorm/_orm.py
@@ -656,15 +656,11 @@ new file mode 100644
 index 0000000..bcd6872
 --- /dev/null
 +++ b/_monorm/schema.prisma
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,81 @@
 +// The IMDBench Postgres schema (`_postgres/schema.sql`) for MonOrm.
 +// It maps to the same tables as the `_postgres`, `_prisma` and `_drizzle` contenders,
 +// so the same data load serves MonOrm. Python and JS read this one file.
 +// The SQL functions `full_name()` and `avg_rating()` are not used: the queries build both.
-+
-+datasource db {
-+  provider = "postgresql"
-+}
 +
 +model Movie {
 +  id          Int        @id @default(autoincrement())

@@ -7,17 +7,14 @@ import os
 import pytest
 
 import monorm
+from _settings import load_project
 from monorm import admin
 from monorm.errors import ValidationError
 from monorm.expr import Expression
 
 PG_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
 
-SCHEMA = """datasource db {
-  provider = "%(provider)s"
-}
-import "app:monorm-admin" (prefix: "admin_")
-
+SCHEMA = """
 model AShop {
   id    Int     @id @default(autoincrement())
   name  String  @db.VarChar(20)
@@ -50,15 +47,14 @@ model AVault {
 }
 """
 
-ITEMS = "/admin/api/actions/AItem"
+ITEMS = "/admin/api/actions/main.AItem"
 SU = {"key": 1, "is_superuser": True}
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
 async def world(request, tmp_path):
-    (tmp_path / "schema.prisma").write_text(SCHEMA % {"provider": request.param})
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry)
+    models = load_project(tmp_path, request.param, SCHEMA, apps=("admin",), registry=registry)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -126,7 +122,7 @@ async def test_a_row_action_checks_the_signed_in_owner_and_audits_refusals(world
 
     client = site_of(registry, models, own).test_client(db, user=SU)
     preamble = (await client.get("/admin/api/resources")).queries
-    page = await client.get("/admin/api/resources/AItem")
+    page = await client.get("/admin/api/resources/main.AItem")
     assert page.status == 200, page.text
     assert page.queries == preamble + 1
     assert dict(zip(page.json()["keys"], (f["can:own"] for f in page.json()["flags"]))) == {
@@ -148,7 +144,7 @@ async def test_a_row_action_checks_the_signed_in_owner_and_audits_refusals(world
     assert seen == [1]
     assert await qtys(db, models) == [("a", 11), ("b", 2), ("c", 3), ("d", 4), ("e", 5)]
     assert [(a, res, key) for a, res, key, _ in await audit(db, models)] == [
-        ("action_denied", "AItem", "4"), ("action_denied", "AItem", "2"), ("action:own", "AItem", "1"),
+        ("action_denied", "main.AItem", "4"), ("action_denied", "main.AItem", "2"), ("action:own", "main.AItem", "1"),
     ]
 
 
@@ -181,9 +177,9 @@ async def test_action_rules_combine_with_change_and_applies_or_replace_change(wo
     client = site_of(registry, models, *actions, item=config).test_client(db, user=SU)
     metadata = await client.get("/admin/api/resources")
     preamble = metadata.queries
-    meta = next(r for r in metadata.json()["resources"] if r["name"] == "AItem")
+    meta = next(r for r in metadata.json()["resources"] if r["name"] == "main.AItem")
     assert set(meta["can"]) == {"change", "delete", "applies:row", "can:row", "can:reopen", "applies:matching"}
-    path = "/admin/api/resources/AItem"
+    path = "/admin/api/resources/main.AItem"
     page = await client.get(path)
     assert page.status == 200, page.text
     assert page.queries == (await baseline.get(path)).queries == preamble + 1
@@ -241,11 +237,11 @@ async def test_a_bulk_action_gets_the_selected_rows_with_the_can_rule_and_the_re
     assert seen == [(1, False, "keys", ["a"])]
     assert await qtys(db, models) == [("a", 2), ("b", 2), ("c", 3), ("d", 4), ("e", 5)]
     rows = await audit(db, models)
-    assert [(a, res, key) for a, res, key, _ in rows] == [("action:double", "AItem", "")]
+    assert [(a, res, key) for a, res, key, _ in rows] == [("action:double", "main.AItem", "")]
     summary = rows[0][3]
     assert (summary["placement"], summary["count"], summary["selection"], summary["keys"]) == ("bulk", 1, "keys", ["1", "3"])
     meta = (await client.get("/admin/api/resources")).json()
-    actions = next(r for r in meta["resources"] if r["name"] == "AItem")["actions"]
+    actions = next(r for r in meta["resources"] if r["name"] == "main.AItem")["actions"]
     assert actions == [{"name": "double", "label": "Double", "placement": "bulk", "variant": None, "icon": None, "menu": None, "confirm": "Double these?", "inputs": [], "applies": False}]
 
 
@@ -317,7 +313,7 @@ async def test_applies_to_flags_the_rows_and_the_query_set_leaves_out_the_rows_i
         seen.append(sorted(r.name for r in await qs))
 
     client = site_of(registry, models, ship).test_client(db, user=SU)
-    page = (await client.get("/admin/api/resources/AItem")).json()
+    page = (await client.get("/admin/api/resources/main.AItem")).json()
     assert page["rows"] and "applies:ship" in str(page), page
     assert (await post(client, "ship", {"keys": ["1"], "inputs": {}})).status == 200
     assert (await post(client, "ship", {"keys": ["3"], "inputs": {}})).status == 403
@@ -377,7 +373,7 @@ async def test_a_result_is_a_message_a_redirect_a_download_or_a_refresh_and_a_ba
         kind = ctx.inputs.get("kind")
         return {
             "message": admin.message("done", "warning"),
-            "redirect": admin.redirect("/resources/AShop"),
+            "redirect": admin.redirect("/resources/main.AShop"),
             "download": admin.download("out.txt", "hello", "text/plain"),
             "text": "plain text",
             "bad": 42,
@@ -390,7 +386,7 @@ async def test_a_result_is_a_message_a_redirect_a_download_or_a_refresh_and_a_ba
         return await post(client, "show", {"keys": ["1"], "inputs": {"kind": kind} if kind else {}})
 
     assert (await run("message")).json()["result"] == {"kind": "message", "message": "done", "level": "warning"}
-    assert (await run("redirect")).json()["result"] == {"kind": "redirect", "to": "/resources/AShop"}
+    assert (await run("redirect")).json()["result"] == {"kind": "redirect", "to": "/resources/main.AShop"}
     assert (await run("download")).json()["result"] == {"kind": "download", "filename": "out.txt", "content_type": "text/plain", "base64": base64.b64encode(b"hello").decode()}
     assert (await run("text")).json()["result"] == {"kind": "message", "message": "plain text", "level": "info"}
     assert (await run(None)).json()["result"] == {"kind": "refresh"}
@@ -449,7 +445,7 @@ async def test_bulk_delete_with_a_delete_service_gets_the_query_set_and_a_single
     assert r.status == 200, r.text
     assert seen == [(None, 2, ["a", "b"])]
     assert await names(db, models) == ["c", "d", "e"]
-    assert (await client.delete("/admin/api/resources/AItem/3")).status == 200
+    assert (await client.delete("/admin/api/resources/main.AItem/3")).status == 200
     assert seen[1][0] == {"id": 3}
     kinds = [a for a, *_ in await audit(db, models)]
     assert kinds == ["trash", "bulk_delete", "trash"]
@@ -473,7 +469,7 @@ async def test_row_and_bulk_actions_of_the_child_run_on_a_tab_with_the_parent_pi
         raise AssertionError("a tab runs bulk and row actions only")
 
     client = site_of(registry, models, double, only_detail).test_client(db, user=SU)
-    tab = "/admin/api/tab-actions/AShop/1/items"
+    tab = "/admin/api/tab-actions/main.AShop/1/items"
     r = await post(client, "double", {"keys": ["1", "4"], "inputs": {}}, tab)
     assert r.status == 200, r.text
     assert seen == [["a"]]
@@ -494,7 +490,7 @@ async def test_an_action_has_a_permission_name_and_an_action_without_one_needs_m
         pass
 
     site = site_of(registry, models, refund, plain, "export")
-    assert "admin.refund_aitem" in site.permissions and "admin.export_aitem" in site.permissions
+    assert "main.refund_aitem" in site.permissions and "main.export_aitem" in site.permissions
     assert not any("plain" in p for p in site.permissions)
     stranger = site.test_client(db, user={"key": 99})
     assert (await post(stranger, "refund", {"keys": ["1"], "inputs": {}})).status == 403
@@ -556,7 +552,7 @@ async def test_a_bigint_key_and_a_date_filter_reach_the_query_set_with_their_typ
     site = admin.Admin(registry)
     site.register(big, {"actions": [tag]})
     client = site.test_client(db, user=SU)
-    r = await client.post("/admin/api/actions/ABig/tag", json={"keys": [str(2**40 + 1)], "inputs": {}})
+    r = await client.post("/admin/api/actions/main.ABig/tag", json={"keys": [str(2**40 + 1)], "inputs": {}})
     assert r.status == 200, r.text
     assert seen == [[2**40 + 1]]
 
@@ -585,7 +581,7 @@ async def test_an_action_variant_icon_and_menu_reach_the_metadata_and_are_checke
         return close
 
     client = site_of(registry, models, make(variant="danger", icon="x-circle", menu="Status")).test_client(db, user=SU)
-    meta = next(r for r in (await client.get("/admin/api/resources")).json()["resources"] if r["name"] == "AItem")
+    meta = next(r for r in (await client.get("/admin/api/resources")).json()["resources"] if r["name"] == "main.AItem")
     shown = next(a for a in meta["actions"] if a["name"] == "close")
     assert (shown["variant"], shown["icon"], shown["menu"]) == ("danger", "x-circle", "Status")
     for options, text in [({"variant": "loud"}, "variant"), ({"icon": "Not A Name"}, "lucide icon name"), ({"menu": ""}, "menu")]:
@@ -640,7 +636,7 @@ async def test_an_action_writes_a_protected_model_only_when_the_resource_opts_in
     async def run(opt_in):
         site = admin.Admin(registry)
         site.register(vault, {"allow_protected_writes": opt_in, "actions": [seal]})
-        return await post(site.test_client(db, user=SU), "seal", {"keys": ["1"]}, "/admin/api/actions/AVault")
+        return await post(site.test_client(db, user=SU), "seal", {"keys": ["1"]}, "/admin/api/actions/main.AVault")
 
     refused = await run(False)
     assert refused.status != 200, refused.text

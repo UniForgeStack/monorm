@@ -70,7 +70,7 @@ Run `python -m pytest -q -n 4` to use four workers. Each worker creates and reus
 After you change code generation, regenerate the example models. A test checks that they are current.
 
 ```bash
-cd examples/blog && python -m monorm generate
+cd examples/blog && python -m monorm generate -o models.py
 cargo run -q -p monorm-cli -- --schema examples/blog/schema.prisma generate typescript
 cargo run -q -p monorm-cli -- --schema examples/blog/schema.prisma generate typescript -o languages/js/test/blog/models.ts --import ../../src/index.js
 ```

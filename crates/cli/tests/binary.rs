@@ -30,20 +30,20 @@ fn binary() {
     // no schema.prisma in the working directory
     assert_eq!(monorm(&dir, &["check"]).status.code(), Some(1));
     // configuration: pyproject.toml
-    std::fs::write(dir.join("pyproject.toml"), "[tool.monorm]\nschema = \"db/schema.prisma\"\nmigrations = \"db/migrations\"\n").unwrap();
+    std::fs::write(dir.join("pyproject.toml"), "[tool.monorm]\nmigrations = \"migrations\"\n[tool.monorm.apps]\nmain = \"db/schema.prisma\"\n").unwrap();
     let check = monorm(&dir, &["check"]);
-    assert_eq!(text(&check.stdout), "db/schema.prisma: ok (1 models)\n");
+    assert_eq!(text(&check.stdout), "./db/schema.prisma: ok (1 models)\n");
 
     // the binary has no default language: it needs one, or an output file to tell
     assert_eq!(monorm(&dir, &["generate"]).status.code(), Some(2));
     assert!(monorm(&dir, &["generate", "-o", "out/models.ts"]).status.success());
     assert!(dir.join("out/models.ts").is_file());
     assert!(monorm(&dir, &["generate", "python"]).status.success());
-    assert!(dir.join("db/models.py").is_file() && dir.join("db/models.pyi").is_file());
+    assert!(dir.join("db/schema.py").is_file() && dir.join("db/schema.pyi").is_file());
 
     assert!(monorm(&dir, &["makemigrations", "--name", "start"]).status.success());
     assert!(dir.join("db/migrations/0001_start.json").is_file());
-    let sql = monorm(&dir, &["sqlmigrate", "1"]);
+    let sql = monorm(&dir, &["sqlmigrate", "main/0001_start"]);
     assert!(text(&sql.stdout).contains("CREATE TABLE \"book\""), "{}", text(&sql.stdout));
 
     let no_db = monorm(&dir, &["migrate"]);
@@ -125,7 +125,8 @@ fn pull_baseline_and_drift_on_sqlite() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let url = format!("sqlite://{}", dir.join("live.db").display());
-    let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\n{SCHEMA}");
+    let source = SCHEMA.to_string();
+    std::fs::write(dir.join("monorm.toml"), "[database]\nprovider = \"sqlite\"\n").unwrap();
     std::fs::write(dir.join("made.prisma"), &source).unwrap();
     let made = ["--url", url.as_str(), "--schema", "made.prisma", "--dir", "made"];
     assert!(monorm(&dir, &[&made[..], &["makemigrations"]].concat()).status.success());
@@ -170,15 +171,16 @@ fn app_flag_gives_the_loader_the_schema_of_an_app() {
     let dir = std::env::temp_dir().join(format!("monorm-cli-app-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("vendor")).unwrap();
-    std::fs::write(dir.join("vendor/auth.prisma"), "model User {\n  id Int @id\n}\n").unwrap();
-    std::fs::write(dir.join("schema.prisma"), "import \"app:monorm-auth\" (prefix: \"auth_\")\nmodel Post {\n  id Int @id\n}\n").unwrap();
+    std::fs::write(dir.join("vendor/auth.prisma"), "app settings {\n  label = \"auth\"\n}\nmodel User {\n  id Int @id\n}\n").unwrap();
+    std::fs::write(dir.join("schema.prisma"), "model Post {\n  id Int @id\n}\n").unwrap();
+    std::fs::write(dir.join("monorm.toml"), "[apps]\nauth = \"app:monorm-auth\"\nmain = \"schema.prisma\"\n").unwrap();
 
-    let missing = monorm(&dir, &["check", "--schema", "schema.prisma"]);
+    let missing = monorm(&dir, &["check"]);
     assert_eq!(missing.status.code(), Some(1));
     assert!(text(&missing.stderr).contains("install the `monorm-auth` package (or pass --app monorm-auth=PATH)"), "{}", text(&missing.stderr));
     assert_eq!(monorm(&dir, &["check", "--app", "monorm-auth"]).status.code(), Some(2));
 
-    let ok = monorm(&dir, &["check", "--schema", "schema.prisma", "--app", "monorm-auth=vendor/auth.prisma"]);
+    let ok = monorm(&dir, &["check", "--app", "monorm-auth=vendor/auth.prisma"]);
     assert!(ok.status.success(), "{}", text(&ok.stderr));
     assert!(text(&ok.stdout).contains("(2 models)"), "{}", text(&ok.stdout));
 }
@@ -189,15 +191,16 @@ fn generate_python_writes_nothing_into_an_app_package() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("site/monorm_auth")).unwrap();
     std::fs::create_dir_all(dir.join("proj")).unwrap();
-    std::fs::write(dir.join("site/monorm_auth/schema.prisma"), "model User {\n  id Int @id\n}\n").unwrap();
-    std::fs::write(dir.join("proj/schema.prisma"), "import \"app:monorm-auth\"\nmodel Post {\n  id Int @id\n}\n").unwrap();
+    std::fs::write(dir.join("site/monorm_auth/schema.prisma"), "app settings {\n  label = \"auth\"\n}\nmodel User {\n  id Int @id\n}\n").unwrap();
+    std::fs::write(dir.join("proj/schema.prisma"), "model Post {\n  id Int @id\n}\n").unwrap();
+    std::fs::write(dir.join("proj/monorm.toml"), "[apps]\nauth = \"app:monorm-auth\"\nmain = \"schema.prisma\"\n").unwrap();
     let before = std::fs::read_dir(dir.join("site/monorm_auth")).unwrap().count();
 
     let out = monorm(&dir.join("proj"), &["--app", "monorm-auth=../site/monorm_auth/schema.prisma", "generate", "python"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(std::fs::read_dir(dir.join("site/monorm_auth")).unwrap().count(), before, "{}", text(&out.stdout));
-    let own = std::fs::read_to_string(dir.join("proj/models.py")).unwrap();
-    let installed = std::fs::read_to_string(dir.join("proj/monorm_apps/monorm_auth.py")).unwrap();
+    let own = std::fs::read_to_string(dir.join("proj/schema.py")).unwrap();
+    let installed = std::fs::read_to_string(dir.join("proj/monorm_apps/auth.py")).unwrap();
     assert!(own.contains("\"Post\",") && installed.contains("\"User\","), "{own}\n{installed}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -207,13 +210,14 @@ fn the_app_flags_of_the_user_win_over_later_ones() {
     let dir = std::env::temp_dir().join(format!("monorm-cli-app-win-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("dev.prisma"), "model User {\n  id Int @id\n}\nmodel Dev {\n  id Int @id\n}\n").unwrap();
-    std::fs::write(dir.join("installed.prisma"), "model User {\n  id Int @id\n}\n").unwrap();
-    std::fs::write(dir.join("schema.prisma"), "import \"app:monorm-auth\" (prefix: \"auth_\")\n").unwrap();
+    std::fs::write(dir.join("dev.prisma"), "app settings {\n  label = \"auth\"\n}\nmodel User {\n  id Int @id\n}\nmodel Dev {\n  id Int @id\n}\n").unwrap();
+    std::fs::write(dir.join("installed.prisma"), "app settings {\n  label = \"auth\"\n}\nmodel User {\n  id Int @id\n}\n").unwrap();
+    std::fs::write(dir.join("schema.prisma"), "model Home {\n  id Int @id\n}\n").unwrap();
+    std::fs::write(dir.join("monorm.toml"), "[apps]\nauth = \"app:monorm-auth\"\nmain = \"schema.prisma\"\n").unwrap();
 
-    let out = monorm(&dir, &["check", "--schema", "schema.prisma", "--app", "monorm-auth=dev.prisma", "--app", "monorm-auth=installed.prisma"]);
+    let out = monorm(&dir, &["check", "--app", "monorm-auth=dev.prisma", "--app", "monorm-auth=installed.prisma"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert!(text(&out.stdout).contains("(2 models)"), "{}", text(&out.stdout));
+    assert!(text(&out.stdout).contains("(3 models)"), "{}", text(&out.stdout));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -370,11 +374,14 @@ fn check_compares_extension_locks_and_python_facades() {
         assert!(unused.status.success(), "{}", text(&unused.stderr));
     }
 
-    std::fs::write(dir.join("app.prisma"), "model AppItem {\n id Int @id\n}\n").unwrap();
-    std::fs::write(dir.join("consumer.prisma"), "import \"app:sample\"\nmodel Consumer {\n id Int @id\n}\n").unwrap();
-    let app = monorm(&dir, &["generate", "python", "--schema", "consumer.prisma", "--app", "sample=app.prisma", "-o", "app_models.py"]);
+    std::fs::write(dir.join("app.prisma"), "app settings {\n label = \"sample\"\n}\nmodel AppItem {\n id Int @id\n}\n").unwrap();
+    std::fs::create_dir_all(dir.join("consumer")).unwrap();
+    std::fs::write(dir.join("consumer/consumer.prisma"), "model Consumer {\n id Int @id\n}\n").unwrap();
+    std::fs::write(dir.join("consumer/monorm.toml"), "[apps]\nmain = \"consumer.prisma\"\nsample = \"app:sample\"\n").unwrap();
+    let consumer = dir.join("consumer");
+    let app = monorm(&consumer, &["generate", "python", "--app", "sample=../app.prisma", "-o", "app_models.py"]);
     assert!(app.status.success(), "{}", text(&app.stderr));
-    let app_check = monorm(&dir, &["check", "--schema", "consumer.prisma", "--app", "sample=app.prisma", "-o", "app_models.py"]);
+    let app_check = monorm(&consumer, &["check", "--app", "sample=../app.prisma", "-o", "app_models.py"]);
     assert!(app_check.status.success(), "{}", text(&app_check.stderr));
 
     // Default paths and the shared Python schema behind generated facades.
@@ -498,36 +505,41 @@ fn monorm_toml_is_the_first_settings_file_and_the_others_stay_a_fallback() {
     };
 
     // package.json alone, then pyproject.toml over it, then monorm.toml over both: the files do not merge
-    std::fs::write(dir.join("package.json"), "{\"monorm\": {\"schema\": \"from-json/schema.prisma\"}}").unwrap();
-    assert_eq!(ok(&["check"]), "from-json/schema.prisma: ok (1 models)\n");
-    std::fs::write(dir.join("pyproject.toml"), "[tool.monorm]\nschema = \"from-pyproject/schema.prisma\"\n").unwrap();
-    assert_eq!(ok(&["check"]), "from-pyproject/schema.prisma: ok (1 models)\n");
+    std::fs::write(dir.join("package.json"), "{\"monorm\": {\"apps\": {\"main\": \"from-json/schema.prisma\"}}}").unwrap();
+    assert_eq!(ok(&["check"]), "./from-json/schema.prisma: ok (1 models)\n");
+    std::fs::write(dir.join("pyproject.toml"), "[tool.monorm.apps]\nmain = \"from-pyproject/schema.prisma\"\n").unwrap();
+    assert_eq!(ok(&["check"]), "./from-pyproject/schema.prisma: ok (1 models)\n");
     std::fs::write(dir.join("monorm.toml"), "migrations = \"db/migrations\"\n").unwrap();
     let no_schema = monorm(&dir, &["check"]);
-    assert_eq!(no_schema.status.code(), Some(1), "monorm.toml has no schema key, so the default schema.prisma is missing");
-    std::fs::write(dir.join("monorm.toml"), "schema = \"from-toml/schema.prisma\"\n[admin]\napp = \"shop.admin:admin\"\n").unwrap();
-    assert_eq!(ok(&["check"]), "from-toml/schema.prisma: ok (1 models)\n");
+    assert_eq!(no_schema.status.code(), Some(1), "monorm.toml has no [apps], so the default schema.prisma is missing");
+    std::fs::write(dir.join("monorm.toml"), "[apps]\nmain = \"from-toml/schema.prisma\"\n[admin]\napp = \"shop.admin:admin\"\n").unwrap();
+    assert_eq!(ok(&["check"]), "./from-toml/schema.prisma: ok (1 models)\n");
     assert_eq!(ok(&["--schema", "from-json/schema.prisma", "check"]), "from-json/schema.prisma: ok (1 models)\n");
 
     // a wrong type is a usage error that names the file and the key
-    std::fs::write(dir.join("monorm.toml"), "schema = 3\n").unwrap();
+    std::fs::write(dir.join("monorm.toml"), "[apps]\nmain = 3\n").unwrap();
     let bad = monorm(&dir, &["check"]);
     assert_eq!(bad.status.code(), Some(2));
-    assert!(text(&bad.stderr).contains("monorm.toml: `schema` must be a string"), "{}", text(&bad.stderr));
+    assert!(text(&bad.stderr).contains("monorm.toml: `apps.main`"), "{}", text(&bad.stderr));
+    // the old `schema` key is an error that names the file and `[apps]`
+    std::fs::write(dir.join("monorm.toml"), "schema = \"from-toml/schema.prisma\"\n").unwrap();
+    let old = monorm(&dir, &["check"]);
+    assert_eq!(old.status.code(), Some(2));
+    assert!(text(&old.stderr).contains("monorm.toml: `schema` is not a setting; list the schema file under [apps]"), "{}", text(&old.stderr));
     std::fs::write(dir.join("monorm.toml"), "schema = \n").unwrap();
     let broken = monorm(&dir, &["check"]);
     assert_eq!(broken.status.code(), Some(2));
     assert!(text(&broken.stderr).contains("monorm.toml: "), "{}", text(&broken.stderr));
 
     // generate reads query_sets from the winning file
-    std::fs::write(dir.join("monorm.toml"), "schema = \"from-toml/schema.prisma\"\n[query_sets]\nBook = \"app.queries:BookQueries\"\n").unwrap();
+    std::fs::write(dir.join("monorm.toml"), "[apps]\nmain = \"from-toml/schema.prisma\"\n[query_sets]\nBook = \"app.queries:BookQueries\"\n").unwrap();
     assert!(monorm(&dir, &["generate", "python"]).status.success());
-    let models = std::fs::read_to_string(dir.join("from-toml/models.py")).unwrap();
+    let models = std::fs::read_to_string(dir.join("from-toml/schema.py")).unwrap();
     assert!(
         models.contains("use_query_set(Book, \"app.queries:BookQueries\")"),
         "{models}"
     );
-    std::fs::write(dir.join("monorm.toml"), "schema = \"from-toml/schema.prisma\"\n[query_sets]\nBook = 1\n").unwrap();
+    std::fs::write(dir.join("monorm.toml"), "[apps]\nmain = \"from-toml/schema.prisma\"\n[query_sets]\nBook = 1\n").unwrap();
     let bad_targets = monorm(&dir, &["generate", "python"]);
     assert_eq!(bad_targets.status.code(), Some(2));
     assert!(text(&bad_targets.stderr).contains("monorm.toml: `query_sets.Book` must be a string"), "{}", text(&bad_targets.stderr));
@@ -542,7 +554,7 @@ fn a_flag_overrides_a_wrong_setting_and_a_command_reads_only_the_keys_it_uses() 
     std::fs::write(dir.join("schema.prisma"), SCHEMA).unwrap();
 
     // the flag is not read against the key, and `check` does not read `migrations`
-    std::fs::write(dir.join("monorm.toml"), "schema = 3\nmigrations = 3\n").unwrap();
+    std::fs::write(dir.join("monorm.toml"), "migrations = 3\n[apps]\nmain = 3\n").unwrap();
     let flagged = monorm(&dir, &["--schema", "schema.prisma", "check"]);
     assert!(flagged.status.success(), "{}", text(&flagged.stderr));
     assert_eq!(text(&flagged.stdout), "schema.prisma: ok (1 models)\n");
@@ -626,7 +638,8 @@ fn destructive_gate_flag_on_migrate_rollback_and_makemigrations() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let url = format!("sqlite://{}", dir.join("live.db").display());
-    let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\n{SCHEMA}\nmodel Note {{\n  id   BigInt @id @default(autoincrement())\n  body String\n}}\n");
+    std::fs::write(dir.join("monorm.toml"), "[database]\nprovider = \"sqlite\"\n").unwrap();
+    let source = format!("{SCHEMA}\nmodel Note {{\n  id   BigInt @id @default(autoincrement())\n  body String\n}}\n");
     std::fs::write(dir.join("schema.prisma"), &source).unwrap();
     let run = |args: &[&str]| monorm(&dir, &[&["--url", url.as_str()][..], args].concat());
     assert!(run(&["makemigrations", "--name", "initial"]).status.success());
@@ -712,7 +725,8 @@ fn an_atomic_false_migration_runs_and_rolls_back_on_sqlite() {
     let dir = std::env::temp_dir().join(format!("monorm-cli-notx-lite-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("schema.prisma"), format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\n{SCHEMA}")).unwrap();
+    std::fs::write(dir.join("monorm.toml"), "[database]\nprovider = \"sqlite\"\n").unwrap();
+    std::fs::write(dir.join("schema.prisma"), SCHEMA).unwrap();
     let url = format!("sqlite://{}", dir.join("live.db").display());
     let run = |args: &[&str]| monorm(&dir, &[&["--url", url.as_str()][..], args].concat());
     assert!(run(&["makemigrations", "--name", "initial"]).status.success());
@@ -772,41 +786,13 @@ fn admin_sync_permissions_in_the_binary_says_to_use_python_or_node() {
 }
 
 #[test]
-fn admin_init_writes_settings_a_module_and_the_import_for_every_model() {
+fn admin_init_needs_apps_in_the_settings() {
     let dir = project("admin-init-py", &[("schema.prisma", SCHEMA)]);
     assert_eq!(monorm(&dir, &["admin", "init"]).status.code(), Some(2), "the binary needs --lang");
     let out = monorm(&dir, &["admin", "init", "--lang", "python"]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    let module = std::fs::read_to_string(dir.join("admin.py")).unwrap();
-    assert!(module.contains("admin = Admin()") && module.contains("admin.register(Book)") && module.contains("from models import Book"), "{module}");
-    assert_eq!(std::fs::read_to_string(dir.join("monorm.toml")).unwrap(), "[admin]\napp = \"admin:admin\"\n");
-    let schema = std::fs::read_to_string(dir.join("schema.prisma")).unwrap();
-    assert!(schema.starts_with(SCHEMA) && schema.ends_with("import \"app:monorm-admin\" (prefix: \"admin_\")\n"), "{schema}");
-    // a second run changes nothing: the settings and the module exist
-    let again = monorm(&dir, &["admin", "init", "--lang", "python"]);
-    assert_eq!(again.status.code(), Some(2));
-    assert_eq!(std::fs::read_to_string(dir.join("schema.prisma")).unwrap(), schema);
-}
-
-#[test]
-fn admin_init_edits_the_first_settings_file_and_keeps_its_content() {
-    let toml = project("admin-init-toml", &[("schema.prisma", SCHEMA), ("monorm.toml", "migrations = \"db\"")]);
-    assert!(monorm(&toml, &["admin", "init", "--lang", "typescript", "--models", "./models.js"]).status.success());
-    assert_eq!(std::fs::read_to_string(toml.join("monorm.toml")).unwrap(), "migrations = \"db\"\n\n[admin]\napp = \"./admin.ts:admin\"\n");
-    let module = std::fs::read_to_string(toml.join("admin.ts")).unwrap();
-    assert!(module.contains("import { Book } from \"./models.js\";") && module.contains("admin.register(Book);"), "{module}");
-    assert!(std::fs::read_to_string(toml.join("schema.prisma")).unwrap().contains("import \"app:admin\""));
-
-    let pyproject = project("admin-init-pyproject", &[("schema.prisma", SCHEMA), ("pyproject.toml", "[tool.monorm]\nmigrations = \"db\"\n")]);
-    assert!(monorm(&pyproject, &["admin", "init", "--lang", "python", "--models", "models"]).status.success());
-    assert_eq!(std::fs::read_to_string(pyproject.join("pyproject.toml")).unwrap(), "[tool.monorm]\nmigrations = \"db\"\n\n[tool.monorm.admin]\napp = \"admin:admin\"\n");
-    assert!(std::fs::read_to_string(pyproject.join("admin.py")).unwrap().contains("from models import Book"));
-
-    let json = "{\n  \"name\": \"x\",\n  \"monorm\": {\n    \"migrations\": \"db\"\n  },\n  \"type\": \"module\"\n}\n";
-    let package = project("admin-init-package", &[("schema.prisma", SCHEMA), ("package.json", json)]);
-    assert!(monorm(&package, &["admin", "init", "--lang", "typescript"]).status.success());
-    let edited = std::fs::read_to_string(package.join("package.json")).unwrap();
-    assert_eq!(edited, "{\n  \"name\": \"x\",\n  \"monorm\": {\n    \"admin\": {\"app\": \"./admin.ts:admin\"},\n    \"migrations\": \"db\"\n  },\n  \"type\": \"module\"\n}\n");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("installs the admin app in `[apps]`"), "{}", text(&out.stderr));
+    assert!(!dir.join("admin.py").exists() && !dir.join("monorm.toml").exists());
 }
 
 #[test]
@@ -879,7 +865,8 @@ fn a_query_set_flag_overrides_the_project_config() {
 fn migrate_showmigrations_and_rollback_print_their_progress() {
     let dir = scratch("progress");
     let url = format!("sqlite://{}", dir.join("live.db").display());
-    std::fs::write(dir.join("schema.prisma"), format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\n{SCHEMA}")).unwrap();
+    std::fs::write(dir.join("monorm.toml"), "[database]\nprovider = \"sqlite\"\n").unwrap();
+    std::fs::write(dir.join("schema.prisma"), SCHEMA).unwrap();
     let run = |args: &[&str]| monorm(&dir, &[&["--url", url.as_str()][..], args].concat());
     let made = run(&["makemigrations"]);
     assert!(made.status.success(), "{}", text(&made.stderr));
@@ -998,8 +985,9 @@ model Extra {
 }
 ";
 
-fn unmanaged_check(dir: &Path, url: &str, header: &str) {
-    let write = |name: &str, body: &str| std::fs::write(dir.join(name), format!("{header}{body}")).unwrap();
+fn unmanaged_check(dir: &Path, url: &str, provider: &str) {
+    std::fs::write(dir.join("monorm.toml"), format!("[database]\nprovider = \"{provider}\"\n")).unwrap();
+    let write = |name: &str, body: &str| std::fs::write(dir.join(name), body).unwrap();
     write("live.prisma", UNMANAGED_LIVE);
     write("checked.prisma", UNMANAGED_CHECKED);
     write("same.prisma", &UNMANAGED_LIVE.replace("\n}", "\n\n  @@managed(false)\n}"));
@@ -1028,7 +1016,7 @@ fn unmanaged_check(dir: &Path, url: &str, header: &str) {
     assert_eq!(same.status.code(), Some(0), "{}", text(&same.stdout));
     assert!(text(&same.stdout).contains("The unmanaged models match the database."), "{}", text(&same.stdout));
     // a table that is gone is one warning for the table
-    let lonely = format!("{header}model Order {{\n  id Int @id\n  @@map(\"order_gone\")\n  @@managed(false)\n}}\n");
+    let lonely = format!("model Order {{\n  id Int @id\n  @@map(\"order_gone\")\n  @@managed(false)\n}}\n");
     std::fs::write(dir.join("gone.prisma"), lonely).unwrap();
     let gone = check("gone.prisma", &[]);
     assert!(text(&gone.stdout).contains("warning: Order (order_gone): table: the schema has order_gone, the database has no such table"), "{}", text(&gone.stdout));
@@ -1039,7 +1027,7 @@ fn unmanaged_check(dir: &Path, url: &str, header: &str) {
 fn drift_unmanaged_warns_about_each_difference_on_sqlite() {
     let dir = project("unmanaged-sqlite", &[]);
     let url = format!("sqlite://{}", dir.join("live.db").display());
-    unmanaged_check(&dir, &url, "datasource db {\n  provider = \"sqlite\"\n}\n\n");
+    unmanaged_check(&dir, &url, "sqlite");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1053,7 +1041,7 @@ fn drift_unmanaged_warns_about_each_difference_on_postgres() {
     runtime.block_on(admin.batch(format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))).unwrap();
     runtime.block_on(admin.batch(format!("CREATE DATABASE {name}"))).unwrap();
     let dir = project("unmanaged-postgres", &[]);
-    let result = std::panic::catch_unwind(|| unmanaged_check(&dir, &format!("{server}/{name}"), ""));
+    let result = std::panic::catch_unwind(|| unmanaged_check(&dir, &format!("{server}/{name}"), "postgresql"));
     let _ = runtime.block_on(admin.batch(format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)")));
     let _ = std::fs::remove_dir_all(&dir);
     if let Err(e) = result {
@@ -1062,7 +1050,7 @@ fn drift_unmanaged_warns_about_each_difference_on_postgres() {
 }
 
 #[test]
-fn the_database_table_replaces_the_datasource_block_and_names_the_url_variable() {
+fn the_database_table_names_the_url_variable_and_a_datasource_block_is_an_error() {
     let dir = std::env::temp_dir().join(format!("monorm-cli-database-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1091,11 +1079,11 @@ fn the_database_table_replaces_the_datasource_block_and_names_the_url_variable()
     // --url wins over the variable
     assert!(run(&["showmigrations", "--url", &url], false).status.success());
 
-    // a datasource block next to [database] is an error that names the file
+    // a datasource block is an error that names the line and the settings file
     std::fs::write(dir.join("schema.prisma"), format!("datasource db {{\n  provider = \"sqlite\"\n}}\n{SCHEMA}")).unwrap();
     let both = run(&["check"], false);
     assert_eq!(both.status.code(), Some(1));
-    assert!(text(&both.stderr).contains("a datasource block is not allowed when monorm.toml has a [database] table"), "{}", text(&both.stderr));
+    assert!(text(&both.stderr).contains("schema.prisma:1:") && text(&both.stderr).contains("datasource is not a schema block; put provider and the other keys under [database] in monorm.toml"), "{}", text(&both.stderr));
     // a wrong [database] is a setup error
     std::fs::write(dir.join("monorm.toml"), "[database]\nprovider = \"mysql\"\n").unwrap();
     let wrong = run(&["check"], false);
@@ -1124,18 +1112,19 @@ fn the_apps_table_builds_the_project_and_reports_a_wrong_app_with_its_file() {
     assert_eq!(wrong.status.code(), Some(1));
     let err = text(&wrong.stderr);
     assert!(err.contains("`identity`") && err.contains("`auth`") && err.contains("auth/schema.prisma"), "{err}");
-    // the `schema` key is gone when [apps] is set
+    // the `schema` key is an error
     std::fs::write(dir.join("monorm.toml"), "schema = \"shop.prisma\"\n[apps]\nshop = \"shop.prisma\"\n").unwrap();
     let both = monorm(&dir, &["check"]);
     assert_eq!(both.status.code(), Some(2));
-    assert!(text(&both.stderr).contains("`schema` is not a setting when `[apps]` is set"), "{}", text(&both.stderr));
+    assert!(text(&both.stderr).contains("`schema` is not a setting; list the schema file under [apps]"), "{}", text(&both.stderr));
     // --schema compiles one file as a one-app project and leaves [apps] alone
+    std::fs::write(dir.join("monorm.toml"), "[database]\nprovider = \"sqlite\"\n[apps]\nshop = \"shop.prisma\"\nauth = \"app:monorm-auth\"\n").unwrap();
     let one = monorm(&dir, &["--schema", "shop.prisma", "check"]);
     assert!(one.status.success(), "{}", text(&one.stderr));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-const PG_ENUM: &str = "datasource db {\n  provider = \"postgresql\"\n}\n\nenum Role {\n  member\n  admin\n}\n\nmodel Member {\n  id   Int  @id\n  role Role\n  name String\n  @@check(raw(\"length(name) > 0\"), name: \"name_ok\")\n}\n";
+const PG_ENUM: &str = "enum Role {\n  member\n  admin\n}\n\nmodel Member {\n  id   Int  @id\n  role Role\n  name String\n  @@check(raw(\"length(name) > 0\"), name: \"name_ok\")\n}\n";
 
 #[test]
 fn sqlmigrate_dialect_shows_the_sql_of_another_dialect_and_makemigrations_warns_when_it_does_not_port() {

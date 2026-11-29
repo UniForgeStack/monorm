@@ -1,4 +1,4 @@
-// Runs against models generated from `import "app:auth"` in a fresh package consumer, with Node or Bun.
+// Runs against models generated from `auth = "app:auth"` in `[apps]` in a fresh package consumer, with Node or Bun.
 import assert from 'node:assert/strict';
 import { connect } from 'monorm';
 import { UserQueries, authenticate, makePassword } from 'monorm/auth';

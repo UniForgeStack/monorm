@@ -37,9 +37,9 @@ def test_a_deprecated_field_is_not_in_the_class():
 
 @pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
 async def test_a_deprecated_not_null_default_column_does_not_stop_writes_and_reads(dialect):
-    source = SOURCE if dialect == "postgres" else 'datasource db { provider = "sqlite" }\n' + SOURCE
+    source = SOURCE
     registry = monorm.Registry()
-    Item = monorm.loads(source, registry=registry)["Item"]
+    Item = monorm.loads(source, registry=registry, database={"provider": "postgresql" if dialect == "postgres" else "sqlite"})["Item"]
     db = await monorm.connect("sqlite://:memory:" if dialect == "sqlite" else URL, registry=registry, default=False)
     await db.create_tables()
     statements: list[str] = []
@@ -68,13 +68,13 @@ async def test_a_deprecated_not_null_default_column_does_not_stop_writes_and_rea
 async def test_a_deprecated_column_that_exists_is_no_drift_and_no_migration(dialect, tmp_path):
     from monorm.migrations import Migrations, Migrator
 
-    prefix = 'datasource db { provider = "sqlite" }\n' if dialect == "sqlite" else ""
+    prefix = ""
     plain = prefix + SOURCE.replace(" @deprecated", "").replace("deprecated_items", "deprecated_drift_items")
     deprecated = prefix + SOURCE.replace("deprecated_items", "deprecated_drift_items")
 
     def registry(source):
         reg = monorm.Registry()
-        monorm.loads(source, registry=reg)
+        monorm.loads(source, registry=reg, database={"provider": "postgresql" if dialect == "postgres" else "sqlite"})
         return reg
 
     url = "sqlite://:memory:" if dialect == "sqlite" else await own_database_url()

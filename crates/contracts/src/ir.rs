@@ -243,17 +243,17 @@ pub struct SchemaIr {
     /// Behavioral requirements are separate from the database extension catalog.
     #[serde(default, skip_serializing_if = "crate::extension::Requirements::is_empty")]
     pub behavior: crate::extension::Requirements,
-    /// Roles of the datasource's `exempt_roles` list: roles that an extension may give read access to the rows of its tables.
+    /// Roles of the `[database]` table's `exempt_roles` list: roles that an extension may give read access to the rows of its tables.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub exempt_roles: Vec<String>,
-    /// Roles of the datasource's `bypass_roles` list. A trigger that is skippable runs no skip in the database
+    /// Roles of the `[database]` table's `bypass_roles` list. A trigger that is skippable runs no skip in the database
     /// for any other role, so an empty list means no skip.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub bypass_roles: Vec<String>,
     /// The names of the database settings that scope reads and the runtimes send. Not written at the default.
     #[serde(skip_serializing_if = "ScopeSettingsIr::is_default", default)]
     pub scope_settings: ScopeSettingsIr,
-    /// The datasource's `hard_delete_setting`: the database setting that a hard delete sets to `'on'` in its transaction.
+    /// The `[database]` table's `hard_delete_setting`: the database setting that a hard delete sets to `'on'` in its transaction.
     /// An empty name means no setting: a hard delete sends nothing and no trigger reads one.
     #[serde(skip_serializing_if = "String::is_empty", default)]
     pub hard_delete_setting: String,
@@ -269,7 +269,7 @@ pub const BYPASS_SETTING: &str = "monorm.bypass";
 #[derive(Deserialize, Serialize, Debug, Default, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ScopeSettingsIr {
-    /// The datasource's `scope_prefix`: the setting of key `k` is `<prefix>.k`. Empty means `scope.<k>` and the typed
+    /// The `[database]` table's `scope_prefix`: the setting of key `k` is `<prefix>.k`. Empty means `scope.<k>` and the typed
     /// comparison. A prefix also selects the list form: a value is `,`-separated text.
     #[serde(skip_serializing_if = "String::is_empty", default)]
     pub prefix: String,
@@ -279,7 +279,7 @@ pub struct ScopeSettingsIr {
     /// The value of the bypass setting that opens every key. Empty means the key-list form.
     #[serde(skip_serializing_if = "String::is_empty", default)]
     pub bypass_value: String,
-    /// The datasource's `scope_role_check`: the bypass branch of the scope policy also needs a role of `bypass_roles`.
+    /// The `[database]` table's `scope_role_check`: the bypass branch of the scope policy also needs a role of `bypass_roles`.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub role_check: bool,
 }

@@ -17,10 +17,6 @@ use tower::ServiceExt;
 
 const ADMIN: &str = common::ADMIN;
 const MODELS: &str = r#"
-datasource db {
-  provider = "sqlite"
-}
-
 model Owner {
   id    Int    @id
   name  String
@@ -40,7 +36,7 @@ model Item {
 
 fn schema() -> Arc<Schema> {
     let source = format!("{MODELS}\n{ADMIN}");
-    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
+    Arc::new(dsl::check(common::compile(&source, common::SQLITE).unwrap()).unwrap().1)
 }
 
 fn length() -> Value {
@@ -204,12 +200,12 @@ async fn each_export_writes_one_audit_row_with_the_query() {
     fill(&conn, 1, 3).await;
     let site = site(config(json!({})));
     export(&site, &conn, "?q=item&sort=-id").await;
-    let rows = conn.query_text("SELECT user_key || '|' || action || '|' || resource || '|' || record_key || '|' || changes FROM \"AdminLogEntry\"".into()).await.unwrap();
+    let rows = conn.query_text("SELECT user_key || '|' || action || '|' || resource || '|' || record_key || '|' || changes FROM admin_adminlogentry".into()).await.unwrap();
     assert_eq!(rows.len(), 1, "{rows:?}");
     let row = format!("{rows:?}");
     assert!(row.contains("export") && row.contains("Item") && row.contains("q=item&sort=-id"), "{row}");
     export(&site, &conn, "?sort=nope").await;
-    let after = conn.query_text("SELECT count(*) FROM \"AdminLogEntry\"".into()).await.unwrap();
+    let after = conn.query_text("SELECT count(*) FROM admin_adminlogentry".into()).await.unwrap();
     assert!(format!("{after:?}").contains('1'), "a refused export writes no row: {after:?}");
 }
 

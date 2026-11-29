@@ -423,18 +423,11 @@ impl Lowering<'_> {
         if let Some(database) = self.database {
             apply_database(&mut ir, database);
         }
-        let mut datasource = false;
         for item in &items {
             match item {
-                Item::Datasource { pos, .. } if self.database.is_some() => {
-                    let file = self.database.map(|d| d.file.as_str()).unwrap_or_default();
-                    return err(*pos, format!("a datasource block is not allowed when {file} has a [database] table; move its keys into [database] (the connection URL comes from the environment)"));
-                }
-                Item::Datasource { pos, props } => {
-                    if std::mem::replace(&mut datasource, true) {
-                        return err(*pos, "only one datasource block is allowed");
-                    }
-                    datasource_block(&mut ir, *pos, props)?;
+                Item::Datasource { pos } => {
+                    let file = self.database.map(|d| d.file.as_str()).filter(|f| !f.is_empty()).unwrap_or("monorm.toml");
+                    return err(*pos, format!("datasource is not a schema block; put provider and the other keys under [database] in {file}"));
                 }
                 Item::Function { pos, name, props } => ir.functions.push(function(*pos, name, props)?),
                 Item::Model(_) | Item::Type(_) | Item::Enum(_) | Item::Import { .. } | Item::Partition { .. } | Item::Generator { .. } | Item::AppSettings { .. } => {}
@@ -678,101 +671,6 @@ fn apply_database(ir: &mut SchemaIr, db: &crate::settings::DatabaseConfig) {
         let provides = ir.catalog.iter().find(|x| x.name == name).map(|x| x.provides.clone()).unwrap_or_default();
         ir.extensions.push(ExtensionIr { name, schema: call.schema.clone(), version: call.version.clone(), provides });
     }
-}
-
-/// `datasource db { provider = "postgresql" extensions = [...] }`
-fn datasource_block(ir: &mut SchemaIr, pos: Pos, props: &Props) -> Result<()> {
-    let args = Args { pos, positional: vec![], named: props.clone(), named_values: vec![] };
-    let mut n = Named::new("datasource", &args);
-    match n.get("provider") {
-        Some((_, Value::Str(p))) if p == "postgresql" || p == "postgres" => {}
-        Some((_, Value::Str(p))) if p == "sqlite" => ir.dialect = crate::dialect::Dialect::Sqlite,
-        Some((p, _)) => return err(p, r#"datasource: provider must be "postgresql" or "sqlite""#),
-
-        None => return err(pos, "datasource: provider = \"postgresql\" is missing"),
-    }
-    // The connection comes from MONORM_DATABASE_URL / --url; Prisma's keys are accepted.
-    for key in ["url", "directUrl", "shadowDatabaseUrl"] {
-        n.get(key);
-    }
-    if let Some((p, v)) = n.get("bypass_roles") {
-        let Value::List(list) = v else { return err(p, r#"datasource: bypass_roles takes a list of role names, e.g. ["app_admin"]"#) };
-        for (p, v) in list {
-            match v {
-                Value::Str(role) if !role.is_empty() => if !ir.bypass_roles.contains(role) { ir.bypass_roles.push(role.clone()) },
-                _ => return err(*p, "datasource: a bypass role is a non-empty string, e.g. \"app_admin\""),
-            }
-        }
-    }
-    if let Some((p, v)) = n.get("exempt_roles") {
-        let Value::List(list) = v else { return err(p, r#"datasource: exempt_roles takes a list of role names, e.g. ["reporting"]"#) };
-        for (p, v) in list {
-            match v {
-                Value::Str(role) if !role.is_empty() => if !ir.exempt_roles.contains(role) { ir.exempt_roles.push(role.clone()) },
-                _ => return err(*p, "datasource: an exempt role is a non-empty string, e.g. \"reporting\""),
-            }
-        }
-    }
-    scope_settings(ir, &mut n)?;
-    if let Some((p, v)) = n.get("hard_delete_setting") {
-        match v {
-            Value::Str(setting) if !setting.is_empty() => ir.hard_delete_setting = setting.clone(),
-            _ => return err(p, r#"datasource: hard_delete_setting is a non-empty string, e.g. "rules.hard_deletion""#),
-        }
-    }
-    if let Some((p, v)) = n.get("extensions") {
-        let Value::List(list) = v else { return err(p, "datasource: extensions takes a list, e.g. [postgis, citext]") };
-        for (p, v) in list {
-            let (ident, args) = match v {
-                Value::Path(path, args) if path.len() == 1 => (&path[0], args.clone().unwrap_or(Args { pos: *p, ..Default::default() })),
-                _ => return err(*p, "datasource: an extension is a name, e.g. postgis(schema: \"ext\", version: \"3.4\")"),
-            };
-            let mut e = Named::new(format!("extension {ident}"), &args);
-            e.no_positional()?;
-            let name = e.str("map")?.unwrap_or_else(|| ident.clone());
-            let schema = e.str("schema")?;
-            let version = e.str("version")?;
-            e.finish()?;
-            if ir.extensions.iter().any(|x| x.name == name) {
-                return err(*p, format!("extension {name} is listed twice"));
-            }
-            let provides = ir.catalog.iter().find(|x| x.name == name).map(|x| x.provides.clone()).unwrap_or_default();
-            ir.extensions.push(ExtensionIr { name, schema, version, provides });
-        }
-    }
-    n.finish()
-}
-
-/// The datasource keys `scope_prefix`, `scope_bypass` and `scope_role_check`. A key at its default leaves the IR unchanged.
-fn scope_settings<'a>(ir: &mut SchemaIr, n: &mut Named<'a>) -> Result<()> {
-    if let Some((p, v)) = n.get("scope_prefix") {
-        match v {
-            Value::Str(prefix) if !prefix.is_empty() => ir.scope_settings.prefix = prefix.clone(),
-            _ => return err(p, r#"datasource: scope_prefix is a non-empty string, e.g. "tenant""#),
-        }
-    }
-    if let Some((p, v)) = n.get("scope_bypass") {
-        const FORM: &str = r#"datasource: scope_bypass is { setting = "tenant.bypass", value = "on" }"#;
-        let Value::Object(fields) = v else { return err(p, FORM) };
-        let (mut setting, mut value) = (None, None);
-        for (key, fp, fv) in fields {
-            let slot = match key.as_str() {
-                "setting" => &mut setting,
-                "value" => &mut value,
-                other => return err(*fp, format!("datasource: scope_bypass has no key `{other}`; it takes `setting` and `value`")),
-            };
-            match fv {
-                Value::Str(text) if !text.is_empty() => *slot = Some(text.clone()),
-                _ => return err(*fp, format!("datasource: scope_bypass `{key}` is a non-empty string")),
-            }
-        }
-        match (setting, value) {
-            (Some(setting), Some(value)) => (ir.scope_settings.bypass, ir.scope_settings.bypass_value) = (setting, value),
-            _ => return err(p, FORM),
-        }
-    }
-    ir.scope_settings.role_check = n.bool("scope_role_check")?;
-    Ok(())
 }
 
 fn function(pos: Pos, name: &str, props: &Props) -> Result<FunctionIr> {

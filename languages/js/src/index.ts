@@ -45,7 +45,7 @@ export {
   window,
 } from "./expr.js";
 export type { AggregateOptions, CaseDefault, Many, Compat, Operand, OrderOptions, RowOf, RowsRef } from "./expr.js";
-export { type AppInfo, IndexRef, ModelMeta, Registry, column, define, describe, load, loads, registry } from "./model.js";
+export { type AppInfo, IndexRef, type LoadOptions, ModelMeta, Registry, column, define, describe, load, loads, registry } from "./model.js";
 export type { FieldInfo, ModelInfo, RelationInfo } from "./model.js";
 export type { Instance, ModelClass, Row, SchemaIR } from "./model.js";
 export { BoundQuerySet, of } from "./bound.js";

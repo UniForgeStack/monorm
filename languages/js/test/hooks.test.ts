@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { connect, loads, Registry, type Row } from "../src/index.js";
 
-const source = 'datasource db { provider = "sqlite" }\nmodel HookReport {\n id Int @id\n code String @unique\n size Int\n note String?\n}';
+const source = 'model HookReport {\n id Int @id\n code String @unique\n size Int\n note String?\n}';
 
 async function open() {
   const registry = new Registry();
-  const Report = loads(source, { registry }).HookReport as any;
+  const Report = loads(source, { database: { provider: "sqlite" }, registry }).HookReport as any;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   await db.createTables();
   return { db, Report, objects: Report.objects.using(db) as import("../src/index.js").QuerySet<any> };

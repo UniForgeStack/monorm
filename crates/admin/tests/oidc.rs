@@ -252,8 +252,8 @@ struct Rig {
 async fn rig_with(extra: Value) -> Rig {
     let idp = Idp::start().await;
     let driver = db::connect("sqlite://:memory:", 1).await.unwrap();
-    let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n{APP}");
-    let schema: Arc<Schema> = Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1);
+    let source = format!("model Note {{\n  id Int @id\n}}\n{APP}");
+    let schema: Arc<Schema> = Arc::new(dsl::check(common::compile(&source, common::SQLITE).unwrap()).unwrap().1);
     for step in migrate::plan(&schema, &Default::default()).unwrap().up {
         driver.batch(step.sql).await.unwrap();
     }
@@ -345,7 +345,7 @@ impl Browser {
 
 /// `(action, label, changes)` of every audit row, oldest first.
 async fn audit(rig: &Rig) -> Vec<(String, String, Value)> {
-    let rows = rig.driver.query_text("SELECT action, record_label, changes FROM \"AdminLogEntry\" ORDER BY id".into()).await.unwrap();
+    let rows = rig.driver.query_text("SELECT action, record_label, changes FROM admin_adminlogentry ORDER BY id".into()).await.unwrap();
     rows.into_iter()
         .map(|r| {
             let r: Vec<String> = r.into_iter().map(Option::unwrap_or_default).collect();
@@ -355,7 +355,7 @@ async fn audit(rig: &Rig) -> Vec<(String, String, Value)> {
 }
 
 async fn user_keys(rig: &Rig) -> Vec<String> {
-    let rows = rig.driver.query_text("SELECT user_key FROM \"AdminLogEntry\" ORDER BY id".into()).await.unwrap();
+    let rows = rig.driver.query_text("SELECT user_key FROM admin_adminlogentry ORDER BY id".into()).await.unwrap();
     rows.into_iter().map(|r| r[0].clone().unwrap_or_default()).collect()
 }
 

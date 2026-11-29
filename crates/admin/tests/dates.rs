@@ -12,9 +12,9 @@ const ADMIN: &str = common::ADMIN_AUTH;
 
 fn schema() -> Arc<Schema> {
     let source = format!(
-        "datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Event {{\n  id       Int       @id\n  title    String\n  owner_id Int\n  at       DateTime\n  day      DateTime? @db.Date\n  seen     DateTime?\n  @@index([at])\n  @@map(\"events\")\n}}\n{ADMIN}"
+        "model Event {{\n  id       Int       @id\n  title    String\n  owner_id Int\n  at       DateTime\n  day      DateTime? @db.Date\n  seen     DateTime?\n  @@index([at])\n  @@map(\"events\")\n}}\n{ADMIN}"
     );
-    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
+    Arc::new(dsl::check(common::compile(&source, common::SQLITE).unwrap()).unwrap().1)
 }
 
 async fn database() -> Arc<dyn Executor> {
@@ -30,9 +30,9 @@ async fn database() -> Arc<dyn Executor> {
            (3, 'three', 2, '2026-03-01T00:00:00Z', NULL, NULL),
            (4, 'four', 1, '2026-03-15T12:00:00Z', '2026-03-15', NULL),
            (5, 'five', 1, '2026-03-31T22:30:00Z', '2026-03-31', NULL);
-         INSERT INTO \"User\" (id, username, is_superuser) VALUES (1, 'ann', 0), (2, 'bob', 0);
-         INSERT INTO \"Permission\" (id, label, codename, name) VALUES (1, 'admin', 'access', 'a'), (2, 'admin', 'read_event', 'b'), (3, 'admin', 'see_at', 'c');
-         INSERT INTO \"UserPermission\" (user_id, permission_id) VALUES (1, 1), (1, 2), (2, 1), (2, 2), (2, 3);"
+         INSERT INTO \"auth_user\" (id, username, is_superuser) VALUES (1, 'ann', 0), (2, 'bob', 0);
+         INSERT INTO \"auth_permission\" (id, label, codename, name) VALUES (1, 'admin', 'access', 'a'), (2, 'admin', 'read_event', 'b'), (3, 'admin', 'see_at', 'c');
+         INSERT INTO \"auth_userpermission\" (user_id, permission_id) VALUES (1, 1), (1, 2), (2, 1), (2, 2), (2, 3);"
             .into(),
     )
     .await

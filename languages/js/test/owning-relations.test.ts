@@ -89,7 +89,7 @@ for (const provider of ["sqlite", "postgresql"]) {
 
   async function setup(): Promise<{ db: any; m: any }> {
     const registry = new Registry();
-    const m = loads(`datasource db {\n  provider = "${provider}"\n}\n${source}`, { registry });
+    const m = loads(`${source}`, { database: { provider: provider }, registry });
     const db = await connect(url!, { registry, default: false });
     await db.dropTables();
     await db.createTables();
@@ -169,7 +169,7 @@ for (const provider of ["sqlite", "postgresql"]) {
   if (provider === "sqlite") {
     test("an owning cycle is refused on sqlite", () => {
       for (const schema of [cycle, longCycle]) {
-        assert.throws(() => loads(`datasource db {\n  provider = "sqlite"\n}\n${schema}`, { registry: new Registry() }), /owning cycle/);
+        assert.throws(() => loads(`${schema}`, { database: { provider: "sqlite" }, registry: new Registry() }), /owning cycle/);
       }
     });
   } else {

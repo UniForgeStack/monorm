@@ -1,5 +1,6 @@
 /** The test harness: models loaded from a consumer schema that imports the app. */
 
+import { writeSettings } from "../project.js";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -22,7 +23,6 @@ export const VECTORS = JSON.parse(readFileSync(join(PACKAGE, "../../apps/auth/fi
 };
 
 const POSTGRES_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
-const HEADER = (provider: string): string => `datasource db {\n  provider = "${provider}"\n}\nimport "app:auth" (prefix: "auth_")\n`;
 
 export const PROVIDERS = ["sqlite", "postgres"] as const;
 export type Provider = (typeof PROVIDERS)[number];
@@ -119,9 +119,9 @@ export async function makeAuth(provider: Provider, variant: Variant): Promise<Au
   // The consumer declares nothing: the built-in extensions and the auth app come with `monorm`.
   writeFileSync(join(dir, "package.json"), "{}");
   const schema = join(dir, "schema.prisma");
-  writeFileSync(schema, HEADER(provider) + variant.schema);
+  writeFileSync(schema, variant.schema);
   const registry = new Registry();
-  const models = load(schema, { registry }) as unknown as Rows;
+  const models = load(writeSettings(dir, ["auth"]), { database: { provider: provider }, registry }) as unknown as Rows;
   const user = models[variant.model];
   useModelMethods(user, UserMethods);
   useQuerySet(user, UserQueries);

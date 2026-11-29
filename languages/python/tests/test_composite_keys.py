@@ -49,8 +49,8 @@ def test_describe_lists_single_and_composite_keys():
 @pytest.fixture(params=["sqlite", "postgres"])
 async def models(request):
     registry = monorm.Registry()
-    source = SCHEMA if request.param == "postgres" else 'datasource db {\n  provider = "sqlite"\n}\n' + SCHEMA
-    m = monorm.loads(source, registry=registry)
+    source = SCHEMA
+    m = monorm.loads(source, registry=registry, database={"provider": "postgresql" if request.param == "postgres" else "sqlite"})
     url = "sqlite://:memory:" if request.param == "sqlite" else DATABASE_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)

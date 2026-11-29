@@ -255,7 +255,7 @@ async def test_select_ignores_labeled_loads(clean):
 
 async def test_sqlite_load_sets_the_label():
     registry = monorm.Registry()
-    m = monorm.loads(SQLITE_SOURCE, registry=registry)
+    m = monorm.loads(SQLITE_SOURCE, registry=registry, database={"provider": "sqlite"})
     Author, Book = m["Author"], m["Book"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()

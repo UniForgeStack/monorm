@@ -10,10 +10,6 @@ use serde_json::{json, Value};
 
 const ADMIN: &str = common::ADMIN;
 const MODELS: &str = r#"
-datasource db {
-  provider = "sqlite"
-}
-
 model Book {
   id    Int    @id @default(autoincrement())
   title String @db.VarChar(20)
@@ -42,7 +38,7 @@ model Slot {
 fn schema() -> Arc<Schema> {
     let source = format!("{MODELS}\n{ADMIN}");
     Arc::new({
-        let mut ir = common::compile(&source).unwrap();
+        let mut ir = common::compile(&source, common::SQLITE).unwrap();
         ir.behavior.write_rules.push(serde_json::from_value(serde_json::json!({
             "source": "test", "model": "Locked", "name": "protect",
             "operations": ["insert", "update", "delete"], "layer": "app"
@@ -91,7 +87,7 @@ impl HostBridge for Host {
                     let tx = tx.expect("the default writer holds the transaction");
                     tx.batch(format!("INSERT INTO \"Locked\" (x) VALUES ({})", payload["values"]["x"])).await.unwrap();
                     // A blank row with an explicit id, as the default writer leaves it: the admin completes the row by this id.
-                    tx.batch("INSERT INTO \"AdminLogEntry\" (id, user_key, action, resource, record_key, record_label, changes) VALUES (41, '7', 'create', 'Locked', '', '', '{\"request_id\":\"r\",\"inputs\":{},\"service\":false}')".into()).await.unwrap();
+                    tx.batch("INSERT INTO admin_adminlogentry (id, user_key, action, resource, record_key, record_label, changes) VALUES (41, '7', 'create', 'Locked', '', '', '{\"request_id\":\"r\",\"inputs\":{},\"service\":false}')".into()).await.unwrap();
                     Ok(json!({"ok": true, "key": {"id": 1}, "audited": true, "audit_id": 41}))
                 }
                 "service.Book.update" => {
@@ -169,7 +165,7 @@ impl World {
     }
 
     async fn audit(&self) -> Vec<(String, Value)> {
-        self.rows("SELECT action, changes FROM \"AdminLogEntry\" ORDER BY id").await.into_iter().map(|r| (r[0].clone().unwrap(), serde_json::from_str(r[1].as_deref().unwrap_or("null")).unwrap_or(Value::Null))).collect()
+        self.rows("SELECT action, changes FROM admin_adminlogentry ORDER BY id").await.into_iter().map(|r| (r[0].clone().unwrap(), serde_json::from_str(r[1].as_deref().unwrap_or("null")).unwrap_or(Value::Null))).collect()
     }
 }
 
@@ -184,7 +180,7 @@ async fn a_protected_model_stays_closed_until_the_resource_opens_it() {
 #[tokio::test]
 async fn an_open_protected_model_writes_through_the_host_and_the_audit_row_records_the_opt_in() {
     let w = world(json!({"resources": [{"model": "Locked", "allow_protected_writes": true}]})).await;
-    w.conn.batch("INSERT INTO \"AdminLogEntry\" (id, user_key, action, resource, record_key, record_label) VALUES (1, '7', 'create', 'Locked', '', '')".into()).await.unwrap();
+    w.conn.batch("INSERT INTO admin_adminlogentry (id, user_key, action, resource, record_key, record_label) VALUES (1, '7', 'create', 'Locked', '', '')".into()).await.unwrap();
     let (status, out) = w.send("POST", "/resources/Locked", json!({"set": {"x": 5}})).await;
     assert_eq!(status, 201, "{out}");
     assert_eq!(out["key"], "1");
@@ -197,7 +193,7 @@ async fn an_open_protected_model_writes_through_the_host_and_the_audit_row_recor
     assert_eq!((audit[1].0.as_str(), &audit[1].1["allow_protected_writes"]), ("create", &json!(true)));
     // The host wrote the row in its transaction; the admin completes that row by its id and writes no second row.
     assert!(audit[1].1["diff"].is_object(), "{}", audit[1].1);
-    let rows = w.rows("SELECT id, record_key, record_label FROM \"AdminLogEntry\" ORDER BY id").await;
+    let rows = w.rows("SELECT id, record_key, record_label FROM admin_adminlogentry ORDER BY id").await;
     let rows: Vec<_> = rows.into_iter().map(|r| (r[0].clone().unwrap(), r[1].clone().unwrap(), r[2].clone().unwrap())).collect();
     assert_eq!(rows, [("1".into(), "".into(), "".into()), ("41".into(), "1".into(), "1".into())], "an app row with the same blank key keeps its blank label");
 }
@@ -328,11 +324,11 @@ async fn a_secret_input_reaches_the_host_as_given_and_the_audit_row_stores_a_mas
 #[tokio::test]
 async fn the_admin_fills_the_blank_label_of_a_row_the_host_wrote_and_keeps_a_label_that_is_set() {
     let w = world(json!({"resources": [book_with_service()]})).await;
-    w.conn.batch("INSERT INTO \"AdminLogEntry\" (user_key, action, resource, record_key, record_label) VALUES ('7', 'service', 'Book', '1', ''), ('7', 'service', 'Book', '2', 'Kept'), ('7', 'service', 'Book', '1', 'Older')".into()).await.unwrap();
+    w.conn.batch("INSERT INTO admin_adminlogentry (user_key, action, resource, record_key, record_label) VALUES ('7', 'service', 'Book', '1', ''), ('7', 'service', 'Book', '2', 'Kept'), ('7', 'service', 'Book', '1', 'Older')".into()).await.unwrap();
     w.answer(json!({"ok": true, "audited": true}));
     let (status, _) = w.send("PATCH", "/resources/Book/1", json!({"set": {"title": "Same"}, "loaded": {"title": "First"}, "inputs": {"reason": "x"}})).await;
     assert_eq!(status, 200);
-    let labels = w.rows("SELECT record_key, record_label FROM \"AdminLogEntry\" ORDER BY id").await;
+    let labels = w.rows("SELECT record_key, record_label FROM admin_adminlogentry ORDER BY id").await;
     let labels: Vec<_> = labels.into_iter().map(|r| (r[0].clone().unwrap(), r[1].clone().unwrap())).collect();
     assert_eq!(labels, [("1".into(), "First".into()), ("2".into(), "Kept".into()), ("1".into(), "Older".into())]);
 }
@@ -482,7 +478,7 @@ async fn a_host_log_row_goes_in_by_log_entry_and_answers_its_id() {
     let first = monorm_admin::hostwrite::log_entry(&schema, w.conn.as_ref(), &entry).await.unwrap();
     let second = monorm_admin::hostwrite::log_entry(&schema, w.conn.as_ref(), &json!({"action": "note"})).await.unwrap();
     assert_eq!((first, second), (1, 2));
-    let rows = w.rows("SELECT id, user_key, action, resource, record_key, record_label, changes FROM \"AdminLogEntry\" ORDER BY id").await;
+    let rows = w.rows("SELECT id, user_key, action, resource, record_key, record_label, changes FROM admin_adminlogentry ORDER BY id").await;
     let text = |c: &Option<String>| c.clone().unwrap();
     assert_eq!(rows[0].iter().map(text).collect::<Vec<_>>(), ["1", "7", "export", "Locked", "1", "one", "{\"rows\":3}"]);
     assert_eq!((rows[1][1].clone().unwrap(), rows[1][2].clone().unwrap(), rows[1][6].clone()), (String::new(), "note".to_string(), None), "a missing text is blank, no changes is NULL");
@@ -499,9 +495,9 @@ async fn the_version_check_of_a_host_write_waits_for_a_row_lock_on_postgres() {
         return;
     };
     let source = format!("{}\n{ADMIN}", MODELS.replace("\"sqlite\"", "\"postgresql\""));
-    let schema = Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1);
+    let schema = Arc::new(dsl::check(common::compile(&source, common::PG).unwrap()).unwrap().1);
     let conn = db::connect(&url, 4).await.unwrap();
-    conn.batch("DROP TABLE IF EXISTS book, locked, shelf, slot, adminlogentry, userpreference, adminsessionrevocation".into()).await.unwrap();
+    conn.batch("DROP TABLE IF EXISTS book, locked, shelf, slot, admin_adminlogentry, admin_userpreference, admin_adminsessionrevocation".into()).await.unwrap();
     for step in migrate::plan(&schema, &Default::default()).unwrap().up {
         conn.batch(step.sql).await.unwrap();
     }

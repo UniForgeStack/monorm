@@ -10,10 +10,7 @@ import { hasExtension } from "./artifact-caps.js";
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-const SCHEMA = (key: string, pick: string) => `
-datasource db {
- provider = "postgresql"
-${key}}
+const SCHEMA = (pick: string) => `
 model Spec {
  id Int @id @default(autoincrement())
  name String
@@ -51,7 +48,7 @@ model PickItem {
 }
 ${pick}`;
 
-const KEY = ' hard_delete_setting = "rules.hard_deletion"\n';
+const KEY = { hard_delete_setting: "rules.hard_deletion" };
 
 // Trusted only with the key: it adds no object to a table that another service owns.
 const PICK = `model Pick {
@@ -94,9 +91,9 @@ interface World {
   m: Record<string, Any>;
 }
 
-async function world(key: string, body: (w: World) => Promise<void>): Promise<void> {
+async function world(key: Record<string, string>, body: (w: World) => Promise<void>): Promise<void> {
   const registry = new Registry();
-  const m = loads(SCHEMA(key, key ? PICK : ""), { registry }) as Record<string, Any>;
+  const m = loads(SCHEMA(key ? PICK : ""), { database: { provider: "postgresql", ...key }, registry }) as Record<string, Any>;
   const db = await connect(base!, { registry, default: false });
   try {
     for (const sql of DROP_PICKS) await db.execute(sql);
@@ -124,7 +121,7 @@ async function seed({ db, m }: World): Promise<void> {
   await db.execute("INSERT INTO sd_pick_item (pick_id) VALUES (1), (2)");
 }
 
-const scenario = (what: string, body: (w: World) => Promise<void>, key = KEY) => test(what, { skip }, () => world(key, body));
+const scenario = (what: string, body: (w: World) => Promise<void>, key: Record<string, string> = KEY) => test(what, { skip }, () => world(key, body));
 
 scenario("hard delete removes a live row and the next delete in the transaction soft deletes", async (w) => {
   const { db, m } = w;
@@ -183,7 +180,7 @@ scenario("without the key a hard delete of a live row soft deletes it", async (w
   assert.deepEqual(await stamped(db, "sd_guitar"), [1, 2]);
   const defs = ((await db.fetch("SELECT pg_get_triggerdef(oid) AS d FROM pg_trigger WHERE tgrelid = 'sd_spec'::regclass AND NOT tgisinternal")) as Any[]).map((r) => r.d).join(" ");
   assert.ok(!defs.includes("hard_deletion") && defs.includes("soft_delete"));
-}, "");
+}, {});
 
 scenario("with the key the delete and cascade triggers read the setting", async ({ db }) => {
   const names: Record<string, Record<string, string>> = {};
@@ -238,7 +235,7 @@ scenario("the trigger of monorm breaks the hard delete path of the rule when the
   });
   assert.deepEqual(await alive(db, "sd_spec"), [1, 2, 3]);
   assert.deepEqual(await stamped(db, "sd_spec"), [1]);
-}, "");
+}, {});
 
 scenario("an unmanaged table with a rule is soft deleted by the rule and hard deleted with the setting", async (w) => {
   const { db, m } = w;
@@ -285,6 +282,6 @@ scenario("the guard of a child skips when the setting is on", async (w) => {
 });
 
 test("an unmanaged soft delete model needs the key in the datasource", { skip: !hasExtension("monorm.soft-delete") }, () => {
-  assert.throws(() => loads(SCHEMA("", PICK), { registry: new Registry() }), /Pick.*unmanaged.*`hard_delete_setting`/s);
-  loads(SCHEMA(KEY, PICK), { registry: new Registry() });
+  assert.throws(() => loads(SCHEMA(PICK), { database: { provider: "postgresql" }, registry: new Registry() }), /Pick.*unmanaged.*`hard_delete_setting`/s);
+  loads(SCHEMA(PICK), { database: { provider: "postgresql", ...KEY }, registry: new Registry() });
 });

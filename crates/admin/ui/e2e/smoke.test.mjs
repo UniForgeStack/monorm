@@ -150,10 +150,10 @@ test("the shell: home, sidebar filter, theme toggle, keyboard focus, kit import 
   const nav = page.getByRole("navigation", { name: "Resources" });
   const group = nav.getByRole("button", { name: /Users and access/ });
   assert.equal(await group.getAttribute("aria-expanded"), "true");
-  await nav.getByRole("link", { name: "Auth role", exact: true }).waitFor();
+  await nav.getByRole("link", { name: "Role", exact: true }).waitFor();
   await group.click();
   assert.equal(await group.getAttribute("aria-expanded"), "false");
-  assert.equal(await nav.getByRole("link", { name: "Auth role", exact: true }).count(), 0, "a shut group hides its links");
+  assert.equal(await nav.getByRole("link", { name: "Role", exact: true }).count(), 0, "a shut group hides its links");
   await group.click();
   await page.getByRole("searchbox", { name: "Filter the resources" }).fill("rev");
   await nav.getByRole("link", { name: "Reviewer", exact: true }).waitFor();
@@ -162,7 +162,7 @@ test("the shell: home, sidebar filter, theme toggle, keyboard focus, kit import 
   assert.equal(await group.locator("svg").count(), 2, "the built-in group has a chevron and its own icon");
 
   // The group of the open page can collapse, and a hidden sidebar keeps its filter and its collapsed groups.
-  await nav.getByRole("link", { name: "Auth role", exact: true }).click();
+  await nav.getByRole("link", { name: "Role", exact: true }).click();
   await page.waitForURL(/\/admin\/auth\/role$/);
   assert.equal(await group.getAttribute("aria-expanded"), "true", "the group of the open page is shown when the page opens");
   await group.click();

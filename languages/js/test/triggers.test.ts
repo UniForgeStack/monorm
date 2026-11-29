@@ -74,9 +74,9 @@ model TgStamp {
 const postgresUrl = process.env["ORM_TEST_DATABASE_URL"];
 const urlOf = (provider: string) => (provider === "sqlite" ? "sqlite://:memory:" : postgresUrl!);
 
-async function withDatabase(provider: string, body: (db: Database, models: Record<string, Any>) => Promise<void>, extra = "", datasource = ""): Promise<void> {
+async function withDatabase(provider: string, body: (db: Database, models: Record<string, Any>) => Promise<void>, extra = "", database: Record<string, unknown> = {}): Promise<void> {
   const registry = new Registry();
-  const models = loads(`datasource db {\n  provider = "${provider}"\n${datasource}}\n${BODIES[provider]}${extra}`, { registry }) as Record<string, Any>;
+  const models = loads(`${BODIES[provider]}${extra}`, { database: { provider, ...database }, registry }) as Record<string, Any>;
   const db = await connect(urlOf(provider), { registry, default: false });
   await db.dropTables();
   await db.createTables();
@@ -180,7 +180,7 @@ test("a skippable trigger skips under a bypass role and not outside it", { skip:
     });
     const titles = (await db.fetch("SELECT title FROM tg_js_items ORDER BY id")).map((r) => r["title"]);
     assert.deepEqual(titles, ["PLAIN", "skipped", "REFUSED"]);
-  }, "", '  bypass_roles = ["postgres"]\n'));
+  }, "", { bypass_roles: ["postgres"] }));
 
 test("a skippable trigger without bypass roles cannot be skipped", { skip: !postgresUrl }, () =>
   withDatabase("postgresql", async (db, m) => {
@@ -193,8 +193,8 @@ test("a skip block raises on sqlite and referencing is refused", async () => {
     await assert.rejects(skipTriggers(["shout"], () => m["TgItem"].objects.using(db).insert({ title: "x", stock: 1 })), (e: Any) => e instanceof QueryError && /sqlite has none/.test(e.message));
   });
   const source =
-    'datasource db { provider = "sqlite" }\nmodel T { id Int @id\n @@trigger(t, referencing(new: n), when: after, operation: [insert], func: "SELECT 1") }';
-  assert.throws(() => loads(source, { registry: new Registry() }), /referencing/);
+    'model T { id Int @id\n @@trigger(t, referencing(new: n), when: after, operation: [insert], func: "SELECT 1") }';
+  assert.throws(() => loads(source, { database: { provider: "sqlite" }, registry: new Registry() }), /referencing/);
 });
 
 for (const [attributes, word] of [
@@ -202,7 +202,7 @@ for (const [attributes, word] of [
   ['declare: "x int;", func: "SELECT 1"', "declare"],
 ] as const) {
   test(`deferrable and declare are refused on sqlite (${word})`, () => {
-    const source = `datasource db { provider = "sqlite" }\nmodel T { id Int @id\n @@trigger(t, when: after, operation: [insert], ${attributes}) }`;
-    assert.throws(() => loads(source, { registry: new Registry() }), new RegExp(`\`${word}\` needs PostgreSQL; sqlite has no such trigger feature`));
+    const source = `model T { id Int @id\n @@trigger(t, when: after, operation: [insert], ${attributes}) }`;
+    assert.throws(() => loads(source, { database: { provider: "sqlite" }, registry: new Registry() }), new RegExp(`\`${word}\` needs PostgreSQL; sqlite has no such trigger feature`));
   });
 }

@@ -1,6 +1,6 @@
 import monorm
 
-models = monorm.loads(docs_schema)
+models = monorm.loads(docs_schema, database={"provider": docs_provider})
 User, Post, Comment = (models[name] for name in ("User", "Post", "Comment"))
 db = await monorm.connect(docs_database_url)
 

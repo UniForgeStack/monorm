@@ -117,8 +117,8 @@ async fn sibling(first: &Rig, provider: &str) -> Rig {
 }
 
 async fn build(driver: Arc<dyn Driver>, provider: &str, options: SecurityOptions, fresh: bool, mut config: Value) -> Rig {
-    let source = format!("datasource db {{\n  provider = \"{provider}\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n{APP}");
-    let schema: Arc<Schema> = Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1);
+    let source = format!("model Note {{\n  id Int @id\n}}\n{APP}");
+    let schema: Arc<Schema> = Arc::new(dsl::check(common::compile(&source, &format!("provider = \"{provider}\"")).unwrap()).unwrap().1);
     if fresh {
         for step in migrate::plan(&schema, &Default::default()).unwrap().up {
             driver.batch(step.sql).await.unwrap();
@@ -242,7 +242,7 @@ impl Client {
 }
 
 async fn audit(rig: &Rig) -> Vec<Vec<String>> {
-    let rows = rig.driver.query_text("SELECT user_key, action, record_label FROM \"AdminLogEntry\" ORDER BY id".into()).await.unwrap();
+    let rows = rig.driver.query_text("SELECT user_key, action, record_label FROM admin_adminlogentry ORDER BY id".into()).await.unwrap();
     rows.into_iter().map(|r| r.into_iter().map(Option::unwrap_or_default).collect()).collect()
 }
 
@@ -337,7 +337,7 @@ async fn x_forwarded_for_counts_only_from_a_trusted_proxy() {
     assert_eq!(same.status, 429, "the client behind the proxy is the one that fails");
     let other = Client::new(&behind.router, "10.0.5.9").login_with("ann", "pw", &[("x-forwarded-for", "203.0.113.6")]).await;
     assert_eq!(other.status, 200, "another client behind the same proxy");
-    let rows = behind.driver.query_text("SELECT changes FROM \"AdminLogEntry\" ORDER BY id LIMIT 1".into()).await.unwrap();
+    let rows = behind.driver.query_text("SELECT changes FROM admin_adminlogentry ORDER BY id LIMIT 1".into()).await.unwrap();
     assert!(rows[0][0].clone().unwrap().contains("203.0.113.5"), "the audit row has the client address, not the proxy");
     let spoof_through_proxy = Client::new(&behind.router, "10.0.5.9").login_with("ann", "pw", &[("x-forwarded-for", "203.0.113.7, 10.0.5.9")]).await;
     assert_eq!(spoof_through_proxy.status, 200, "a trusted proxy hop on the right is skipped");
@@ -548,7 +548,7 @@ async fn the_absolute_timeout_ends_a_session_that_is_in_use() {
 }
 
 async fn count_revocations(rig: &Rig) -> i64 {
-    let rows = rig.driver.query_text("SELECT COUNT(*) FROM \"AdminSessionRevocation\"".into()).await.unwrap();
+    let rows = rig.driver.query_text("SELECT COUNT(*) FROM admin_adminsessionrevocation".into()).await.unwrap();
     rows[0][0].clone().unwrap().parse().unwrap()
 }
 
@@ -676,7 +676,7 @@ async fn a_weak_new_password_is_refused_with_the_rule_codes_and_the_audit_row_ha
     assert_eq!(weak.body["error"]["message"], "This password is too short.");
     assert_eq!(weak.body["error"]["errors"][0]["code"], "password_too_short");
     assert_eq!(*rig.host.password.lock().unwrap(), "pw", "the password stays");
-    let rows = rig.driver.query_text("SELECT action, changes FROM \"AdminLogEntry\" ORDER BY id DESC LIMIT 1".into()).await.unwrap();
+    let rows = rig.driver.query_text("SELECT action, changes FROM admin_adminlogentry ORDER BY id DESC LIMIT 1".into()).await.unwrap();
     let (action, changes) = (rows[0][0].clone().unwrap(), rows[0][1].clone().unwrap());
     assert_eq!(action, "password_change_failed");
     assert!(changes.contains("password_too_short") && !changes.contains("weak"), "{changes}");
@@ -705,7 +705,7 @@ async fn the_audit_codes_keep_string_codes_only() {
     let mut c = Client::new(&rig.router, "10.0.0.1");
     c.login("ann", "pw").await;
     c.post("/admin/api/password", json!({"old_password": "pw", "new_password": "odd"})).await;
-    let rows = rig.driver.query_text("SELECT changes FROM \"AdminLogEntry\" ORDER BY id DESC LIMIT 1".into()).await.unwrap();
+    let rows = rig.driver.query_text("SELECT changes FROM admin_adminlogentry ORDER BY id DESC LIMIT 1".into()).await.unwrap();
     let changes: Value = serde_json::from_str(&rows[0][0].clone().unwrap()).unwrap();
     assert_eq!(changes["codes"], json!(["custom"]), "{changes}");
 }
@@ -746,7 +746,7 @@ async fn a_host_failure_answers_500_and_leaves_no_audit_row() {
     opts.log = monorm_admin::service::Logger::new(|_| {});
     opts.auth = Some(AuthConfig { security: rig.security.clone(), bridge: Arc::new(Broken) });
     let site = Arc::new(Site::build(
-        Arc::new(dsl::check(common::compile(&format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n{APP}")).unwrap()).unwrap().1),
+        Arc::new(dsl::check(common::compile(&format!("model Note {{\n  id Int @id\n}}\n{APP}"), common::SQLITE).unwrap()).unwrap().1),
         &json!({"resources": [{"model": "Note"}]}).to_string(),
     ).unwrap());
     let router = service(site, rig.driver.clone(), opts);
@@ -764,12 +764,12 @@ async fn login_and_failed_login_rows_are_written_on_postgres() {
         return;
     };
     let driver = db::connect(&url, 2).await.unwrap();
-    driver.batch("DROP TABLE IF EXISTS adminlogentry; DROP TABLE IF EXISTS adminsessionrevocation; DROP TABLE IF EXISTS userpreference; DROP TABLE IF EXISTS note".into()).await.unwrap();
+    driver.batch("DROP TABLE IF EXISTS admin_adminlogentry; DROP TABLE IF EXISTS admin_adminsessionrevocation; DROP TABLE IF EXISTS admin_userpreference; DROP TABLE IF EXISTS note".into()).await.unwrap();
     let rig = rig_on(driver, "postgresql", SecurityOptions::default()).await;
     let mut c = Client::new(&rig.router, "10.0.0.1");
     assert_eq!(c.login("ann", "nope").await.status, 401);
     assert_eq!(c.login("ann", "pw").await.status, 200);
-    let rows = rig.driver.query_text("SELECT action, record_label, changes::text FROM adminlogentry ORDER BY id".into()).await.unwrap();
+    let rows = rig.driver.query_text("SELECT action, record_label, changes::text FROM admin_adminlogentry ORDER BY id".into()).await.unwrap();
     let actions: Vec<_> = rows.iter().map(|r| r[0].clone().unwrap()).collect();
     assert_eq!(actions, ["login_failed", "login"]);
     assert!(rows[0][2].clone().unwrap().contains("10.0.0.1"), "{:?}", rows[0]);
@@ -779,9 +779,9 @@ async fn login_and_failed_login_rows_are_written_on_postgres() {
     assert_eq!(c.post("/admin/api/logout", json!({})).await.status, 200);
     other.security.advance(61);
     assert_eq!(copy.get("/admin/api/me").await.status, 401, "the revocation row is read on PostgreSQL");
-    let revoked = rig.driver.query_text("SELECT COUNT(*) FROM adminsessionrevocation".into()).await.unwrap();
+    let revoked = rig.driver.query_text("SELECT COUNT(*) FROM admin_adminsessionrevocation".into()).await.unwrap();
     assert_eq!(revoked[0][0].as_deref(), Some("1"));
-    rig.driver.batch("DROP TABLE adminlogentry; DROP TABLE adminsessionrevocation; DROP TABLE userpreference; DROP TABLE note".into()).await.unwrap();
+    rig.driver.batch("DROP TABLE admin_adminlogentry; DROP TABLE admin_adminsessionrevocation; DROP TABLE admin_userpreference; DROP TABLE note".into()).await.unwrap();
 }
 
 /// Two admins on one host: the cookie of one never authenticates or ends the other. Each site has its own jar here because both use the same cookie names; a browser keeps them apart by `Path`.

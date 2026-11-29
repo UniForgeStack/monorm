@@ -106,12 +106,18 @@ export class Migration {
 /** A schema file path, a registry (e.g. of models from `load()`), or a compiled schema. */
 export type SchemaSource = Registry | NativeSchema | string;
 
+/** The installed packages that `[apps]` of the settings in the working directory names, as the command line passes them. */
+function cwdPackages(): string[] {
+  const addon = native();
+  return typeof addon.cliAppPackages === "function" ? addon.cliAppPackages(["migrate"]) : [];
+}
+
 function nativeSchema(schema: SchemaSource): NativeSchema {
   if (schema instanceof Registry) {
     return schema.native();
   }
   if (typeof schema === "string") {
-    return call(() => native().Schema.fromFile(schema, resolveApps(schema), resolveExtensions(schema)));
+    return call(() => native().Schema.fromFile(schema, resolveApps(cwdPackages()), resolveExtensions(schema)));
   }
   return schema;
 }
@@ -139,9 +145,7 @@ export class Migrations {
       this.histories = call(() => {
         if (typeof source !== "string") return native().migrationLayout(this.directory);
         // the installed packages that `[apps]` of the settings in the working directory names, as the command line passes them
-        const addon = native();
-        const packages = typeof addon.cliAppPackages === "function" ? addon.cliAppPackages(["migrate"]) : [];
-        return addon.migrationLayout(this.directory, source, resolveApps(source, packages), resolveExtensions(source));
+        return native().migrationLayout(this.directory, source, resolveApps(cwdPackages()), resolveExtensions(source));
       });
     }
     return this.histories;

@@ -1,5 +1,6 @@
 /** Field permissions `see` and `change`: a hidden field leaves every path, through `admin.testClient`, on PostgreSQL and SQLite. */
 
+import { writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,12 +16,7 @@ import { connect, load, Registry, useModelMethods, useQuerySet, type Database } 
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 const PROVIDERS = ["sqlite", "postgres"] as const;
-const SCHEMA = (provider: string) => `datasource db {
-  provider = "${provider}"
-}
-import "app:auth" (prefix: "auth_")
-import "app:admin" (prefix: "admin_")
-
+const SCHEMA = (provider: string) => `
 model FpSupplier {
   id       Int         @id @default(autoincrement())
   name     String      @db.VarChar(40)
@@ -72,7 +68,7 @@ async function world(provider: (typeof PROVIDERS)[number], run: (w: World) => Pr
   writeFileSync(join(dir, "package.json"), "{}");
   writeFileSync(join(dir, "schema.prisma"), SCHEMA(provider));
   const registry = new Registry();
-  const models = load(join(dir, "schema.prisma"), { registry }) as unknown as Record<string, Loose>;
+  const models = load(writeSettings(dir), { database: { provider: provider }, registry }) as unknown as Record<string, Loose>;
   useModelMethods(models["User"], UserMethods);
   useQuerySet(models["User"], UserQueries);
   let db: Database;

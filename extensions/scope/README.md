@@ -59,10 +59,10 @@ CREATE POLICY "monorm_scope" ON "order" AS PERMISSIVE FOR ALL USING (("shop_id" 
 ALTER TABLE "order" ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 ```
 
-* For each role in `exempt_roles` of the `datasource` block, a policy `monorm_scope_exempt_<role>` (`FOR SELECT`).
+* For each role in `exempt_roles` of `[database]`, a policy `monorm_scope_exempt_<role>` (`FOR SELECT`).
 * The policy `USING` clause also lets a statement through when the setting `monorm.bypass` names the key.
-  With `scope_role_check = true` in the datasource, the role must also be in `bypass_roles`.
-* The datasource keys `scope_prefix` and `scope_bypass = { setting, value }` rename the settings, for a database that another ORM shares. [Details](../../docs/extensions/scope.md)
+  With `scope_role_check = true` under `[database]` in the settings file, the role must also be in `bypass_roles`.
+* The `[database]` keys `scope_prefix` and `scope_bypass = { setting, value }` rename the settings, for a database that another ORM shares. [Details](../../docs/extensions/scope.md)
 * A `@@managed(false)` model with `@@scope.by` needs one of the two keys and gets no object.
 
 ### Runtime hooks

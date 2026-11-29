@@ -189,7 +189,7 @@ model Vault {
 
 async function open(source: string): Promise<{ db: Database; models: Record<string, Any> }> {
   const registry = new Registry();
-  const models = loads(`datasource db {\n  provider = "postgresql"\n}\n${source}`, { registry }) as Record<string, Any>;
+  const models = loads(`${source}`, { database: { provider: "postgresql" }, registry }) as Record<string, Any>;
   const db = await connect(process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test", { registry, default: false });
   await db.dropTables();
   await db.createTables();

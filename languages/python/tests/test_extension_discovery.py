@@ -125,14 +125,14 @@ async def test_an_installed_outside_library_lowers_the_schema_through_load_and_l
     manifest = install(site, "acme-outside", "acme_outside", ident="acme.outside")
     manifest.write_text((OUTSIDE / "monorm-extension.toml").read_text())
     shutil.copy(outside_library, manifest.parent / outside_library.name)
-    source = 'datasource db { provider = "sqlite" }\nmodel Post {\n id Int @id\n @@outside.tag("blue")\n}\n'
-    LoadedPost = monorm.loads(source, registry=monorm.Registry())["Post"]
+    source = 'model Post {\n id Int @id\n @@outside.tag("blue")\n}\n'
+    LoadedPost = monorm.loads(source, registry=monorm.Registry(), database={"provider": "sqlite"})["Post"]
     assert LoadedPost._meta.fields["tag"].default == "blue"
     assert "LIMIT 7" in LoadedPost.objects.tagged().sql()
     schema = tmp_path / "schema.prisma"
     schema.write_text(source)
     registry = monorm.Registry()
-    Post = monorm.load(schema, registry=registry)["Post"]
+    Post = monorm.load(schema, registry=registry, database={"provider": "sqlite"})["Post"]
     assert "tag" in Post._meta.fields
     assert "LIMIT 7" in Post.objects.tagged().sql()
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
@@ -155,12 +155,12 @@ async def test_an_outside_pass_writes_a_two_table_model_that_inserts_reads_updat
     manifest.write_text((OUTSIDE / "monorm-extension.toml").read_text())
     shutil.copy(outside_library, manifest.parent / outside_library.name)
     source = (
-        'datasource db { provider = "sqlite" }\n'
+        ''
         "model Account {\n id Int @id @default(autoincrement())\n email String\n}\n"
         'model Profile {\n bio String\n @@outside.base(parent: "Account", parentRef: "account", childRef: "profile")\n}\n'
     )
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": "sqlite"})
     Account, Profile = models["Account"], models["Profile"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
@@ -211,7 +211,8 @@ async def test_packaged_generated_models_use_runtime_without_the_pass_library(si
     manifest.write_bytes((OUTSIDE / "monorm-extension.toml").read_bytes())
     library = manifest.parent / outside_library.name
     shutil.copy(outside_library, library)
-    (tmp_path / "schema.prisma").write_text('datasource db { provider = "sqlite" }\nmodel Post {\n id Int @id\n @@outside.tag("blue")\n}\n')
+    (tmp_path / "schema.prisma").write_text('model Post {\n id Int @id\n @@outside.tag("blue")\n}\n')
+    (tmp_path / "monorm.toml").write_text('[database]\nprovider = "sqlite"\n')
     monkeypatch.chdir(tmp_path)
     assert cli(["generate"]) == 0
     # Compiled static extensions can write sources here; packaged extensions cannot.
@@ -261,7 +262,7 @@ async def test_packaged_generated_models_use_runtime_without_the_pass_library(si
 
 
 GUARDED = (
-    'datasource db { provider = "sqlite" }\n'
+    ''
     "model Note {\n id Int @id\n text String\n start Int\n end Int\n shop_id Int\n updated_by String?\n @@outside.guard\n}\n"
 )
 
@@ -276,7 +277,7 @@ def install_outside(site: Path, outside_library: Path) -> Path:
 async def test_a_hook_error_names_the_model_and_field_once(site: Path, outside_library: Path) -> None:
     install_outside(site, outside_library)
     registry = monorm.Registry()
-    Note = monorm.loads(GUARDED, registry=registry)["Note"]
+    Note = monorm.loads(GUARDED, registry=registry, database={"provider": "sqlite"})["Note"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
         await db.create_tables()
@@ -295,7 +296,7 @@ async def test_a_hook_error_names_the_model_and_field_once(site: Path, outside_l
 async def test_a_prepared_insert_is_refused_for_a_model_with_change_set_hooks(site: Path, outside_library: Path) -> None:
     install_outside(site, outside_library)
     registry = monorm.Registry()
-    Note = monorm.loads(GUARDED, registry=registry)["Note"]
+    Note = monorm.loads(GUARDED, registry=registry, database={"provider": "sqlite"})["Note"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
         await db.create_tables()
@@ -310,7 +311,7 @@ async def test_a_prepared_insert_is_refused_for_a_model_with_change_set_hooks(si
 async def test_a_value_that_the_caller_sets_goes_through_the_hook_that_assigns_the_field(site: Path, outside_library: Path) -> None:
     install_outside(site, outside_library)
     registry = monorm.Registry()
-    Note = monorm.loads(GUARDED, registry=registry)["Note"]
+    Note = monorm.loads(GUARDED, registry=registry, database={"provider": "sqlite"})["Note"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
         await db.create_tables()
@@ -332,7 +333,7 @@ async def test_a_value_that_the_caller_sets_goes_through_the_hook_that_assigns_t
 
 
 ASSIGNED = (
-    'datasource db { provider = "sqlite" }\n'
+    ''
     "model Note {\n id Int @id\n text String\n start Int\n end Int\n shop_id Int\n updated_by String?\n origin String?\n badge String?\n @@outside.guard\n}\n"
 )
 
@@ -340,7 +341,7 @@ ASSIGNED = (
 async def test_an_insert_assignment_fills_only_the_values_that_an_insert_omits(site: Path, outside_library: Path) -> None:
     install_outside(site, outside_library)
     registry = monorm.Registry()
-    Note = monorm.loads(ASSIGNED, registry=registry)["Note"]
+    Note = monorm.loads(ASSIGNED, registry=registry, database={"provider": "sqlite"})["Note"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
         await db.create_tables()
@@ -359,7 +360,7 @@ async def test_an_insert_assignment_fills_only_the_values_that_an_insert_omits(s
 
 
 TWO_TABLE_ASSIGNED = (
-    'datasource db { provider = "sqlite" }\n'
+    ''
     "model Account {\n id Int @id @default(autoincrement())\n email String\n text String\n start Int\n end Int\n shop_id Int\n updated_by String?\n origin String?\n badge String?\n @@outside.guard\n}\n"
     'model Staff {\n bio String\n @@outside.base(parent: "Account", parentRef: "account", childRef: "staff")\n}\n'
 )
@@ -368,7 +369,7 @@ TWO_TABLE_ASSIGNED = (
 async def test_a_two_table_insert_assigns_the_omitted_values_of_the_child_table(site: Path, outside_library: Path) -> None:
     install_outside(site, outside_library)
     registry = monorm.Registry()
-    Staff = monorm.loads(TWO_TABLE_ASSIGNED, registry=registry)["Staff"]
+    Staff = monorm.loads(TWO_TABLE_ASSIGNED, registry=registry, database={"provider": "sqlite"})["Staff"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
         await db.create_tables()
@@ -439,14 +440,14 @@ async def test_an_outside_attribute_owns_a_field_type_and_takes_a_field_out_of_t
     manifest.write_text((OUTSIDE / "monorm-extension.toml").read_text())
     shutil.copy(outside_library, manifest.parent / outside_library.name)
     schema = tmp_path / "schema.prisma"
-    schema.write_text('datasource db { provider = "sqlite" }\nmodel Order {\n id Int @id\n price Money @outside.money\n memo String @outside.note("remember")\n}\n')
+    schema.write_text('model Order {\n id Int @id\n price Money @outside.money\n memo String @outside.note("remember")\n}\n')
     monkeypatch.chdir(tmp_path)
     assert cli(["check"]) == 1
     assert "monorm identities" in capfd.readouterr().err
     assert cli(["identities"]) == 0
     assert cli(["generate"]) == 0
     assert json.loads(schema.with_name("monorm.identities.json").read_text())["entries"][0]["model"] == "Order"
-    Order = monorm.load(schema, registry=(registry := monorm.Registry()))["Order"]
+    Order = monorm.load(schema, registry=(registry := monorm.Registry()), database={"provider": "sqlite"})["Order"]
     assert list(Order._meta.fields) == ["id", "price_amount", "price_currency"]
     assert registry.ir()["behavior"]["extension_data"]["acme.outside"]["notes"]["Order.memo"] == "remember"
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
@@ -466,12 +467,12 @@ async def test_an_outside_view_reads_and_writes_through_the_row_filter_and_warns
     manifest.write_text((OUTSIDE / "monorm-extension.toml").read_text())
     shutil.copy(outside_library, manifest.parent / outside_library.name)
     source = (
-        'datasource db { provider = "sqlite" }\n'
+        ''
         "model Ticket {\n id Int @id\n status String\n note String?\n}\n"
         'model OpenTicket {\n id Int @id\n status String\n note String\n @@outside.view(Ticket, "open")\n}\n'
     )
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": "sqlite"})
     Ticket, OpenTicket = models["Ticket"], models["OpenTicket"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
@@ -502,7 +503,7 @@ async def test_an_outside_view_reads_and_writes_through_the_row_filter_and_warns
 def test_a_file_field_defines_a_model_although_file_storage_has_no_query_set():
     pytest.importorskip("monorm_file_storage")
     models = monorm.loads(
-        'datasource db { provider = "sqlite" }\nmodel Report {\n  id Int @id\n  file Json? @storage.file(storage: "reports")\n}\n',
-        registry=monorm.Registry(),
+        'model Report {\n  id Int @id\n  file Json? @storage.file(storage: "reports")\n}\n',
+        registry=monorm.Registry(), database={"provider": "sqlite"},
     )
     assert models["Report"].__name__ == "Report"

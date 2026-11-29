@@ -90,7 +90,7 @@ const CLI = [".js", ".ts"].map((ext) => fileURLToPath(new URL(`../src/cli${ext}`
 
 test("cli migrate runs data steps", () => {
   const dir = mkdtempSync(join(tmpdir(), "monorm-data-cli-"));
-  const sqlite = 'datasource db {\n  provider = "sqlite"\n}\n';
+  const sqlite = '';
   const schema = join(dir, "schema.prisma");
   const migrations = new Migrations(join(dir, "migrations"), schema);
   writeFileSync(schema, sqlite + V1);
@@ -229,7 +229,7 @@ test("cli migrate needs no schema file and skips applied data steps", () => {
   const dir = mkdtempSync(join(tmpdir(), "monorm-data-cli-"));
   const schema = join(dir, "schema.prisma");
   const migrations = new Migrations(join(dir, "migrations"), schema);
-  writeFileSync(schema, 'datasource db {\n  provider = "sqlite"\n}\n' + V1);
+  writeFileSync(schema, '' + V1);
   migrations.make();
   const old = dataMigration(migrations, "0002_old", "data.ts", "export async function run() {}\n");
   const env = { ...process.env, MONORM_DATABASE_URL: `sqlite://${join(dir, "app.db")}` };

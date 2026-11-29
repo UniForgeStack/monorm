@@ -2,9 +2,11 @@
  * database of their own (`<test database>_pull_js`) and recreate its `public` schema. */
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { after, afterEach, before, test } from "node:test";
 
 import { MigrationError, Migrations, Migrator, Registry, connect, load, loads, pull, type Database } from "../src/index.js";
@@ -14,6 +16,9 @@ import { DATABASE_URL } from "./helpers.js";
 // the repository root: from test/ (Bun) or dist/test/ (Node)
 const ROOT = [join(import.meta.dirname, "..", "..", ".."), join(import.meta.dirname, "..", "..", "..", "..")].find((d) => existsSync(join(d, "examples")))!;
 const FIXTURE = readFileSync(join(ROOT, "fixtures", "pull_live.sql"), "utf8");
+
+// `npx monorm` as a process of its own: src/cli.ts (Bun) or dist/src/cli.js (Node)
+const CLI = [".js", ".ts"].map((ext) => fileURLToPath(new URL(`../src/cli${ext}`, import.meta.url))).find(existsSync)!;
 
 const PULL_DB = new URL(DATABASE_URL).pathname.slice(1) + "_pull_js";
 const PULL_URL = Object.assign(new URL(DATABASE_URL), { pathname: "/" + PULL_DB }).toString();
@@ -148,7 +153,7 @@ test("sqlite generated columns pull back without drift", async () => {
     const dir = mkdtempSync(join(tmpdir(), "monorm-generated-sqlite-"));
     process.chdir(dir);
     const registry = new Registry();
-    loads('datasource db { provider = "sqlite" }\nmodel Keep { id Int @id }', { registry });
+    loads('model Keep { id Int @id }', { database: { provider: "sqlite" }, registry });
     const db = await connect(`sqlite://${join(dir, "live.db")}`, { default: false, registry });
     opened.push(db);
     await db.execute(`CREATE TABLE gen_lines (id INTEGER PRIMARY KEY, quantity INTEGER NOT NULL, price INTEGER NOT NULL,
@@ -160,7 +165,7 @@ test("sqlite generated columns pull back without drift", async () => {
 test("sqlite triggers pull back as trigger attributes without drift", async () => {
   const dir = mkdtempSync(join(tmpdir(), "monorm-triggers-sqlite-"));
   const registry = new Registry();
-  loads('datasource db { provider = "sqlite" }\nmodel Keep { id Int @id }', { registry });
+  loads('model Keep { id Int @id }', { database: { provider: "sqlite" }, registry });
   const db = await connect(`sqlite://${join(dir, "live.db")}`, { default: false, registry });
   opened.push(db);
   await db.execute("CREATE TABLE tr_posts (id INTEGER PRIMARY KEY, title TEXT NOT NULL, touched INTEGER NOT NULL DEFAULT 0)");
@@ -369,10 +374,6 @@ ALTER TABLE sdm_q DISABLE RULE soft_delete;`,
 test("SQLite pull, baseline and drift", async () => {
   const dir = mkdtempSync(join(tmpdir(), "monorm-pull-sqlite-"));
   const source = `
-datasource db {
-  provider = "sqlite"
-}
-
 model Owner {
   id    BigInt @id @default(autoincrement())
   email String @unique
@@ -437,7 +438,7 @@ model BundleVersion {
 for (const provider of ["sqlite", "postgresql"] as const) {
   test(`history and timestamps pull back as attributes without drift (${provider})`, { skip: !hasExtension("monorm.history", "monorm.timestamps") }, async () => {
     const registry = new Registry();
-    loads(`datasource db { provider = "${provider}" }\n` + EXTENSION_MODELS, { registry });
+    loads(`` + EXTENSION_MODELS, { database: { provider: provider }, registry });
     const url = provider === "sqlite" ? `sqlite://${join(mkdtempSync(join(tmpdir(), "monorm-ext-sqlite-")), "live.db")}` : PULL_URL;
     const db = await connect(url, { maxConnections: 2, default: false, registry });
     opened.push(db);
@@ -460,7 +461,7 @@ for (const provider of ["sqlite", "postgresql"] as const) {
 /** Creates the tables of `models` in an empty database and pulls them back. */
 async function pulledFrom(provider: "sqlite" | "postgresql", models: string) {
   const registry = new Registry();
-  loads(`datasource db { provider = "${provider}" }\n${models}`, { registry });
+  loads(`${models}`, { database: { provider: provider }, registry });
   const url = provider === "sqlite" ? `sqlite://${join(mkdtempSync(join(tmpdir(), "monorm-pulled-sqlite-")), "live.db")}` : PULL_URL;
   const db = await connect(url, { maxConnections: 2, default: false, registry });
   opened.push(db);
@@ -519,7 +520,7 @@ test("a version model with scope pulls back with the scope column as a field", {
 
 test("a failing rule claim is named when object claims were tried with it", { skip: !hasExtension("monorm.history", "monorm.soft-delete") }, async () => {
   const registry = new Registry();
-  loads('datasource db { provider = "postgresql" }\nmodel Post {\n id Int @id @default(autoincrement())\n title String\n @@history.track\n @@map("pl_posts")\n}', { registry });
+  loads('model Post {\n id Int @id @default(autoincrement())\n title String\n @@history.track\n @@map("pl_posts")\n}', { database: { provider: "postgresql" }, registry });
   const db = await connect(PULL_URL, { maxConnections: 2, default: false, registry });
   opened.push(db);
   await db.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public");
@@ -553,7 +554,7 @@ test("sqlite pull reads column clauses", async () => {
   const dir = mkdtempSync(join(tmpdir(), "monorm-pull-django-"));
   const url = `sqlite://${join(dir, "django.db")}`;
   const bare = new Registry();
-  loads('datasource db { provider = "sqlite" }\nmodel Keep { id Int @id }', { registry: bare });
+  loads('model Keep { id Int @id }', { database: { provider: "sqlite" }, registry: bare });
   let db = await connect(url, { default: false, registry: bare });
   let text: string;
   try {
@@ -584,66 +585,90 @@ test("sqlite pull reads column clauses", async () => {
 });
 
 test("services share unmanaged models", async () => {
-  for (const dialect of ["postgresql", "sqlite"]) {
-    const dir = mkdtempSync(join(tmpdir(), "monorm-unmanaged-"));
-    const postgres = dialect === "postgresql";
-    const url = postgres ? PULL_URL : `sqlite://${join(dir, "shared.db")}`;
-    const datasource = `datasource db { provider = "${dialect}" }\n`;
-    writeFileSync(join(dir, "shared.prisma"), "model Account {\n id Int @id\n label String\n}");
-    const owner = join(dir, "owner.prisma");
-    writeFileSync(owner, datasource + 'import "shared.prisma" (prefix: "shared_")\n');
-    const consumer = join(dir, "consumer.prisma");
-    const consumerSource = datasource + `import "shared.prisma" (prefix: "shared_", managed: false)
-model Task {
+  const before = process.cwd();
+  try {
+    for (const dialect of ["postgresql", "sqlite"]) {
+      const dir = mkdtempSync(join(tmpdir(), "monorm-unmanaged-"));
+      const postgres = dialect === "postgresql";
+      const url = postgres ? PULL_URL : `sqlite://${join(dir, "shared.db")}`;
+      const provider = `[database]\nprovider = "${dialect}"\n`;
+      const shared = "model Account {\n id Int @id\n label String\n}";
+      const ownerDir = join(dir, "owner");
+      const consumerDir = join(dir, "consumer");
+      mkdirSync(ownerDir);
+      mkdirSync(consumerDir);
+      writeFileSync(join(ownerDir, "shared.prisma"), shared);
+      const owner = join(ownerDir, "monorm.toml");
+      writeFileSync(owner, provider + '[apps]\nshared = { path = "shared.prisma", prefix = "shared_" }\n');
+      writeFileSync(join(consumerDir, "shared.prisma"), shared);
+      const consumer = join(consumerDir, "consumer.prisma");
+      const consumerSource = `model Task {
   id Int @id
   account_id Int
   account Account @relation(fields: [account_id], references: [id])
 }
 `;
-    writeFileSync(consumer, consumerSource);
-    const ownerMigrations = new Migrations(join(dir, "owner"), owner);
-    const initial = ownerMigrations.make();
-    const registry = new Registry();
-    const Account = load(consumer, { registry })["Account"]!;
-    const db = await connect(url, { maxConnections: 1, default: false, registry });
-    try {
-      if (postgres) {
-        await db.execute("DROP SCHEMA IF EXISTS managed_owner CASCADE; DROP SCHEMA IF EXISTS managed_consumer CASCADE; " +
-          "CREATE SCHEMA managed_owner; CREATE SCHEMA managed_consumer; SET search_path TO managed_owner");
-        await new Migrator(db, ownerMigrations).upgrade();
-        await db.execute("SET search_path TO managed_consumer, managed_owner");
-      } else {
-        // SQLite has one namespace. Apply the owner's generated DDL before starting the consumer ledger.
-        await db.execute(initial!.upSql);
-      }
-      await db.execute("CREATE INDEX outside_index ON shared_account (label)");
-      const consumerMigrations = new Migrations(join(dir, "consumer"), consumer);
-      const migration = consumerMigrations.make();
-      assert.ok(migration!.upSql.includes('REFERENCES "shared_account"'));
-      assert.ok(!migration!.upSql.includes('CREATE TABLE "shared_account"'));
-      await new Migrator(db, consumerMigrations).upgrade();
+      writeFileSync(consumer, consumerSource);
+      const settings = join(consumerDir, "monorm.toml");
+      writeFileSync(settings, provider + '[apps]\nmain = "consumer.prisma"\nshared = { path = "shared.prisma", prefix = "shared_", managed = false }\n');
+      const cli = (cwd: string, ...args: string[]) => {
+        const run = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", env: { ...process.env, MONORM_DATABASE_URL: "" } });
+        assert.equal(run.status, 0, run.stderr);
+        return run.stdout;
+      };
+      cli(ownerDir, "makemigrations");
+      const ownerSql = cli(ownerDir, "sqlmigrate", "shared/0001_initial");
+      process.chdir(ownerDir);
+      const ownerRegistry = new Registry();
+      load(owner, { registry: ownerRegistry });
+      const ownerMigrations = new Migrations(join(ownerDir, "migrations"), ownerRegistry);
+      const registry = new Registry();
+      const Account = load(settings, { registry })["shared.Account"]!;
+      const db = await connect(url, { maxConnections: 1, default: false, registry });
+      try {
+        if (postgres) {
+          await db.execute("DROP SCHEMA IF EXISTS managed_owner CASCADE; DROP SCHEMA IF EXISTS managed_consumer CASCADE; " +
+            "CREATE SCHEMA managed_owner; CREATE SCHEMA managed_consumer; SET search_path TO managed_owner");
+          await new Migrator(db, ownerMigrations).upgrade();
+          await db.execute("SET search_path TO managed_consumer, managed_owner");
+        } else {
+          // SQLite has one namespace. Apply the owner's generated DDL before starting the consumer ledger.
+          await db.execute(ownerSql);
+        }
+        await db.execute("CREATE INDEX outside_index ON shared_account (label)");
+        process.chdir(consumerDir);
+        cli(consumerDir, "makemigrations");
+        const upSql = cli(consumerDir, "sqlmigrate", "main/0001_initial");
+        assert.ok(upSql.includes('REFERENCES "shared_account"'));
+        assert.ok(!upSql.includes('CREATE TABLE "shared_account"'));
+        await new Migrator(db, new Migrations(join(consumerDir, "migrations"), registry)).upgrade();
 
-      const accounts = Account.objects.using(db);
-      await accounts.insert({ id: 1, label: "shared" });
-      assert.equal(await accounts.all().update({ label: "updated" }), 1);
-      await db.execute("INSERT INTO task (id, account_id) VALUES (1, 1)");
-      await assert.rejects(() => db.execute("INSERT INTO task (id, account_id) VALUES (2, 99)"));
-      writeFileSync(consumer, consumerSource.replace("  id Int @id", "  id Int @id\n  note String?"));
-      consumerMigrations.make();
-      const migrator = new Migrator(db, consumerMigrations);
-      await migrator.upgrade();
-      const drift = await migrator.drift();
-      assert.deepEqual(drift.steps, []);
-      assert.deepEqual(drift.gaps, []);
-      const indexQuery = postgres
-        ? "SELECT indexname FROM pg_indexes WHERE schemaname = 'managed_owner' AND indexname = 'outside_index'"
-        : "SELECT name FROM sqlite_schema WHERE name = 'outside_index'";
-      assert.deepEqual(await db.fetchText(indexQuery), [["outside_index"]]);
-      const account = await accounts.get();
-      assert.ok(account && "label" in account);
-      assert.equal(account.label, "updated");
-    } finally {
-      await db.close();
+        const accounts = Account.objects.using(db);
+        await accounts.insert({ id: 1, label: "shared" });
+        assert.equal(await accounts.all().update({ label: "updated" }), 1);
+        await db.execute("INSERT INTO task (id, account_id) VALUES (1, 1)");
+        await assert.rejects(() => db.execute("INSERT INTO task (id, account_id) VALUES (2, 99)"));
+        writeFileSync(consumer, consumerSource.replace("  id Int @id", "  id Int @id\n  note String?"));
+        cli(consumerDir, "makemigrations");
+        const again = new Registry();
+        load(settings, { registry: again });
+        const migrator = new Migrator(db, new Migrations(join(consumerDir, "migrations"), again));
+        await migrator.upgrade();
+        const drift = await migrator.drift();
+        assert.deepEqual(drift.steps, []);
+        assert.deepEqual(drift.gaps, []);
+        const indexQuery = postgres
+          ? "SELECT indexname FROM pg_indexes WHERE schemaname = 'managed_owner' AND indexname = 'outside_index'"
+          : "SELECT name FROM sqlite_schema WHERE name = 'outside_index'";
+        assert.deepEqual(await db.fetchText(indexQuery), [["outside_index"]]);
+        const account = await accounts.get();
+        assert.ok(account && "label" in account);
+        assert.equal(account.label, "updated");
+      } finally {
+        await db.close();
+      }
     }
+  } finally {
+    process.chdir(before);
   }
 });

@@ -14,9 +14,9 @@ const ADMIN: &str = common::ADMIN_AUTH;
 
 fn schema() -> Arc<Schema> {
     let source = format!(
-        "datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Product {{\n  id    Int    @id\n  name  String\n  code  String\n  cost  Int\n}}\n\nmodel Note {{\n  id Int @id\n}}\n{ADMIN}"
+        "model Product {{\n  id    Int    @id\n  name  String\n  code  String\n  cost  Int\n}}\n\nmodel Note {{\n  id Int @id\n}}\n{ADMIN}"
     );
-    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
+    Arc::new(dsl::check(common::compile(&source, common::SQLITE).unwrap()).unwrap().1)
 }
 
 fn site(schema: &Arc<Schema>) -> Arc<Site> {
@@ -34,9 +34,9 @@ async fn database(schema: &Schema) -> Arc<dyn Driver> {
         driver.batch(step.sql).await.unwrap();
     }
     let seed = [
-        "INSERT INTO \"User\" (id, username, is_superuser) VALUES (1, 'ann', 0), (2, 'bob', 0), (3, 'cy', 0), (4, 'di', 1)",
-        "INSERT INTO \"Permission\" (id, label, codename, name) VALUES (1, 'admin', 'access', 'a'), (2, 'admin', 'read_product', 'b'), (3, 'admin', 'see_cost', 'c')",
-        "INSERT INTO \"UserPermission\" (user_id, permission_id) VALUES (1, 1), (1, 2), (2, 1), (2, 2), (3, 1), (3, 2), (3, 3)",
+        "INSERT INTO \"auth_user\" (id, username, is_superuser) VALUES (1, 'ann', 0), (2, 'bob', 0), (3, 'cy', 0), (4, 'di', 1)",
+        "INSERT INTO \"auth_permission\" (id, label, codename, name) VALUES (1, 'admin', 'access', 'a'), (2, 'admin', 'read_product', 'b'), (3, 'admin', 'see_cost', 'c')",
+        "INSERT INTO \"auth_userpermission\" (user_id, permission_id) VALUES (1, 1), (1, 2), (2, 1), (2, 2), (3, 1), (3, 2), (3, 3)",
         "INSERT INTO \"Product\" (id, name, code, cost) VALUES (1, 'bolt', 'B1', 5), (2, 'nut', 'N1', 3)",
     ];
     for sql in seed {
@@ -110,9 +110,9 @@ async fn the_audit_log_drops_the_values_of_fields_the_reader_cannot_see() {
     let schema = schema();
     let driver = database(&schema).await;
     for sql in [
-        "INSERT INTO \"Permission\" (id, label, codename, name) VALUES (4, 'admin', 'read_adminlogentry', 'd')",
-        "INSERT INTO \"UserPermission\" (user_id, permission_id) VALUES (1, 4), (3, 4)",
-        r#"INSERT INTO "AdminLogEntry" (id, user_key, action, resource, record_key, record_label, changes) VALUES (1, '4', 'update', 'Product', '1', 'bolt', '{"request_id":"r","diff":{"name":{"from":"a","to":"bolt"},"cost":{"from":1,"to":5}}}')"#,
+        "INSERT INTO \"auth_permission\" (id, label, codename, name) VALUES (4, 'admin', 'read_adminlogentry', 'd')",
+        "INSERT INTO \"auth_userpermission\" (user_id, permission_id) VALUES (1, 4), (3, 4)",
+        r#"INSERT INTO admin_adminlogentry (id, user_key, action, resource, record_key, record_label, changes) VALUES (1, '4', 'update', 'Product', '1', 'bolt', '{"request_id":"r","diff":{"name":{"from":"a","to":"bolt"},"cost":{"from":1,"to":5}}}')"#,
     ] {
         driver.batch(sql.to_string()).await.unwrap();
     }
@@ -140,9 +140,9 @@ async fn a_list_edit_drops_the_fields_the_user_may_not_change() {
     ]});
     let site = Arc::new(Site::build(schema.clone(), &config.to_string()).unwrap());
     let seed = [
-        "INSERT INTO \"User\" (id, username) VALUES (5, 'eve'), (6, 'fay')",
-        "INSERT INTO \"Permission\" (id, label, codename, name) VALUES (4, 'admin', 'manage_product', 'd'), (5, 'admin', 'change_cost', 'e')",
-        "INSERT INTO \"UserPermission\" (user_id, permission_id) VALUES (5, 1), (5, 2), (5, 4), (6, 1), (6, 2), (6, 4), (6, 5)",
+        "INSERT INTO \"auth_user\" (id, username) VALUES (5, 'eve'), (6, 'fay')",
+        "INSERT INTO \"auth_permission\" (id, label, codename, name) VALUES (4, 'admin', 'manage_product', 'd'), (5, 'admin', 'change_cost', 'e')",
+        "INSERT INTO \"auth_userpermission\" (user_id, permission_id) VALUES (5, 1), (5, 2), (5, 4), (6, 1), (6, 2), (6, 4), (6, 5)",
     ];
     for sql in seed {
         conn.batch(sql.to_string()).await.unwrap();

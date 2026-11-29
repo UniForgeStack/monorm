@@ -9,13 +9,13 @@ import { hasExtension } from "./artifact-caps.js";
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-const SCHEMA = (n: Record<string, string>) => `
-datasource db {
-  provider = "postgresql"
-  bypass_roles = ["${n["admin"]}"]
-  scope_role_check = true
-  exempt_roles = ["${n["auditor"]}"]
-}
+const DATABASE = (n: Record<string, string>): Record<string, unknown> => ({
+  provider: "postgresql",
+  bypass_roles: [n["admin"]],
+  scope_role_check: true,
+  exempt_roles: [n["auditor"]],
+});
+const SCHEMA = `
 model Order {
   id Int @id @default(autoincrement())
   shop_id Int
@@ -39,7 +39,7 @@ async function world(body: (owner: Database, connectAs: (kind: string) => Promis
   const tag = randomBytes(4).toString("hex");
   const names = Object.fromEntries(["app", "admin", "boss", "auditor"].map((k) => [k, `rls_js_${k}_${tag}`])) as Record<string, string>;
   const registry = new Registry();
-  const models = loads(SCHEMA(names), { registry }) as Record<string, Any>;
+  const models = loads(SCHEMA, { database: DATABASE(names), registry }) as Record<string, Any>;
   const owner = await connect(base!, { registry, default: false });
   const opened: Database[] = [];
   await owner.dropTables();
@@ -167,9 +167,6 @@ scenario("the setting read is one initplan", async (_owner, connectAs) => {
 });
 
 const COMPOSED = `
-datasource db {
-  provider = "postgresql"
-}
 model Person {
   id Int @id @default(autoincrement())
   shop_id Int
@@ -185,7 +182,7 @@ model Employee {
 
 test("a scope on the root of a composed chain secures every level table and scopes the insert", { skip: skip || !hasExtension("monorm.composition") }, async () => {
   const registry = new Registry();
-  const models = loads(COMPOSED, { registry });
+  const models = loads(COMPOSED, { database: { provider: "postgresql" }, registry });
   const employees = (db: Database) => (models["Employee"] as Any).objects.using(db);
   const db = await connect(base!, { registry, default: false });
   try {

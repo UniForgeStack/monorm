@@ -121,7 +121,7 @@ NOTES = """
 
 async def open_notes(provider):
     registry = monorm.Registry()
-    classes = monorm.loads(f'datasource db {{ provider = "{provider}" }}' + NOTES, registry=registry)
+    classes = monorm.loads(NOTES, registry=registry, database={"provider": provider})
     url = "sqlite://:memory:" if provider == "sqlite" else DATABASE_URL
     db = await monorm.connect(url, registry=registry, default=False, max_connections=1)
     await db.create_tables()
@@ -162,14 +162,13 @@ async def test_model_indexes_offer_the_unique_indexes(notes):
 def test_a_field_named_indexes_keeps_its_column():
     Shadow = monorm.loads(
         """
-        datasource db { provider = "sqlite" }
         model Shadow {
           id      Int    @id
           indexes String
           @@index([indexes], unique: true, map: "shadow_indexes")
         }
     """,
-        registry=monorm.Registry(),
+        registry=monorm.Registry(), database={"provider": "postgresql"},
     )["Shadow"]
     assert isinstance(Shadow.indexes, monorm.ColumnRef)
 
@@ -242,7 +241,6 @@ async def test_on_conflict_infers_the_partial_unique_index():
     registry = monorm.Registry()
     Account = monorm.loads(
         """
-        datasource db { provider = "postgresql" }
         model Account {
           id     BigInt  @id @default(autoincrement())
           email  String
@@ -250,7 +248,7 @@ async def test_on_conflict_infers_the_partial_unique_index():
           @@index([email], unique: true, where: raw("active"))
         }
     """,
-        registry=registry,
+        registry=registry, database={"provider": "postgresql"},
     )["Account"]
     db = await monorm.connect(DATABASE_URL, registry=registry, default=False)
     try:

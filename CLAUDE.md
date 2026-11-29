@@ -58,7 +58,7 @@ python3 scripts/release/versions.py check --allow-tbd   # every version site agr
 ```
 
 Regenerate the example models after changing code generation:
-`cd examples/blog && python -m monorm generate`, and for TypeScript
+`cd examples/blog && python -m monorm generate -o models.py`, and for TypeScript
 `cargo run -q -p monorm-cli -- --schema examples/blog/schema.prisma generate typescript`
 and the same with `-o languages/js/test/blog/models.ts --import ../../src/index.js`
 (a test checks both are current).

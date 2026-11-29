@@ -52,10 +52,6 @@ unsafe impl GlobalAlloc for Counting {
 static ALLOC: Counting = Counting;
 
 const SOURCE: &str = r#"
-datasource db {
-  provider = "sqlite"
-}
-
 model Item {
   id    Int    @id
   title String
@@ -66,7 +62,7 @@ model Item {
 
 fn schema() -> Arc<Schema> {
     let source = format!("{SOURCE}\n{}", common::ADMIN);
-    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
+    Arc::new(dsl::check(common::compile(&source, common::SQLITE).unwrap()).unwrap().1)
 }
 
 async fn insert(conn: &Arc<dyn Executor>, from: u32, to: u32) {

@@ -74,8 +74,10 @@ where
     });
 }
 
-fn project(source: &str) -> ddl::logical::Project {
-    let compiled = dsl::compile_project(source, None).unwrap();
+fn project(source: &str) -> ddl::logical::Project { project_with(source, "provider = \"postgresql\"") }
+
+fn project_with(source: &str, database: &str) -> ddl::logical::Project {
+    let compiled = dsl::compile_project_with(source, None, &dsl::Installed::new().with_database(database).unwrap()).unwrap();
     ddl::logical::Project::of(&compiled.logical.clone().unwrap(), &compiled.ir, &[]).unwrap()
 }
 
@@ -83,11 +85,13 @@ fn project(source: &str) -> ddl::logical::Project {
 fn lowering() -> ddl::logical::Lowering { project("").lowering }
 
 /// Writes the pulled schema to a file and makes the first migration from it.
-fn make(dir: &Dir, schema: &str) -> PathBuf {
+fn make(dir: &Dir, schema: &str) -> PathBuf { make_with(dir, schema, "provider = \"postgresql\"") }
+
+fn make_with(dir: &Dir, schema: &str, database: &str) -> PathBuf {
     let file = dir.join("schema.prisma");
     std::fs::write(&file, schema).unwrap();
     let migrations = dir.join("migrations");
-    ddl::files::make(&migrations, &project(schema), &Default::default()).unwrap();
+    ddl::files::make(&migrations, &project_with(schema, database), &Default::default()).unwrap();
     migrations
 }
 
@@ -214,11 +218,8 @@ fn pull_reports_what_it_cannot_write() {
     });
 }
 
+const TRIGGERS_DATABASE: &str = "provider = \"postgresql\"\nbypass_roles = [\"monorm_trigger_bypass\"]";
 const TRIGGERS: &str = r#"
-datasource db {
-  provider = "postgresql"
-  bypass_roles = ["monorm_trigger_bypass"]
-}
 model Item {
   id BigInt @id
   title String
@@ -242,7 +243,7 @@ fn audit_reports_each_state_of_a_trigger_and_pull_reads_the_forms_back() {
     let setup = "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'monorm_trigger_bypass') THEN CREATE ROLE monorm_trigger_bypass; END IF; END $$;";
     with_database(setup, |conn, _, _| async move {
         let dir = Dir::new("triggers");
-        let migrations = make(&dir, TRIGGERS);
+        let migrations = make_with(&dir, TRIGGERS, TRIGGERS_DATABASE);
         migrate::upgrade(&*conn, &lowering(), &migrations, None, None, true).await.unwrap();
         let target = ddl::snapshot(&lowering().schema(&ddl::files::latest_state(&migrations).unwrap()).unwrap()).unwrap();
         let all_installed = states(&[("plain", "installed"), ("seen", "installed"), ("settled", "installed"), ("touch", "installed")]);

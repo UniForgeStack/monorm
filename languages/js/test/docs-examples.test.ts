@@ -124,9 +124,8 @@ function runDoc(doc: string, env: NodeJS.ProcessEnv = process.env): Outcome {
     let program = "";
     const setup = config["setup"];
     if (setup) {
-      let schema = readFileSync(join(FIXTURES, `${setup}.prisma`), "utf8");
-      if (config["db"] === "postgresql") schema = schema.replace('provider = "sqlite"', 'provider = "postgresql"');
-      program += `const docsSchema = ${JSON.stringify(schema)};\nconst docsDatabaseUrl = ${JSON.stringify(url)};\n`;
+      const schema = readFileSync(join(FIXTURES, `${setup}.prisma`), "utf8");
+      program += `const docsSchema = ${JSON.stringify(schema)};\nconst docsDatabaseUrl = ${JSON.stringify(url)};\nconst docsProvider = ${JSON.stringify(config["db"] ?? "sqlite")};\n`;
       program += readFileSync(join(FIXTURES, `${setup}.ts`), "utf8") + "\n";
     }
     for (const block of blocks) {

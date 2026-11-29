@@ -24,9 +24,6 @@ import asyncio
 import monorm
 
 SCHEMA = """
-datasource db {
-  provider = "sqlite"
-}
 model User {
   id   Int @id @default(autoincrement())
   name String
@@ -35,7 +32,7 @@ model User {
 
 
 async def main():
-    User = monorm.loads(SCHEMA)["User"]
+    User = monorm.loads(SCHEMA, database={"provider": "sqlite"})["User"]
     db = await monorm.connect("sqlite://:memory:")
     try:
         await db.create_tables()

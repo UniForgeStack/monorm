@@ -13,18 +13,17 @@ from urllib.parse import urlsplit, urlunsplit
 import pytest
 
 import monorm
+from _settings import settings_toml
 from artifact_caps import has_extension
 
 pytestmark = pytest.mark.skipif(not has_extension("monorm.scope"), reason="requires the scope package")
 
+def database(check, admin, keys=True):
+    keyed = {"scope_prefix": "tenant", "scope_bypass": {"setting": "tenant.bypass", "value": "on"}} if keys else {}
+    return {"provider": "postgresql", **keyed, "bypass_roles": [admin], "scope_role_check": check}
+
+
 SCHEMA = """
-datasource db {{
- provider = "postgresql"
- scope_prefix = "tenant"
- scope_bypass = {{ setting = "tenant.bypass", value = "on" }}
- bypass_roles = ["{admin}"]
- scope_role_check = {check}
-}}
 model Order {{
  id Int @id @default(autoincrement())
  shop_id Int
@@ -77,9 +76,9 @@ async def build(check):
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
     tag = uuid.uuid4().hex[:8]
     names = {k: f"co_{k}_{tag}" for k in ("app", "admin", "boss")}
-    source = SCHEMA.format(check=check, **names)
+    source = SCHEMA.format(**names)
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database=database(check, names["admin"]))
     owner = await monorm.connect(os.environ["ORM_TEST_DATABASE_URL"], registry=registry, default=False)
     await owner.execute("DROP TABLE IF EXISTS co_guitars; DROP FUNCTION IF EXISTS co_guitars_fill()")
     await owner.drop_tables()
@@ -115,7 +114,7 @@ async def build(check):
 
 @pytest.fixture
 async def world():
-    owner, connect_as, models, names, source, close = await build("false")
+    owner, connect_as, models, names, source, close = await build(False)
     try:
         yield owner, connect_as, models, names, source
     finally:
@@ -124,7 +123,7 @@ async def world():
 
 @pytest.fixture
 async def checked():
-    owner, connect_as, models, names, source, close = await build("true")
+    owner, connect_as, models, names, source, close = await build(True)
     try:
         yield owner, connect_as, models, names, source
     finally:
@@ -267,14 +266,13 @@ async def test_a_scope_list_raises_at_scope_when_no_datasource_sets_the_prefix()
     registry = monorm.Registry()
     monorm.loads(
         """
-        datasource db { provider = "sqlite" }
         model Order {
          id Int @id @default(autoincrement())
          shop_id Int
          @@scope.by(shop: shop_id)
         }
         """,
-        registry=registry,
+        registry=registry, database={"provider": "sqlite"},
     )
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
@@ -344,8 +342,9 @@ def objects_of(node, table):
     return found
 
 
-def write_schema(tmp_path, source):
+def write_schema(tmp_path, source, db):
     (tmp_path / "schema.prisma").write_text(source)
+    (tmp_path / "monorm.toml").write_text(settings_toml(db))
     return {**os.environ, "MONORM_DATABASE_URL": os.environ["ORM_TEST_DATABASE_URL"]}
 
 
@@ -362,14 +361,14 @@ async def test_an_unmanaged_scoped_table_gives_no_operation_no_drift_and_a_clean
     await admin.execute(f'CREATE DATABASE "{name}"')
     parts = urlsplit(os.environ["ORM_TEST_DATABASE_URL"])
     url = urlunsplit((parts.scheme, parts.netloc, "/" + name, parts.query, parts.fragment))
-    source = SCHEMA.format(check="false", admin="postgres")
+    source = SCHEMA.format()
     registry = monorm.Registry()
-    monorm.loads(source, registry=registry)
+    monorm.loads(source, registry=registry, database=database(False, "postgres"))
     db = await monorm.connect(url, registry=registry, default=False)
     try:
         await db.create_tables()
         await db.execute(GUITARS)
-        env = write_schema(tmp_path, source)
+        env = write_schema(tmp_path, source, database(False, "postgres"))
         env["MONORM_DATABASE_URL"] = url
         done = cli(tmp_path, env, "baseline")
         assert done.returncode == 0, done.stdout + done.stderr
@@ -392,6 +391,6 @@ async def test_an_unmanaged_scoped_table_gives_no_operation_no_drift_and_a_clean
 
 
 def test_an_unmanaged_scoped_model_needs_a_key_in_the_datasource():
-    source = SCHEMA.format(check="false", admin="a").replace(' scope_prefix = "tenant"\n', "").replace(' scope_bypass = { setting = "tenant.bypass", value = "on" }\n', "")
+    source = SCHEMA.format()
     with pytest.raises(Exception, match=r"Guitar.*unmanaged.*`scope_prefix` or `scope_bypass`"):
-        monorm.loads(source, registry=monorm.Registry())
+        monorm.loads(source, registry=monorm.Registry(), database=database(False, "a", keys=False))

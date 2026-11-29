@@ -19,7 +19,7 @@ PROVIDERS = {
 
 def source(provider, table, check, extra=""):
     return (
-        f'datasource db {{\n  provider = "{provider}"\n}}\n'
+        f''
         f'model Stock {{\n  id Int @id @default(autoincrement())\n  qty Int\n  reserved Int\n  name String\n{extra}'
         f'  @@map("{table}")\n  @@check({check})\n}}\n'
     )
@@ -29,7 +29,7 @@ def source(provider, table, check, extra=""):
 async def opened(name, check, extra=""):
     provider, url = PROVIDERS[name]
     registry = monorm.Registry()
-    classes = monorm.loads(source(provider, f"pl12_stock_{name}", check, extra), registry=registry)
+    classes = monorm.loads(source(provider, f"pl12_stock_{name}", check, extra), registry=registry, database={"provider": provider})
     try:
         db = await monorm.connect(url, registry=registry, default=False)
     except monorm.DatabaseError as e:
@@ -85,7 +85,7 @@ async def test_a_native_check_gives_the_same_answer_on_both_dialects(provider, c
 def test_a_plain_string_check_warns_with_file_line_column_and_names_raw(tmp_path):
     schema = tmp_path / "schema.prisma"
     schema.write_text(source("sqlite", "t", '"qty > 0"'))
-    with pytest.warns(monorm.SchemaWarning, match=r"schema\.prisma:10:11: warning: .*raw\(") as caught:
+    with pytest.warns(monorm.SchemaWarning, match=r"schema\.prisma:7:11: warning: .*raw\(") as caught:
         monorm.load(schema, registry=monorm.Registry())
     assert len(caught) == 1
 
@@ -93,7 +93,7 @@ def test_a_plain_string_check_warns_with_file_line_column_and_names_raw(tmp_path
 def test_the_code_generator_emits_the_schema_warnings(tmp_path):
     schema = tmp_path / "schema.prisma"
     schema.write_text(source("sqlite", "t", '"qty > 0"'))
-    with pytest.warns(monorm.SchemaWarning, match=r"schema\.prisma:10:11: warning: .*raw\(") as caught:
+    with pytest.warns(monorm.SchemaWarning, match=r"schema\.prisma:7:11: warning: .*raw\(") as caught:
         _native.generate_python(str(schema))
     assert len(caught) == 1
 
@@ -111,7 +111,7 @@ def test_native_adoption_survives_registry_ir_and_unrelated_snapshots(tmp_path):
 
     def registry(check, extra=""):
         reg = monorm.Registry()
-        monorm.loads(source("sqlite", "stock", check, extra), registry=reg)
+        monorm.loads(source("sqlite", "stock", check, extra), registry=reg, database={"provider": "sqlite"})
         return reg
 
     old = registry('raw("((qty > 0))")')
@@ -134,7 +134,7 @@ async def test_offline_native_conversion_preserves_live_rules_and_later_migratio
     dialect, url = PROVIDERS[provider]
     path = tmp_path / "schema.prisma"
     legacy = (
-        f'datasource db {{\n provider = "{dialect}"\n}}\n'
+        f''
         'model Item {\n id Int @id\n qty Int @map("Qty")\n'
         ' @@map("conversion_item")\n'
         ' @@check(raw("((\\"Qty\\" > 0))"))\n'
@@ -144,7 +144,7 @@ async def test_offline_native_conversion_preserves_live_rules_and_later_migratio
     migrations = Migrations(tmp_path / "migrations", path)
     first = migrations.make()
     connection_registry = monorm.Registry()
-    monorm.loads(f'datasource db {{ provider = "{dialect}" }}\n', registry=connection_registry)
+    monorm.loads('', registry=connection_registry, database={"provider": dialect})
     db = await monorm.connect(url, registry=connection_registry, default=False, max_connections=1)
     if provider == "postgres":
         await db.execute("CREATE SCHEMA pl12_conversion; SET search_path = pl12_conversion")

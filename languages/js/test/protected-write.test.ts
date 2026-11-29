@@ -4,10 +4,7 @@ import { test } from "node:test";
 import { allowWrites, connect, loads, pull, Registry, SchemaError, WriteProtected, type Database } from "../src/index.js";
 import { hasExtension } from "./artifact-caps.js";
 
-const source = `datasource db {
-  provider = "sqlite"
-}
-model Post {
+const source = `model Post {
   id    Int       @id
   title String
   tags  Tag[]     @relation(through: PostTag)
@@ -34,7 +31,7 @@ model PostTag {
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 async function blog(schema = source): Promise<{ models: Record<string, Any>; db: Database }> {
   const registry = new Registry();
-  const models = loads(schema, { registry }) as Record<string, Any>;
+  const models = loads(schema, { database: { provider: "sqlite" }, registry }) as Record<string, Any>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   await db.createTables();
   return { models, db };
@@ -122,12 +119,12 @@ test("the scope follows async work and reads and raw SQL are unchanged", async (
 test("protected write creates no DDL change", () => {
   const schema = (text: string) => {
     const registry = new Registry();
-    loads(text, { registry });
+    loads(text, { database: { provider: "sqlite" }, registry });
     const s = registry.native();
     return s.ddl();
   };
   assert.deepEqual(schema(source), schema(source.replaceAll("@@write_rules.protect(layer: app)", "")));
-  assert.throws(() => loads(source.replace("@@write_rules.protect(layer: app)", "@@protected_write"), { registry: new Registry() }),
+  assert.throws(() => loads(source.replace("@@write_rules.protect(layer: app)", "@@protected_write"), { database: { provider: "sqlite" }, registry: new Registry() }),
     (e: Error) => e instanceof SchemaError && /@@write_rules\.protect\(layer: app\)/.test(e.message));
 });
 
@@ -142,10 +139,7 @@ test("a proxy writes the table of its protected root", { skip: !hasExtension("mo
 });
 
 test("a composed write also writes its protected parent", { skip: !hasExtension("monorm.composition") }, async () => {
-  const { models, db } = await blog(`datasource db {
-  provider = "sqlite"
-}
-model Person {
+  const { models, db } = await blog(`model Person {
   id   Int    @id @default(autoincrement())
   name String
   @@write_rules.protect(layer: app)
@@ -207,9 +201,9 @@ for (const provider of ["sqlite", "postgresql"]) {
   const url = postgres ? process.env["ORM_TEST_DATABASE_URL"] : "sqlite://:memory:";
   const scenario = (name: string, body: (db: Database, models: Record<string, Any>) => Promise<void>) =>
     test(name, { skip: !url }, async () => {
-      const roles = postgres ? '\n  bypass_roles = ["postgres"]' : "";
+      const roles = postgres ? { bypass_roles: ["postgres"] } : {};
       const registry = new Registry();
-      const models = loads(`datasource db {\n  provider = "${provider}"${roles}\n}\n${rules}`, { registry }) as Record<string, Any>;
+      const models = loads(rules, { database: { provider, ...roles }, registry }) as Record<string, Any>;
       const db = await connect(url!, { registry, default: false });
       await db.dropTables();
       await db.createTables();

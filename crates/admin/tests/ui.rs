@@ -1,4 +1,5 @@
 //! Detail pages, record keys, the UI metadata and the routes of the page.
+mod common;
 use std::sync::Arc;
 
 use axum::http::Request;
@@ -11,10 +12,6 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 const SOURCE: &str = r#"
-datasource db {
-  provider = "sqlite"
-}
-
 enum Level {
   low  @value(1)
   high @value(10)
@@ -60,7 +57,7 @@ model Dotted {
 "#;
 
 fn schema() -> Arc<Schema> {
-    Arc::new(dsl::check(dsl::compile(SOURCE, None).unwrap()).unwrap().1)
+    Arc::new(dsl::check(dsl::compile_with_database(SOURCE, common::SQLITE).unwrap()).unwrap().1)
 }
 
 async fn database() -> Arc<dyn Executor> {
@@ -389,16 +386,12 @@ fn the_api_prefix_cannot_be_the_path_of_the_ui() {
 #[test]
 fn a_key_that_the_detail_route_refuses_gets_no_url() {
     // A Decimal key needs PostgreSQL: the site builds from the schema alone.
-    let prices = r#"datasource db {
-  provider = "postgresql"
-}
-
-model Price {
+    let prices = r#"model Price {
   amount Decimal @id
   @@map("prices")
 }
 "#;
-    let prices = Site::build(Arc::new(dsl::check(dsl::compile(prices, None).unwrap()).unwrap().1), r#"{"resources": [{"model": "Price"}]}"#).unwrap();
+    let prices = Site::build(Arc::new(dsl::check(dsl::compile_with_database(prices, common::PG).unwrap()).unwrap().1), r#"{"resources": [{"model": "Price"}]}"#).unwrap();
     assert!(prices.url("Price", &json!("1.5")).unwrap_err().contains("page URL can name"));
     let site = site(json!({"resources": [{"model": "Stamp"}, {"model": "Dotted"}]}));
     assert_eq!(site.url("Stamp", &json!("2026-01-02T03:04:05+00:00")).unwrap(), "/admin/admin/stamp/2026-01-02T03%3A04%3A05%2B00%3A00");

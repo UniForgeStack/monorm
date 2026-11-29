@@ -1,7 +1,5 @@
 // examples/blog/schema.prisma on SQLite: no Profile, enum, Decimal or String[], and Int ids, so one schema runs on both databases.
-datasource db {
-  provider = "sqlite"
-}
+// The doc harness passes the provider as the `database` option.
 
 model User {
   id         Int      @id @default(autoincrement())

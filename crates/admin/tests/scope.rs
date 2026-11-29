@@ -10,10 +10,6 @@ use serde_json::{json, Value};
 
 const ADMIN: &str = common::ADMIN;
 const SOURCE: &str = r#"
-datasource db {
-  provider = "sqlite"
-}
-
 model Owner {
   id    Int    @id
   name  String
@@ -35,7 +31,7 @@ model Item {
 /// The schema with two named read defaults on `Item`: `visible` hides the hidden rows, and `tenant` keeps the rows of `scope.tenant`.
 /// The extensions that normally add them are not needed.
 fn schema() -> Arc<Schema> {
-    let mut ir = serde_json::to_value(common::compile(&format!("{SOURCE}\n{ADMIN}")).unwrap()).unwrap();
+    let mut ir = serde_json::to_value(common::compile(&format!("{SOURCE}\n{ADMIN}"), common::SQLITE).unwrap()).unwrap();
     ir["behavior"]["schema_contract"] = json!(SCHEMA_CONTRACT);
     ir["behavior"]["read_defaults"] = json!([
         {

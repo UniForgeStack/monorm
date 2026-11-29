@@ -154,7 +154,7 @@ if lost:
 
 ### The hard delete setting
 
-The datasource key `hard_delete_setting = "<name>"` (PostgreSQL) names a setting that another ORM already reads to delete for real.
+The `[database]` key `hard_delete_setting = "<name>"` (PostgreSQL) names a setting that another ORM already reads to delete for real.
 `hard_delete()` sends `set_config('<name>', 'on', true)` with the `DELETE`, and the triggers that archive a row skip when it is `'on'`: `soft_delete`, cascade, guard (with its `_cascade` copy) and sweep.
 The revive and owned revive triggers keep running.
 A `@@managed(false)` soft-delete model needs the key (also on SQLite) and gets no object from this extension.

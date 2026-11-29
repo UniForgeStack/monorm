@@ -7,8 +7,7 @@ const urls: Record<string, string | undefined> = { sqlite: "sqlite://:memory:", 
 
 async function setup(provider: string) {
   const registry = new Registry();
-  const models = loads(`datasource db { provider = "${provider}" }
-    model Mixed {
+  const models = loads(`    model Mixed {
       id BigInt @id @default(autoincrement())
       slug String
       active Boolean @default(true)
@@ -31,7 +30,7 @@ async function setup(provider: string) {
       active Boolean @default(true)
       @@index([slug], unique: true, where: raw("active"), map: "single_active")
       @@map("oci_single_inference")
-    }`, { registry }) as Record<string, any>;
+    }`, { database: { provider: provider }, registry }) as Record<string, any>;
   const db = await connect(urls[provider]!, { registry, default: false });
   await db.createTables();
   const events: QueryEvent[] = [];

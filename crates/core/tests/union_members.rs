@@ -4,10 +4,6 @@ use monorm_core::dsl;
 use serde_json::json;
 
 const SOURCE: &str = r#"
-datasource db {
-  provider = "sqlite"
-}
-
 model Post {
   id Int @id
 }
@@ -35,7 +31,7 @@ fn member(target: &str, value: i64) -> RelationIr {
 
 /// `Tag.target` with the members `edit` leaves.
 fn schema_with(edit: impl FnOnce(&mut RelationIr)) -> Result<(), String> {
-    let mut ir: SchemaIr = dsl::compile(SOURCE, None).unwrap();
+    let mut ir: SchemaIr = dsl::compile_with_database(SOURCE, "provider = \"sqlite\"").unwrap();
     let mut union = RelationIr::one("target", "Post", "target_id", "id");
     union.members = vec![member("Post", 1), member("Photo", 2)];
     edit(&mut union);

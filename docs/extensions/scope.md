@@ -18,7 +18,7 @@ See [Installable packages](../contracts/optional-packaging.md#installable-packag
 The attribute takes no other argument.
 A key is declared once for each model.
 The field must be a field of the model. On PostgreSQL it must be a scalar column (not `Json`, not an array).
-The datasource block takes `bypass_roles` and `exempt_roles` (lists of database roles). Both default to the empty list.
+The `[database]` table takes `bypass_roles` and `exempt_roles` (lists of database roles). Both default to the empty list.
 It also takes three keys that name the settings of the database, for a database that another ORM shares:
 
 | Key | Meaning | Default |
@@ -59,13 +59,15 @@ await unscoped(["shop"], async () => {
   A nested block adds its keys to the keys of the outer block.
 * Bulk writes (`insert_many`, `update_many`, `delete`) follow the same rules as a single write.
 
-```prisma
-datasource db {
-  provider     = "postgresql"
-  bypass_roles = ["app_admin"]
-  exempt_roles = ["metabase_ro"]
-}
+```toml
+# monorm.toml
+[database]
+provider     = "postgresql"
+bypass_roles = ["app_admin"]
+exempt_roles = ["metabase_ro"]
+```
 
+```prisma
 model Order {
   id      Int @id @default(autoincrement())
   shop_id Int
@@ -168,7 +170,7 @@ Do the move in one migration, so that no table is open in between:
 2. In the migration, before the generated statements, drop the old objects of each table.
    Run `\d+ <table>` in `psql` to list them.
    Guitars names its policy `tenant_scope`, its exemption policies `rls_exempt_<role>`, and each autofill trigger after its function.
-   Its settings `tenant.<key>` and `tenant.bypass` are not objects. Set `scope_prefix = "tenant"` and `scope_bypass = { setting = "tenant.bypass", value = "on" }` in the datasource, and the monorm policy reads them.
+   Its settings `tenant.<key>` and `tenant.bypass` are not objects. Set `scope_prefix = "tenant"` and `scope_bypass = { setting = "tenant.bypass", value = "on" }` under `[database]` in the settings file, and the monorm policy reads them.
 3. Run `migrate`. The migration runs in one transaction.
 4. Run `monorm audit` to check the result. It exits `1` if a policy of the old system is left.
 
@@ -176,7 +178,7 @@ Do the move in one migration, so that no table is open in between:
 
 A model with `@@managed(false)` and `@@scope.by(shop: shop_id)` keeps the read filter, the insert fill and the write check of the ORM.
 MonOrm adds no policy, trigger or flag to its table: the table already has the policy of the other ORM.
-This needs `scope_prefix` or `scope_bypass` in the datasource, which says that this policy reads the same settings.
+This needs `scope_prefix` or `scope_bypass` under `[database]` in the settings file, which says that this policy reads the same settings.
 With neither key, the schema fails and the error names both keys.
 `drift` and `audit` skip such a table, so they report nothing about its policy, flags or triggers.
 Two policies on one table are permissive: a row passes when either policy lets it through.

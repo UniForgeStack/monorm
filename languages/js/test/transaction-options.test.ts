@@ -15,7 +15,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { connect, DatabaseError, loads, QueryError, Registry, TransactionTimeoutError, type Database, type QueryEvent } from '../src/index.js';
 
 const DATABASE_URL = process.env['ORM_TEST_DATABASE_URL'] ?? 'postgres://postgres:postgres@localhost/orm_test';
-const SQLITE = 'datasource db { provider = "sqlite" }\nmodel Unused {\n  id Int @id\n}\n';
+const SQLITE = 'model Unused {\n  id Int @id\n}\n';
 const TIMEOUT = 0.3;
 type Kind = 'postgres' | 'sqlite';
 // A statement that runs for a long time and stops only when the engine interrupts it.
@@ -35,7 +35,7 @@ class Backend {
 
   async open(maxConnections = 4): Promise<Database> {
     const registry = new Registry();
-    if (this.kind === 'sqlite') loads(SQLITE, { registry });
+    if (this.kind === 'sqlite') loads(SQLITE, { database: { provider: "sqlite" }, registry });
     const db = await connect(this.url, { registry, default: false, maxConnections });
     this.opened.push(db);
     return db;

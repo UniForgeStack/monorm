@@ -33,11 +33,11 @@ SCHEMA = """model ProtoEvent {
 SETTINGS = '[proto.python]\n"acme" = "acme.note_pb2"\n"acme.billing" = "acme.billing.invoice_pb2"\n'
 
 
-def build(root: Path, schema: str, settings: str, provider: str, name: str = "models") -> SimpleNamespace:
+def build(root: Path, schema: str, settings: str, provider: str, name: str = "models", apps: str = "") -> SimpleNamespace:
     """Run `monorm generate` in `root` and import the generated models into a fresh registry."""
-    datasource = 'datasource db {\n  provider = "sqlite"\n}\n' if provider == "sqlite" else ""
-    (root / "schema.prisma").write_text(datasource + schema)
-    (root / "monorm.toml").write_text(settings)
+    database = '[database]\nprovider = "sqlite"\n' if provider == "sqlite" else ""
+    (root / "schema.prisma").write_text(schema)
+    (root / "monorm.toml").write_text(settings + database + '[apps]\nmain = "schema.prisma"\n' + apps)
     cwd = Path.cwd()
     os.chdir(root)
     try:
@@ -52,7 +52,7 @@ def build(root: Path, schema: str, settings: str, provider: str, name: str = "mo
         del sys.modules[loaded]
     sys.path.insert(0, str(root))
     try:
-        spec = importlib.util.spec_from_file_location(f"proto_models_{name}", root / next(f for f in ("models.py", "schema.py") if (root / f).exists()))
+        spec = importlib.util.spec_from_file_location(f"proto_models_{name}", root / "schema.py")
         assert spec and spec.loader
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -200,7 +200,7 @@ async def test_a_message_without_a_package_map_entry_is_a_schema_error(tmp_path,
         os.chdir(cwd)
     error = capfd.readouterr().err
     assert "acme.Note" in error and "proto.python" in error
-    assert not (tmp_path / "models.py").exists()
+    assert not (tmp_path / "schema.py").exists()
 
 
 FAKE = '''
@@ -250,7 +250,7 @@ async def test_a_registered_codec_serves_a_class_without_a_protobuf_api(fake):
 
 def refused(schema: str, match: str):
     with pytest.raises(SchemaError, match=match):
-        monorm.loads(f'datasource db {{\n  provider = "sqlite"\n}}\n{schema}', registry=monorm.Registry())
+        monorm.loads(schema, registry=monorm.Registry(), database={"provider": "sqlite"})
 
 
 @pytest.mark.parametrize(
@@ -277,13 +277,13 @@ def test_a_proto_field_cannot_be_a_key_or_sit_in_a_nested_type():
 
 def test_the_generated_stub_types_the_field_as_the_message_class(tmp_path):
     built = build(tmp_path, SCHEMA, SETTINGS, "sqlite", "stub")
-    stub = (built.root / "models.pyi").read_text()
+    stub = (built.root / "schema.pyi").read_text()
     assert "import acme.note_pb2 as _pm0" in stub and "import acme.billing.invoice_pb2 as _pm1" in stub
     assert "payload: f.Bytes[_pm0.Note | None]" in stub
     assert "inner: f.Bytes[_pm0.Outer.Inner | None]" in stub
     assert "bill: f.Bytes[_pm1.Invoice | None]" in stub
     assert "raw: f.Bytes[bytes | None]" in stub or "raw: f.Bytes[" in stub
-    source = (built.root / "models.py").read_text()
+    source = (built.root / "schema.py").read_text()
     assert "import acme.note_pb2 as _pm0" in source and '"symbol": "Outer.Inner"' in source
     assert textwrap.dedent(source)
 
@@ -291,7 +291,7 @@ def test_the_generated_stub_types_the_field_as_the_message_class(tmp_path):
 async def make_admin(tmp_path, name):
     from monorm import admin
 
-    built = build(tmp_path, 'import "app:monorm-admin" (prefix: "admin_")\n' + SCHEMA, SETTINGS, "sqlite", name)
+    built = build(tmp_path, SCHEMA, SETTINGS, "sqlite", name, apps='admin = "app:monorm-admin"\n')
     db = await monorm.connect("sqlite://:memory:", registry=built.registry, default=False)
     await db.create_tables()
     model = built.module.ProtoEvent
@@ -299,7 +299,7 @@ async def make_admin(tmp_path, name):
     site = admin.Admin(built.registry)
     site.register(model, {})
     client = site.test_client(db, user={"key": 1, "is_superuser": True})
-    return SimpleNamespace(client=client, model=model, db=db, path="/admin/api/resources/ProtoEvent")
+    return SimpleNamespace(client=client, model=model, db=db, path="/admin/api/resources/main.ProtoEvent")
 
 
 @pytest.fixture

@@ -12,9 +12,6 @@ use monorm_engine::{
 use sea_query::Value;
 
 const SOURCE: &str = r#"
-datasource db {
- provider = "sqlite"
-}
 model Order {
  id BigInt @id @default(autoincrement())
  shop_id Int
@@ -46,7 +43,7 @@ impl Params for Ctx {
 }
 
 fn schema() -> Schema {
-    let mut ir = dsl::compile(SOURCE, None).unwrap();
+    let mut ir = dsl::compile_with_database(SOURCE, "provider = \"sqlite\"").unwrap();
     ir.behavior.scoped_fields.push(monorm::writes::ScopedField { source: "test".into(), model: "Order".into(), field: "shop_id".into(), key: "shop".into() });
     ir.stamp_schema_contract();
     dsl::check(ir).unwrap().1

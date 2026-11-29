@@ -156,7 +156,7 @@ async def test_an_instance_load_takes_a_selected_relation_set(clean):
 
 async def test_sqlite_selected_relation_set():
     registry = monorm.Registry()
-    m = monorm.loads(SQLITE_SOURCE, registry=registry)
+    m = monorm.loads(SQLITE_SOURCE, registry=registry, database={"provider": "sqlite"})
     Author, Book = m["Author"], m["Book"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()

@@ -26,8 +26,8 @@ fn text(cell: Cell<'_>) -> String {
 }
 
 async fn exercise(url: &str, dialect: Dialect) {
-    let source = if dialect == Dialect::Sqlite { format!("datasource db {{\n provider = \"sqlite\"\n}}\n{SOURCE}") } else { SOURCE.to_owned() };
-    let (_, schema) = dsl::check(dsl::compile(&source, None).unwrap()).unwrap();
+    let database = if dialect == Dialect::Sqlite { "provider = \"sqlite\"" } else { "provider = \"postgresql\"" };
+    let (_, schema) = dsl::check(dsl::compile_with_database(SOURCE, database).unwrap()).unwrap();
     let target = Target::new(dialect);
     let db = db::connect(url, 1).await.unwrap();
     let conn = db.begin().await.unwrap();

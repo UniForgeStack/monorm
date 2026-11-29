@@ -50,7 +50,7 @@ type Objects = {
 
 async function open(dialect: string, source: string) {
   const registry = new Registry();
-  const models = loads(`${dialect === "sqlite" ? 'datasource db {\n provider = "sqlite"\n}\n' : ""}${source}`, { registry });
+  const models = loads(`${dialect === "sqlite" ? '' : ""}${source}`, { database: { provider: "sqlite" }, registry });
   const db = await connect(dialect === "sqlite" ? "sqlite://:memory:" : PG, { registry, default: false });
   await db.dropTables();
   await db.createTables();
@@ -260,8 +260,7 @@ model Customer {
 
 for (const attribute of ['@@timestamps.updated_at("changed")', '@@soft_delete.deleted_at("deleted")', "@@locking.version"]) {
   test(`a role below the root is an error that names the root (${attribute})`, { skip }, () => {
-    const source = `datasource db {\n provider = "sqlite"\n}
-model Person {
+    const source = `model Person {
  id Int @id
  name String
  @@map("comproles_js_below_people")
@@ -273,7 +272,7 @@ model Employee {
  @@map("comproles_js_below_employees")
 }
 `;
-    assert.throws(() => loads(source, { registry: new Registry() }), /declare it on Person/);
+    assert.throws(() => loads(source, { database: { provider: "sqlite" }, registry: new Registry() }), /declare it on Person/);
   });
 }
 

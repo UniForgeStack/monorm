@@ -12,7 +12,6 @@ fn runtime() -> tokio::runtime::Runtime { tokio::runtime::Runtime::new().unwrap(
 /// The PostgreSQL tests share one set of tables.
 static POSTGRES: Mutex<()> = Mutex::new(());
 
-const SQLITE: &str = "datasource db { provider = \"sqlite\" }\n";
 
 struct Dir(PathBuf);
 
@@ -51,11 +50,9 @@ async fn live(dialect: &str, label: &str) -> Live {
 }
 
 impl Live {
-    fn source(&self, source: &str) -> String { if self.sqlite { format!("{SQLITE}{source}") } else { source.to_string() } }
-
     /// Make the migration that leads to `source`, and apply it.
     async fn migrate(&self, source: &str) {
-        let compiled = dsl::compile_project(&self.source(source), None).unwrap();
+        let compiled = dsl::compile_project_with(source, None, &dsl::Installed::new().with_database(if self.sqlite { "provider = \"sqlite\"" } else { "provider = \"postgresql\"" }).unwrap()).unwrap();
         let logical = compiled.logical.clone().unwrap();
         let project = ddl::logical::Project::of(&logical, &compiled.ir, &[]).unwrap();
         assert!(ddl::files::make(&self.dir.0, &project, &Default::default()).unwrap().is_some(), "no change to migrate");

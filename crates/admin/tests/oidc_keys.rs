@@ -182,8 +182,8 @@ async fn rig(first: &Key) -> Rig {
     tokio::spawn(serve(listener, idp.clone()));
 
     let driver = db::connect("sqlite://:memory:", 1).await.unwrap();
-    let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n{APP}");
-    let schema: Arc<Schema> = Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1);
+    let source = format!("model Note {{\n  id Int @id\n}}\n{APP}");
+    let schema: Arc<Schema> = Arc::new(dsl::check(common::compile(&source, common::SQLITE).unwrap()).unwrap().1);
     for step in migrate::plan(&schema, &Default::default()).unwrap().up {
         driver.batch(step.sql).await.unwrap();
     }

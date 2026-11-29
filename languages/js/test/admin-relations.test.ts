@@ -1,4 +1,5 @@
 /** Admin relation fields and files: autocomplete, `choices`, many-to-many chips, upload and download, through `admin.testClient`, on PostgreSQL and SQLite. */
+import { writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,12 +20,7 @@ const SU = { key: 1, is_superuser: true };
 const API = "/admin/api";
 const files = hasExtension("monorm.file-storage");
 
-const SCHEMA = (provider: string) => `datasource db {
-  provider = "${provider}"
-}
-import "app:auth" (prefix: "auth_")
-import "app:admin" (prefix: "admin_")
-
+const SCHEMA = (provider: string) => `
 model RAuthor {
   id     Int      @id @default(autoincrement())
   name   String
@@ -74,7 +70,7 @@ async function world(provider: (typeof PROVIDERS)[number], run: (w: World) => Pr
   writeFileSync(join(dir, "package.json"), "{}");
   writeFileSync(join(dir, "schema.prisma"), SCHEMA(provider));
   const registry = new Registry();
-  const models = load(join(dir, "schema.prisma"), { registry }) as unknown as Record<string, Loose>;
+  const models = load(writeSettings(dir), { database: { provider: provider }, registry }) as unknown as Record<string, Loose>;
   useModelMethods(models["User"], UserMethods);
   useQuerySet(models["User"], UserQueries);
   let db: Database;

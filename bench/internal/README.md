@@ -25,7 +25,7 @@ Two reference rows give the floors:
 The data is 11 users (user 11 only receives the inserts) and 1,000 posts.
 Each case binds its values, with no literals.
 Before the timing, each case checks that all paths return the same result.
-`schema.prisma` has a `BACKEND` placeholder that the runners replace with `postgresql` or `sqlite`, because `examples/blog` cannot run on SQLite.
+`schema.prisma` has no provider: the runners give `postgresql` or `sqlite` in a `[database]` table, because `examples/blog` cannot run on SQLite.
 
 ## Write cases
 
@@ -42,7 +42,7 @@ There is no direct-IR path, and the Rust engine-only run does not take these cas
 ## Admin cases
 
 `admin_cases` in `cases.json` holds the two admin cases.
-They run the admin site through `admin.test_client` on the same data, with `schema.prisma` plus `import "app:monorm-admin" (prefix: "admin_")` (generated into `build/schema-<backend>.prisma`).
+They run the admin site through `admin.test_client` on the same data, with `schema.prisma` plus the admin app in `[apps]` (a `monorm.toml` generated into `build/<language>-<backend>/`).
 The Post resource has a to-one column (`Post.author.name`) and a computed column (`length(title)`).
 
 | Case | What it reads | Paths |

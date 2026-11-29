@@ -1079,6 +1079,7 @@ pub struct Fieldset {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EmbedConfig {
+    /// The identity of the resource, such as `main.Shop`.
     pub resource: String,
     pub tab: String,
     pub lookup: String,

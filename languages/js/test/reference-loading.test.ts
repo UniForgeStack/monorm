@@ -56,7 +56,7 @@ type Refs = {
 /** A fresh database with owners 1 and 2 and the `Required` row 1 that points at owner 1. */
 async function withRefs(dialect: string, body: (refs: Refs) => Promise<void>): Promise<void> {
   const registry = new Registry();
-  const m = loads(`datasource db {\n provider = "${dialect}"\n}\n${source}`, { registry }) as Dynamic;
+  const m = loads(`${source}`, { database: { provider: dialect }, registry }) as Dynamic;
   const db = await connect(dialect === "sqlite" ? "sqlite://:memory:" : DATABASE_URL, { registry, default: false });
   const proto = QuerySet.prototype as unknown as { first: unknown };
   const original = QuerySet.prototype.first as unknown as Refs["original"];
@@ -249,7 +249,7 @@ for (const dialect of ["sqlite", "postgres"]) {
 
 test("a set key with no target row gives a NotLoaded that says why", async () => {
   const registry = new Registry();
-  const m = loads(`datasource db {\n provider = "sqlite"\n}\n${source}`, { registry }) as Dynamic;
+  const m = loads(`${source}`, { database: { provider: "sqlite" }, registry }) as Dynamic;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();
@@ -266,7 +266,7 @@ test("a set key with no target row gives a NotLoaded that says why", async () =>
 
 test("load member collision fails atomically", () => {
   const registry = new Registry();
-  assert.throws(() => loads(source.replace("owner_id Int\n", "owner_id Int\n load String\n"), { registry }), /reserved/);
+  assert.throws(() => loads(source.replace("owner_id Int\n", "owner_id Int\n load String\n"), { database: { provider: "postgres" }, registry }), /reserved/);
   assert.equal([...registry].length, 0);
 });
 
@@ -357,10 +357,7 @@ for (const dialect of ["sqlite", "postgres"]) {
   }));
 }
 
-const keySource = `datasource db {
- provider = "postgres"
-}
-model KParent {
+const keySource = `model KParent {
  id Int @id
  at DateTime @unique
  amount Decimal @unique
@@ -383,7 +380,7 @@ model KChild {
 for (const name of ["byDate", "byDecimal", "byInt"]) {
   test(`${name}: a to-one reference key returns the parent after load() and a bound load`, async () => {
     const registry = new Registry();
-    const m = loads(keySource, { registry }) as Dynamic;
+    const m = loads(keySource, { database: { provider: "postgres" }, registry }) as Dynamic;
     const db = await connect(DATABASE_URL, { registry, default: false });
     await db.dropTables();
     await db.createTables();
@@ -407,6 +404,6 @@ for (const name of ["byDate", "byDecimal", "byInt"]) {
 }
 
 test("the host does not reserve the soft-delete member names", () => {
-  const models = loads("model Plain {\n id Int @id\n hardDelete String\n undelete String\n}\n", { registry: new Registry() });
+  const models = loads("model Plain {\n id Int @id\n hardDelete String\n undelete String\n}\n", { database: { provider: "postgres" }, registry: new Registry() });
   assert.ok(models.Plain);
 });

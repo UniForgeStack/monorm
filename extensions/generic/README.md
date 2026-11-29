@@ -12,11 +12,9 @@ The frozen model identities and the `ContentType` enum belong to the host and wo
 
 ## Smallest example
 
-```prisma
-datasource db {
-  provider = "sqlite"
-}
+With `[database] provider = "sqlite"` in the settings file (or `database={"provider": "sqlite"}` in `loads`):
 
+```prisma
 model Post {
   id   Int   @id
   tags Tag[] @generic.reverse

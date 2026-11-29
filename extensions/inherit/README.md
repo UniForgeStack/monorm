@@ -11,11 +11,9 @@ The Rust crate is `monorm-inherit` (`publish = false`; the host builds it into t
 
 ## Smallest example
 
-```prisma
-datasource db {
-  provider = "sqlite"
-}
+With `[database] provider = "sqlite"` in the settings file (or `database={"provider": "sqlite"}` in `loads`):
 
+```prisma
 model Timestamped {
   created_at DateTime @default(now())
   @@inherit.abstract

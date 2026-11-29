@@ -41,7 +41,7 @@ and new values and refuses a change, including a change to or from null.
 In Python, use `with monorm.allow_writes(Ledger):`. In TypeScript, use
 `await allowWrites([Ledger], async () => { ... })`. The scope opens the
 model's application rules. To open a database rule, set `skippable: true` and
-connect with a PostgreSQL session role listed in the datasource's
+connect with a PostgreSQL session role listed under `[database]` in the settings file's
 `bypass_roles`. Database rules default to `skippable: false`.
 Use the model-based scope to skip write rules because MonOrm generates each
 database skip name from the physical table and rule name.

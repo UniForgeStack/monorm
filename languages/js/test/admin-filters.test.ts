@@ -8,10 +8,6 @@ import { connect, func, loads, param, Registry } from "../src/index.js";
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 
 const SOURCE = `
-datasource db {
-  provider = "%(provider)s"
-}
-
 enum FltLevel {
   low
   high
@@ -57,7 +53,7 @@ interface World {
 
 async function world(provider: (typeof PROVIDERS)[number], run: (w: World) => Promise<void>): Promise<void> {
   const registry = new Registry();
-  const models = loads(SOURCE.replace("%(provider)s", provider), { registry }) as Record<string, Loose>;
+  const models = loads(SOURCE, { database: { provider }, registry }) as Record<string, Loose>;
   const db = await connect(provider === "sqlite" ? "sqlite://:memory:" : PG_URL, { registry, default: false });
   try {
     await db.dropTables();
@@ -292,10 +288,6 @@ for (const provider of PROVIDERS) {
 }
 
 const JSON_SOURCE = `
-datasource db {
-  provider = "sqlite"
-}
-
 model FltDoc {
   id   Int    @id
   name String
@@ -395,7 +387,7 @@ for (const provider of PROVIDERS) {
 
 test("a json column takes no badge and no order by", async () => {
   const registry = new Registry();
-  const Doc = (loads(JSON_SOURCE, { registry }) as Record<string, Loose>)["FltDoc"];
+  const Doc = (loads(JSON_SOURCE, { database: { provider: "sqlite" }, registry }) as Record<string, Loose>)["FltDoc"];
   const cases: [ListConfig, RegExp][] = [
     [{ columns: [Doc.name, Doc.data], badges: { data: { x: "blue" } } as never }, /has no badge/],
     [{ columns: [Doc.name], computed: [{ name: "n", type: "int", nullable: false, expr: func.length(Doc.name), orderBy: Doc.data } as never] }, /cannot order/],

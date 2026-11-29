@@ -41,9 +41,9 @@ def test_client_defaults_make_fields_optional_but_are_not_database_defaults():
 
 @pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
 async def test_client_defaults_fill_insert_bulk_insert_and_upsert(dialect):
-    source = SOURCE if dialect == "postgres" else 'datasource db { provider = "sqlite" }\n' + SOURCE
+    source = SOURCE
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": "sqlite" if dialect == "sqlite" else "postgresql"})
     Item, Status = models["Item"], models["Status"]
     db = await monorm.connect("sqlite://:memory:" if dialect == "sqlite" else URL, registry=registry, default=False)
     await db.create_tables()
@@ -108,10 +108,8 @@ async def test_python_callable_defaults_fill_the_same_omitted_values():
 @pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
 async def test_a_json_null_client_default_writes_json_null(dialect):
     source = 'model Doc {\n  id Int @id\n  a Json @client_default("null")\n  @@map("client_default_docs")\n}'
-    if dialect == "sqlite":
-        source = 'datasource db { provider = "sqlite" }\n' + source
     registry = monorm.Registry()
-    Doc = monorm.loads(source, registry=registry)["Doc"]
+    Doc = monorm.loads(source, registry=registry, database={"provider": "sqlite" if dialect == "sqlite" else "postgresql"})["Doc"]
     db = await monorm.connect("sqlite://:memory:" if dialect == "sqlite" else URL, registry=registry, default=False)
     await db.create_tables()
     try:

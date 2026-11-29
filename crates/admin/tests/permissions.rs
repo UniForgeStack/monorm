@@ -13,14 +13,14 @@ const ADMIN: &str = common::ADMIN_AUTH;
 // The shape of apps/auth without its extension attributes: a user with roles and permissions through join models.
 
 fn schema() -> Arc<Schema> {
-    let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n\nmodel Order {{\n  id Int @id\n}}\n{ADMIN}");
-    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
+    let source = format!("model Note {{\n  id Int @id\n}}\n\nmodel Order {{\n  id Int @id\n}}\n{ADMIN}");
+    Arc::new(dsl::check(common::compile(&source, common::SQLITE).unwrap()).unwrap().1)
 }
 
 /// The same models in the app `shop`: the app label is the label of the permission names.
 fn shop_schema() -> Arc<Schema> {
-    let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\n{}{ADMIN}", common::SHOP);
-    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
+    let source = format!("{}{ADMIN}", common::SHOP);
+    Arc::new(dsl::check(common::compile(&source, common::SQLITE).unwrap()).unwrap().1)
 }
 
 /// Users 1 (reads Note through the role `reader`), 2 (a direct `admin.access` and `admin.manage_order`), 3 (no grant).
@@ -30,12 +30,12 @@ async fn database(schema: &Schema) -> Arc<dyn Driver> {
         driver.batch(step.sql).await.unwrap();
     }
     let seed = [
-        "INSERT INTO \"User\" (id, username) VALUES (1, 'ann'), (2, 'bob'), (3, 'cy')",
-        "INSERT INTO \"Permission\" (id, label, codename, name) VALUES (1, 'admin', 'access', 'a'), (2, 'admin', 'read_note', 'b'), (3, 'admin', 'manage_order', 'c')",
-        "INSERT INTO \"Role\" (id, name) VALUES (1, 'reader')",
-        "INSERT INTO \"RolePermission\" (role_id, permission_id) VALUES (1, 1), (1, 2)",
-        "INSERT INTO \"UserRole\" (user_id, role_id) VALUES (1, 1)",
-        "INSERT INTO \"UserPermission\" (user_id, permission_id) VALUES (2, 1), (2, 3)",
+        "INSERT INTO \"auth_user\" (id, username) VALUES (1, 'ann'), (2, 'bob'), (3, 'cy')",
+        "INSERT INTO \"auth_permission\" (id, label, codename, name) VALUES (1, 'admin', 'access', 'a'), (2, 'admin', 'read_note', 'b'), (3, 'admin', 'manage_order', 'c')",
+        "INSERT INTO \"auth_role\" (id, name) VALUES (1, 'reader')",
+        "INSERT INTO \"auth_rolepermission\" (role_id, permission_id) VALUES (1, 1), (1, 2)",
+        "INSERT INTO \"auth_userrole\" (user_id, role_id) VALUES (1, 1)",
+        "INSERT INTO \"auth_userpermission\" (user_id, permission_id) VALUES (2, 1), (2, 3)",
     ];
     for sql in seed {
         driver.batch(sql.to_string()).await.unwrap();
@@ -53,7 +53,7 @@ async fn get(site: &Arc<Site>, conn: Arc<dyn Executor>, uri: &str, user: Value) 
 }
 
 async fn audit_rows(conn: &Arc<dyn Driver>) -> Vec<Vec<Option<String>>> {
-    conn.query_text("SELECT user_key, action, resource FROM \"AdminLogEntry\" ORDER BY id".to_string()).await.unwrap()
+    conn.query_text("SELECT user_key, action, resource FROM admin_adminlogentry ORDER BY id".to_string()).await.unwrap()
 }
 
 #[tokio::test]
@@ -157,7 +157,7 @@ async fn allow_limits_a_resource_for_a_superuser_too() {
     let site = site(&schema, json!({"resources": [{"model": "Note", "allow": ["create"]}, {"model": "Order"}]}));
     let conn: Arc<dyn Executor> = driver.clone();
     assert_eq!(get(&site, conn.clone(), "/admin/api/resources/Note", json!({"is_superuser": true})).await.0, 403);
-    let rows = driver.query_text("SELECT changes FROM \"AdminLogEntry\" ORDER BY id".to_string()).await.unwrap();
+    let rows = driver.query_text("SELECT changes FROM admin_adminlogentry ORDER BY id".to_string()).await.unwrap();
     let changes: Value = serde_json::from_str(rows[0][0].as_deref().unwrap()).unwrap();
     assert_eq!(changes, json!({"reason": "allow"}));
     let (_, body) = get(&site, conn, "/admin/api/resources", json!({"is_superuser": true})).await;

@@ -19,10 +19,8 @@ def requires(name: str) -> pytest.MarkDecorator:
 
 
 async def connect(dialect: str, source: str) -> tuple[monorm.Database, dict]:
-    if dialect == "sqlite":
-        source = 'datasource db { provider = "sqlite" }\n' + source
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": "sqlite" if dialect == "sqlite" else "postgresql"})
     url = (
         "sqlite://:memory:"
         if dialect == "sqlite"
@@ -660,7 +658,7 @@ model Story {{
 def test_the_model_attribute_adds_the_field_with_its_default_or_given_name(tracking):
     if not has_extension(tracking.extension):
         pytest.skip(f"requires {tracking.extension}")
-    fields = lambda source: list(monorm.loads(source, registry=monorm.Registry())["Story"]._meta.fields)
+    fields = lambda source: list(monorm.loads(source, registry=monorm.Registry(), database={"provider": "postgresql"})["Story"]._meta.fields)
     assert fields(tracking_schema(tracking.attribute)) == ["id", tracking.default]
     assert fields(tracking_schema(f'{tracking.attribute}("{tracking.custom}")')) == ["id", tracking.custom]
 
@@ -818,7 +816,7 @@ def test_the_old_field_attribute_fails_with_the_replacement_line(extension, attr
         pytest.skip(f"requires {extension}")
     source = f"model Story {{\n  id Int @id\n  {old}\n}}\n"
     with pytest.raises(monorm.SchemaError) as error:
-        monorm.loads(source, registry=monorm.Registry())
+        monorm.loads(source, registry=monorm.Registry(), database={"provider": "postgresql"})
     assert str(error.value).endswith(
         f"@{attribute}: a field attribute is no longer supported; delete the field main.Story.{field} and write {line} in the model block{note}"
     )
@@ -830,7 +828,7 @@ def test_a_field_of_the_same_name_is_an_error_that_names_both(tracking):
         pytest.skip(f"requires {tracking.extension}")
     source = f'model Story {{\n  id Int @id\n  {tracking.custom} Int\n  {tracking.attribute}("{tracking.custom}")\n}}\n'
     with pytest.raises(monorm.SchemaError) as error:
-        monorm.loads(source, registry=monorm.Registry())
+        monorm.loads(source, registry=monorm.Registry(), database={"provider": "postgresql"})
     message = str(error.value)
     assert f"Story.{tracking.custom}" in message
     assert tracking.attribute.removeprefix("@@") in message and "already exists" in message
@@ -842,7 +840,7 @@ def test_a_field_on_the_same_column_is_an_error_that_names_both(tracking):
         pytest.skip(f"requires {tracking.extension}")
     source = f'model Story {{\n  id Int @id\n  taken Int @map("{tracking.default}")\n  {tracking.attribute}\n}}\n'
     with pytest.raises(monorm.SchemaError) as error:
-        monorm.loads(source, registry=monorm.Registry())
+        monorm.loads(source, registry=monorm.Registry(), database={"provider": "postgresql"})
     message = str(error.value)
     assert f"adds the field main.Story.{tracking.default}, but the field main.Story.taken already uses the column {tracking.default}" in message
 
@@ -1066,7 +1064,7 @@ def test_a_soft_delete_parent_with_a_cascading_child_without_soft_delete_fails_t
 def test_the_cascade_check_follows_several_levels():
     source = cascade_schema("database", note_attributes='@@soft_delete.deleted_at(mode: "database")', page=True)
     with pytest.raises(monorm.SchemaError) as error:
-        monorm.loads(source, registry=monorm.Registry())
+        monorm.loads(source, registry=monorm.Registry(), database={"provider": "postgresql"})
     assert "main.Note is soft-deleted, but main.Page.note cascades deletes" in str(error.value)
 
 
@@ -1107,9 +1105,9 @@ model Doc {
   @@soft_delete.deleted_at("deleted", mode: "database", rule: "soft_delete")
   @@map("tracking_rule_docs")
 }"""
-    assert "Doc" in monorm.loads(source, registry=monorm.Registry())
+    assert "Doc" in monorm.loads(source, registry=monorm.Registry(), database={"provider": "postgresql"})
     with pytest.raises(monorm.SchemaError, match="SQLite has no rules to replace"):
-        monorm.loads('datasource db { provider = "sqlite" }\n' + source, registry=monorm.Registry())
+        monorm.loads(source, registry=monorm.Registry(), database={"provider": "sqlite"})
 
 
 @requires("monorm.soft-delete")

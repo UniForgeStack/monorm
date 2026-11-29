@@ -27,9 +27,9 @@ const sorted = [...VALUES].sort((a, b) => a.compare(b));
 
 async function world(kind: string) {
   const registry = new Registry();
-  const schema = kind === "sqlite" ? 'datasource db { provider = "sqlite" }\n' + SCHEMA : SCHEMA;
+  const schema = kind === "sqlite" ? '' + SCHEMA : SCHEMA;
   // Dynamic schemas intentionally exercise the runtime classes.
-  const classes = loads(schema, { registry }) as any;
+  const classes = loads(schema, { database: { provider: "sqlite" }, registry }) as any;
   const db = await connect(kind === "sqlite" ? "sqlite://:memory:" : process.env.ORM_TEST_DATABASE_URL!, { registry, default: false });
   await db.dropTables();
   await db.createTables();

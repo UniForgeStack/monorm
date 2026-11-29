@@ -1,4 +1,4 @@
-"""Runs against models generated from `import "app:monorm-auth"` in a fresh package consumer."""
+"""Runs against models generated from `auth = "app:monorm-auth"` in `[apps]` in a fresh package consumer."""
 import asyncio
 import os
 

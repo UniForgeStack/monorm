@@ -43,7 +43,6 @@ model CShop {
 }
 """
 
-SQLITE = 'datasource db { provider = "sqlite" }\n'
 WHEN = dt.datetime(2024, 1, 2, 3, 4, 5, tzinfo=dt.UTC)
 LATER = dt.datetime(2025, 6, 7, 8, 9, 10, tzinfo=dt.UTC)
 
@@ -52,7 +51,7 @@ LATER = dt.datetime(2025, 6, 7, 8, 9, 10, tzinfo=dt.UTC)
 async def world(request):
     registry = monorm.Registry()
     if request.param == "sqlite":
-        classes = monorm.loads(SQLITE + SCHEMA, registry=registry)
+        classes = monorm.loads(SCHEMA, registry=registry, database={"provider": "sqlite"})
         db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     else:
         classes = monorm.loads(SCHEMA, registry=registry)
@@ -322,8 +321,7 @@ async def test_json_values_keep_decimal_bigint_and_datetime_exact():
     """Value conversion needs no database: BigInt above 2**53 and Decimal go as text, DateTime as UTC text."""
     registry = monorm.Registry()
     classes = monorm.loads(
-        SQLITE
-        + """
+        """
 type Money {
   amount Decimal
   big    BigInt
@@ -334,7 +332,7 @@ model Wallet {
   money Money @storage(json)
 }
 """,
-        registry=registry,
+        registry=registry, database={"provider": "sqlite"},
     )
     nt = classes["Wallet"]._meta.nested["money"].nt
     out = nt.to_json({"amount": Decimal("12345678901234567890.123456789"), "big": 2**62, "at": WHEN}, "Wallet.money")
@@ -370,8 +368,8 @@ def test_generated_value_classes(monkeypatch):
 
 def test_nested_types_in_a_non_empty_registry():
     registry = monorm.Registry()
-    monorm.loads(SQLITE + "model Plain { id Int @id }", registry=registry)
-    classes = monorm.loads(SQLITE + SCHEMA, registry=registry)
+    monorm.loads("model Plain { id Int @id }", registry=registry, database={"provider": "sqlite"})
+    classes = monorm.loads(SCHEMA, registry=registry, database={"provider": "sqlite"})
     assert classes["CShop"].address.city._select_name() == "address_city"
 
 

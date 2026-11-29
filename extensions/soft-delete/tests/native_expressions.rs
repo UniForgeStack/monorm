@@ -28,14 +28,16 @@ fn installed() -> &'static Installed {
     })
 }
 
-fn write(name: &str, dialect: &str, body: &str) -> PathBuf {
+fn installed_for(dialect: &str) -> Installed { installed().clone().with_database(&format!("provider = \"{dialect}\"")).unwrap() }
+
+fn write(name: &str, body: &str) -> PathBuf {
     let path = scratch(name).join("schema.prisma");
-    fs::write(&path, format!("datasource db {{\n provider = \"{dialect}\"\n}}\nmodel Doc {{\n id Int @id\n kind String\n @@soft_delete.deleted_at(\"deleted_at\")\n{body}}}\n")).unwrap();
+    fs::write(&path, format!("model Doc {{\n id Int @id\n kind String\n @@soft_delete.deleted_at(\"deleted_at\")\n{body}}}\n")).unwrap();
     path
 }
 
 fn compile(name: &str, dialect: &str, body: &str) -> Result<SchemaIr, String> {
-    compile_file_with(&write(name, dialect, body), installed())
+    compile_file_with(&write(name, body), &installed_for(dialect))
 }
 
 const NATIVE: &str = " @@check(deleted_at == null | kind != \"x\")\n @@index([kind], where: deleted_at == null)\n @@index([kind], name: \"doc_live_kind\", unique: true, where: deleted_at == null)\n";
@@ -60,7 +62,7 @@ fn a_native_check_and_filter_name_the_added_field() {
 #[test]
 fn a_field_that_no_extension_adds_still_fails_with_the_same_message() {
     let error = compile("unknown", "postgresql", " @@check(nothing == null)\n").unwrap_err();
-    assert!(error.contains("unknown field `nothing` on model `Doc`") && error.contains("schema.prisma:8:"), "{error}");
+    assert!(error.contains("unknown field `nothing` on model `Doc`") && error.contains("schema.prisma:5:"), "{error}");
     let error = compile("unknown-filter", "postgresql", " @@index([kind], where: nothing == null)\n").unwrap_err();
     assert!(error.contains("unknown field `nothing` on model `Doc`"), "{error}");
 }
@@ -100,15 +102,15 @@ fn a_filter_naming_a_deprecated_field_and_an_added_field_is_an_error() {
 /// The identities command skips the extension passes, so it cannot resolve a field that a pass adds. It still accepts the schema.
 #[test]
 fn the_identities_command_accepts_a_native_expression_on_an_added_field() {
-    let path = write("identities", "postgresql", NATIVE);
-    generate_identities_with(&path, &[], &[], installed()).unwrap_or_else(|e| panic!("{e}"));
+    let path = write("identities", NATIVE);
+    generate_identities_with(&path, &[], &[], &installed_for("postgresql")).unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// With no extension, no pass can add a field, so the identities command still reports an unknown field.
 #[test]
 fn the_identities_command_reports_an_unknown_field_when_no_extension_is_installed() {
     let path = scratch("identities-plain").join("schema.prisma");
-    fs::write(&path, "datasource db {\n provider = \"postgresql\"\n}\nmodel Doc {\n id Int @id\n @@check(nothing == null)\n}\n").unwrap();
+    fs::write(&path, "model Doc {\n id Int @id\n @@check(nothing == null)\n}\n").unwrap();
     let error = generate_identities_with(&path, &[], &[], &Installed::new()).unwrap_err();
     assert!(error.contains("unknown field `nothing` on model `Doc`"), "{error}");
 }

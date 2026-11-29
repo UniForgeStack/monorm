@@ -146,7 +146,7 @@ function outsideLibrary(_t: TestContext): string {
   return (builtLibrary = join(target, "debug", file));
 }
 
-const TAGGED = 'datasource db { provider = "sqlite" }\nmodel Post {\n id Int @id\n @@outside.tag("blue")\n}\n';
+const TAGGED = 'model Post {\n id Int @id\n @@outside.tag("blue")\n}\n';
 const toModule = (code: string) => ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
 
 test("an installed outside library lowers the schema through load and loads", { timeout: 300_000 }, async (t) => {
@@ -156,11 +156,11 @@ test("an installed outside library lowers the schema through load and loads", { 
   const cwd = process.cwd();
   process.chdir(root);
   t.after(() => process.chdir(cwd));
-  const loaded = loads(TAGGED, { registry: new Registry() });
+  const loaded = loads(TAGGED, { database: { provider: "sqlite" }, registry: new Registry() });
   assert.ok(loaded.Post?._meta.fields.has("tag"), "loads() finds the library from the working directory");
   assert.match((loaded.Post as any).objects.tagged().sql(), /LIMIT 7/);
   const registry = new Registry();
-  const { Post } = load(schema, { registry }) as Record<string, any>;
+  const { Post } = load(schema, { database: { provider: "sqlite" }, registry }) as Record<string, any>;
   assert.ok(Post?._meta.fields.has("tag"), "the pass adds the field");
   assert.match(Post.objects.tagged().sql(), /LIMIT 7/);
   const db = await connect("sqlite://:memory:", { default: false, registry });
@@ -172,7 +172,7 @@ test("an installed outside library lowers the schema through load and loads", { 
 
   const original = readFileSync(manifest, "utf8");
   writeFileSync(manifest, original.replace('languages = ["python", "typescript"]', 'languages = ["python"]'));
-  assert.throws(() => load(schema, { registry: new Registry() }), /does not support this language binding/);
+  assert.throws(() => load(schema, { database: { provider: "sqlite" }, registry: new Registry() }), /does not support this language binding/);
 });
 
 test("the command line lowers the schema with an installed outside library", { timeout: 300_000 }, (t) => {
@@ -267,9 +267,9 @@ test("an outside pass writes a two-table model that inserts, reads, updates and 
   project(root, { "acme-outside": "1.0.0" });
   const schema = write(
     join(root, "schema.prisma"),
-    'datasource db { provider = "sqlite" }\nmodel Account {\n id Int @id @default(autoincrement())\n email String\n}\nmodel Profile {\n bio String\n @@outside.base(parent: "Account", parentRef: "account", childRef: "profile")\n}\n',
+    'model Account {\n id Int @id @default(autoincrement())\n email String\n}\nmodel Profile {\n bio String\n @@outside.base(parent: "Account", parentRef: "account", childRef: "profile")\n}\n',
   );
-  const { Account, Profile } = load(schema, { registry: new Registry() }) as Record<string, any>;
+  const { Account, Profile } = load(schema, { database: { provider: "sqlite" }, registry: new Registry() }) as Record<string, any>;
   const db = await connect("sqlite://:memory:", { default: false, registry: Profile._meta.registry });
   try {
     await db.createTables();
@@ -285,7 +285,7 @@ test("an outside pass writes a two-table model that inserts, reads, updates and 
   } finally { await db.close(); }
 });
 
-const GUARDED = 'datasource db { provider = "sqlite" }\nmodel Note {\n id Int @id\n text String\n start Int\n end Int\n shop_id Int\n updated_by String?\n @@outside.guard\n}\n';
+const GUARDED = 'model Note {\n id Int @id\n text String\n start Int\n end Int\n shop_id Int\n updated_by String?\n @@outside.guard\n}\n';
 
 test("a prepared insert is refused for a model with change-set hooks", { timeout: 300_000 }, async (t) => {
   const root = directory(t);
@@ -294,7 +294,7 @@ test("a prepared insert is refused for a model with change-set hooks", { timeout
   const library = outsideLibrary(t);
   copyFileSync(library, join(dirname(manifest), library.slice(library.lastIndexOf("/") + 1)));
   project(root, { "acme-outside": "1.0.0" });
-  const { Note } = load(write(join(root, "schema.prisma"), GUARDED), { registry: new Registry() }) as Record<string, any>;
+  const { Note } = load(write(join(root, "schema.prisma"), GUARDED), { database: { provider: "sqlite" }, registry: new Registry() }) as Record<string, any>;
   const db = await connect("sqlite://:memory:", { default: false, registry: Note._meta.registry });
   try {
     await db.createTables();
@@ -307,7 +307,7 @@ test("a prepared insert is refused for a model with change-set hooks", { timeout
 async function guardedNotes(t: TestContext) {
   const { root } = installOutside(t);
   const schema = write(join(root, "schema.prisma"), GUARDED);
-  const { Note } = load(schema, { registry: new Registry() }) as Record<string, any>;
+  const { Note } = load(schema, { database: { provider: "sqlite" }, registry: new Registry() }) as Record<string, any>;
   const db = await connect("sqlite://:memory:", { default: false, registry: Note._meta.registry });
   await db.createTables();
   return { Note, db, notes: Note.objects.using(db) };
@@ -349,11 +349,11 @@ test("a value that the caller sets goes through the hook that assigns the field"
   } finally { await db.close(); }
 });
 
-const ASSIGNED = 'datasource db { provider = "sqlite" }\nmodel Note {\n id Int @id\n text String\n start Int\n end Int\n shop_id Int\n updated_by String?\n origin String?\n badge String?\n @@outside.guard\n}\n';
+const ASSIGNED = 'model Note {\n id Int @id\n text String\n start Int\n end Int\n shop_id Int\n updated_by String?\n origin String?\n badge String?\n @@outside.guard\n}\n';
 
 test("an insert assignment fills only the values that an insert omits", { timeout: 300_000 }, async (t) => {
   const { root } = installOutside(t);
-  const { Note } = load(write(join(root, "schema.prisma"), ASSIGNED), { registry: new Registry() }) as Record<string, any>;
+  const { Note } = load(write(join(root, "schema.prisma"), ASSIGNED), { database: { provider: "sqlite" }, registry: new Registry() }) as Record<string, any>;
   const db = await connect("sqlite://:memory:", { default: false, registry: Note._meta.registry });
   try {
     await db.createTables();
@@ -371,11 +371,11 @@ test("an insert assignment fills only the values that an insert omits", { timeou
   } finally { await db.close(); }
 });
 
-const TWO_TABLE_ASSIGNED = 'datasource db { provider = "sqlite" }\nmodel Account {\n id Int @id @default(autoincrement())\n email String\n text String\n start Int\n end Int\n shop_id Int\n updated_by String?\n origin String?\n badge String?\n @@outside.guard\n}\nmodel Staff {\n bio String\n @@outside.base(parent: "Account", parentRef: "account", childRef: "staff")\n}\n';
+const TWO_TABLE_ASSIGNED = 'model Account {\n id Int @id @default(autoincrement())\n email String\n text String\n start Int\n end Int\n shop_id Int\n updated_by String?\n origin String?\n badge String?\n @@outside.guard\n}\nmodel Staff {\n bio String\n @@outside.base(parent: "Account", parentRef: "account", childRef: "staff")\n}\n';
 
 test("a two-table insert assigns the omitted values of the child table", { timeout: 300_000 }, async (t) => {
   const { root } = installOutside(t);
-  const { Staff } = load(write(join(root, "schema.prisma"), TWO_TABLE_ASSIGNED), { registry: new Registry() }) as Record<string, any>;
+  const { Staff } = load(write(join(root, "schema.prisma"), TWO_TABLE_ASSIGNED), { database: { provider: "sqlite" }, registry: new Registry() }) as Record<string, any>;
   const db = await connect("sqlite://:memory:", { default: false, registry: Staff._meta.registry });
   try {
     await db.createTables();
@@ -425,7 +425,7 @@ test("ESM-only and dual packages share runtime identity across generated models,
         ? { import: "./index.mjs", require: "./index.cjs" }
         : { "module-sync": "./index.mjs", default: "./index.cjs" } }));
     project(root, { "acme-outside": "1.0.0" });
-    const sourceSchema = 'datasource db { provider = "sqlite" }\nmodel Post {\n id Int @id\n @@outside.tag("blue")\n}\n';
+    const sourceSchema = 'model Post {\n id Int @id\n @@outside.tag("blue")\n}\n';
     write(join(root, "schema.prisma"), sourceSchema);
     const runtime = new URL(`../src/index.${CLI.endsWith(".ts") ? "ts" : "js"}`, import.meta.url).href;
     const generated = spawnSync(process.execPath, [CLI, "generate", "--import", runtime], { cwd: root, encoding: "utf8", env: process.env });
@@ -436,8 +436,8 @@ test("ESM-only and dual packages share runtime identity across generated models,
       import { Post } from './models.mjs';
       import { OutsideQuerySet } from 'acme-outside';
       import { load, loads, Registry } from ${JSON.stringify(runtime)};
-      for (const Model of [Post, load('schema.prisma', { registry: new Registry() }).Post,
-        loads(${JSON.stringify(sourceSchema)}, { registry: new Registry() }).Post]) {
+      for (const Model of [Post, load('schema.prisma', { database: { provider: "sqlite" }, registry: new Registry() }).Post,
+        loads(${JSON.stringify(sourceSchema)}, { database: { provider: "sqlite" }, registry: new Registry() }).Post]) {
         assert.equal(Model.objects.runtimeIdentity(), OutsideQuerySet);
         assert.match(Model.objects.tagged().sql(), /LIMIT 7/);
       }
@@ -454,7 +454,7 @@ test("an outside view reads and writes through the row filter and warns with its
   const library = outsideLibrary(t);
   copyFileSync(library, join(dirname(manifest), library.slice(library.lastIndexOf("/") + 1)));
   project(root, { "acme-outside": "1.0.0" });
-  const source = 'datasource db { provider = "sqlite" }\nmodel Ticket {\n id Int @id\n status String\n note String?\n}\n'
+  const source = 'model Ticket {\n id Int @id\n status String\n note String?\n}\n'
     + 'model OpenTicket {\n id Int @id\n status String\n note String\n @@outside.view(Ticket, "open")\n}\n';
   const runtime = new URL(`../src/index.${CLI.endsWith(".ts") ? "ts" : "js"}`, import.meta.url).href;
   // The warning goes to the stderr of the native layer, so the program runs in a process of its own.
@@ -462,7 +462,7 @@ test("an outside view reads and writes through the row filter and warns with its
     import assert from 'node:assert/strict';
     import { connect, loads, Registry } from ${JSON.stringify(runtime)};
     const registry = new Registry();
-    const { Ticket, OpenTicket } = loads(${JSON.stringify(source)}, { registry });
+    const { Ticket, OpenTicket } = loads(${JSON.stringify(source)}, { database: { provider: "sqlite" }, registry });
     const db = await connect('sqlite://:memory:', { default: false, registry });
     await db.createTables();
     await Ticket.objects.using(db).insertMany([{ id: 1, status: 'open', note: null }, { id: 2, status: 'closed', note: 'kept' }, { id: 3, status: 'open', note: 'seen' }]);
@@ -507,7 +507,7 @@ test("define needs the library of a package whose hooks the schema binds", { tim
 
 test("an outside attribute owns a field type and takes a field out of the model", { timeout: 300_000 }, async (t) => {
   const { root } = installOutside(t);
-  const schema = write(join(root, "schema.prisma"), 'datasource db { provider = "sqlite" }\nmodel Order {\n id Int @id\n price Money @outside.money\n memo String @outside.note("remember")\n}\n');
+  const schema = write(join(root, "schema.prisma"), 'model Order {\n id Int @id\n price Money @outside.money\n memo String @outside.note("remember")\n}\n');
   const run = (...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { cwd: root, encoding: "utf8", env: { ...process.env, MONORM_DATABASE_URL: "" } });
   const checked = run("check");
   assert.equal(checked.status, 1, checked.stderr);
@@ -520,7 +520,7 @@ test("an outside attribute owns a field type and takes a field out of the model"
   const entries = JSON.parse(readFileSync(join(root, "monorm.identities.json"), "utf8")) as { entries: { model: string }[] };
   assert.equal(entries.entries[0]!.model, "Order");
   const registry = new Registry();
-  const { Order } = load(schema, { registry }) as Record<string, any>;
+  const { Order } = load(schema, { database: { provider: "sqlite" }, registry }) as Record<string, any>;
   assert.deepEqual([...Order._meta.fields.keys()], ["id", "priceAmount", "priceCurrency"]);
   const ir = registry.ir() as unknown as { behavior: { extension_data: Record<string, { notes: Record<string, string> }> } };
   assert.equal(ir.behavior.extension_data["acme.outside"]!.notes["Order.memo"], "remember");
@@ -534,6 +534,6 @@ test("an outside attribute owns a field type and takes a field out of the model"
 });
 
 test("a file field defines a model although file storage has no query set", { skip: !hasExtension("monorm.file-storage") }, () => {
-  const models = loads('datasource db { provider = "sqlite" }\nmodel Report {\n  id Int @id\n  file Json? @storage.file(storage: "reports")\n}\n', { registry: new Registry() });
+  const models = loads('model Report {\n  id Int @id\n  file Json? @storage.file(storage: "reports")\n}\n', { database: { provider: "sqlite" }, registry: new Registry() });
   assert.equal((models.Report as unknown as { _meta: { name: string } })._meta.name, "Report");
 });

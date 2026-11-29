@@ -7,10 +7,7 @@ import { useDatabase } from "./helpers.js";
 
 useDatabase();
 
-const source = `datasource db {
-  provider = "sqlite"
-}
-model Person {
+const source = `model Person {
   id   Int    @id
   name String @unique
 }
@@ -20,7 +17,7 @@ type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const people = async (body: (Person: Any, db: Any) => Promise<void>) => {
   const registry = new Registry();
-  const { Person } = loads(source, { registry }) as Record<string, Any>;
+  const { Person } = loads(source, { database: { provider: "sqlite" }, registry }) as Record<string, Any>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();

@@ -227,6 +227,8 @@ class ModelMeta:
         return f"<ModelMeta {self.name} table={self.table!r}>"
 
 
+_SETTING_KEYS = ("exempt_roles", "bypass_roles", "scope_settings", "hard_delete_setting")
+
 # Identities of the models that an app module defined: `scope()` needs the config that such a module embeds.
 _loaded: list[str] = []
 
@@ -253,6 +255,8 @@ class Registry:
         self._schema_extra: dict[str, list[Any]] = {}
         self._behavior: dict[str, Any] = {}
         self._identities: dict[str, Any] | None = None
+        # The database settings of the project (roles, scope, hard delete): every batch of one project carries the same.
+        self._settings: dict[str, Any] = {}
         self._native: _native.Schema | None = None
         # App modules: the module of each model identity, and the project hash with the module that set it.
         self._app_modules: dict[str, str] = {}
@@ -326,6 +330,7 @@ class Registry:
         out.update(self._schema_extra)
         if self._identities is not None:
             out["identities"] = self._identities
+        out.update(self._settings)
         if self._behavior:
             out["behavior"] = self._behavior
         return copy.deepcopy(out)
@@ -475,6 +480,7 @@ class Registry:
         candidate._schema_extra = _detached(self._schema_extra)
         candidate._behavior = _detached(self._behavior)
         candidate._identities = _detached(self._identities)
+        candidate._settings = _detached(self._settings)
         candidate._app_modules = self._app_modules.copy()
         candidate._project = self._project
         candidate._source = self._source
@@ -762,6 +768,7 @@ def define(
             del reg._schema_extra[key]
     reg._behavior = _detached(ir.get("behavior", {}))
     reg._identities = _detached(ir.get("identities"))
+    reg._settings = _detached({k: ir[k] for k in _SETTING_KEYS if k in ir})
     if app is None:
         # a stage describes the whole schema: it fits only the first definition of a registry
         reg._staged = staged if not destination._models else None
@@ -781,6 +788,7 @@ def define(
     destination._staged = reg._staged
     destination._behavior = _detached(reg._behavior)
     destination._identities = _detached(reg._identities)
+    destination._settings = _detached(reg._settings)
     return out
 
 
@@ -796,11 +804,11 @@ def load(
     ``path`` is a settings file or its folder (the project with its ``[apps]``), or a ``.prisma`` file (a one-app project).
     The result is keyed by model name, or by ``label.Model`` when the project has several apps.
     ``database`` holds the keys of ``[database]`` and wins over the settings file.
-    An ``import "app:<name>"`` resolves to the installed app from its package metadata; no app code is imported.
+    An ``app:<package>`` entry of ``[apps]`` resolves to the installed app from its package metadata; no app code is imported.
     ``model_methods`` is as for :func:`define`."""
     packages = _native.project_packages(os.fspath(path))
     target = registry if registry is not None else _default_registry()
-    schema, staged = _native.compile_schema_file_staged(os.fspath(path), resolve_apps(path, packages), resolve_extensions(), _database_json(database))
+    schema, staged = _native.compile_schema_file_staged(os.fspath(path), resolve_apps(packages), resolve_extensions(), _database_json(database))
     models = define(schema, registry=target, module=module, model_methods=model_methods, staged=staged)
     target._source = os.fspath(path)
     return models
@@ -1088,6 +1096,6 @@ def loads(
     database: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Like :func:`load`, for schema source text: a one-app project with the label ``main`` (``import`` paths resolve against the
-    current directory). ``import "app:<name>"`` needs a file: use :func:`load` or generate the models."""
+    current directory). Installed apps need a settings file: use :func:`load` or generate the models."""
     schema, staged = _native.compile_schema_staged(source, None, resolve_extensions(), "main", _database_json(database))
     return define(schema, registry=registry, module=module, model_methods=model_methods, staged=staged)

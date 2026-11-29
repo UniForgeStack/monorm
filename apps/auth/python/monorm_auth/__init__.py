@@ -1,4 +1,4 @@
-"""Users, roles, permissions and passwords. The schema is `schema.prisma`: `import "app:monorm-auth"`."""
+"""Users, roles, permissions and passwords. The schema is `schema.prisma`: `auth = "app:monorm-auth"` in `[apps]`."""
 
 from .auth import authenticate
 from .hashers import check_password, make_password, needs_update

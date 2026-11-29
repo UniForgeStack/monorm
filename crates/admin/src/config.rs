@@ -397,7 +397,7 @@ mod tests {
 
     #[test]
     fn no_admin_section_says_how_to_add_one() {
-        let d = dir("none", "monorm.toml", "schema = \"schema.prisma\"\n");
+        let d = dir("none", "monorm.toml", "[database]\nprovider = \"sqlite\"\n");
         assert!(Config::load(&d, no_env).unwrap_err().message.contains("run `admin init`"));
         let e = Config::load(&d, |k| (k == "MONORM_ADMIN_PORT").then(|| "x".to_string())).unwrap_err().message;
         assert!(e.contains("no admin settings"), "{e}");

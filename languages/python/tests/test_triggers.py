@@ -76,10 +76,10 @@ def url(provider):
     return u
 
 
-async def open_database(provider, extra="", datasource=""):
+async def open_database(provider, extra="", database=None):
     registry = monorm.Registry()
-    source = f'datasource db {{\n provider = "{provider}"\n{datasource}}}\n{schema(provider)}{extra}'
-    models = monorm.loads(source, registry=registry)
+    source = f"{schema(provider)}{extra}"
+    models = monorm.loads(source, registry=registry, database={"provider": provider, **(database or {})})
     db = await monorm.connect(url(provider), registry=registry, default=False)
     await db.drop_tables()
     await db.create_tables()
@@ -193,7 +193,7 @@ async def test_declare_all_change_and_truncate_run_on_postgresql():
 async def test_a_skippable_trigger_skips_under_a_bypass_role_and_not_outside_it():
     if not os.environ.get("ORM_TEST_DATABASE_URL"):
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
-    db, m = await open_database("postgresql", datasource=' bypass_roles = ["postgres"]\n')
+    db, m = await open_database("postgresql", database={"bypass_roles": ["postgres"]})
     try:
         Item = m["TgItem"]
         await Item.objects.using(db).insert(title="plain", stock=1)
@@ -230,11 +230,11 @@ async def test_a_skip_block_raises_on_sqlite_and_referencing_is_refused():
     finally:
         await close(db)
     source = (
-        'datasource db { provider = "sqlite" }\n'
+        ''
         'model T { id Int @id\n @@trigger(t, referencing(new: n), when: after, operation: [insert], func: "SELECT 1") }'
     )
     with pytest.raises(Exception, match="referencing"):
-        monorm.loads(source, registry=monorm.Registry())
+        monorm.loads(source, registry=monorm.Registry(), database={"provider": "sqlite"})
 
 
 @pytest.mark.parametrize(
@@ -245,9 +245,9 @@ async def test_a_skip_block_raises_on_sqlite_and_referencing_is_refused():
     ],
 )
 def test_deferrable_and_declare_are_refused_on_sqlite(attributes, word):
-    source = f'datasource db {{ provider = "sqlite" }}\nmodel T {{ id Int @id\n @@trigger(t, when: after, operation: [insert], {attributes}) }}'
+    source = f'model T {{ id Int @id\n @@trigger(t, when: after, operation: [insert], {attributes}) }}'
     with pytest.raises(Exception, match=f"`{word}` needs PostgreSQL; sqlite has no such trigger feature"):
-        monorm.loads(source, registry=monorm.Registry())
+        monorm.loads(source, registry=monorm.Registry(), database={"provider": "sqlite"})
 
 
 def audit(path):
@@ -263,7 +263,7 @@ async def test_audit_lists_an_unknown_trigger_and_fails_on_a_disabled_or_an_outd
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
     db, _ = await open_database("postgresql")
     try:
-        (tmp_path / "schema.prisma").write_text(f'datasource db {{\n provider = "postgresql"\n}}\n{schema("postgresql")}')
+        (tmp_path / "schema.prisma").write_text(f'{schema("postgresql")}')
         await db.execute("CREATE FUNCTION tg_foreign() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$")
         await db.execute("CREATE TRIGGER tg_foreign_trigger BEFORE UPDATE ON tg_items FOR EACH ROW EXECUTE FUNCTION tg_foreign()")
         listed = audit(tmp_path)
@@ -274,7 +274,7 @@ async def test_audit_lists_an_unknown_trigger_and_fails_on_a_disabled_or_an_outd
         assert off.returncode == 1 and "tg_items.bump: disabled" in off.stdout, off.stdout
         await db.execute("ALTER TABLE tg_items ENABLE TRIGGER bump")
         edited = schema("postgresql").replace("SET version = version + 1", "SET version = version + 2")
-        (tmp_path / "schema.prisma").write_text(f'datasource db {{\n provider = "postgresql"\n}}\n{edited}')
+        (tmp_path / "schema.prisma").write_text(edited)
         stale = audit(tmp_path)
         assert stale.returncode == 1 and "tg_items.bump: outdated" in stale.stdout, stale.stdout
     finally:

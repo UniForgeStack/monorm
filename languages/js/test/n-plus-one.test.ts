@@ -4,10 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { connect, debug, loads, param, Registry, type Database } from "../src/index.js";
 
-const source = `datasource db {
-  provider = "sqlite"
-}
-model Person {
+const source = `model Person {
   id        Int        @id
   name      String
   customers Customer[]
@@ -22,7 +19,7 @@ model Customer {
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 async function shop(): Promise<{ Person: Any; Customer: Any; db: Database }> {
   const registry = new Registry();
-  const models = loads(source, { registry }) as Record<string, Any>;
+  const models = loads(source, { database: { provider: "sqlite" }, registry }) as Record<string, Any>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   await db.createTables();
   const { Person, Customer } = models;
@@ -78,7 +75,7 @@ model PersonTag {
   person    Person @relation(fields: [person_id], references: [id])
   tag       Tag    @relation(fields: [tag_id], references: [id])
 }
-`, { registry }) as Record<string, Any>;
+`, { database: { provider: "sqlite" }, registry }) as Record<string, Any>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();

@@ -110,9 +110,7 @@ async def run_doc(doc):
         try:
             if setup := config.get("setup"):
                 schema = (FIXTURES / f"{setup}.prisma").read_text()
-                if config.get("db") == "postgresql":
-                    schema = schema.replace('provider = "sqlite"', 'provider = "postgresql"')
-                namespace.update(docs_schema=schema, docs_database_url=url)
+                namespace.update(docs_schema=schema, docs_database_url=url, docs_provider=config.get("db", "sqlite"))
                 await execute((FIXTURES / f"{setup}.py").read_text(), namespace, label)
             for block in blocks:
                 if not is_run(block, "python"):

@@ -2,10 +2,6 @@
 // Slugged and Titled hold the unique indexes that the typing checks read as `Model.indexes`.
 // models.py / models.pyi / models.ts next to this file are generated from it.
 
-datasource db {
-  provider = "postgresql"
-}
-
 type Geo {
   lat Float
   lng Float?

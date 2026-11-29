@@ -365,12 +365,14 @@ async def main() -> None:
     args = ap.parse_args()
 
     backend = "sqlite" if args.url.startswith("sqlite") else "postgresql"
-    # The admin cases need the admin app tables, and an app import needs a schema file.
-    src = (HERE.parent / "schema.prisma").read_text().replace("BACKEND", backend) + '\nimport "app:monorm-admin" (prefix: "admin_")\n'
-    schema = HERE.parent / "build" / f"schema-{backend}.prisma"
-    schema.parent.mkdir(exist_ok=True)
-    schema.write_text(src)
-    models = monorm.load(schema)
+    # The admin cases need the admin app tables, and an installed app needs a settings file.
+    folder = HERE.parent / "build" / f"python-{backend}"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "schema.prisma").write_text((HERE.parent / "schema.prisma").read_text())
+    (folder / "monorm.toml").write_text(
+        f'[database]\nprovider = "{backend}"\n\n[apps]\nmain = "schema.prisma"\nadmin = "app:monorm-admin"\n'
+    )
+    models = monorm.load(folder / "schema.prisma")
     db = await monorm.connect(args.url, max_connections=1)
     if args.seed:
         await db.drop_tables()

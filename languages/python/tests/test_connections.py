@@ -10,12 +10,12 @@ from artifact_caps import has_extension
 from monorm.hooks import prepare_update
 from blog.models import Post, User
 
-SQLITE = 'datasource db { provider = "sqlite" }\nmodel Item {\n  id Int @id @default(autoincrement())\n}\n'
+SQLITE = 'model Item {\n  id Int @id @default(autoincrement())\n}\n'
 
 
 async def sqlite_db():
     registry = monorm.Registry()
-    monorm.loads(SQLITE, registry=registry)
+    monorm.loads(SQLITE, registry=registry, database={"provider": "sqlite"})
     return await monorm.connect("sqlite://:memory:", registry=registry, default=False)
 
 
@@ -64,7 +64,7 @@ async def test_on_commit_is_dropped_on_rollback_and_runs_at_once_outside_a_trans
 
 async def two_sqlite_files(tmp_path):
     registry = monorm.Registry()
-    Item = monorm.loads(SQLITE, registry=registry)["Item"]
+    Item = monorm.loads(SQLITE, registry=registry, database={"provider": "sqlite"})["Item"]
     dbs = [
         await monorm.connect(f"sqlite://{tmp_path / name}", registry=registry, default=False) for name in ("a.db", "b.db")
     ]
@@ -282,7 +282,7 @@ async def test_a_session_lock_is_refused_when_the_url_has_pgbouncer_true(db):
 
 async def test_a_sqlite_url_refuses_the_pgbouncer_flag():
     registry = monorm.Registry()
-    monorm.loads(SQLITE, registry=registry)
+    monorm.loads(SQLITE, registry=registry, database={"provider": "sqlite"})
     with pytest.raises(monorm.DatabaseError, match="pgbouncer"):
         await monorm.connect("sqlite://:memory:?pgbouncer=true", registry=registry, default=False)
 

@@ -9,17 +9,16 @@ from urllib.parse import urlsplit, urlunsplit
 import pytest
 
 import monorm
+from _settings import settings_toml
 from artifact_caps import has_extension
 
 pytestmark = pytest.mark.skipif(not has_extension("monorm.scope"), reason="requires the scope package")
 
+def database(names):
+    return {"provider": "postgresql", "bypass_roles": [names["admin"]], "scope_role_check": True, "exempt_roles": [names["auditor"]]}
+
+
 SCHEMA = """
-datasource db {{
- provider = "postgresql"
- bypass_roles = ["{admin}"]
- scope_role_check = true
- exempt_roles = ["{auditor}"]
-}}
 model Order {{
  id Int @id @default(autoincrement())
  shop_id Int
@@ -43,7 +42,7 @@ async def world():
     tag = uuid.uuid4().hex[:8]
     names = {k: f"rls_{k}_{tag}" for k in ("app", "admin", "boss", "auditor")}
     registry = monorm.Registry()
-    models = monorm.loads(SCHEMA.format(**names), registry=registry)
+    models = monorm.loads(SCHEMA.format(**names), registry=registry, database=database(names))
     owner = await monorm.connect(os.environ["ORM_TEST_DATABASE_URL"], registry=registry, default=False)
     await owner.drop_tables()
     for role in names.values():
@@ -191,6 +190,7 @@ async def test_the_setting_read_is_one_initplan(world):
 async def test_audit_names_a_dropped_policy_and_a_forced_flag_that_is_off(world, tmp_path):
     owner, _, _, names = world
     (tmp_path / "schema.prisma").write_text(SCHEMA.format(**names))
+    (tmp_path / "monorm.toml").write_text(settings_toml(database(names)))
     env = {**os.environ, "MONORM_DATABASE_URL": os.environ["ORM_TEST_DATABASE_URL"]}
 
     def audit():
@@ -211,6 +211,7 @@ async def test_audit_names_a_dropped_policy_and_a_forced_flag_that_is_off(world,
 async def test_audit_names_a_missing_role_and_a_leftover_hand_written_policy(world, tmp_path):
     owner, _, _, names = world
     (tmp_path / "schema.prisma").write_text(SCHEMA.format(**names))
+    (tmp_path / "monorm.toml").write_text(settings_toml(database(names)))
     env = {**os.environ, "MONORM_DATABASE_URL": os.environ["ORM_TEST_DATABASE_URL"]}
 
     def audit():
@@ -230,9 +231,6 @@ async def test_audit_names_a_missing_role_and_a_leftover_hand_written_policy(wor
 
 
 COMPOSED = """
-datasource db {
- provider = "postgresql"
-}
 model Person {
  id Int @id @default(autoincrement())
  shop_id Int
@@ -250,7 +248,7 @@ model Employee {
 @pytest.mark.skipif(not has_extension("monorm.composition"), reason="requires the monorm.composition package")
 async def test_a_scope_on_the_root_of_a_composed_chain_secures_every_level_table_and_scopes_the_insert():
     registry = monorm.Registry()
-    models = monorm.loads(COMPOSED, registry=registry)
+    models = monorm.loads(COMPOSED, registry=registry, database={"provider": "postgresql"})
     Employee = models["Employee"]
     db = await monorm.connect(os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test"), registry=registry, default=False)
     try:

@@ -5,17 +5,14 @@ import os
 import pytest
 
 import monorm
+from _settings import load_project
 from monorm import admin
 from monorm.adapters import register_field_adapter
 from monorm.errors import ValidationError
 
 PG_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
 
-SCHEMA = """datasource db {
-  provider = "%(provider)s"
-}
-import "app:monorm-admin" (prefix: "admin_")
-
+SCHEMA = """
 model IOrder {
   id     Int          @id @default(autoincrement())
   number String       @unique @db.VarChar(10)
@@ -62,15 +59,14 @@ model IBook {
 }
 """
 
-ORDER = "/admin/api/resources/IOrder"
+ORDER = "/admin/api/resources/main.IOrder"
 SU = {"key": 1, "is_superuser": True}
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
 async def world(request, tmp_path):
-    (tmp_path / "schema.prisma").write_text(SCHEMA % {"provider": request.param})
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry)
+    models = load_project(tmp_path, request.param, SCHEMA, apps=("admin",), registry=registry)
     url = "sqlite://:memory:" if request.param == "sqlite" else PG_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)
@@ -141,8 +137,8 @@ async def test_with_parent_saves_creates_updates_and_deletes_with_the_parent_and
     assert await lines(db, models) == [(1, 1, "S1", 10), (3, 2, "X", 9), (4, 1, "N1", 5)]
     assert (await models["IOrder"].objects.using(db).filter(models["IOrder"].id == 1).first()).status == "paid"
     rows = await audit(db, models)
-    assert [(r.action, r.resource) for r in rows] == [("delete", "IOrderLine"), ("update", "IOrderLine"), ("create", "IOrderLine"), ("update", "IOrder")]
-    assert rows[1].changes["inline"] == "IOrder.lines"
+    assert [(r.action, r.resource) for r in rows] == [("delete", "main.IOrderLine"), ("update", "main.IOrderLine"), ("create", "main.IOrderLine"), ("update", "main.IOrder")]
+    assert rows[1].changes["inline"] == "main.IOrder.lines"
 
 
 async def test_one_refused_row_refuses_the_whole_change_set_and_names_the_row(world):
@@ -171,7 +167,7 @@ async def test_row_mode_saves_each_row_alone_through_the_page_of_the_child_and_p
     assert (await client.post(f"{ORDER}/1/inlines/lines", json={"set": {"sku": "q"}})).status == 404
     assert (await client.delete(f"{ORDER}/1/inlines/notes/{made.id}")).status == 200
     assert sorted(r.body for r in await note.objects.using(db).all()) == ["first", "other"]
-    assert [(r.action, r.resource) for r in await audit(db, models)] == [("create", "INote"), ("update", "INote"), ("delete", "INote")]
+    assert [(r.action, r.resource) for r in await audit(db, models)] == [("create", "main.INote"), ("update", "main.INote"), ("delete", "main.INote")]
 
 
 async def test_the_row_cap_and_the_new_parent_rules_hold_on_the_server(world):
@@ -237,7 +233,7 @@ async def test_an_own_permission_names_the_write_and_an_inline_row_links_to_its_
     registry, db, models = world
     order = {"inlines": [admin.inline(models["IOrderLine"], permission="edit_lines")]}
     site = site_of(registry, models, order)
-    assert "admin.edit_lines" in site.permissions
+    assert "main.edit_lines" in site.permissions
     detail = (await site.test_client(db, user=SU).get(f"{ORDER}/1")).json()
     assert detail["inlines"]["lines"]["link"]
     assert detail["inlines"]["lines"]["rows"][0]["flags"] is not None
@@ -252,7 +248,7 @@ async def test_a_row_write_needs_the_parent_to_take_an_update_its_allow_and_its_
     assert (await client.patch(f"{ORDER}/1/inlines/notes/1", json={"set": {"body": "x"}, "loaded": {"body": "first"}})).status == 403
     assert (await client.delete(f"{ORDER}/1/inlines/notes/1")).status == 403
     assert sorted(r.body for r in await note.objects.using(db).all()) == ["first", "other"]
-    meta = next(r for r in (await client.get("/admin/api/resources")).json()["resources"] if r["name"] == "IOrder")
+    meta = next(r for r in (await client.get("/admin/api/resources")).json()["resources"] if r["name"] == "main.IOrder")
     assert meta["inlines"][0]["ops"] == []
     await order.objects.using(db).filter(order.id == 1).update(status="shipped")
     locked = {"can": {"change": order.status != "shipped"}, "inlines": inlines}
@@ -347,10 +343,10 @@ async def test_a_wrapper_computed_and_search_override_get_their_own_tagged_host_
     wrapper = {"list": {"columns": ["sku", "doubled"], "computed": computed("inline"), "search_with": search("inline_search")}}
     site = site_of(registry, models, {"inlines": [admin.inline(line, page=wrapper)]}, line=page)
     host = site._host()
-    assert sorted(n for n in host if n.startswith("column.IOrderLine")) == ["column.IOrderLine.doubled", "column.IOrderLine@IOrder.IOrderLine.doubled"]
-    assert sorted(n for n in host if n.startswith("search.IOrderLine")) == ["search.IOrderLine", "search.IOrderLine@IOrder.IOrderLine"]
+    assert sorted(n for n in host if n.startswith("column.main.IOrderLine")) == ["column.main.IOrderLine.doubled", "column.main.IOrderLine@main.IOrder.main.IOrderLine.doubled"]
+    assert sorted(n for n in host if n.startswith("search.main.IOrderLine")) == ["search.main.IOrderLine", "search.main.IOrderLine@main.IOrder.main.IOrderLine"]
     client = site.test_client(db, user=SU)
-    assert (await client.get("/admin/api/resources/IOrderLine?q=S")).status == 200
+    assert (await client.get("/admin/api/resources/main.IOrderLine?q=S")).status == 200
     assert (calls["page"], calls["page_search"]) == (1, 1)
     assert (await client.get(f"{ORDER}/1")).status == 200
     assert (calls["inline"], calls["inline_search"]) == (0, 0)
@@ -375,4 +371,4 @@ async def test_a_service_of_the_parent_reads_the_checked_rows_from_ctx_inlines(w
     assert r.status == 200, r.text
     assert seen["inlines"]["lines"] == {"model": "IOrderLine", "create": [{"sku": "N"}], "update": [({"id": 1}, {"qty": 4})], "delete": [{"id": 2}]}
     assert [row[2] for row in await lines(db, models)] == ["S1", "S2", "X", "N"]
-    assert [(r.action, r.resource) for r in await audit(db, models)] == [("update", "IOrder")]
+    assert [(r.action, r.resource) for r in await audit(db, models)] == [("update", "main.IOrder")]

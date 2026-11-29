@@ -35,14 +35,19 @@ crate `monorm-cli`) uses the same crate and needs no Python.
 
 ## SQLite
 
-Set the schema target explicitly; omitting a datasource keeps PostgreSQL as the
-default. See [the SQLite example](../../examples/sqlite/schema.prisma).
+Set the provider in the settings file; omitting `[database]` keeps PostgreSQL as the
+default. See [the SQLite example](../../examples/sqlite/monorm.toml).
+
+```toml
+# monorm.toml
+[database]
+provider = "sqlite"
+
+[apps]
+main = "schema.prisma"
+```
 
 ```prisma
-datasource db {
-  provider = "sqlite"
-}
-
 enum Status {
   draft
   published
@@ -137,7 +142,7 @@ enforces both:
 
 1. **Each attribute is on one line.** The formatter would tear a split `@@trigger(...)`
    apart. Put a long trigger body in a `function` block.
-2. **`"""` strings only appear in top-level blocks** (`function`, `datasource`), never
+2. **`"""` strings only appear in top-level blocks** (`function`), never
    inside a model. Inside a model, write `"...\n..."` on one line.
 
 The parser doesn't depend on the order of `@@` attributes (the formatter puts Prisma's
@@ -147,12 +152,6 @@ own first and ours after them).
 
 ```prisma
 import "extensions/acme.toml" // an extension file (path relative to this file)
-
-datasource db {
-  provider   = "postgresql"
-  url        = env("DATABASE_URL") // accepted and ignored: the URL comes from MONORM_DATABASE_URL
-  extensions = [postgis(schema: "ext", version: "3.4"), uuid_ossp(map: "uuid-ossp")]
-}
 
 function audit_row {
 returns  = trigger
@@ -167,13 +166,16 @@ END;
 }
 ```
 
-* The `datasource` is optional (Postgres is implied), but Prisma's editor wants one.
+* A `datasource` block is an error: "datasource is not a schema block; put provider and the other keys under [database] in <settings file>".
+  The keys live under `[database]` in the settings file:
+  `provider` (`postgresql` by default, or `sqlite`), `url_env` (the variable that holds the URL, `MONORM_DATABASE_URL` by default),
+  and `extensions = [postgis(schema: "ext", version: "3.4"), uuid_ossp(map: "uuid-ossp")]`.
   `extensions` pins where an extension goes and which version; extensions the schema
   uses are added anyway. `map:` gives the real name of one that isn't an identifier.
-* The scope extension reads three more `datasource` keys: `scope_prefix = "tenant"`,
-  `scope_bypass = { setting = "tenant.bypass", value = "on" }` (an object accepts `=` or `:` here)
+* The scope extension reads three more `[database]` keys: `scope_prefix = "tenant"`,
+  `scope_bypass = { setting = "tenant.bypass", value = "on" }`
   and `scope_role_check = true`. See [Scope](../extensions/scope.md).
-* The soft-delete extension reads one more `datasource` key: `hard_delete_setting = "rules.hard_deletion"`,
+* The soft-delete extension reads one more `[database]` key: `hard_delete_setting = "rules.hard_deletion"`,
   a non-empty string. See [The hard delete setting](../extensions/schema-extensions.md#the-hard-delete-setting).
 * `function name { ... }` is a stand-alone SQL function: `returns` (default `trigger`),
   `args` (the SQL argument list, e.g. `"a integer, b text"`), `language` (default
@@ -205,76 +207,61 @@ cause a schema error that names the extension and the unmanaged model. Disable
 the database behavior for that model. Runtime query defaults and filters work
 with unmanaged models.
 
-### Optional schema imports
+### Part files
 
-Prefer a single schema file for an ordinary project. Explicit schema imports are
-available for reusable libraries or a small module that needs its own generated
-models; no directory discovery is required. A schema from an installed package
-needs no path: see [Installed app import](#installed-app-import).
+An app is one entry file listed in `[apps]`, plus the part files that it imports.
+A part file adds models, enums and functions to the app of its importer.
+See [Apps](../guides/apps.md) for the whole model: labels, identities, prefixes, moves and splits.
 
 ```prisma
-// schema.prisma: the main schema
-import "billing/schema.prisma" (prefix: "billing_")
-import "audit/schema.prisma" // prefix is optional
-
-datasource db {
-  provider = "postgresql"
-  extensions = [pg_trgm]
-}
+// orders.prisma: the entry file of app orders
+import "orders_lines.prisma"
 ```
 
 Import paths resolve relative to the file containing them. Only `.prisma` imports
-load schemas; existing `.toml` imports still load extension definitions. Imports
-must be explicit so compilation has one main schema that owns the datasource,
-dialect and extension configuration. Imported schemas cannot declare a datasource
-or import extension definitions; put those settings and definitions in the main
-schema. Imported models can use the main schema's extension types. As usual,
-extension usage is inferred across the complete compiled schema, and the database
-URL comes from the connection API or `MONORM_DATABASE_URL`.
+load schemas; `.toml` imports still load extension definitions. A part file cannot
+import an extension definition or hold an `app settings` block: put those in the
+entry file. The part files compile with the entry file into one app, with one
+migration history. Relations can reference models in another file directly.
+Cycles and repeated imports, including the same file through different paths, are errors.
 
-All imported models, enums and SQL functions compile together, with one migration
-history. Relations can reference models in another file directly. Model and enum
-names must be globally unique; a table prefix does not create a model namespace.
-A prefix is prepended to default table names, explicit `@@map` names and
-`@@renamed_from` table names. Nested imports concatenate their prefixes. Enum type
-names, explicit constraint/index names and raw SQL are preserved; use unique
-explicit names and write raw SQL with the final table names. Cycles and repeated
-imports, including the same file through different paths, are errors.
+Three old forms are errors:
 
-A second service can import the same schema with
-`import "billing/schema.prisma" (prefix: "billing_", managed: false)`. Repeat
-the owning service's prefix so both services use the same table names.
-The option applies to every table model in the import, including nested imports.
-The outermost import that sets `managed` wins. With no import option, the model
-attribute decides, and models default to managed. Set `managed: true` on an import
-to take ownership even when the model declares `@@managed(false)`. The same
-options work with `app:` imports.
+| Old form | Error |
+|---|---|
+| `datasource db { ... }` | `datasource is not a schema block; put provider and the other keys under [database] in monorm.toml` |
+| `import "x.prisma" (prefix: "x_", managed: false)` | ``import options prefix: and managed: are gone; set `prefix` or `managed` in the [apps] entry or in the app settings block of the entry file`` |
+| `import "app:monorm-auth"` | ``import "app:monorm-auth": an import only adds a part file of this app; list the app in [apps], e.g. monorm-auth = "app:monorm-auth"`` |
+| `schema = "schema.prisma"` in the settings file | ``monorm.toml: `schema` is not a setting; list the schema file under [apps], e.g. main = "schema.prisma"`` |
 
-#### Installed app import
+Set `prefix` and `managed` in the `[apps]` entry or in the `app settings` block (see [App settings](../guides/apps.md#app-settings)).
+A table prefix is prepended to default table names, explicit `@@map` names and
+`@@renamed_from` table names. Enum type names, explicit constraint/index names and
+raw SQL are preserved; write raw SQL with the final table names.
 
-`import "app:<name>"` imports the schema of an installed Python or npm package.
-`<name>` is the entry point name in Python (`monorm-auth` for the auth app of the `monorm` wheel) and the bundled name or the package name in Node (`auth` for the auth app of the `monorm` package).
-The Python and Node names of the auth app differ, so one schema file does not serve both languages.
+#### Installed apps
 
-```prisma
-import "app:monorm-auth" (prefix: "auth_")
+An installed Python or npm package lists its schema as an app: `auth = "app:monorm-auth"` under `[apps]`.
+The value after `app:` is the entry point name in Python (`monorm-auth` for the auth app of the `monorm` wheel) and the bundled name or the package name in Node (`auth` for the auth app of the `monorm` package).
+The Python and Node names of the auth app differ, so one settings file does not serve both languages.
+
+```toml
+[apps]
+auth = "app:monorm-auth"
 ```
 
-* The app declares its schema in its package metadata. Without it, the import is an error that names the missing metadata. There is no default file name.
+* The app declares its schema in its package metadata. Without it, the entry is an error that names the missing metadata. There is no default file name.
   * Python: an entry point in the group `monorm.apps`, named like the distribution. The value is `<package>:<schema file>`, for example
     `monorm-auth = "monorm_auth:schema.prisma"` under `[project.entry-points."monorm.apps"]` in `pyproject.toml`.
     `pyproject.toml` accepts only this form and rejects a `/` path. A subpackage is `monorm_auth.db:schema.prisma`.
   * npm: `"monorm": {"app": "./schema.prisma"}` in `package.json`.
+* The entry file of an installed app holds `app settings { label = "<label>" }`. The `[apps]` key must equal the label, and the tables take the prefix `<label>_`.
 * Resolution happens when you run `monorm generate`, `monorm makemigrations` and `monorm migrate`, and in `load(path)` and `Migrations(path)`. It reads package metadata and imports no app code.
-  `loads(source)` has no file, so an app import in it is an error: use `load(path)` or generate the models.
-  The command line finds the app, and the schema loader gets a map from the name to the file. It does not import the app package.
+  `loads(source)` has no file, so it cannot find an installed app: use `load(path)` or generate the models.
   * Python: `importlib.metadata` finds the entry point, and `importlib.util.find_spec` finds the package directory. It works for an editable install (`uv pip install -e`).
-  * Node: from the directory of the importing schema (its real path), it goes up through `node_modules/<name>/package.json`. This resolves an app that only another app depends on under pnpm's strict layout.
+  * Node: from the directory of the settings file (its real path), it goes up through `node_modules/<name>/package.json`. This resolves an app that only another app depends on under pnpm's strict layout.
   * The standalone `monorm` binary does not look for packages. Give it the file: `monorm generate --app monorm-auth=path/to/schema.prisma`. `--app` can repeat; the Python and Node commands add it themselves.
-* An app that is not installed is an error: ``import "app:acme-app": not installed; install the `acme-app` package``. There is no version lock.
-* The rules of an imported schema stay the same: no `datasource`, no extension imports, one migration history, the prefix on table names.
-* An app schema can import another app. The second app is found from the first app's own package.
-  Each file loads once, so an app that two schemas both import is a repeated import and an error (as for relative imports).
+* An app that is not installed is an error: ``[apps]: app `auth` is `app:monorm-auth`, which is not installed; install the `monorm-auth` package``. There is no version lock.
 * The module lookup of `@@query_set` and `@@model_methods` starts from the resolved schema file (see [Query set and model methods](#query-set-and-instance-methods-query_set-model_methods)).
 
 Python generation writes `models.py` and `models.pyi` beside each schema. Keep
@@ -296,10 +283,10 @@ one combined module from the same compiled schema.
 
 #### Apps
 
-An app is a schema import plus a language package.
+An installed app is a schema file plus a language package.
 The schema holds the models.
 The package holds the code that works with them (model methods, query sets, helper functions).
-The package declares where its schema is, so `import "app:<name>"` needs no path.
+The package declares where its schema is, so `auth = "app:monorm-auth"` under `[apps]` needs no path.
 An app has no native code.
 The Python package and the npm package of an app each hold a copy of the schema file.
 Keep the copies equal. The tests of `monorm-auth` check this.
@@ -844,7 +831,7 @@ model User {
 * `@@query_set("UserQueries")` names a query set class. Codegen finds its module `queries`, as `Post.objects` uses it.
 * `@@model_methods("UserMethods")` names a class whose methods go on each instance of the model, for example `user.check_password(raw)`. Codegen finds its module `methods`.
 * Each takes one string, the class name. It is the same in Python and TypeScript.
-* Module lookup. The schema file is in the same package as its code. For `import "app:monorm-auth"` the schema file is the resolved one in the installed package, so the lookup finds `monorm_auth` and `monorm/auth`, not your project.
+* Module lookup. The schema file is in the same package as its code. For `auth = "app:monorm-auth"` in `[apps]` the schema file is the resolved one in the installed package, so the lookup finds `monorm_auth` and `monorm/auth`, not your project.
   * Python: codegen finds the import root above the schema file.
     The import root is the nearest directory that has a `pyproject.toml`, `setup.py` or `setup.cfg` (or `src/` under it, when the schema is there), or a `site-packages` / `dist-packages` directory.
     The module is the dotted path from the import root to the schema directory, then `queries` or `methods`: `monorm_auth.queries:UserQueries` and `monorm_auth.methods:UserMethods`.
@@ -935,7 +922,7 @@ Anything an extension provides pulls it in: a column of its type, an index using
 method or operator class, or a call to one of its functions in a default, check or
 predicate. The next migration then starts with `CREATE EXTENSION IF NOT EXISTS`, and
 the down migration drops it last (with a warning). `extensions = [name(schema:, version:)]`
-in the `datasource` only pins where it goes and which version. Your own extensions are
+under `[database]` in the settings file only pins where it goes and which version. Your own extensions are
 files next to the schema, loaded with `import "extensions/acme.toml"`; their types are used
 as `Unsupported("money(12)")`. Unknown keys in a file are an error.
 
@@ -1028,14 +1015,15 @@ writes (the binary needs `python` / `typescript`, or an `-o` path that tells).
 Settings come from flags (`--schema`, `--dir`, `--url`), else from the first settings file:
 `monorm.toml`, then `[tool.monorm]` in `pyproject.toml`, then the `"monorm"` key of `package.json`, as ruff does.
 The files are not merged: the first file that holds settings wins.
-The keys are `schema` and `migrations`, and `query_sets` and `model_methods` for `generate`
+The keys are `[database]` (`provider`, `url_env`, `extensions` and the extension keys), `[apps]` (the label and the entry file of each app), `migrations`, and `query_sets` and `model_methods` for `generate`
 (`querySets` and `modelMethods` in `package.json`; the other spelling is an error).
 Other sections, such as `[admin]`, belong to their owner and use the same lookup.
 A wrong key type is an error that names the file and the key.
 The `query_sets` and `model_methods` tables come from the winning file for every language, so a project with Python and TypeScript code keeps one settings file per language directory.
 The lookup reads the working directory only.
-The URL comes from `MONORM_DATABASE_URL`.
-`monorm init` writes a `monorm.toml` with the default `schema` and `migrations`.
+The URL comes from the variable that `url_env` names (`MONORM_DATABASE_URL` by default).
+A `schema` key is an error: list the schema file under `[apps]`. `--schema FILE` makes a project of that one file.
+`monorm init` writes a `monorm.toml` with `[database]`, `[apps]` and `migrations`.
 `monorm pull` prints the `[database]` table of the database it read; put it in the settings file.
 `migrations` is a directory name, or a table `{ dir = "migrations", online = true, name = "{number}_{slug}" }`.
 Exit codes: 0 success, 1 failure (including

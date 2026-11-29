@@ -11,10 +11,7 @@ import monorm
 from monorm import debug
 from blog.models import Comment, Post, User
 
-SOURCE = """datasource db {
-  provider = "sqlite"
-}
-model Person {
+SOURCE = """model Person {
   id        Int        @id
   name      String     @unique
   customers Customer[]
@@ -30,7 +27,7 @@ model Customer {
 @pytest.fixture
 async def shop():
     registry = monorm.Registry()
-    models = monorm.loads(SOURCE, registry=registry)
+    models = monorm.loads(SOURCE, registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()
     Person, Customer = models["Person"], models["Customer"]

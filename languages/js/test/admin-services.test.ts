@@ -1,4 +1,5 @@
 // Admin writes through the bridge: host behavior, the protected opt-in, services, `ctx`, inputs and `log`, on PostgreSQL and SQLite.
+import { writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,11 +14,7 @@ import { allowWrites } from "../src/index.js";
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 const PROVIDERS = ["sqlite", "postgres"] as const;
 
-const SCHEMA = (provider: string) => `datasource db {
-  provider = "${provider}"
-}
-import "app:admin" (prefix: "admin_")
-
+const SCHEMA = (provider: string) => `
 model SNote {
   id    Int    @id @default(autoincrement())
   owner Int    @default(1)
@@ -62,7 +59,7 @@ async function world(provider: (typeof PROVIDERS)[number], run: (w: World) => Pr
   writeFileSync(join(dir, "package.json"), "{}");
   writeFileSync(join(dir, "schema.prisma"), SCHEMA(provider));
   const registry = new Registry();
-  const models = load(join(dir, "schema.prisma"), { registry }) as unknown as Record<string, Loose>;
+  const models = load(writeSettings(dir, ["admin"]), { database: { provider: provider }, registry }) as unknown as Record<string, Loose>;
   let db: Database;
   try {
     db = await connect(provider === "sqlite" ? "sqlite://:memory:" : PG_URL, { registry, default: false });

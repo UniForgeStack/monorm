@@ -14,8 +14,8 @@ model Line {
 "#;
 
 fn compile(dialect: Dialect) -> monorm_core::schema::Schema {
-    let source = if dialect == Dialect::Sqlite { format!("datasource db {{\n provider = \"sqlite\"\n}}\n{SOURCE}") } else { SOURCE.to_owned() };
-    dsl::check(dsl::compile(&source, None).unwrap()).unwrap().1
+    let database = if dialect == Dialect::Sqlite { "provider = \"sqlite\"" } else { "provider = \"postgresql\"" };
+    dsl::check(dsl::compile_with_database(SOURCE, database).unwrap()).unwrap().1
 }
 
 fn names(fields: &[&str]) -> Vec<String> { fields.iter().map(|f| (*f).to_owned()).collect() }

@@ -24,8 +24,8 @@ from monorm import func
 HERE = Path(__file__).resolve().parent / "demo"
 
 
-def schema(name: str, provider: str) -> str:
-    return f'datasource db {{\n  provider = "{provider}"\n}}\n' + (HERE / f"{name}.prisma").read_text()
+def schema(name: str) -> str:
+    return (HERE / f"{name}.prisma").read_text()
 
 
 async def section(
@@ -39,7 +39,7 @@ async def section(
     provider = "sqlite" if url.startswith("sqlite:") else "postgresql"
     registry = monorm.Registry()
     try:
-        models = load(provider, registry) if load else monorm.loads(schema(name, provider), registry=registry)
+        models = load(provider, registry) if load else monorm.loads(schema(name), registry=registry, database={"provider": provider})
     except monorm.SchemaError as e:
         # An extension attribute, or the extension type `Generic`, on a build without it.
         if "not compiled into this artifact" not in str(e) and "extension" not in str(e):
@@ -213,9 +213,9 @@ def load_generic(provider: str, registry: monorm.Registry) -> dict[str, Any]:
     # Identities live next to the schema; the demo copies both to a scratch directory.
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "schema.prisma"
-        path.write_text(schema("generic-relations", provider))
+        path.write_text(schema("generic-relations"))
         shutil.copy(HERE / "generic-relations.identities.json", Path(directory) / "monorm.identities.json")
-        return monorm.load(path, registry=registry)
+        return monorm.load(path, registry=registry, database={"provider": provider})
 
 
 async def generic_relations(db: monorm.Database, m: dict[str, Any]) -> None:

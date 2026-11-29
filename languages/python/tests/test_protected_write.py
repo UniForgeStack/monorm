@@ -7,10 +7,7 @@ import monorm
 from artifact_caps import has_extension
 
 
-SOURCE = """datasource db {
-  provider = "sqlite"
-}
-model Post {
+SOURCE = """model Post {
   id    Int       @id
   title String
   tags  Tag[]     @relation(through: PostTag)
@@ -38,7 +35,7 @@ model PostTag {
 @pytest.fixture
 async def blog():
     registry = monorm.Registry()
-    models = monorm.loads(SOURCE, registry=registry)
+    models = monorm.loads(SOURCE, registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()
     yield models, db
@@ -138,20 +135,20 @@ async def test_the_scope_follows_async_work_and_reads_and_raw_sql_are_unchanged(
 def test_protected_write_creates_no_ddl_change():
     def ddl(source):
         registry = monorm.Registry()
-        monorm.loads(source, registry=registry)
+        monorm.loads(source, registry=registry, database={"provider": "postgresql"})
         schema = registry.prepare()
         return schema.ddl()
 
     assert ddl(SOURCE) == ddl(SOURCE.replace("@@write_rules.protect(layer: app)", ""))
     with pytest.raises(monorm.SchemaError, match=r"@@write_rules\.protect\(layer: app\)"):
-        monorm.loads(SOURCE.replace("@@write_rules.protect(layer: app)", "@@protected_write", 1), registry=monorm.Registry())
+        monorm.loads(SOURCE.replace("@@write_rules.protect(layer: app)", "@@protected_write", 1), registry=monorm.Registry(), database={"provider": "sqlite"})
 
 
 @pytest.mark.skipif(not has_extension("monorm.proxy"), reason="requires the monorm-proxy package")
 async def test_a_proxy_writes_the_table_of_its_protected_root():
     source = SOURCE + "model Draft {\n  @@proxy.of(Post)\n}\n"
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": "sqlite"})
     Post, Draft = models["Post"], models["Draft"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
@@ -171,16 +168,13 @@ async def test_a_proxy_writes_the_table_of_its_protected_root():
         monorm.loads(
             SOURCE.replace("  @@write_rules.protect(layer: app)\n", "", 1)
             + "model Draft {\n  @@proxy.of(Post)\n  @@write_rules.protect(layer: app)\n}\n",
-            registry=monorm.Registry(),
+            registry=monorm.Registry(), database={"provider": "sqlite"},
         )
 
 
 @pytest.mark.skipif(not has_extension("monorm.composition"), reason="requires the monorm.composition package")
 async def test_a_composed_write_also_writes_its_protected_parent():
-    source = """datasource db {
-  provider = "sqlite"
-}
-model Person {
+    source = """model Person {
   id   Int    @id @default(autoincrement())
   name String
   @@write_rules.protect(layer: app)
@@ -191,7 +185,7 @@ model Employee {
 }
 """
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": "sqlite"})
     Person, Employee = models["Person"], models["Employee"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:
@@ -257,9 +251,9 @@ async def rules_world(request):
     url = os.environ.get("ORM_TEST_DATABASE_URL") if postgres else "sqlite://:memory:"
     if url is None:
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
-    roles = '\n  bypass_roles = ["postgres"]' if postgres else ""
+    roles = {"bypass_roles": ["postgres"]} if postgres else {}
     registry = monorm.Registry()
-    models = monorm.loads(f'datasource db {{\n  provider = "{request.param}"{roles}\n}}\n{RULES}', registry=registry)
+    models = monorm.loads(RULES, registry=registry, database={"provider": request.param, **roles})
     db = await monorm.connect(url, registry=registry, default=False)
     await db.drop_tables()
     await db.create_tables()

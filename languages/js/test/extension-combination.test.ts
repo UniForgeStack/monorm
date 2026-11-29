@@ -46,7 +46,7 @@ const urlOf = (provider: string) => (provider === "sqlite" ? "sqlite://:memory:"
 
 async function withWorld(provider: string, body: (db: Database, models: Record<string, Any>) => Promise<void>): Promise<void> {
   const registry = new Registry();
-  const models = loads(`datasource db {\n  provider = "${provider}"\n}\n${SCHEMA}`, { registry }) as Record<string, Any>;
+  const models = loads(`${SCHEMA}`, { database: { provider: provider }, registry }) as Record<string, Any>;
   const db = await connect(urlOf(provider), { registry, default: false });
   await db.dropTables();
   await db.createTables();

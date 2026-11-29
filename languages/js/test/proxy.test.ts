@@ -16,7 +16,7 @@ const warningChild = (dialect: string) => `
 import { readFileSync } from "node:fs";
 import { connect, loads, Registry } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "..", "src", "index.js")).href)};
 const registry = new Registry();
-const models = loads((${JSON.stringify(dialect)} === "sqlite" ? 'datasource db { provider = "sqlite" }\\n' : "") + readFileSync(process.argv[2], "utf8"), { registry });
+const models = loads((${JSON.stringify(dialect)} === "sqlite" ? '\\n' : "") + readFileSync(process.argv[2], "utf8"), { database: { provider: "sqlite" }, registry });
 const { User, Active, Post } = models;
 const db = await connect(process.env.CHILD_URL, { registry, default: false });
 await db.createTables();
@@ -37,8 +37,8 @@ for (const dialect of ["sqlite", "postgres"]) {
   // case: proxy::proxy_warning_rows_defaults_writes_and_relation_targets
   test(`proxy rows, client defaults, writes and relation targets (${dialect})`, { skip: !enabled }, async () => {
     const registry = new Registry();
-    const models = loads((dialect === "sqlite" ? 'datasource db { provider = "sqlite" }\n' : "") + source, { registry });
-    assert.throws(() => loads(source.replace("references: [id]", "references: [missing]"), { registry: new Registry() }), /:\d+:\d+: relation \w+\.\w+: \w+ has no field missing after extension lowering/);
+    const models = loads((dialect === "sqlite" ? '' : "") + source, { database: { provider: "sqlite" }, registry });
+    assert.throws(() => loads(source.replace("references: [id]", "references: [missing]"), { database: { provider: "sqlite" }, registry: new Registry() }), /:\d+:\d+: relation \w+\.\w+: \w+ has no field missing after extension lowering/);
     const User = models.User as Dynamic, Active = models.Active as Dynamic, Post = models.Post as Dynamic;
     const name = Active._meta.fields.get("name")!;
     assert.ok(!name.hasServerValue && name.hasInsertDefault);
@@ -102,7 +102,7 @@ model Named {
 for (const dialect of ["sqlite", "postgres"]) {
   test(`omitted proxy fields are not part of the model (${dialect})`, { skip: !enabled }, async () => {
     const registry = new Registry();
-    const models = loads((dialect === "sqlite" ? 'datasource db { provider = "sqlite" }\n' : "") + fieldsSource, { registry });
+    const models = loads((dialect === "sqlite" ? '' : "") + fieldsSource, { database: { provider: "sqlite" }, registry });
     const Member = models.Member!, Current = models.Current!, Named = models.Named!;
     assert.deepEqual([...Current._meta.fields.keys()], ["id", "name"]);
     assert.deepEqual([...Named._meta.fields.keys()], ["id", "name"]);
@@ -131,7 +131,7 @@ test("proxy field rules fail at definition", { skip: !enabled }, () => {
     ['@@proxy.nonNull("legacy")', /proxy\.nonNull/],
   ];
   for (const [attribute, message] of cases) {
-    assert.throws(() => loads(fieldsSource.replace('@@proxy.fields(exclude: ["legacy", "status"])', attribute), { registry: new Registry() }), message);
+    assert.throws(() => loads(fieldsSource.replace('@@proxy.fields(exclude: ["legacy", "status"])', attribute), { database: { provider: "sqlite" }, registry: new Registry() }), message);
   }
 });
 
@@ -151,7 +151,7 @@ const rolesEnabled = hasExtension("monorm.proxy", "monorm.soft-delete", "monorm.
 for (const dialect of ["sqlite", "postgres"]) {
   test(`a proxy takes the roles of its root (${dialect})`, { skip: !rolesEnabled }, async () => {
     const registry = new Registry();
-    const models = loads((dialect === "sqlite" ? 'datasource db { provider = "sqlite" }\n' : "") + rolesSource, { registry });
+    const models = loads((dialect === "sqlite" ? '' : "") + rolesSource, { database: { provider: "sqlite" }, registry });
     const Doc = models.Doc! as any, Draft = models.Draft! as any;
     const url = dialect === "sqlite" ? "sqlite://:memory:" : process.env.ORM_TEST_DATABASE_URL ?? "postgres://postgres:postgres@localhost/orm_test";
     const db = await connect(url, { registry, default: false });
@@ -169,7 +169,7 @@ for (const dialect of ["sqlite", "postgres"]) {
 
 test("a proxy must keep the soft-delete field", { skip: !hasExtension("monorm.proxy", "monorm.soft-delete") }, () => {
   const bad = rolesSource.replace("@@proxy.of(Doc)", '@@proxy.of(Doc)\n  @@proxy.fields(exclude: ["deleted"])');
-  assert.throws(() => loads(bad, { registry: new Registry() }), /proxy must keep the soft-delete field deleted/);
+  assert.throws(() => loads(bad, { database: { provider: "sqlite" }, registry: new Registry() }), /proxy must keep the soft-delete field deleted/);
 });
 
 const defaultsSource = `
@@ -190,7 +190,7 @@ for (const dialect of ["sqlite", "postgres"]) {
   // case: proxy::proxy_with_query_defaults_is_a_filtered_view
   test(`a proxy with query defaults is a filtered view (${dialect})`, { skip: !hasExtension("monorm.proxy", "monorm.query-defaults") }, async () => {
     const registry = new Registry();
-    const models = loads((dialect === "sqlite" ? 'datasource db { provider = "sqlite" }\n' : "") + defaultsSource, { registry });
+    const models = loads((dialect === "sqlite" ? '' : "") + defaultsSource, { database: { provider: "sqlite" }, registry });
     const Member = models.Member! as any, Active = models.ActiveMember! as any;
     const url = dialect === "sqlite" ? "sqlite://:memory:" : process.env.ORM_TEST_DATABASE_URL ?? "postgres://postgres:postgres@localhost/orm_test";
     const db = await connect(url, { registry, default: false });

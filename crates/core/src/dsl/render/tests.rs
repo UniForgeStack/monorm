@@ -2,19 +2,18 @@
 
 use crate::ir::{ConstraintIr, SchemaIr};
 
-const PG: &str = "datasource db {\n  provider = \"postgresql\"\n}\n";
-const LITE: &str = "datasource db {\n  provider = \"sqlite\"\n}\n";
+use super::super::test_support::{compile, compile_project, LITE, PG};
 
-fn schema(datasource: &str, attrs: &str) -> String {
+fn schema(attrs: &str) -> String {
     format!(
-        "{datasource}enum Status {{\n  open\n  closed\n  @@storage(text)\n}}\n\
+        "enum Status {{\n  open\n  closed\n  @@storage(text)\n}}\n\
          model Item {{\n  id Int @id\n  price Int\n  qty Int\n  name String\n  email String\n  active Boolean\n  note String?\n  status Status\n  \
          total Int @map(\"Total Amount\")\n  starts DateTime\n  ends DateTime\n{attrs}\n}}\n"
     )
 }
 
 fn lower(datasource: &str, attrs: &str) -> Result<SchemaIr, String> {
-    super::super::compile(&schema(datasource, attrs), None)
+    compile(&schema(attrs), datasource)
 }
 
 fn check_sql(datasource: &str, expr: &str) -> Result<String, String> {
@@ -93,7 +92,7 @@ fn a_column_named_like_a_reserved_word_is_quoted() {
     let checks: String = words.iter().map(|w| format!("  @@check({w} > 0)\n")).collect();
     let expected: Vec<String> = words.iter().map(|w| format!("\"{w}\" > 0")).collect();
     for datasource in [PG, LITE] {
-        let ir = super::super::compile(&format!("{datasource}model Word {{\n  id Int @id\n{fields}{checks}}}\n"), None).unwrap();
+        let ir = compile(&format!("model Word {{\n  id Int @id\n{fields}{checks}}}\n"), datasource).unwrap();
         let texts: Vec<&str> = ir.models[0]
             .constraints
             .iter()
@@ -108,7 +107,7 @@ fn a_column_named_like_a_reserved_word_is_quoted() {
 
 fn typed_sql(datasource: &str, expr: &str) -> Result<String, String> {
     let model = format!("model Ev {{\n  id Int @id\n  seen_at DateTime\n  born DateTime @db.Date\n  at DateTime @db.Time\n  uid String @db.Uuid\n  label String\n  @@check({expr})\n}}\n");
-    match &super::super::compile(&format!("{datasource}{model}"), None)?.models[0].constraints[..] {
+    match &compile(&model, datasource)?.models[0].constraints[..] {
         [ConstraintIr::Check { expr, .. }] => Ok(expr.clone()),
         other => panic!("one check expected, found {other:?}"),
     }
@@ -154,12 +153,10 @@ fn a_typed_literal_takes_the_stored_text_form_on_sqlite() {
 #[test]
 fn field_check_and_filters_lower() {
     for (datasource, boolean) in [(PG, "TRUE"), (LITE, "1")] {
-        let ir = super::super::compile(
-            &format!(
-                "{datasource}model Item {{\n  id Int @id\n  price Int @check(price > 0)\n  active Boolean\n  email String\n  \
-                 @@index([email], where: active == true)\n  @@index([lower(email), price(sort: Desc)], unique: true)\n}}\n"
-            ),
-            None,
+        let ir = compile(
+            "model Item {\n  id Int @id\n  price Int @check(price > 0)\n  active Boolean\n  email String\n  \
+             @@index([email], where: active == true)\n  @@index([lower(email), price(sort: Desc)], unique: true)\n}\n",
+            datasource,
         )
         .unwrap();
         let model = &ir.models[0];
@@ -197,8 +194,8 @@ fn native_index_key_and_filter_lower() {
 
 #[test]
 fn partition_blocks_keep_text_and_reject_native_expressions() {
-    let base = "datasource db {\n  provider = \"postgresql\"\n}\nmodel Ev {\n  id Int\n  kind String\n  amount Int\n  @@id([id, kind])\n  @@partition(list: [kind])\n}\n";
-    let with = |check: &str| super::super::compile_project(&format!("{base}partition ev_a {{\n of = Ev\n values = [\"a\"]\n @@check({check})\n}}\n"), None);
+    let base = "model Ev {\n  id Int\n  kind String\n  amount Int\n  @@id([id, kind])\n  @@partition(list: [kind])\n}\n";
+    let with = |check: &str| compile_project(&format!("{base}partition ev_a {{\n of = Ev\n values = [\"a\"]\n @@check({check})\n}}\n"), PG);
     let project = with("\"amount > 0\"").unwrap();
     assert!(project.warnings.is_empty(), "{:?}", project.warnings);
     assert!(with("raw(\"amount > 0\")").unwrap().warnings.is_empty());
@@ -208,14 +205,14 @@ fn partition_blocks_keep_text_and_reject_native_expressions() {
 
 #[test]
 fn a_plain_string_warns_and_raw_does_not() {
-    let project = |attrs: &str| super::super::compile_project(&schema(PG, attrs), None).unwrap();
+    let project = |attrs: &str| compile_project(&schema(attrs), PG).unwrap();
     let plain = project("  @@check(\"price > 0\")\n  @@index([name], where: \"active\")");
     assert_eq!(plain.warnings.len(), 2, "{:?}", plain.warnings);
     assert!(plain.warnings.iter().all(|w| w.message.contains("raw(")), "{:?}", plain.warnings);
-    // The check is on schema line 21, the index filter on line 22, and the warning marks the value.
-    assert_eq!((plain.warnings[0].span.line, plain.warnings[0].span.column), (21, 11));
+    // The check is on schema line 18, the index filter on line 19, and the warning marks the value.
+    assert_eq!((plain.warnings[0].span.line, plain.warnings[0].span.column), (18, 11));
     assert_eq!(plain.warnings[0].span.len as usize, "\"price > 0\"".len());
-    assert_eq!(plain.warnings[1].span.line, 22);
+    assert_eq!(plain.warnings[1].span.line, 19);
     let ir = &plain.ir.models[0];
     assert!(matches!(&ir.constraints[0], ConstraintIr::Check { expr, .. } if expr == "price > 0"));
     assert_eq!(ir.indexes[0].where_.as_deref(), Some("active"));
@@ -249,17 +246,17 @@ fn the_op_option_belongs_to_exclusions_and_the_messages_say_exclusion() {
 
 #[test]
 fn a_where_argument_warns_at_the_extent_of_its_value() {
-    let project = super::super::compile_project(&schema(PG, "  @@index([name], where: \"active\")"), None).unwrap();
+    let project = compile_project(&schema("  @@index([name], where: \"active\")"), PG).unwrap();
     let warning = &project.warnings[0];
-    assert_eq!((warning.span.line, warning.span.column, warning.span.len), (21, 26, "\"active\"".len() as u32));
+    assert_eq!((warning.span.line, warning.span.column, warning.span.len), (18, 26, "\"active\"".len() as u32));
     assert!(!warning.message.contains("::"), "{}", warning.message);
 }
 
 #[test]
 fn a_type_member_check_stays_text() {
-    let src = |check: &str| format!("{PG}type Addr {{\n  zip Int @check({check})\n}}\nmodel Shop {{\n  id Int @id\n  addr Addr\n}}\n");
-    let project = super::super::compile_project(&src("\"{} > 0\""), None).unwrap();
+    let src = |check: &str| format!("type Addr {{\n  zip Int @check({check})\n}}\nmodel Shop {{\n  id Int @id\n  addr Addr\n}}\n");
+    let project = compile_project(&src("\"{} > 0\""), PG).unwrap();
     assert!(project.warnings.is_empty(), "{:?}", project.warnings);
-    let message = super::super::compile_project(&src("{} > 0"), None).err().unwrap();
+    let message = compile_project(&src("{} > 0"), PG).err().unwrap();
     assert!(message.contains("raw("), "{message}");
 }

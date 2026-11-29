@@ -3,16 +3,12 @@
 import pytest
 
 import monorm
+from _settings import load_project
 from monorm import admin
 
-API = "/admin/api/resources/Note"
+API = "/admin/api/resources/main.Note"
 ROOT = {"is_superuser": True, "key": 1}
-SCHEMA = """datasource db {
-  provider = "sqlite"
-}
-import "app:monorm-auth" (prefix: "auth_")
-import "app:monorm-admin" (prefix: "admin_")
-
+SCHEMA = """
 model Note {
   id    Int @id
   title String
@@ -22,9 +18,8 @@ model Note {
 
 @pytest.fixture
 async def world(tmp_path):
-    (tmp_path / "schema.prisma").write_text(SCHEMA)
     registry = monorm.Registry()
-    models = monorm.load(tmp_path / "schema.prisma", registry=registry)
+    models = load_project(tmp_path, "sqlite", SCHEMA, registry=registry)
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     await db.create_tables()
     await models["Note"].objects.using(db).insert_many([{"id": 1, "title": "Alpha"}, {"id": 2, "title": "Beta"}])

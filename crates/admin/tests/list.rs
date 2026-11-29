@@ -1,4 +1,5 @@
 //! The list planner on a real database: statements, keyset pages, JSON types.
+mod common;
 use std::sync::Arc;
 
 use monorm_admin::Site;
@@ -8,10 +9,6 @@ use monorm_engine::trace::{self, Trace};
 use serde_json::{json, Value};
 
 const SOURCE: &str = r#"
-datasource db {
-  provider = "sqlite"
-}
-
 enum Level {
   low  @value(1)
   high @value(10)
@@ -69,7 +66,7 @@ model Shop {
 "#;
 
 fn schema() -> Arc<Schema> {
-    Arc::new(dsl::check(dsl::compile(SOURCE, None).unwrap()).unwrap().1)
+    Arc::new(dsl::check(dsl::compile_with_database(SOURCE, common::SQLITE).unwrap()).unwrap().1)
 }
 
 async fn database() -> Arc<dyn Executor> {

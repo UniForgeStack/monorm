@@ -1,4 +1,4 @@
-// Generated from schema.sqlite.prisma by `monorm generate typescript`. Do not edit.
+// Generated from schema.prisma by `monorm generate typescript`. Do not edit.
 //
 // The models are built at runtime from the compiled schema below; the declarations
 // give them their static types. Per model: the row type (`User`), the shapes insert /
@@ -32,7 +32,7 @@ const SCHEMA: SchemaIR = {
     "field_type":"Bytes?",
     "arguments":{},
     "positional":["acme.Note"],
-    "location":{"file":"schema.sqlite.prisma","line":7,"column":15},
+    "location":{"file":"schema.prisma","line":3,"column":15},
     "lowered":true
    }
   ],

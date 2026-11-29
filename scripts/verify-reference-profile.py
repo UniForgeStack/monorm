@@ -13,10 +13,10 @@ assert available is expected
 assert ("monorm._references" in sys.modules) is expected
 registry = monorm.Registry()
 m = monorm.loads(
-    """datasource db {\n provider = "sqlite"\n}
-model Parent {\n id Int @id\n children Child[]\n}
+    """model Parent {\n id Int @id\n children Child[]\n}
 model Child {\n id Int @id\n parent_id Int\n parent Parent @relation(fields: [parent_id], references: [id])\n}""",
     registry=registry,
+    database={"provider": "sqlite"},
 )
 assert hasattr(m["Child"], "load")
 assert not hasattr(m["Child"], "load_parent")

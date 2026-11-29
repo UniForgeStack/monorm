@@ -1,4 +1,5 @@
 //! Filters, computed and aggregate columns and to-many tabs on a real database.
+mod common;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -9,10 +10,6 @@ use monorm_engine::trace::{self, Trace};
 use serde_json::{json, Value};
 
 const SOURCE: &str = r#"
-datasource db {
-  provider = "sqlite"
-}
-
 enum Level {
   low  @value(1)
   high @value(10)
@@ -44,7 +41,7 @@ model Comment {
 "#;
 
 fn schema() -> Arc<Schema> {
-    Arc::new(dsl::check(dsl::compile(SOURCE, None).unwrap()).unwrap().1)
+    Arc::new(dsl::check(dsl::compile_with_database(SOURCE, common::SQLITE).unwrap()).unwrap().1)
 }
 
 async fn database() -> Arc<dyn Executor> {
@@ -310,7 +307,7 @@ async fn a_to_many_tab_lists_the_children_of_one_record_with_the_child_list_feat
 
 /// The schema of `SOURCE` where `Author.comments` and `Comment.author` carry a fixed condition, as an extension defines them.
 fn conditioned() -> Arc<Schema> {
-    let mut ir = dsl::compile(SOURCE, None).unwrap();
+    let mut ir = dsl::compile_with_database(SOURCE, common::SQLITE).unwrap();
     let condition = |side, field: &str| serde_json::from_value(json!({"side": side, "field": field, "value": 1})).unwrap();
     let relation = |model: &str, name: &str, ir: &mut monorm_core::ir::SchemaIr, side, field: &str| {
         let m = ir.models.iter_mut().find(|m| m.name == model).unwrap();
@@ -368,10 +365,6 @@ async fn the_filters_bind_their_types_on_postgres() {
         return;
     };
     let source = r#"
-datasource db {
-  provider = "postgresql"
-}
-
 enum Mood {
   calm
   tense
@@ -396,7 +389,7 @@ model FComment {
   @@map("f_comments")
 }
 "#;
-    let schema = Arc::new(dsl::check(dsl::compile(source, None).unwrap()).unwrap().1);
+    let schema = Arc::new(dsl::check(dsl::compile_with_database(source, common::PG).unwrap()).unwrap().1);
     let conn = db::connect(&url, 2).await.unwrap();
     conn.batch("DROP TABLE IF EXISTS f_comments; DROP TABLE IF EXISTS f_authors; DROP TYPE IF EXISTS mood".into()).await.unwrap();
     for step in migrate::plan(&schema, &Default::default()).unwrap().up {
@@ -477,10 +470,6 @@ async fn the_sql_of_a_related_filter_and_an_aggregate_has_the_subquery_and_binds
 #[test]
 fn a_pattern_ops_index_serves_a_prefix_search_but_not_a_sort() {
     let source = r#"
-datasource db {
-  provider = "postgresql"
-}
-
 model Pattern {
   id   Int    @id
   name String
@@ -495,7 +484,7 @@ model Plain {
   @@map("plains")
 }
 "#;
-    let schema = Arc::new(dsl::check(dsl::compile(source, None).unwrap()).unwrap().1);
+    let schema = Arc::new(dsl::check(dsl::compile_with_database(source, common::PG).unwrap()).unwrap().1);
     let resources: Vec<Value> = ["Pattern", "Plain"].iter().map(|m| json!({"model": m, "list": {"columns": ["name"], "search": ["name"], "sortable": ["name"]}})).collect();
     let config = json!({ "resources": resources });
     let site = Site::build(schema, &config.to_string()).unwrap();
@@ -510,10 +499,6 @@ async fn a_prefix_search_on_a_plain_btree_warns_from_the_catalog() {
         return;
     };
     let source = r#"
-datasource db {
-  provider = "postgresql"
-}
-
 model CPlain {
   id   Int    @id
   name String @unique
@@ -533,7 +518,7 @@ model CCollated {
   @@map("c_collated")
 }
 "#;
-    let schema = Arc::new(dsl::check(dsl::compile(source, None).unwrap()).unwrap().1);
+    let schema = Arc::new(dsl::check(dsl::compile_with_database(source, common::PG).unwrap()).unwrap().1);
     let conn = db::connect(&url, 2).await.unwrap();
     conn.batch("DROP TABLE IF EXISTS c_plain; DROP TABLE IF EXISTS c_pattern; DROP TABLE IF EXISTS c_collated".into()).await.unwrap();
     for step in migrate::plan(&schema, &Default::default()).unwrap().up {
@@ -562,10 +547,6 @@ async fn the_catalog_check_reads_the_collation_of_the_index() {
         return;
     };
     let source = r#"
-datasource db {
-  provider = "postgresql"
-}
-
 model CIndexC {
   id   Int    @id
   name String
@@ -580,7 +561,7 @@ model CIndexOther {
   @@map("c_index_other")
 }
 "#;
-    let schema = Arc::new(dsl::check(dsl::compile(source, None).unwrap()).unwrap().1);
+    let schema = Arc::new(dsl::check(dsl::compile_with_database(source, common::PG).unwrap()).unwrap().1);
     let conn = db::connect(&url, 2).await.unwrap();
     conn.batch("DROP TABLE IF EXISTS c_index_c; DROP TABLE IF EXISTS c_index_other".into()).await.unwrap();
     for step in migrate::plan(&schema, &Default::default()).unwrap().up {

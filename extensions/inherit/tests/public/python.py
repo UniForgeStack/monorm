@@ -12,7 +12,7 @@ FIXTURE = ROOT.joinpath("fixtures/schema.prisma").read_text()
 
 async def run(provider: str, url: str) -> None:
     registry = monorm.Registry()
-    models = monorm.loads(FIXTURE.replace('"sqlite"', f'"{provider}"'), registry=registry)
+    models = monorm.loads(FIXTURE, database={"provider": provider}, registry=registry)
     assert sorted(models) == ["Admin", "AdminTeam", "MyUser", "Role", "Team", "UserTeam"], sorted(models)
     MyUser, Admin, Role = models["MyUser"], models["Admin"], models["Role"]
     Team, UserTeam, AdminTeam = models["Team"], models["UserTeam"], models["AdminTeam"]

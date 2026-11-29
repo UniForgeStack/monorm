@@ -24,8 +24,6 @@
 "apps::the_admin_reads_the_installed_app_that_no_module_imported" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
 "apps::the_registry_is_whole_after_connect" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
 "apps::two_apps_with_one_model_name_work_together" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
-"apps::dash_o_names_the_module_of_the_one_app_that_has_models" = "add-ts: the TypeScript rule is the reference; its test for an installed app only comes with the next TypeScript apps job"
-"admin_init::admin_init_imports_the_models_of_an_installed_app_from_its_own_module" = "add-ts: the TypeScript scaffold is not changed here; its twin comes with the TypeScript apps job"
 # languages/python/tests/test_db_duration_arith.py
 "db_duration_arith::a_datetime_parameter_on_the_left_of_a_subtraction" = "one-language: a parameter has no arithmetic methods in TypeScript, so `param() - column` cannot be written; the engine test db_duration_arith covers it"
 # languages/python/tests/test_bytes.py
@@ -50,7 +48,7 @@
 "admin_services::a_service_object_with_an_async_call_is_not_sync_and_the_log_reads_one_key_rule_of_a_user" = "one-language: Python-only: the sync test of a service function; a TypeScript service is always async"
 # languages/python/tests/test_admin_list_edit.py
 "admin_list_edit::a_threaded_sync_service_writes_in_the_save_transaction_and_a_later_failure_rolls_it_back" = "one-language: Python-only: a sync service runs in a thread; a TypeScript service is always async"
-# languages/python/tests/test_app_imports.py
+# languages/python/tests/test_installed_apps.py
 # languages/python/tests/test_bound_reads.py
 # languages/python/tests/test_bound_writes.py
 # languages/python/tests/test_chain_alias.py
@@ -237,9 +235,8 @@
 [typescript-only.ids]
 # languages/js/test/partial-instances.test.ts
 "partial_instances::delete_on_a_loaded_field_of_a_partial_instance_reads_undefined_like_a_whole_instance" = "one-language: TypeScript-only: Python has no `delete` of a property"
-# languages/js/test/app-imports.test.ts
-"app_imports::an_app_that_only_another_app_depends_on_resolves_in_pnpm_s_strict_layout" = "one-language: TypeScript-only: pnpm's strict node_modules layout"
-"app_imports::the_bundled_auth_app_wins_over_an_installed_package_of_the_same_name" = "one-language: TypeScript-only: the npm package bundles the auth app ahead of node_modules; Python ships it as an entry point"
+# languages/js/test/installed-apps.test.ts
+"installed_apps::the_bundled_auth_app_wins_over_an_installed_package_of_the_same_name" = "one-language: TypeScript-only: the npm package bundles the auth app ahead of node_modules; Python ships it as an entry point"
 # languages/js/test/bound-reads.test.ts
 # languages/js/test/bound-writes.test.ts
 # languages/js/test/chain-alias.test.ts

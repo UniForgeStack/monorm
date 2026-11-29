@@ -37,7 +37,7 @@ const scopeValues = new AsyncLocalStorage<Readonly<Record<string, unknown>>>();
 const declared = new Map<Database, ReadonlySet<string> | null>(); // null: a hook reads the scope, so any key is valid
 /** The databases whose bypass is one value for all keys (`scope_bypass`). */
 const valueBypass = new Set<Database>();
-/** The databases whose datasource sets `scope_prefix`: a scope key may hold a list of values. */
+/** The databases whose `[database]` sets `scope_prefix`: a scope key may hold a list of values. */
 const listForm = new Set<Database>();
 /** The scope keys that `unscoped()` opens in this async context. */
 const openKeys = new AsyncLocalStorage<ReadonlySet<string>>();
@@ -186,7 +186,7 @@ export class Database {
   published: readonly { key: string; setting: string }[] = [];
   /** @internal The setting that lists the keys an `unscoped` block opens. */
   bypassSetting = "";
-  /** @internal The datasource's `hard_delete_setting`; empty when it has none. */
+  /** @internal The `[database]` `hard_delete_setting`; empty when it has none. */
   hardDeleteSetting = "";
   /** @internal The database a `primary` view belongs to: they share transactions and callbacks. */
   root: Database = this;
@@ -741,7 +741,7 @@ export function getDatabase(): Database {
  * reads a value that no enclosing `scope()` sets throws `QueryError`. Inner values
  * replace outer ones. Gives what `fn` gives.
  *
- * A key takes an array of values (`scope({ shop: [1, 2] }, fn)`) when the datasource sets
+ * A key takes an array of values (`scope({ shop: [1, 2] }, fn)`) when `[database]` sets
  * `scope_prefix`: a read then matches the rows of any of them, and a write needs a cell that is
  * one of them. Rejects with `TypeError` for a key that no open database's schema declares, for
  * `null`, `undefined`, an empty string, an array when no open database sets `scope_prefix`, and
@@ -767,7 +767,7 @@ export function checkScope(values: Readonly<Record<string, unknown>>): void {
     }
     if (Array.isArray(value) || value instanceof Set) {
       if (declared.size > 0 && listForm.size === 0) {
-        throw new TypeError(`scope({ ${key}: [...] }): a list of values needs scope_prefix in the datasource; a scope key takes one value`);
+        throw new TypeError(`scope({ ${key}: [...] }): a list of values needs scope_prefix in [database]; a scope key takes one value`);
       }
       const items = [...value];
       if (items.some((item) => item === null || item === undefined)) {
@@ -811,7 +811,7 @@ function everyKey(): string[] {
  * (`monorm.bypass` by default) to the open keys for the policies of the database. A write that
  * needs a key that is neither open nor set throws `ScopeMissing`. Each key must be declared by the
  * schema of an open database (`TypeError` otherwise). With no key it opens every key, for a database whose
- * datasource sets `scope_bypass`. A nested block adds its keys to those of the outer block. With `scope_bypass`
+ * `[database]` sets `scope_bypass`. A nested block adds its keys to those of the outer block. With `scope_bypass`
  * a statement throws when the open keys are not all keys. Gives what `fn` gives.
  */
 export async function unscoped<T>(keys: readonly string[], fn: () => Promise<T>): Promise<T> {

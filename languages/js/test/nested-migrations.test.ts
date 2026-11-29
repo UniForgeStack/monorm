@@ -15,7 +15,7 @@ type Any = any;
 
 const NM_DB = new URL(DATABASE_URL).pathname.slice(1) + "_nested_migrations_js";
 const NM_URL = Object.assign(new URL(DATABASE_URL), { pathname: "/" + NM_DB }).toString();
-const SQLITE = 'datasource db { provider = "sqlite" }\n';
+const SQLITE = '';
 const DIALECTS = ["postgres", "sqlite"] as const;
 type Dialect = (typeof DIALECTS)[number];
 const DROP = "DROP TABLE IF EXISTS shop; DROP TABLE IF EXISTS monorm_migrations; DROP TABLE IF EXISTS monorm_migration_state";
@@ -35,14 +35,14 @@ const tmp = (): string => mkdtempSync(join(tmpdir(), "monorm-nested-migrations-"
 
 function models(source: string): Registry {
   const registry = new Registry();
-  loads(source, { registry });
+  loads(source, { database: { provider: "sqlite" }, registry });
   return registry;
 }
 
 /** A connection bound to the models of `source`; SQLite lives in a file so that a second connection sees the rows. */
 async function connected(dialect: Dialect, source: string, dir: string): Promise<{ db: Database; Shop: Any }> {
   const registry = new Registry();
-  const classes = loads(source, { registry }) as Any;
+  const classes = loads(source, { database: { provider: "sqlite" }, registry }) as Any;
   const db = await connect(dialect === "sqlite" ? `sqlite://${join(dir, "live.db")}` : NM_URL, { registry, default: false, maxConnections: 2 });
   return { db, Shop: classes["Shop"] };
 }

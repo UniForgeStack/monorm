@@ -40,7 +40,7 @@ SCHEMA = (TESTS / "package_consumer.prisma").read_text()
 DEMOS = ROOT / "examples/blog/demo"
 # Python names an installed app by its distribution, Node by its bundled name.
 APP = {"python": "monorm-auth", "node": "auth"}
-COPY_SCHEMA = 'datasource db { provider = "sqlite" }\nmodel Base {\n  id Int @id\n  @@inherit.abstract\n  @@timestamps.updated_at("changed", mode: "application")\n}\nmodel Note {\n  text String\n  @@inherit.extends(Base)\n}\n'
+COPY_SCHEMA = 'model Base {\n  id Int @id\n  @@inherit.abstract\n  @@timestamps.updated_at("changed", mode: "application")\n}\nmodel Note {\n  text String\n  @@inherit.extends(Base)\n}\n'
 
 
 def run(*command, cwd=None, env=None, expect_failure=None):
@@ -159,19 +159,28 @@ if not docker:
     run(node, *cli, "--schema", "schema.prisma", "generate", "typescript", "-o", "models.ts", cwd=twice_js, expect_failure=twice)
 
 
-def generate(directory, source, language, app="python", identities=False):
-    """Writes the schema and the models of one language into `directory`; a language that this run does not test is left out."""
+def generate(directory, source, language, dialect, app=None, identities=False):
+    """Writes the settings, the schema and the models of one language into `directory`; a language that this run does not test is left out.
+    With `app` (the installed app of the language) the project is that app alone and has no schema file; the command runs in `directory`."""
     if language == "py" and not WITH_PYTHON or language != "py" and not WITH_JS:
         return
+    provider = "postgresql" if dialect == "postgres" else dialect
+    settings = f'[database]\nprovider = "{provider}"\n'
     schema = directory / f"schema-{language}.prisma"
-    schema.write_text(source.replace("__APP__", APP[app]))
+    if app is None:
+        schema.write_text(source)
+        where = ["--schema", schema]
+    else:
+        settings += f'\n[apps]\nauth = "app:{APP[app]}"\n'
+        where = []
+    (directory / "monorm.toml").write_text(settings)
     commands = [["identities"]] if identities else []
     if language == "py":
         for command in commands + [["generate", "python", "-o", directory / "models.py"]]:
-            run(python, "-m", "monorm", "--schema", schema, *command, cwd=js)
+            run(python, "-m", "monorm", *where, *command, cwd=directory)
     else:
         for command in commands + [["generate", "typescript", "-o", directory / "models.ts"]]:
-            run(js_tool, *cli, "--schema", schema, *command, cwd=js)
+            run(js_tool, js / cli[0], *where, *command, cwd=directory)
         run(js_tool, TSC, directory / "models.ts", "--outDir", directory, "--module", "ESNext", "--target", "ES2022", "--moduleResolution", "Bundler", "--skipLibCheck", "--noCheck")
 
 
@@ -187,9 +196,8 @@ def consume(directory, name, url):
 
 
 def plain_schema(demo, dialect):
-    header = f'datasource db {{ provider = "{dialect}" }}\n'
     text = (DEMOS / demo).read_text()
-    return header + "".join(line for line in text.splitlines(keepends=True) if not line.startswith("//"))
+    return "".join(line for line in text.splitlines(keepends=True) if not line.startswith("//"))
 
 
 for dialect in dialects:
@@ -199,27 +207,25 @@ for dialect in dialects:
         (base / sub).mkdir(parents=True, exist_ok=True)
     if not docker:
         # The outside extension next to five built-in ones.
-        main = SCHEMA.replace("__DIALECT__", dialect)
-        generate(base, main, "py")
-        generate(base, main, "ts", "node")
+        generate(base, SCHEMA, "py", dialect)
+        generate(base, SCHEMA, "ts", dialect, "node")
         (base / "schema.prisma").write_text(main)
         consume(base, "package", url)
     # Generic: each language freezes the identities of its own schema before generation.
     generic = base / "generic"
     source = plain_schema("generic-relations.prisma", dialect)
-    generate(generic, source, "py", identities=True)
-    generate(generic, source, "ts", "node", identities=True)
+    generate(generic, source, "py", dialect, identities=True)
+    generate(generic, source, "ts", dialect, "node", identities=True)
     consume(generic, "generic", url)
     for name, demo in (("proxy", "proxy-models.prisma"), ("composition", "model-composition.prisma")):
         source = plain_schema(demo, dialect)
-        generate(base / name, source, "py")
-        generate(base / name, source, "ts", "node")
+        generate(base / name, source, "py", dialect)
+        generate(base / name, source, "ts", dialect, "node")
         consume(base / name, name, url)
     # The auth app of the same wheel and tarball, in both languages.
     auth = base / "auth"
-    source = (TESTS / "auth_consumer.prisma").read_text().replace("__DIALECT__", dialect)
-    generate(auth, source, "py")
-    generate(auth, source, "ts", "node")
+    generate(auth, None, "py", dialect, "python")
+    generate(auth, None, "ts", dialect, "node")
     consume(auth, "auth", url)
     # File storage: the native tests of its runtime, installed in the consumer.
     env = {"FILE_STORAGE_DATABASE_URL": url}

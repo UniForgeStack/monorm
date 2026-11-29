@@ -9,9 +9,6 @@ import { hardDeleteStatement } from "../src/ext.js";
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 const source = (provider: string, protectedWrite = false) => `
-datasource db {
-  provider = "${provider}"
-}
 model LazyContextEntry {
   id Int @id
   name String
@@ -20,7 +17,7 @@ model LazyContextEntry {
 }`;
 async function setup(url: string, protectedWrite = false) {
   const registry = new Registry();
-  const models = loads(source(url.startsWith("sqlite:") ? "sqlite" : "postgresql", protectedWrite), { registry }) as Record<string, Any>;
+  const models = loads(source(url.startsWith("sqlite:") ? "sqlite" : "postgresql", protectedWrite), { database: { provider: url.startsWith("sqlite:") ? "sqlite" : "postgresql" }, registry }) as Record<string, Any>;
   const db = await connect(url, { registry, default: false });
   await db.dropTables();
   await db.createTables();

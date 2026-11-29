@@ -28,7 +28,7 @@ const AT = new Date("2026-01-01T00:00:00Z");
 
 async function setup(provider: string, disable: string[] = []) {
   const registry = new Registry();
-  const models = loads(`datasource db {\n provider = "${provider}"\n}\n${schema}`, { registry });
+  const models = loads(`${schema}`, { database: { provider: provider }, registry });
   const db = await connect(provider === "sqlite" ? "sqlite://:memory:" : DATABASE_URL, { registry, default: false, disable });
   await db.dropTables();
   await db.createTables();
@@ -236,7 +236,7 @@ model Pair {
 for (const provider of ["sqlite", "postgresql"]) {
   test(`update many takes expressions on a composite key (${provider})`, async () => {
     const registry = new Registry();
-    const Pair: any = loads(`datasource db {\n provider = "${provider}"\n}\n${pairs}`, { registry })["Pair"];
+    const Pair: any = loads(`${pairs}`, { database: { provider: provider }, registry })["Pair"];
     const db = await connect(provider === "sqlite" ? "sqlite://:memory:" : DATABASE_URL, { registry, default: false });
     await db.dropTables();
     await db.createTables();

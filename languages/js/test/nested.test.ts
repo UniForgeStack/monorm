@@ -37,7 +37,7 @@ model CShop {
 }
 `;
 
-const SQLITE = 'datasource db { provider = "sqlite" }\n';
+const SQLITE = '';
 const WHEN = new Date("2024-01-02T03:04:05.000Z");
 const LATER = new Date("2025-06-07T08:09:10.000Z");
 
@@ -53,7 +53,7 @@ interface World {
 
 async function world(kind: "postgres" | "sqlite"): Promise<World> {
   const registry = new Registry();
-  const models = loads((kind === "sqlite" ? SQLITE : "") + SCHEMA, { registry }) as Any;
+  const models = loads((kind === "sqlite" ? SQLITE : "") + SCHEMA, { database: { provider: "sqlite" }, registry }) as Any;
   const db = await connect(kind === "sqlite" ? "sqlite://:memory:" : DATABASE_URL, { registry, default: false, maxConnections: 2 });
   await db.dropTables();
   await db.createTables();
@@ -343,7 +343,7 @@ model Wallet {
   money Money @storage(json)
 }
 `,
-    { registry },
+    { database: { provider: "sqlite" }, registry }
   );
   const nt = registry.nestedType("Money");
   const out = nt.toJson({ amount: new Decimal("12345678901234567890.123456789"), big: 2n ** 62n, at: WHEN }, "Wallet.money");
@@ -368,8 +368,8 @@ test("generated value classes", () => {
 
 test("nested types in a non-empty registry", async () => {
   const registry = new Registry();
-  loads(SQLITE + "model Plain { id Int @id }", { registry });
-  const classes = loads(SQLITE + SCHEMA, { registry }) as Any;
+  loads(SQLITE + "model Plain { id Int @id }", { database: { provider: "sqlite" }, registry });
+  const classes = loads(SQLITE + SCHEMA, { database: { provider: "sqlite" }, registry }) as Any;
   assert.equal(typeof classes["CShop"].address.city.eq, "function");
   assert.ok(registry.nestedType("Address"));
   const db = await connect("sqlite://:memory:", { registry, default: false });

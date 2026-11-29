@@ -22,8 +22,8 @@
 //!   audit
 //! ```
 //!
-//! The schema file and the migrations directory come from `--schema` / `--dir`, else
-//! from the settings (`schema`, `migrations`), else `schema.prisma` and `migrations`.
+//! The schema file comes from `--schema`, else from `[apps]` in the settings, else `schema.prisma`.
+//! The migrations directory comes from `--dir`, else from the `migrations` setting, else `migrations`.
 //! The settings come from the first of `monorm.toml`, `[tool.monorm]` in `pyproject.toml` and
 //! the `"monorm"` key of `package.json` (see `monorm_core::settings`; the files are not merged).
 //! The database URL comes from `--url`, else from the environment variable that `[database] url_env` names
@@ -31,7 +31,7 @@
 //! from `query_sets` (`"querySets"` in `package.json`) and the model-methods classes from `model_methods`
 //! (`"modelMethods"`); each is a table of model name to target. Other sections, such as `[admin]`, belong to their owner.
 //!
-//! `--app NAME=PATH` (repeatable) gives the schema file of an installed app for `import "app:NAME"`;
+//! `--app NAME=PATH` (repeatable) gives the schema file of an installed app that `[apps]` names (`label = "app:NAME"`);
 //! `python -m monorm` and `npx monorm` add it for the apps they find.
 //! `--extension ID=MANIFEST` (repeatable) gives the `monorm-extension.toml` of an installed extension package;
 //! they add it for the extensions they find. The schema selects the extensions it uses.
@@ -240,25 +240,8 @@ fn settings() -> Result<Settings> {
     Settings::load(Path::new(".")).map_err(Failure::Setup)
 }
 
-/// The path that `flag` names, else the setting `key`, else `default`. The setting is not read when the flag is given.
-fn path_option(
-    args: &Args,
-    settings: &Settings,
-    flag: &str,
-    key: &str,
-    default: &str,
-) -> Result<PathBuf> {
-    if let Some(value) = args.opt(&[flag]) {
-        return Ok(PathBuf::from(value));
-    }
-    let from_settings = settings.string(key).map_err(Failure::Setup)?;
-    Ok(PathBuf::from(
-        from_settings.unwrap_or_else(|| default.into()),
-    ))
-}
-
 /// The schema file: `--schema`, else the entry file of the first project app of `[apps]` (the anchor of the project),
-/// else `schema`, else `schema.prisma`.
+/// else `schema.prisma`.
 fn schema_file(args: &Args, settings: &Settings) -> Result<PathBuf> {
     if args.opt(&["--schema"]).is_none() {
         let apps = settings.apps().map_err(Failure::Setup)?;
@@ -266,7 +249,7 @@ fn schema_file(args: &Args, settings: &Settings) -> Result<PathBuf> {
             return Ok(anchor.to_path_buf());
         }
     }
-    path_option(args, settings, "--schema", "schema", "schema.prisma")
+    Ok(PathBuf::from(args.opt(&["--schema"]).unwrap_or("schema.prisma")))
 }
 
 /// The migrations directory: `--dir`, else `migrations`, else `migrations`. Only a command that uses it reads it,
@@ -390,7 +373,7 @@ pub fn migrate_args(argv: &[String]) -> Option<MigrateArgs> {
 }
 
 /// The schema file a command line reads, as [`run`] resolves it. The Python and Node hosts
-/// scan it for `import "app:NAME"` before they run the command.
+/// use it before they run the command.
 pub fn schema_path(argv: &[String]) -> PathBuf {
     Args::parse(argv)
         .ok()
@@ -399,7 +382,7 @@ pub fn schema_path(argv: &[String]) -> PathBuf {
 }
 
 /// The installed packages that `[apps]` names (`app:<package>`) for a command line, in label order.
-/// The Python and Node hosts find their schema files, as they do for `import "app:NAME"`; a wrong `[apps]` gives none, and the command reports it.
+/// The Python and Node hosts find their schema files, as they do for any installed app; a wrong `[apps]` gives none, and the command reports it.
 pub fn app_packages(argv: &[String]) -> Vec<String> {
     let Ok(args) = Args::parse(argv) else { return vec![] };
     if args.opt(&["--schema"]).is_some() { return vec![] }
@@ -1091,7 +1074,7 @@ async fn database(command: &str, args: &Args, settings: &Settings, schema: &Path
                 let pulled = introspect::pull_with(&*driver, &args.installed()?, unmanaged).await?;
                 write(&out, &pulled.schema)?;
                 println!("wrote {}", out.display());
-                println!("The schema holds no datasource block. Put this table in the settings file (monorm.toml):\n\n{}", pulled.database.to_toml());
+                println!("Put this table in the settings file (monorm.toml):\n\n{}", pulled.database.to_toml());
                 for (path, body) in &pulled.views {
                     let file = out.parent().unwrap_or(Path::new("")).join(path);
                     write(&file, body)?;

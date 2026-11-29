@@ -35,7 +35,7 @@ model Other {
 for (const provider of ["sqlite", "postgresql"]) {
   test(`update aggregates share only their relation path (${provider})`, async () => {
     const registry = new Registry();
-    const models = loads(`datasource db {\n provider = "${provider}"\n}\n${schema}`, { registry });
+    const models = loads(`${schema}`, { database: { provider: provider }, registry });
     const Parent: any = models["Parent"], Child: any = models["Child"], Other: any = models["Other"];
     const db = await connect(provider === "sqlite" ? "sqlite://:memory:" : DATABASE_URL, { registry, default: false });
     try {

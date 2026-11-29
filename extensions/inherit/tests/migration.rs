@@ -440,10 +440,9 @@ fn legacy_storage(dialect: &str, hide: bool, objects: bool) -> monorm_core::sche
     } else { "" };
     let indexes = if objects { "  @@index([legacy, name])\n  @@unique([legacy, name])\n" } else { "" };
     let mark = if hide { " @deprecated" } else { "" };
-    let source = format!("datasource db {{\n  provider = \"{dialect}\"\n}}\n\
-        model User {{\n  id Int @id @default(autoincrement())\n  legacy String @default(\"x\"){mark}\n  name String\n{indexes}{postgres_only}}}\n\
+    let source = format!("model User {{\n  id Int @id @default(autoincrement())\n  legacy String @default(\"x\"){mark}\n  name String\n{indexes}{postgres_only}}}\n\
         model MyUser {{\n  id Int @id @default(autoincrement())\n  nick String?\n}}\n");
-    let mut ir = monorm_core::dsl::compile(&source, None).unwrap_or_else(|e| panic!("{e}\n{source}"));
+    let mut ir = monorm_core::dsl::compile_with_database(&source, &format!("provider = \"{dialect}\"")).unwrap_or_else(|e| panic!("{e}\n{source}"));
     // Core knows no extension, so the declaration that the artifact would carry goes in by hand.
     ir.behavior.declarations.push(serde_json::from_value(json!({"attribute": "inherit.override", "model": "MyUser", "field": null, "arguments": {},
         "positional": ["User"], "location": {"file": "schema.prisma", "line": 9, "column": 1}})).unwrap());
@@ -489,7 +488,7 @@ fn clash(hide: bool) -> Result<monorm_core::schema::Schema, String> {
     let mark = if hide { " @deprecated" } else { "" };
     let source = format!("model Base {{\n  id Int @id @default(autoincrement())\n  legacy Int?\n}}\n\
         model Child {{\n  id Int @id @default(autoincrement())\n  legacy String?{mark}\n}}\n");
-    let mut ir = monorm_core::dsl::compile(&source, None).unwrap_or_else(|e| panic!("{e}\n{source}"));
+    let mut ir = monorm_core::dsl::compile_with_database(&source, "provider = \"postgresql\"").unwrap_or_else(|e| panic!("{e}\n{source}"));
     for (attribute, model, positional) in [("inherit.abstract", "Base", vec![]), ("inherit.extends", "Child", vec!["Base"])] {
         ir.behavior.declarations.push(serde_json::from_value(json!({"attribute": attribute, "model": model, "field": null, "arguments": {},
             "positional": positional, "location": {"file": "schema.prisma", "line": 9, "column": 1}})).unwrap());

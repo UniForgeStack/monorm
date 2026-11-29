@@ -43,7 +43,7 @@ model Clock {
 }
 `;
 
-const SQLITE = 'datasource db { provider = "sqlite" }\n';
+const SQLITE = '';
 const WHEN = new Date("2024-01-02T03:04:05Z");
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -56,7 +56,7 @@ interface World {
 
 async function world(kind: "postgres" | "sqlite"): Promise<World> {
   const registry = new Registry();
-  const classes = loads((kind === "sqlite" ? SQLITE : "") + SCHEMA, { registry }) as Any;
+  const classes = loads((kind === "sqlite" ? SQLITE : "") + SCHEMA, { database: { provider: "sqlite" }, registry }) as Any;
   const db = await connect(kind === "sqlite" ? "sqlite://:memory:" : DATABASE_URL, { registry, default: false, maxConnections: 2 });
   await db.dropTables();
   await db.createTables();
@@ -66,13 +66,13 @@ async function world(kind: "postgres" | "sqlite"): Promise<World> {
 for (const field of ["at DateTime @default(now())", 'at String @client_default("x")', `at String @default(dbgenerated("'x'"))`]) {
   test(`a json field refuses a type with a dynamic default (${field}) (${field})`, () => {
     const schema = `type Stamp {\n  ${field}\n}\nmodel M {\n  id Int @id\n  s Stamp @storage(json)\n}`;
-    assert.throws(() => loads(schema, { registry: new Registry() }), /Stamp\.at has a dynamic default/);
+    assert.throws(() => loads(schema, { database: { provider: "sqlite" }, registry: new Registry() }), /Stamp\.at has a dynamic default/);
   });
 }
 
 test("a json field refuses a dynamic default below a nested level", () => {
   const schema = "type In {\n  at DateTime @default(now())\n}\ntype Out {\n  i In\n}\nmodel M {\n  id Int @id\n  o Out @storage(json)\n}";
-  assert.throws(() => loads(schema, { registry: new Registry() }), /In\.at has a dynamic default/);
+  assert.throws(() => loads(schema, { database: { provider: "sqlite" }, registry: new Registry() }), /In\.at has a dynamic default/);
 });
 
 for (const kind of ["postgres", "sqlite"] as const) {

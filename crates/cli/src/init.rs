@@ -16,7 +16,6 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAIN_PY: &str = include_str!("../templates/main.py");
 const INDEX_TS: &str = include_str!("../templates/index.ts");
 /// The settings file of a new project: the defaults, written down so that the file is the place to change them.
-const MONORM_TOML: &str = "# Settings of the `monorm` commands. A flag overrides a key.\nmigrations = \"migrations\"\n\n[apps]\nmain = \"schema.prisma\"\n";
 const SQLITE_URL: &str = "sqlite://dev.db";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -339,12 +338,10 @@ impl Plan {
 
     /// The example schema: `User` and `Post`, and one small use of each picked extension.
     pub fn schema(&self) -> String {
-        let provider = if self.db == Db::Sqlite { "sqlite" } else { "postgresql" };
         let user_attrs: String = self.ext.iter().map(|e| e.user_attrs).collect();
         let post_attrs: String = self.ext.iter().map(|e| e.post_attrs).collect();
         let mut out = format!(
-            "datasource db {{\n  provider = \"{provider}\"\n}}\n\n\
-             model User {{\n  id    Int    @id @default(autoincrement())\n  name  String\n  posts Post[]\n{user_attrs}}}\n\n\
+            "model User {{\n  id    Int    @id @default(autoincrement())\n  name  String\n  posts Post[]\n{user_attrs}}}\n\n\
              model Post {{\n  id        Int     @id @default(autoincrement())\n  title     String\n  published Boolean\n  author_id Int\n  author    User    @relation(fields: [author_id], references: [id])\n{post_attrs}}}\n"
         );
         for model in self.ext.iter().filter_map(|e| e.model) {
@@ -431,6 +428,12 @@ impl Plan {
         out
     }
 
+    /// The settings file of a new project: the defaults, written down so that the file is the place to change them.
+    fn settings(&self) -> String {
+        let provider = if self.db == Db::Sqlite { "sqlite" } else { "postgresql" };
+        format!("# Settings of the `monorm` commands. A flag overrides a key.\nmigrations = \"migrations\"\n\n[database]\nprovider = \"{provider}\"\n\n[apps]\nmain = \"schema.prisma\"\n")
+    }
+
     /// Every file of the project: (path, text).
     pub fn files(&self) -> Vec<(&'static str, String)> {
         let script = if self.lang == Lang::Python { "main.py" } else { "index.ts" };
@@ -438,7 +441,7 @@ impl Plan {
             ("schema.prisma", self.schema()),
             (script, self.script()),
             self.package_file(),
-            ("monorm.toml", MONORM_TOML.to_owned()),
+            ("monorm.toml", self.settings()),
             (".gitignore", self.gitignore().to_owned()),
             ("README.md", self.readme()),
         ];

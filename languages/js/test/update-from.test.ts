@@ -31,7 +31,7 @@ model Post {
 
 async function setup(provider: string) {
   const registry = new Registry();
-  const models = loads(`datasource db {\n provider = "${provider}"\n}\n${schema}`, { registry });
+  const models = loads(`${schema}`, { database: { provider: provider }, registry });
   const db = await connect(provider === "sqlite" ? "sqlite://:memory:" : DATABASE_URL, { registry, default: false });
   await db.dropTables();
   await db.createTables();
@@ -178,7 +178,7 @@ model Staff {
 
 test("update refuses a join on a multi table model", { skip: !hasExtension("monorm.composition") }, async () => {
   const registry = new Registry();
-  const models = loads(`datasource db {\n provider = "sqlite"\n}\n${composed}`, { registry });
+  const models = loads(`${composed}`, { database: { provider: "sqlite" }, registry });
   const db = await connect("sqlite://:memory:", { registry, default: false });
   await db.createTables();
   try {

@@ -12,13 +12,12 @@ async def required_queries():
     registry = monorm.Registry()
     Note = monorm.loads(
         """
-        datasource db { provider = "sqlite" }
         model Note {
           id Int @id
           n Int?
         }
     """,
-        registry=registry,
+        registry=registry, database={"provider": "sqlite"},
     )["Note"]
     db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
     try:

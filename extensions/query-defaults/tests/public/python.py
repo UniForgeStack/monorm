@@ -13,7 +13,7 @@ assert "monorm.query-defaults" in resolve_extensions(), "install the monorm-quer
 
 async def run(provider: str, url: str) -> None:
     registry = monorm.Registry()
-    models = monorm.loads(FIXTURE.replace('"sqlite"', f'"{provider}"'), registry=registry)
+    models = monorm.loads(FIXTURE, database={"provider": provider}, registry=registry)
     Policy, Scoped = models["Policy"], models["Scoped"]
     Notice, Draft, Archive = models["Notice"], models["Draft"], models["Archive"]
     db = await monorm.connect(url, registry=registry, default=False)

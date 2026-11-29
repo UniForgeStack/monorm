@@ -36,7 +36,7 @@ pub fn column_type(ty: crate::ir::ColType, max_length: Option<u32>, array: bool)
 }
 
 /// The `WHEN` term that lets a block switch a trigger off on PostgreSQL: the transaction setting `monorm.skip`
-/// names `name`, and the session user is a member of one of `roles` (the datasource's `bypass_roles`). Returns
+/// names `name`, and the session user is a member of one of `roles` (the `[database]` table's `bypass_roles`). Returns
 /// `None` for no roles: the database then lets nobody skip the trigger. AND the term into the `WHEN` clause.
 pub fn skip_guard(name: &str, roles: &[String]) -> Option<String> {
     if roles.is_empty() { return None; }

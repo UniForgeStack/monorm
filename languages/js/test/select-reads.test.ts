@@ -11,8 +11,7 @@ useDatabase();
 
 type Dynamic = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-const SQLITE_SOURCE = `datasource db { provider = "sqlite" }
-model Author {
+const SQLITE_SOURCE = `model Author {
   id    BigInt @id @default(autoincrement())
   email String @unique
   name  String
@@ -312,7 +311,7 @@ test("a bound join count and exists apply the one-row-per-object rule", async ()
 
 test("sqlite select reads", async () => {
   const registry = new Registry();
-  const m = loads(SQLITE_SOURCE, { registry }) as Dynamic;
+  const m = loads(SQLITE_SOURCE, { database: { provider: "sqlite" }, registry }) as Dynamic;
   const { Author, Book } = m;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {

@@ -17,8 +17,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const APP: &str = common::ADMIN;
 
 fn schema(extra: &str) -> Arc<Schema> {
-    let source = format!("datasource db {{\n  provider = \"sqlite\"\n}}\n\nmodel Note {{\n  id Int @id\n}}\n{extra}");
-    Arc::new(dsl::check(common::compile(&source).unwrap()).unwrap().1)
+    let source = format!("model Note {{\n  id Int @id\n}}\n{extra}");
+    Arc::new(dsl::check(common::compile(&source, common::SQLITE).unwrap()).unwrap().1)
 }
 
 async fn sqlite(schema: &Schema) -> Arc<dyn db::Driver> {
@@ -186,7 +186,7 @@ async fn startup_fails_when_the_schema_has_no_admin_model_or_the_database_has_no
 
     let plain = schema("");
     let err = serve(real_site(&plain), sqlite(&plain).await, config(), log.clone()).await.err().expect("no admin model");
-    assert!(err.contains("AdminLogEntry") && err.contains("import"), "{err}");
+    assert!(err.contains("AdminLogEntry") && err.contains("[apps]"), "{err}");
 
     let with_app = schema(APP);
     let bare = sqlite(&plain).await;
@@ -216,8 +216,8 @@ async fn db_settings_reach_row_level_security_policies_on_postgres() {
         eprintln!("skipped: ORM_RUST_TEST_POSTGRES_URL is not set");
         return;
     };
-    let source = "datasource db {\n  provider = \"postgresql\"\n}\n\nmodel RlsNote {\n  id     Int    @id\n  tenant String\n}\n";
-    let schema = Arc::new(dsl::check(common::compile(source).unwrap()).unwrap().1);
+    let source = "model RlsNote {\n  id     Int    @id\n  tenant String\n}\n";
+    let schema = Arc::new(dsl::check(common::compile(source, common::PG).unwrap()).unwrap().1);
     let owner = db::connect(&url, 2).await.unwrap();
     owner
         .batch(

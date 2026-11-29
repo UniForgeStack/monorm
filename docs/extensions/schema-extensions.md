@@ -108,7 +108,7 @@ model Book {
   A model gets them when it declares `@@soft_delete.deleted_at`; other models, and proxy models, do not.
 * `hard_delete()` (`hardDelete()`) sends `DELETE`.
   In database mode, the trigger soft-deletes a live row, so `hard_delete()` deletes only rows that are already soft-deleted.
-  With `hard_delete_setting` in the datasource (PostgreSQL), `hard_delete()` also deletes a live row: see [The hard delete setting](#the-hard-delete-setting).
+  With `hard_delete_setting` under `[database]` in the settings file (PostgreSQL), `hard_delete()` also deletes a live row: see [The hard delete setting](#the-hard-delete-setting).
   On a query set, it bypasses only the `"deleted"` default, so the other default filters (a tenant filter) still apply.
   An instance `hard_delete()` bypasses only `"deleted"` too. It deletes the row it holds, and no scope check applies to it.
   An instance `hard_delete()` does not check the version, also with `@@locking.version`.
@@ -221,13 +221,12 @@ What changes after the move:
 ### The hard delete setting
 
 Another ORM may already delete for real when a setting is `'on'`, as the `rules.hard_deletion` setting of the guitars rule does.
-Name that setting in the `datasource` block:
+Name that setting under `[database]` in the settings file:
 
-```prisma
-datasource db {
-  provider = "postgresql"
-  hard_delete_setting = "rules.hard_deletion"
-}
+```toml
+[database]
+provider = "postgresql"
+hard_delete_setting = "rules.hard_deletion"
 ```
 
 * `hard_delete()` (`hardDelete()`) sends `set_config('<setting>', 'on', true)` in the transaction of the `DELETE`.

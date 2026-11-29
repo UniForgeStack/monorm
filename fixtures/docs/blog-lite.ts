@@ -1,6 +1,6 @@
 import { connect, loads, registry } from "@ufstack/monorm";
 
-const models = loads(docsSchema, { registry });
+const models = loads(docsSchema, { registry, database: { provider: docsProvider } });
 const { User, Post, Comment } = models;
 const db = await connect(docsDatabaseUrl);
 docsTestCleanup = async () => {

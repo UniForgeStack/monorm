@@ -86,11 +86,12 @@ async function openDriver() {
   };
 }
 
-// The admin cases need the admin app tables, and an app import needs a schema file.
-const schemaFile = new URL(`../build/schema-${backend}.prisma`, HERE);
-mkdirSync(new URL("../build/", HERE), { recursive: true });
-writeFileSync(schemaFile, readFileSync(new URL("../schema.prisma", HERE), "utf8").replaceAll("BACKEND", backend) + '\nimport "app:admin" (prefix: "admin_")\n');
-const { User, Post } = load(fileURLToPath(schemaFile));
+// The admin cases need the admin app tables, and an installed app needs a settings file.
+const folder = new URL(`../build/node-${backend}/`, HERE);
+mkdirSync(folder, { recursive: true });
+writeFileSync(new URL("schema.prisma", folder), readFileSync(new URL("../schema.prisma", HERE), "utf8"));
+writeFileSync(new URL("monorm.toml", folder), `[database]\nprovider = "${backend}"\n\n[apps]\nmain = "schema.prisma"\nadmin = "app:admin"\n`);
+const { User, Post } = load(fileURLToPath(new URL("schema.prisma", folder)));
 const db = await connect(opt.url, { maxConnections: 1 });
 const driver = await openDriver();
 const specs = Object.fromEntries(SPEC.cases.map(c => [c.name, c]));

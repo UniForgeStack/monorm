@@ -581,10 +581,9 @@ def test_cte_reads_each_column_once(tmp_path):
     )
     source = (
         f'import "{tmp_path / "loud.toml"}"\n'
-        'datasource db {\n  provider = "postgresql"\n  extensions = [hstore]\n}\n'
         'model Doc {\n  id Int @id\n  word Unsupported("loud")\n}\n'
     )
-    Doc = monorm.loads(source, registry=monorm.Registry())["Doc"]
+    Doc = monorm.loads(source, registry=monorm.Registry(), database={"provider": "postgresql", "extensions": ["hstore"]})["Doc"]
     sql = Doc.objects.from_(Doc.objects.filter(Doc.id > 0).cte("recent")).sql()
     assert sql.count("|| '!'") == 1, sql
 

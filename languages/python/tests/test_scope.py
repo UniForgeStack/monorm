@@ -10,11 +10,6 @@ from monorm import QueryError
 
 pytestmark = pytest.mark.skipif(not has_extension("monorm.scope", "monorm.timestamps"), reason="requires the scope and timestamps packages")
 
-SOURCES = {
-    "postgresql": 'datasource db {\n provider = "postgresql"\n}\n',
-    "sqlite": 'datasource db {\n provider = "sqlite"\n}\n',
-}
-
 SCHEMA = """
 model Order {
  id Int @id @default(autoincrement())
@@ -44,7 +39,7 @@ def url(provider):
 @pytest.fixture(params=["sqlite", "postgresql"])
 async def orders(request):
     registry = monorm.Registry()
-    models = monorm.loads(SOURCES[request.param] + SCHEMA, registry=registry)
+    models = monorm.loads(SCHEMA, registry=registry, database={"provider": request.param})
     db = await monorm.connect(url(request.param), registry=registry, default=False)
     await db.drop_tables()
     await db.create_tables()
@@ -247,9 +242,9 @@ async def test_skip_triggers_raises_on_sqlite_and_publishes_the_setting_on_postg
 async def test_skip_triggers_switches_the_timestamps_trigger_off_for_a_bypass_role():
     if not os.environ.get("ORM_TEST_DATABASE_URL"):
         pytest.skip("set ORM_TEST_DATABASE_URL for PostgreSQL")
-    source = SOURCES["postgresql"].replace('provider = "postgresql"', 'provider = "postgresql"\n bypass_roles = ["postgres"]') + SCHEMA
+    source = SCHEMA
     registry = monorm.Registry()
-    models = monorm.loads(source, registry=registry)
+    models = monorm.loads(source, registry=registry, database={"provider": "postgresql", "bypass_roles": ["postgres"]})
     db = await monorm.connect(url("postgresql"), registry=registry, default=False)
     await db.drop_tables()
     await db.create_tables()

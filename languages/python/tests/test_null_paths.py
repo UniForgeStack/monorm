@@ -31,8 +31,8 @@ model Note {
 @pytest.fixture(params=["sqlite", "postgres"])
 async def rows(request):
     registry = monorm.Registry()
-    source = SCHEMA if request.param == "postgres" else 'datasource db {\n  provider = "sqlite"\n}\n' + SCHEMA
-    m = monorm.loads(source, registry=registry)
+    source = SCHEMA
+    m = monorm.loads(source, registry=registry, database={"provider": "postgresql" if request.param == "postgres" else "sqlite"})
     url = "sqlite://:memory:" if request.param == "sqlite" else DATABASE_URL
     try:
         db = await monorm.connect(url, registry=registry, default=False)

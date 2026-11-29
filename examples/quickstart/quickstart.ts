@@ -3,10 +3,7 @@ import { connect, loads } from "monorm";
 
 const url = process.argv[2] ?? "sqlite://:memory:";
 const provider = url.startsWith("sqlite:") ? "sqlite" : "postgresql";
-const { User, Post } = loads(`datasource db {
-  provider = "${provider}"
-}
-model User {
+const { User, Post } = loads(`model User {
   id    Int @id @default(autoincrement())
   name  String
   posts Post[]
@@ -18,7 +15,7 @@ model Post {
   author_id Int
   author    User @relation(fields: [author_id], references: [id])
 }
-`);
+`, { database: { provider } });
 const db = await connect(url);
 try {
   await db.createTables();
