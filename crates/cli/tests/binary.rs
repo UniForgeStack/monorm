@@ -93,7 +93,7 @@ fn an_imported_schema_file_joins_the_module_of_the_root() {
     std::fs::write(dir.join("library.prisma"), SCHEMA).unwrap();
     let result = monorm(&dir, &["generate", "python"]);
     assert!(result.status.success(), "{}", text(&result.stderr));
-    assert!(dir.join("models.py").exists() && !dir.join("library.py").exists() && !dir.join("_monorm_models.py").exists());
+    assert!(dir.join("schema.py").exists() && !dir.join("library.py").exists() && !dir.join("_monorm_models.py").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -112,7 +112,7 @@ fn identity_cli_allocates_explicitly_and_compile_never_mutates() {
         let out = monorm(&dir, args); assert!(out.status.success(), "{}", text(&out.stderr));
     }
     assert_eq!(std::fs::read(dir.join("monorm.identities.json")).unwrap(), before);
-    let py = std::fs::read_to_string(dir.join("models.pyi")).unwrap();
+    let py = std::fs::read_to_string(dir.join("schema.pyi")).unwrap();
     let ts = std::fs::read_to_string(dir.join("models.ts")).unwrap();
     assert!(py.contains("class ContentType(IntEnum)"));
     assert!(ts.contains("Post: 1"), "{ts}");
@@ -293,7 +293,7 @@ fn check_skips_handwritten_defaults_and_rust_models_on_every_host() {
     std::fs::create_dir_all(&dir).unwrap();
     let schema = dir.join("schema.prisma");
     std::fs::write(&schema, SCHEMA).unwrap();
-    for name in ["models.py", "models.ts", "models.rs"] {
+    for name in ["schema.py", "models.py", "models.ts", "models.rs"] {
         std::fs::write(dir.join(name), "handwritten models\n").unwrap();
     }
     for host in [monorm_cli::Host::Binary, monorm_cli::Host::Python, monorm_cli::Host::Node] {
@@ -313,7 +313,7 @@ fn check_reads_generated_defaults_from_other_languages_on_every_host() {
     let schema = dir.join("schema.prisma");
     std::fs::write(&schema, SCHEMA).unwrap();
     for (name, header) in [
-        ("models.py", "# Generated from schema.prisma by `python -m monorm generate`. Do not edit.\n"),
+        ("schema.py", "# Generated from schema.prisma by `python -m monorm generate`. Do not edit.\n"),
         ("models.ts", "// Generated from schema.prisma by `monorm generate typescript`. Do not edit.\n"),
     ] {
         std::fs::write(dir.join(name), header).unwrap();
@@ -389,7 +389,7 @@ fn check_compares_extension_locks_and_python_facades() {
     std::fs::write(dir.join("multi/schema.prisma"), "import \"../schema.prisma\"\nmodel Other {\n id Int @id\n}\n").unwrap();
     let multi = monorm(&dir, &["generate", "python", "--schema", "multi/schema.prisma", "--extension", "acme.outside=monorm-extension.toml", "--extension-module", "acme.outside=acme_outside"]);
     assert!(multi.status.success(), "{}", text(&multi.stderr));
-    assert!(dir.join("multi/models.py").is_file() && !dir.join("multi/_monorm_models.py").exists());
+    assert!(dir.join("multi/schema.py").is_file() && !dir.join("multi/_monorm_models.py").exists());
     let current = monorm(&dir, &["check", "--schema", "multi/schema.prisma", "--extension", "acme.outside=monorm-extension.toml"]);
     assert!(current.status.success(), "{}", text(&current.stderr));
     std::fs::write(dir.join("monorm-extension.toml"), format!("{original}\n# changed\n")).unwrap();
@@ -626,7 +626,7 @@ fn the_spelling_of_another_file_format_is_an_error_that_names_the_file_and_the_k
         "model methods: package.json: `monorm.model_methods` is not a setting; use `modelMethods`",
     );
     assert!(
-        !dir.join("models.py").exists() && !dir.join("models.ts").exists(),
+        !dir.join("schema.py").exists() && !dir.join("models.py").exists() && !dir.join("models.ts").exists(),
         "a rejected setting writes nothing"
     );
     let _ = std::fs::remove_dir_all(&dir);

@@ -106,6 +106,8 @@ impl FromIterator<(String, PathBuf)> for Installed {
 /// Source ownership for generated modules. Model and enum names remain global.
 pub struct SchemaUnit {
     pub path: PathBuf,
+    /// The label of the app that owns this file (the label of the unnamed app in a project without `[apps]`).
+    pub label: String,
     /// The installed app that owns this file, directly or through its own imports.
     pub app: Option<String>,
     pub models: Vec<String>,
@@ -329,7 +331,7 @@ impl Loader<'_> {
         };
         let previous_label = std::mem::replace(&mut self.current_label, app_label.clone());
         let index = self.units.len();
-        self.units.push(SchemaUnit { path: origin.to_path_buf(), app: owner.map(str::to_owned), models: vec![], enums: vec![], types: vec![] });
+        self.units.push(SchemaUnit { path: origin.to_path_buf(), label: app_label.clone(), app: owner.map(str::to_owned), models: vec![], enums: vec![], types: vec![] });
         let mut out = vec![];
         for mut item in items {
             match &mut item {

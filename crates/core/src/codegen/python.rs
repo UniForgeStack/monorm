@@ -209,9 +209,11 @@ pub fn generate(ir: &SchemaIr, schema: &Schema, source: &str) -> Result<Generate
 pub fn generate_with(ir: &SchemaIr, schema: &Schema, source: &str, options: &super::Options) -> Result<Generated, String> {
     super::one_name_per_module(ir)?;
     if let Some((plain, plain_schema)) = super::plain_view(ir)? {
-        return generate_plain(&plain, &plain_schema, source, options, Some(super::embedded_schema_json(ir)?), None);
+        let names = super::plain_names(ir);
+        let keys = names.iter().map(|(identity, display)| (display.clone(), identity.clone())).collect();
+        return generate_plain(&plain, &plain_schema, source, &options.in_view(ir, &names)?, Some(super::embedded_schema_json(ir)?), None, &keys);
     }
-    generate_plain(ir, schema, source, options, None, None)
+    generate_plain(ir, schema, source, options, None, None, &Default::default())
 }
 
 /// What one app module declares, and the names of other apps that its stub imports.
@@ -228,7 +230,10 @@ pub(super) struct AppView {
 
 /// `ir_json` is the embedded schema when it differs from `ir` (the plain view of a schema with apps).
 /// `app` limits the module to the declarations of one app; `ir` then holds every model of the project.
-pub(super) fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, options: &super::Options, ir_json: Option<String>, app: Option<&AppView>) -> Result<Generated, String> {
+/// `keys` maps the name of a class in the module to its identity (empty when no model has an app).
+pub(super) fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, options: &super::Options, ir_json: Option<String>, app: Option<&AppView>, keys: &std::collections::HashMap<String, String>) -> Result<Generated, String> {
+    // The key of a class in the registry of the module: its identity.
+    let key = |name: &str| keys.get(name).map_or(name.to_owned(), Clone::clone);
     let mut query_sets = options.query_sets(ir, schema, ':')?;
     let mut model_methods = options.model_methods(ir, schema, ':')?;
     let mine = |name: &str| app.is_none_or(|a| a.models.contains(name));
@@ -309,11 +314,11 @@ pub(super) fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, optio
         }
         py.push('\n');
         let modules: Vec<String> = used_exts.iter().map(|i| format!("{:?}: _ext{i}", options.extensions[*i].members.extension)).collect();
-        let members: Vec<String> = model_exts.iter().map(|(m, e)| format!("{m:?}: ({},)", e.iter().map(|(_, x)| format!("{:?}", x.members.extension)).collect::<Vec<_>>().join(", "))).collect();
+        let members: Vec<String> = model_exts.iter().map(|(m, e)| format!("{:?}: ({},)", key(m), e.iter().map(|(_, x)| format!("{:?}", x.members.extension)).collect::<Vec<_>>().join(", "))).collect();
         write!(ext_kwargs, ", extensions={{{}}}, members={{{}}}", modules.join(", "), members.join(", ")).unwrap();
     }
     if !model_methods.is_empty() {
-        let classes: Vec<String> = model_methods.keys().map(|m| format!("{m:?}: _{m}Methods")).collect();
+        let classes: Vec<String> = model_methods.keys().map(|m| format!("{:?}: _{m}Methods", key(m))).collect();
         write!(ext_kwargs, ", model_methods={{{}}}", classes.join(", ")).unwrap();
     }
     writeln!(py, "_SCHEMA = r\"\"\"\n{ir_json}\n\"\"\"\n").unwrap();
@@ -335,7 +340,7 @@ pub(super) fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, optio
                 format!("{name:?}: ({}, {})", adapters.with_class(py_literal(&a.options), &m.ir.name, name, true), if a.nullable { "True" } else { "False" })
             }).collect();
             if fields.is_empty() { continue; }
-            writeln!(py, "adapter_group_add(_FK{i}, _fa{i}(_models[{:?}], {{{}}}))", m.ir.name, fields.join(", ")).unwrap();
+            writeln!(py, "adapter_group_add(_FK{i}, _fa{i}(_models[{:?}], {{{}}}))", key(&m.ir.name), fields.join(", ")).unwrap();
         }
         for function in &u.runtime.module_functions {
             writeln!(py, "\ndef {}(*args, **kwargs):\n    adapter_group_call(_FK{i}, {:?}, args, kwargs)", function.name, function.method).unwrap();
@@ -343,7 +348,7 @@ pub(super) fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, optio
         py.push('\n');
     }
     for n in enums.iter().chain(&type_names).chain(&names) {
-        writeln!(py, "{n} = _models[\"{n}\"]").unwrap();
+        writeln!(py, "{n} = _models[{:?}]", key(n)).unwrap();
     }
     if !type_names.is_empty() {
         let dicts: Vec<String> = type_names.iter().flat_map(|n| [format!("{n}Input"), format!("{n}Patch")]).collect();

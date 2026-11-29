@@ -690,7 +690,7 @@ fn generate(args: &Args, host: Host, schema: &Path, settings: &Settings) -> Resu
             }
             let app_mode = ir.models.iter().any(|m| !m.app.is_empty());
             let explicit_out = out.is_some();
-            let out = out.unwrap_or_else(|| schema.with_file_name("models.py"));
+            let out = out.unwrap_or_else(|| schema.with_extension("py"));
             options.with_schema_classes(&ir, &project.units, codegen::lookup::Language::Python, out.parent().unwrap_or(Path::new("."))).map_err(Failure::Failed)?;
             let ext_dir = args.opt(&["--ext-dir"]).map(PathBuf::from).unwrap_or_else(|| out.with_file_name("monorm_ext"));
             if !options.extensions.is_empty() {
@@ -709,18 +709,10 @@ fn generate(args: &Args, host: Host, schema: &Path, settings: &Settings) -> Resu
             // consumer: they go to `monorm_apps/<label>.py` beside the settings file, and no file is written into the app package.
             let own = project.apps.iter().filter(|a| a.package.is_none()).count();
             // `-o` names the module of the one app that has models; with several, the module of the one app of the project.
-            // A root schema file without `[apps]` keeps the old module name, `models.py`.
             let modeled: std::collections::BTreeSet<&str> = ir.models.iter().map(|m| m.app.as_str()).collect();
-            let legacy = settings.apps().is_ok_and(|a| a.is_empty());
-            let named = |app: &monorm_core::dsl::AppUnit| {
-                if explicit_out {
-                    match modeled.len() {
-                        1 => modeled.contains(app.label.as_str()),
-                        _ => own == 1 && app.package.is_none(),
-                    }
-                } else {
-                    legacy && own == 1 && app.package.is_none()
-                }
+            let named = |app: &monorm_core::dsl::AppUnit| explicit_out && match modeled.len() {
+                1 => modeled.contains(app.label.as_str()),
+                _ => own == 1 && app.package.is_none(),
             };
             let mut targets: Vec<(String, PathBuf)> = vec![];
             for app in &project.apps {

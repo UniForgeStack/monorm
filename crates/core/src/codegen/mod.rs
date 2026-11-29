@@ -202,6 +202,44 @@ impl Options {
 }
 
 impl Options {
+    /// Rewrite every key of `query_sets` and `model_methods` to a model identity.
+    /// A key is an identity, or a plain name that one model has; a plain name of several models is an error.
+    /// A key that no model has stays, so the generator reports it.
+    pub fn resolve_targets(&mut self, ir: &crate::ir::SchemaIr) -> Result<(), String> {
+        for (flag, targets) in [(lookup::ClassKind::QuerySet.flag(), &mut self.query_sets), (lookup::ClassKind::ModelMethods.flag(), &mut self.model_methods)] {
+            let mut resolved = std::collections::BTreeMap::new();
+            for (key, target) in std::mem::take(targets) {
+                let identity = if ir.models.iter().any(|m| m.is_identity(&key)) {
+                    key
+                } else {
+                    let named: Vec<String> = ir.models.iter().filter(|m| m.name == key).map(|m| m.identity()).collect();
+                    match named.as_slice() {
+                        [] => key,
+                        [one] => one.clone(),
+                        _ => return Err(format!("{flag} {key}: {} models have this name; use one of {}", named.len(), named.join(", "))),
+                    }
+                };
+                if resolved.insert(identity.clone(), target).is_some() {
+                    return Err(format!("{flag} {identity}: given twice, by its identity and by its plain name"));
+                }
+            }
+            *targets = resolved;
+        }
+        Ok(())
+    }
+
+    /// The options for a module in which each model identity in `names` has the display name that `names` gives.
+    pub fn in_view(&self, ir: &crate::ir::SchemaIr, names: &std::collections::HashMap<String, String>) -> Result<Options, String> {
+        let mut options = self.clone();
+        options.resolve_targets(ir)?;
+        for targets in [&mut options.query_sets, &mut options.model_methods] {
+            *targets = std::mem::take(targets).into_iter().map(|(key, target)| (names.get(&key).cloned().unwrap_or(key), target)).collect();
+        }
+        Ok(options)
+    }
+}
+
+impl Options {
     /// The query sets split at `sep` into (module, class, inherited), checked against the schema.
     /// A view model without a class of its own gets the class of its nearest ancestor that has one, and `inherited` is true.
     pub fn query_sets<'a>(&'a self, ir: &'a crate::ir::SchemaIr, schema: &crate::schema::Schema, sep: char) -> Result<std::collections::BTreeMap<&'a str, (&'a str, &'a str, bool)>, String> {
@@ -294,10 +332,16 @@ pub fn plain_view(ir: &crate::ir::SchemaIr) -> Result<Option<(crate::ir::SchemaI
     if ir.models.iter().all(|m| m.app.is_empty()) {
         return Ok(None);
     }
+    display_view(ir, plain_names(ir)).map(Some)
+}
+
+/// Identity to plain name, for every model, enum and type of an app.
+#[cfg(any(feature = "generate-python", feature = "generate-typescript", feature = "generate-rust"))]
+pub(crate) fn plain_names(ir: &crate::ir::SchemaIr) -> std::collections::HashMap<String, String> {
     let mut names: std::collections::HashMap<String, String> = ir.models.iter().filter(|m| !m.app.is_empty()).map(|m| (m.identity(), m.name.clone())).collect();
     names.extend(ir.enums.iter().filter(|e| !e.app.is_empty()).map(|e| (e.identity(), e.name.clone())));
     names.extend(ir.types.iter().filter(|t| !t.app.is_empty()).map(|t| (t.identity(), t.name.clone())));
-    display_view(ir, names).map(Some)
+    names
 }
 
 /// The schema with every model in `names` (identity to display name) written under its display name, and the prepared schema of it.
@@ -333,6 +377,13 @@ pub(crate) fn display_view(ir: &crate::ir::SchemaIr, mut names: std::collections
     let mut json = serde_json::to_value(&renamed).map_err(|e| e.to_string())?;
     walk(&mut json, &names);
     let mut plain: crate::ir::SchemaIr = serde_json::from_value(json).map_err(|e| e.to_string())?;
+    // The walk renamed the references to an enum or type by identity; its own name is the plain name until now.
+    for (e, source) in plain.enums.iter_mut().zip(&ir.enums) {
+        if let Some(display) = names.get(&source.identity()) { e.name = display.clone(); }
+    }
+    for (t, source) in plain.types.iter_mut().zip(&ir.types) {
+        if let Some(display) = names.get(&source.identity()) { t.name = display.clone(); }
+    }
     drop_apps(&mut plain);
     let schema = crate::schema::Schema::from_ir_unbound(plain.clone()).map_err(|e| e.to_string())?;
     Ok((plain, schema))
@@ -361,6 +412,79 @@ pub fn embedded_schema_json(ir: &crate::ir::SchemaIr) -> Result<String, String> 
 /// The schema on one line: the Rust client puts it into a `{:?}` string literal, which a line break would not survive.
 pub fn embedded_schema_json_compact(ir: &crate::ir::SchemaIr) -> Result<String, String> {
     serde_json::to_string(ir).map_err(|e| e.to_string())
+}
+
+/// What a name in the module of an app stands for.
+#[cfg(any(feature = "generate-python", feature = "generate-typescript"))]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum NameKind {
+    Model,
+    TypeModel,
+    Enum,
+    Type,
+}
+
+/// A declaration of another app that the module of an app names: where it lives, and the name it has here.
+#[cfg(any(feature = "generate-python", feature = "generate-typescript"))]
+pub(crate) struct Foreign {
+    pub app: String,
+    pub plain: String,
+    pub display: String,
+    pub kind: NameKind,
+}
+
+/// The names in the module of one app.
+#[cfg(any(feature = "generate-python", feature = "generate-typescript"))]
+pub(crate) struct NameTable {
+    /// Identity to the name in this module, for every model, abstract type model, enum and type of an app.
+    pub names: std::collections::HashMap<String, String>,
+    /// The declarations of the other apps, in identity order.
+    pub foreign: Vec<Foreign>,
+}
+
+/// The names in the module of the app `label`.
+/// Own declarations keep their plain names. A declaration of another app takes its plain name unless that is taken, then `<label>_<Name>`.
+#[cfg(any(feature = "generate-python", feature = "generate-typescript"))]
+pub(crate) fn app_names(ir: &crate::ir::SchemaIr, label: &str) -> Result<NameTable, String> {
+    let split = |identity: &str| -> (String, String) {
+        identity.split_once('.').map_or((String::new(), identity.to_owned()), |(l, n)| (l.to_owned(), n.to_owned()))
+    };
+    let mut names = std::collections::HashMap::new();
+    let mut taken = std::collections::BTreeSet::new();
+    let mut others: Vec<(String, String, String, NameKind)> = Vec::new();
+    let mut place = |identity: String, app: String, plain: String, kind: NameKind| {
+        if app == label {
+            taken.insert(plain.clone());
+            names.insert(identity, plain);
+        } else {
+            others.push((identity, app, plain, kind));
+        }
+    };
+    for m in &ir.models { place(m.identity(), m.app.clone(), m.name.clone(), NameKind::Model); }
+    for t in ir.behavior.type_models.iter().filter(|t| !t.name.is_empty()) {
+        let (app, plain) = split(&t.name);
+        place(t.name.clone(), app, plain, NameKind::TypeModel);
+    }
+    for e in ir.enums.iter().filter(|e| !e.app.is_empty()) { place(e.identity(), e.app.clone(), e.name.clone(), NameKind::Enum); }
+    for t in ir.types.iter().filter(|t| !t.app.is_empty()) { place(t.identity(), t.app.clone(), t.name.clone(), NameKind::Type); }
+    others.sort_by(|a, b| (&a.0, a.3).cmp(&(&b.0, b.3)));
+    others.dedup_by(|a, b| a.0 == b.0 && a.3 == b.3);
+    let mut foreign = Vec::new();
+    for (identity, app, plain, kind) in others {
+        let display = if taken.contains(&plain) { format!("{app}_{plain}") } else { plain.clone() };
+        if !taken.insert(display.clone()) { return Err(format!("{identity} cannot take a name in the module of {label}")); }
+        names.insert(identity.clone(), display.clone());
+        foreign.push(Foreign { app, plain, display, kind });
+    }
+    Ok(NameTable { names, foreign })
+}
+
+/// The hash of the whole project: a module that was generated from another state of the project does not match.
+#[cfg(any(feature = "generate-python", feature = "generate-typescript"))]
+pub(crate) fn project_hash(ir: &crate::ir::SchemaIr) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(embedded_schema_json_compact(ir)?.as_bytes());
+    Ok(digest.iter().take(8).map(|b| format!("{b:02x}")).collect())
 }
 
 /// Deepest container level that is broken across lines.
@@ -709,7 +833,7 @@ mod reference_tests {
         let dir = std::env::temp_dir().join(format!("monorm-schema-classes-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("pkg")).unwrap();
         std::fs::write(dir.join("pyproject.toml"), "").unwrap();
-        let unit = || crate::dsl::SchemaUnit { app: None, path: dir.join("pkg/schema.prisma"), models: vec!["Post".into(), "Tag".into()], enums: vec![], types: vec![] };
+        let unit = || crate::dsl::SchemaUnit { label: String::new(), app: None, path: dir.join("pkg/schema.prisma"), models: vec!["Post".into(), "Tag".into()], enums: vec![], types: vec![] };
         let mut options = Options::default();
         options.query_sets.insert("Post".into(), "mine.queries:PostQueries".into());
         options.with_schema_classes(&ir, &[unit()], Language::Python, &dir).unwrap();

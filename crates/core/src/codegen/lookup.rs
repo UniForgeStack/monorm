@@ -126,6 +126,7 @@ impl super::Options {
     /// A flag or a configured entry for the same model replaces the schema's.
     /// The classes are in the package of the schema file that declared them (`classes_from`, else the model itself).
     pub fn with_schema_classes(&mut self, ir: &SchemaIr, units: &[SchemaUnit], language: Language, out_dir: &Path) -> Result<(), String> {
+        self.resolve_targets(ir)?;
         for model in &ir.models {
             for kind in ClassKind::ALL {
                 let Some(class) = (match kind {
@@ -140,15 +141,18 @@ impl super::Options {
                     ClassKind::QuerySet => &mut self.query_sets,
                     ClassKind::ModelMethods => &mut self.model_methods,
                 };
-                if map.contains_key(&model.name) {
+                // a key is the identity: two apps may each declare a model of one name
+                let key = model.identity();
+                if map.contains_key(&key) {
                     continue;
                 }
-                let owner = model.classes_from.as_deref().unwrap_or(&model.name);
+                let owner = model.classes_from.as_deref().unwrap_or(&key);
                 // `classes_from` is an identity (an abstract model is not in the IR); a unit lists the plain names of its file.
-                let plain = ir.find_model(owner).map_or_else(|| owner.rsplit('.').next().unwrap_or(owner), |m| m.name.as_str());
-                let unit = units.iter().find(|u| u.models.iter().any(|m| m == plain))
-                    .ok_or_else(|| format!("{}: @@{}(\"{class}\") comes from {owner}, which no schema file declares", model.name, kind.attribute()))?;
-                map.insert(model.name.clone(), target(language, &unit.path, out_dir, kind, class)?);
+                let (label, plain) = ir.find_model(owner).map_or_else(|| owner.rsplit_once('.').unwrap_or(("", owner)), |m| (m.app.as_str(), m.name.as_str()));
+                let declared: Vec<&SchemaUnit> = units.iter().filter(|u| u.models.iter().any(|m| m == plain)).collect();
+                let unit = if declared.len() > 1 { declared.iter().find(|u| u.label == label).or(declared.first()) } else { declared.first() }
+                    .ok_or_else(|| format!("{}: @@{}(\"{class}\") comes from {owner}, which no schema file declares", key, kind.attribute()))?;
+                map.insert(key, target(language, &unit.path, out_dir, kind, class)?);
             }
         }
         Ok(())
@@ -231,7 +235,7 @@ mod tests {
     fn python_without_an_import_root_explicit_targets_need_no_lookup() {
         let root = dir("py-explicit");
         let ir = crate::dsl::compile("model User {\n id Int @id\n @@query_set(\"UserQueries\")\n @@model_methods(\"UserMethods\")\n}", None).unwrap();
-        let units = [SchemaUnit { app: None, path: root.join("schema.prisma"), models: vec!["User".into()], enums: vec![], types: vec![] }];
+        let units = [SchemaUnit { label: String::new(), app: None, path: root.join("schema.prisma"), models: vec!["User".into()], enums: vec![], types: vec![] }];
         let mut options = crate::codegen::Options::default();
         options.with_schema_classes(&ir, &units, Language::Python, &root).unwrap_err();
         let mut options = crate::codegen::Options { query_sets: [("User".into(), "monorm_auth.queries:UserQueries".into())].into(), model_methods: [("User".into(), "monorm_auth.methods:UserMethods".into())].into(), ..Default::default() };
@@ -289,7 +293,7 @@ mod tests {
         let root = dir("ts-nameless-explicit");
         touch(&root.join("lib/package.json"), "{}");
         let ir = crate::dsl::compile("model User {\n id Int @id\n @@query_set(\"UserQueries\")\n @@model_methods(\"UserMethods\")\n}", None).unwrap();
-        let units = [SchemaUnit { app: None, path: root.join("lib/schema.prisma"), models: vec!["User".into()], enums: vec![], types: vec![] }];
+        let units = [SchemaUnit { label: String::new(), app: None, path: root.join("lib/schema.prisma"), models: vec!["User".into()], enums: vec![], types: vec![] }];
         let out = root.join("app");
         let error = crate::codegen::Options::default().with_schema_classes(&ir, &units, Language::TypeScript, &out).unwrap_err();
         assert!(error.contains("no \"name\""), "{error}");
@@ -302,7 +306,7 @@ mod tests {
     fn the_classes_come_from_the_unit_that_declared_them() {
         let root = dir("from-unit");
         touch(&root.join("pyproject.toml"), "");
-        let unit = |path: &str, model: &str| SchemaUnit { app: None, path: root.join(path), models: vec![model.into()], enums: vec![], types: vec![] };
+        let unit = |path: &str, model: &str| SchemaUnit { label: String::new(), app: None, path: root.join(path), models: vec![model.into()], enums: vec![], types: vec![] };
         let units = [unit("monorm_auth/schema.prisma", "AbstractUser"), unit("app/schema.prisma", "User")];
         let mut ir = crate::dsl::compile("model AbstractUser {\n id Int @id\n @@query_set(\"UserQueries\")\n}\nmodel User {\n id Int @id\n}", None).unwrap();
         ir.models[1].query_set = Some("UserQueries".into());
@@ -319,12 +323,40 @@ mod tests {
     }
 
     #[test]
+    fn two_apps_with_one_model_name_each_get_their_own_classes() {
+        let root = dir("two-apps");
+        touch(&root.join("pyproject.toml"), "");
+        let source = "model Order {\n id Int @id\n @@query_set(\"OrderQueries\")\n @@model_methods(\"OrderMethods\")\n}";
+        let mut ir = crate::dsl::compile(source, None).unwrap();
+        ir.models[0].app = "shop".into();
+        let mut crm = crate::dsl::compile(source, None).unwrap().models.remove(0);
+        crm.app = "crm".into();
+        ir.models.push(crm);
+        let unit = |label: &str| SchemaUnit { label: label.into(), app: None, path: root.join(format!("{label}/{label}.prisma")), models: vec!["Order".into()], enums: vec![], types: vec![] };
+        let units = [unit("shop"), unit("crm")];
+        for language in [Language::Python, Language::TypeScript] {
+            let mut options = crate::codegen::Options::default();
+            options.with_schema_classes(&ir, &units, language, &root.join("out")).unwrap();
+            assert_eq!(options.query_sets.len(), 2, "{:?}", options.query_sets);
+            assert_ne!(options.query_sets["shop.Order"], options.query_sets["crm.Order"]);
+            assert_ne!(options.model_methods["shop.Order"], options.model_methods["crm.Order"]);
+            assert!(options.query_sets["crm.Order"].contains("crm"), "{:?}", options.query_sets);
+            assert!(options.model_methods["shop.Order"].contains("shop"), "{:?}", options.model_methods);
+        }
+        // a configured entry for one identity leaves the other app to its schema
+        let mut options = crate::codegen::Options { query_sets: [("shop.Order".into(), "mine:Queries".into())].into(), ..Default::default() };
+        options.with_schema_classes(&ir, &units, Language::Python, &root).unwrap();
+        assert_eq!(options.query_sets["shop.Order"], "mine:Queries");
+        assert_eq!(options.query_sets["crm.Order"], "crm.queries:OrderQueries");
+    }
+
+    #[test]
     fn mixed_own_and_inherited_classes_resolve_in_the_child_package() {
         let root = dir("mixed-classes");
         touch(&root.join("pyproject.toml"), "");
         touch(&root.join("base/package.json"), r#"{"name":"base"}"#);
         touch(&root.join("child/package.json"), r#"{"name":"child"}"#);
-        let unit = |name: &str, model: &str| SchemaUnit { app: None, path: root.join(format!("{name}/schema.prisma")), models: vec![model.into()], enums: vec![], types: vec![] };
+        let unit = |name: &str, model: &str| SchemaUnit { label: String::new(), app: None, path: root.join(format!("{name}/schema.prisma")), models: vec![model.into()], enums: vec![], types: vec![] };
         let units = [unit("base", "Base"), unit("child", "Child")];
         // This is the IR produced by inherit when either class is declared on Child:
         // it copies the other name, leaving classes_from empty.
