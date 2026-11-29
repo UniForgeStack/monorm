@@ -2,7 +2,7 @@
 ``monorm`` binary and ``npx monorm`` (``crates/cli/``). See ``python -m monorm --help``.
 
     python -m monorm check
-    python -m monorm generate [-o models.py] [--query-set Model=module:Class]  # models.py + .pyi
+    python -m monorm generate [-o schema.py] [--query-set Model=module:Class]  # schema.py + .pyi
     python -m monorm makemigrations [name] [--empty] [--check]
     python -m monorm sqlmigrate <migration> [--down] [--dialect postgres|sqlite]
     python -m monorm migrate [target] [--ops A-B]      # runs run_code operations through Migrator

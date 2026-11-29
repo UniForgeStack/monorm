@@ -13,7 +13,7 @@ FIXTURE = ROOT.joinpath("fixtures/schema.prisma").read_text()
 async def run(provider: str, url: str) -> None:
     registry = monorm.Registry()
     models = monorm.loads(FIXTURE, database={"provider": provider}, registry=registry)
-    assert sorted(models) == ["Admin", "AdminTeam", "MyUser", "Role", "Team", "UserTeam"], sorted(models)
+    assert sorted(models) == ["main.Admin", "main.AdminTeam", "main.MyUser", "main.Role", "main.Team", "main.UserTeam"], sorted(models)
     MyUser, Admin, Role = models["MyUser"], models["Admin"], models["Role"]
     Team, UserTeam, AdminTeam = models["Team"], models["UserTeam"], models["AdminTeam"]
     assert model_for("main.User", registry) is MyUser

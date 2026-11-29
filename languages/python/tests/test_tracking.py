@@ -875,7 +875,7 @@ def test_a_tracking_attribute_on_a_base_reaches_each_concrete_child(tracking):
     if not has_extension(tracking.extension):
         pytest.skip(f"requires {tracking.extension}")
     models = monorm.loads(inherited_schema(tracking.attribute), registry=monorm.Registry())
-    assert sorted(models) == ["Child", "Grandchild"]
+    assert sorted(models) == ["main.Child", "main.Grandchild"]
     for name in models:
         assert tracking.default in models[name]._meta.fields
 

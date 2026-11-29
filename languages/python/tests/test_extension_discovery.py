@@ -220,7 +220,7 @@ async def test_packaged_generated_models_use_runtime_without_the_pass_library(si
     library.unlink()  # define() must need neither the pass library nor discovery.
     registry = monorm.Registry()
     monkeypatch.setattr(monorm.model, "registry", registry)
-    spec = importlib.util.spec_from_file_location("outside_generated", tmp_path / "models.py")
+    spec = importlib.util.spec_from_file_location("outside_generated", tmp_path / "schema.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     with warnings.catch_warnings(record=True) as caught:
@@ -424,7 +424,7 @@ def test_hash_only_package_is_imported_by_generated_models(site: Path, outside_l
     # Compiled static extensions can write sources here; packaged extensions cannot.
     assert not (tmp_path / "monorm_ext" / "acme_outside").exists()
     library.unlink()
-    spec = importlib.util.spec_from_file_location("hash_only_generated", tmp_path / "models.py")
+    spec = importlib.util.spec_from_file_location("hash_only_generated", tmp_path / "schema.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     with warnings.catch_warnings(record=True) as caught:

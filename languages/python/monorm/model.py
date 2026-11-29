@@ -629,6 +629,45 @@ def _check_methods(model: str, methods: type, members: set[str]) -> None:
                 raise TypeError(f"{model}.{name}: model method collision")
 
 
+class _Keyed(dict[str, Any]):
+    """The result of :func:`define`: keyed by identity, and a plain name finds the one declaration that has it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._plain: dict[str, list[str]] = {}
+
+    def __missing__(self, key: str) -> Any:
+        found = self._plain.get(key, ())
+        if len(found) == 1:
+            return self[found[0]]
+        if found:
+            raise KeyError(f"{key} is declared by {', '.join(found)}; use one of these keys")
+        raise KeyError(key)
+
+    def __contains__(self, key: object) -> bool:
+        return super().__contains__(key) or (isinstance(key, str) and len(self._plain.get(key, ())) == 1)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self[key] if key in self else default
+
+    def seal(self) -> _Keyed:
+        for identity in self:
+            self._plain.setdefault(identity.rpartition(".")[2], []).append(identity)
+        return self
+
+
+def _by_identity(keys: Iterable[str], known: Iterable[str]) -> dict[str, str]:
+    """Each key of ``members`` or ``model_methods`` to the identity it names: itself, or the one identity of that plain name."""
+    known = list(known)
+    out: dict[str, str] = {}
+    for key in keys:
+        found = [i for i in known if i == key] or [i for i in known if i.rpartition(".")[2] == key]
+        if len(found) > 1:
+            raise TypeError(f"{key} names several models: {', '.join(sorted(found))}; key it by one of these")
+        out[key] = found[0] if found else key
+    return out
+
+
 def define(
     schema: str | dict[str, Any],
     *,
@@ -642,7 +681,7 @@ def define(
     staged: _native.Staged | None = None,
 ) -> dict[str, Any]:
     """Build model classes from a compiled schema (the JSON IR ``monorm compile`` and
-    :func:`load` produce). Generated ``models.py`` modules call this.
+    :func:`load` produce). Generated modules call this.
 
     Returns the model classes and the schema's enum classes, by name. They join
     ``registry`` (the default one unless given); ``module`` sets their ``__module__``.
@@ -653,8 +692,8 @@ def define(
 
     A generated app module passes ``app``: its label, the hash of the project and the module of each model
     identity. Its batch alone is incomplete, so the registry builds the native schema when every module is loaded.
-    ``members`` and ``model_methods`` then name the models of this app by their plain names.
-    A schema of several apps without ``app`` names models by ``label.Model`` there as well, as the result is keyed.
+    The result, ``members`` and ``model_methods`` are keyed by identity (``label.Model``, or the name of a model of no app).
+    A plain name stands for the one declaration that has it; a name that two apps declare is an error in ``model_methods`` and ``members``.
     ``staged`` is the logical stage of the compile that made ``schema``: migrations of an empty registry lower from it.
     A batch of an app module has none (a generated module does not compile), so it drops the stage and migrations lower from the IR.
     """
@@ -679,8 +718,9 @@ def define(
     extensions = dict(extensions or {})
     packaged = _extensions.packages(ir, extensions)
     selected = _extensions.package_members(ir, packaged)
-    prefix = f"{app['label']}." if app is not None else ""
-    selected.update({prefix + name: ids for name, ids in (members or {}).items()})
+    model_idents = [_ident(m) for m in ir["models"]]
+    selected.update({_by_identity((members or {}), model_idents).get(name, name): ids for name, ids in (members or {}).items()})
+    methods_of = _by_identity((model_methods or {}), model_idents)
     for ids in selected.values():
         for ident in ids:
             if ident not in packaged:
@@ -694,18 +734,17 @@ def define(
     if reg._dialect is not None and reg._dialect != dialect:
         raise TypeError("schemas in one registry must target the same database")
     reg._dialect = dialect
-    out: dict[str, Any] = {}
+    out = _Keyed()
     for e in ir.get("enums", ()):
         key = _identity(e.get("app", ""), e["name"])
         cls_e = reg._enums.get(key) if reg._enum_ir.get(key) == e else None
         cls_e = cls_e or _enum(e, module)
         reg.register_enum(e, cls_e)
-        out[e["name"]] = cls_e
+        out[key] = cls_e
     if ir.get("types"):
         nested_types = build_types(ir["types"], reg._enums, module)
-        out.update({t.name: t.cls for t in nested_types.values()})
+        out.update({identity: t.cls for identity, t in nested_types.items()})
     multi_table = _multi_table(ir["models"], ir.get("behavior", {}))
-    several_apps = app is None and len({m.get("app", "") for m in ir["models"]}) > 1
     for m in ir["models"]:
         ident = _ident(m)
         if ident in destination._models:
@@ -740,7 +779,7 @@ def define(
                 lambda n: hasattr(Model, n) or n in _RESERVED,
                 lambda n: hasattr(BoundQuerySet, n),
             )
-        methods = (model_methods or {}).get(ident if several_apps else m["name"])
+        methods = next((v for k, v in (model_methods or {}).items() if methods_of[k] == ident), None)
         if methods is not None:
             _check_methods(m["name"], methods, set(ns).union(*(r["instance_members"] for _, r in chain)))
         cls: type[Model] = types.new_class(
@@ -760,7 +799,7 @@ def define(
         cls._meta.key = tuple(cls._meta.fields[f.name] for f in cls._meta.key)
         computed = {f["field"] for f in ir.get("behavior", {}).get("result_fields", ()) if f["model"] == ident}
         cls._meta.hide_computed(computed, m["fields"])
-        out[ident if several_apps else m["name"]] = cls
+        out[ident] = cls
     for key in ("types", "extensions", "functions", "catalog", "partitions", "native_expression_slots"):
         items = reg._schema_extra.setdefault(key, [])
         items.extend(x for x in ir.get(key, ()) if x not in items)
@@ -789,7 +828,7 @@ def define(
     destination._behavior = _detached(reg._behavior)
     destination._identities = _detached(reg._identities)
     destination._settings = _detached(reg._settings)
-    return out
+    return out.seal()
 
 
 def load(
@@ -802,7 +841,7 @@ def load(
 ) -> dict[str, Any]:
     """Build the models of a project without generated code (generate the app modules for editor and type-checker support).
     ``path`` is a settings file or its folder (the project with its ``[apps]``), or a ``.prisma`` file (a one-app project).
-    The result is keyed by model name, or by ``label.Model`` when the project has several apps.
+    The result is keyed by identity (``label.Model``), and a plain name finds the one declaration that has it.
     ``database`` holds the keys of ``[database]`` and wins over the settings file.
     An ``app:<package>`` entry of ``[apps]`` resolves to the installed app from its package metadata; no app code is imported.
     ``model_methods`` is as for :func:`define`."""

@@ -96,7 +96,7 @@ async def test_the_methods_module_may_import_the_models_module(tmp_path, monkeyp
         "from __future__ import annotations\n"
         "from typing import TYPE_CHECKING\n"
         "if TYPE_CHECKING:\n"
-        "    from monorm_auth.models import User\n\n"
+        "    from monorm_auth.schema import User\n\n"
         "class UserMethods:\n"
         "    def check_password(self: User, raw: str) -> bool:\n"
         "        return self.password == raw\n"
@@ -106,7 +106,7 @@ async def test_the_methods_module_may_import_the_models_module(tmp_path, monkeyp
         "from typing import TYPE_CHECKING\n"
         "from monorm import QuerySet\n"
         "if TYPE_CHECKING:\n"
-        "    from monorm_auth.models import User\n\n"
+        "    from monorm_auth.schema import User\n\n"
         "class UserQueries(QuerySet['User']):\n"
         "    pass\n"
     )
@@ -117,7 +117,7 @@ async def test_the_methods_module_may_import_the_models_module(tmp_path, monkeyp
     registry = Registry()
     monkeypatch.setattr(monorm.model, "registry", registry)
     try:
-        models = importlib.import_module("monorm_auth.models")
+        models = importlib.import_module("monorm_auth.schema")
         assert models.User.__mro__[1].__name__ == "UserMethods"
         db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
         try:

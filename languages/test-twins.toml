@@ -13,6 +13,10 @@
 
 [python-only.ids]
 # languages/python/tests/test_apps.py
+"apps_names::define_over_several_apps_keeps_both_enums" = "one-language: a TypeScript record holds models only; the enums of an app are exports of its module, and the module test covers them"
+"apps_names::model_methods_are_keyed_by_identity" = "one-language: TypeScript has no model_methods option on load(); its useModelMethods takes the model class"
+"apps_names::an_ambiguous_plain_name_in_model_methods_is_an_error" = "one-language: TypeScript has no model_methods option on load(); its useModelMethods takes the model class"
+"apps_names::generate_of_a_schema_without_apps_writes_the_module_of_the_file_name" = "one-language: TypeScript still writes models.ts for a schema without apps"
 "apps::a_miss_imports_the_module_of_the_model" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
 "apps::a_path_part_that_is_not_an_identifier_is_an_error" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
 "apps::an_unknown_model_names_the_app_and_says_run_generate" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
@@ -235,6 +239,8 @@
 "languages/js/test/auth/password-breached.test.ts" = "The Python twin is in apps/auth/python/tests/test_password_breached.py"
 
 [typescript-only.ids]
+# languages/js/test/apps-names.test.ts
+"apps_names::the_generated_modules_of_two_apps_with_one_enum_name_type_check" = "one-language: TypeScript-only: tsc checks the generated modules; Python imports them in each_app_module_exports_its_own_enum"
 # languages/js/test/partial-instances.test.ts
 "partial_instances::delete_on_a_loaded_field_of_a_partial_instance_reads_undefined_like_a_whole_instance" = "one-language: TypeScript-only: Python has no `delete` of a property"
 # languages/js/test/installed-apps.test.ts
