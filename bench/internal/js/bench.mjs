@@ -91,7 +91,8 @@ const folder = new URL(`../build/node-${backend}/`, HERE);
 mkdirSync(folder, { recursive: true });
 writeFileSync(new URL("schema.prisma", folder), readFileSync(new URL("../schema.prisma", HERE), "utf8"));
 writeFileSync(new URL("monorm.toml", folder), `[database]\nprovider = "${backend}"\n\n[apps]\nmain = "schema.prisma"\nadmin = "app:admin"\n`);
-const { User, Post } = load(fileURLToPath(new URL("schema.prisma", folder)));
+const models = load(fileURLToPath(folder));
+const User = models["main.User"], Post = models["main.Post"];
 const db = await connect(opt.url, { maxConnections: 1 });
 const driver = await openDriver();
 const specs = Object.fromEntries(SPEC.cases.map(c => [c.name, c]));
@@ -133,7 +134,7 @@ function insert() {
   const v0 = { authorId: big(c.values[0].author_id), title: c.values[0].title, body: c.values[0].body };
   const qs = Post.objects;
   const plan = qs["insertPlan"]([v0], undefined, null);
-  const insertArgs = [qs.meta.name, plan.prepared.fields, plan.prepared.rows, null, null, null, plan.params];
+  const insertArgs = [qs.meta.label, plan.prepared.fields, plan.prepared.rows, null, null, null, plan.params];
   const scope = JSON.stringify(plan.scope);
   const noDefaults = JSON.stringify(qs.state.withoutDefaults);
   c.cleanup = async () => void (await Post.objects.filter(Post.authorId.eq(big(SINK))).delete());
@@ -213,11 +214,11 @@ function adminCases() {
   const cells = rows => rows.map(row => row.slice(0, 4).map(String));
 
   const list = { name: "admin_list", ...adminSpecs.admin_list, paths: {} };
-  list.paths.admin = async () => (await get("/admin/api/resources/Post?limit=50")).json().rows;
+  list.paths.admin = async () => (await get("/admin/api/resources/main.Post?limit=50")).json().rows;
   list.norm = (path, r) => cells(path === "driver" ? r[0] : r);
 
   const exp = { name: "admin_export", ...adminSpecs.admin_export, paths: {} };
-  exp.paths.admin = async () => (await get("/admin/api/export/Post")).text;
+  exp.paths.admin = async () => (await get("/admin/api/export/main.Post")).text;
   exp.paths.host = async () => {
     const posts = await Post.objects.orderBy(Post.id).load(Post.author).all();
     const lines = [["Title", "Views", "Author name", "Title length", "Id"]];

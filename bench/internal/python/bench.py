@@ -19,6 +19,7 @@ import io
 import json
 import os
 import platform
+import re
 import sqlite3
 import statistics
 import subprocess
@@ -36,6 +37,13 @@ from monorm.write import prepare_rows
 
 HERE = Path(__file__).resolve().parent
 SPEC = json.loads((HERE.parent / "cases.json").read_text())
+
+
+def plain_names(ir: str) -> str:
+    """The Rust runner compiles `schema.prisma` alone, so its model names have no app label."""
+    return re.sub(r'"main\.(\w+)"', r'"\1"', ir)
+
+
 SINK = 11  # the user that the insert case writes to
 
 
@@ -117,7 +125,7 @@ class Case:
 
 
 def build_cases(models: Any, db: Any, driver: Driver) -> list[Case]:
-    User, Post = models["User"], models["Post"]
+    User, Post = models["main.User"], models["main.Post"]
     specs = {c["name"]: c for c in SPEC["cases"]}
 
     def direct(p: Any, ir: str, params: list[Any]) -> Awaitable[Any]:
@@ -146,7 +154,7 @@ def build_cases(models: Any, db: Any, driver: Driver) -> list[Case]:
             c.paths["prepared"] = lambda k: p(**c.values[k % n])
             c.norm = lambda path, r: [row_key(x) for x in r[0]] if path == "driver" else [post_key(x) for x in r]
         c.paths["direct"] = lambda k: direct(p, st.json, bound[k % n])
-        c.dump = {"ir": st.json, "params": bound}
+        c.dump = {"ir": plain_names(st.json), "params": bound}
         return c
 
     def insert() -> Case:
@@ -166,7 +174,7 @@ def build_cases(models: Any, db: Any, driver: Driver) -> list[Case]:
 
         c.paths["unprepared"] = lambda _k: Post.objects.insert(**v0)
         c.paths["prepared"] = "a write has no IR to prepare"
-        c.paths["direct"] = lambda _k: db._insert("Post", fields, rows)
+        c.paths["direct"] = lambda _k: db._insert(Post._meta.label, fields, rows)
         c.norm = norm
         c.cleanup = clean
         c.dump = {"insert": {"model": "Post", "fields": fields, "rows": [[None if x is _native.DEFAULT else x for x in row] for row in rows]}}
@@ -185,7 +193,7 @@ def build_cases(models: Any, db: Any, driver: Driver) -> list[Case]:
         c.norm = lambda path, r: (
             [(r[0][0][0], sorted(x[0] for x in r[1]))] if path == "driver" else [(u.id, sorted(x.id for x in u.posts.cached)) for u in r]
         )
-        c.dump = {"ir": st.json, "params": bound}
+        c.dump = {"ir": plain_names(st.json), "params": bound}
         return c
 
     cases = [
@@ -217,7 +225,7 @@ def admin_cases(models: Any, db: Any, driver: Driver) -> list[Case]:
 
     `admin` calls the route through the test client, `host` reads the posts with the query set and encodes the CSV in Python,
     `driver` runs the SQL only. The export adds one audit row per call, as any export does."""
-    User, Post = models["User"], models["Post"]
+    User, Post = models["main.User"], models["main.Post"]
     specs = {c["name"]: c for c in SPEC["admin_cases"]}
     site = admin.Admin()
     site.register(
@@ -234,12 +242,12 @@ def admin_cases(models: Any, db: Any, driver: Driver) -> list[Case]:
     client = site.test_client(db, user={"key": 1, "is_superuser": True})
 
     async def listed(k: int) -> Any:
-        r = await client.get("/admin/api/resources/Post?limit=50")
+        r = await client.get("/admin/api/resources/main.Post?limit=50")
         assert r.status == 200, r.text
         return r.json()["rows"]
 
     async def exported(_k: int) -> Any:
-        r = await client.get("/admin/api/export/Post")
+        r = await client.get("/admin/api/export/main.Post")
         assert r.status == 200, r.text
         return r.text
 
@@ -279,7 +287,7 @@ def write_cases(models: Any, db: Any, driver: Driver) -> list[Case]:
     `update_many_expr` builds the rows with `Post.views + n` (unprepared); `update_many_values` binds plain rows and reads
     `excluded(views)` in `update_values`. `prepared` binds plain rows with `update_values` in both, because a prepared
     update_many takes no expression row. `driver` runs the same UPDATE FROM VALUES statement. They return the number of rows written."""
-    Post = models["Post"]
+    Post = models["main.Post"]
     by_excluded = {"views": Post.views + excluded(Post.views)}
     prepared = Post.objects.update_many(param("rows", fields=[Post.id, Post.views]), update_values=by_excluded).prepare()
     out = []
@@ -372,12 +380,12 @@ async def main() -> None:
     (folder / "monorm.toml").write_text(
         f'[database]\nprovider = "{backend}"\n\n[apps]\nmain = "schema.prisma"\nadmin = "app:monorm-admin"\n'
     )
-    models = monorm.load(folder / "schema.prisma")
+    models = monorm.load(folder)
     db = await monorm.connect(args.url, max_connections=1)
     if args.seed:
         await db.drop_tables()
         await db.create_tables()
-        User, Post = models["User"], models["Post"]
+        User, Post = models["main.User"], models["main.Post"]
         users = await User.objects.insert_many([{"email": f"u{i}@x.io", "name": f"User {i}"} for i in range(SINK)]).returning()
         assert [u.id for u in users] == list(range(1, SINK + 1)), "the seed expects fresh tables (ids from 1)"
         await Post.objects.insert_many(
