@@ -36,7 +36,7 @@ print(report.file.key)  # a Reference: the ORM wrote the bytes to the service be
 ```ts
 import { Registry, Upload } from "monorm/extensions/file-storage";
 import { Operator } from "opendal";
-import { Report, configureFileStorage } from "./models.js";
+import { Report, configureFileStorage } from "./schema.js";
 
 configureFileStorage(new Registry(new Map([["reports", new Operator("fs", { root: "/srv/reports" })]])));
 const report = await Report.objects.using(db).insert({ file: new Upload(data, { filename: "report.xlsx" }) });

@@ -4,7 +4,7 @@ The schema is written once, in a `.prisma` file, and every language uses it:
 
 ```
 schema.prisma ──▶ monorm-core (Rust) ──▶ schema IR (JSON) ──▶ Python: monorm.load() / generated schema.py + .pyi
-   ▲                 │                                └──▶ TypeScript: loads() / generated models.ts
+   ▲                 │                                └──▶ TypeScript: loads() / generated schema.ts
 extension files      │
   postgres/*.toml    │
                      ├──▶ migrations/NNNN_name.json
@@ -28,7 +28,7 @@ crate `monorm-cli`) uses the same crate and needs no Python.
 | `crates/core/src/dsl/` | parser (`syntax.rs`) and lowering to the IR (`lower.rs`) |
 | `crates/core/src/ext.rs`, `crates/core/extensions/postgres/*.toml` | extension files and the catalog built from them |
 | `crates/core/src/migrate/` | logical state, operations, replay, differ, lowering, PostgreSQL / SQLite renderers, migration files |
-| `crates/core/src/codegen/python.rs`, `typescript.rs` | `models.py` / `models.pyi` and `models.ts` generators |
+| `crates/core/src/codegen/python.rs`, `typescript.rs` | `schema.py` / `schema.pyi` and `schema.ts` generators |
 | `crates/cli/src/` | the `monorm` CLI |
 | `languages/python/monorm/model.py` | `monorm.load()` / `monorm.loads()` / `monorm.define()`: model classes from the IR |
 | `languages/python/monorm/migrations.py`, `__main__.py` | migration runner and `python -m monorm` |
@@ -841,7 +841,7 @@ model User {
   * TypeScript, an installed package (the schema path has a `node_modules` directory): codegen reads `name` from the nearest `package.json`. It writes `monorm/auth/queries.js#UserQueries` and `monorm/auth/methods.js#UserMethods`.
     The `package.json` of the package must list `"./schema.prisma"`, `"./queries.js"` and `"./methods.js"` in `exports`.
   * TypeScript, your own project (the nearest `package.json` of the schema also holds the generated file), or no `package.json`: the import is relative to the generated models file (`./queries.js#UserQueries`).
-    `generateTypescript(schema)` of the tooling addon assumes `models.ts` is next to the schema file.
+    `generateTypescript(schema)` of the tooling addon assumes `schema.ts` is next to the schema file.
 * With several apps, a key of `--query-set`, `--model-methods`, `query_sets` and `model_methods` is the identity (`crm.Order`) or a plain name that only one app declares. A plain name that two apps declare is an error that lists the identities. `@@query_set` in a schema file always names the model of its own app.
 * A consumer replaces the schema class: `--query-set User=...` and `--model-methods User=...` (or `query_sets` / `model_methods` in the settings file: a table in `monorm.toml`, `[tool.monorm.query_sets]` / `[tool.monorm.model_methods]`, `"monorm": {"querySets"}` / `{"modelMethods"}`).
   The order is flag, then config, then the attribute.
@@ -972,7 +972,7 @@ An extension that the schema does not use is not loaded and adds no stamp.
 
 ```bash
 python -m monorm generate                   # schema.py + schema.pyi next to the schema (or -o path)
-npx monorm generate                         # models.ts
+npx monorm generate                         # schema.ts next to the schema (or -o path)
 monorm generate python -o app/models.py     # the standalone binary: say which language
 ```
 

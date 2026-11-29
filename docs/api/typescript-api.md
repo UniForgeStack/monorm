@@ -9,7 +9,7 @@ query all fail to type-check.
 
 ```ts
 import { connect, exists, func, outer } from "monorm";
-import { Post, User } from "./models.js";
+import { Post, User } from "./schema.js";
 
 await connect("postgres://postgres:postgres@localhost/orm_test");
 const yesterday = new Date(Date.now() - 86_400_000);
@@ -33,7 +33,7 @@ schema, and `attach()` is a query set method.
 |---|---|
 | `languages/js/src/` | The package: `expr.ts` (expressions, `func`, `outer` / `exists`, windows), `model.ts` (`define()`, `loads()`, `Registry`, instances), `query.ts` (`QuerySet`, related sets, `load()`, `Prepared`), `select.ts` (`select()`), `cte.ts`, `write.ts`, `build.ts` (rows → instances), `pagination.ts`, `references.ts` (reference loaders), `protection.ts` (`allowWrites`), `debug.ts` (N+1 finder), `db.ts` (pools, transactions, locks), `errors.ts`, `meta.ts`, `decimal.ts`, `native.ts` (addon loading), `migrations.ts`, `cli.ts` |
 | `languages/js/native/` | Rust crate `monorm-node` (napi-rs) on top of `monorm-engine`: `convert.rs` (JS ↔ values, strict), `js.rs`, `lib.rs` |
-| `crates/core/src/codegen/typescript.rs` | `monorm generate typescript`: `models.ts` from the schema |
+| `crates/core/src/codegen/typescript.rs` | `monorm generate typescript`: `schema.ts` from the schema |
 | `languages/js/test/` | End-to-end tests (Node and Bun), SQL shape tests, `typing/check.ts` (compile-time checks) |
 
 Node 20+ or Bun. Build and test:
@@ -58,7 +58,7 @@ It writes `schema.prisma`, `monorm.toml`, `index.ts`, `package.json`, `.gitignor
 
 ## Models: the generated module
 
-`npx monorm generate [-o models.ts] [--import monorm]` (or `monorm generate typescript ...`)
+`npx monorm generate [-o schema.ts] [--import monorm]` (or `monorm generate typescript ...`)
 writes one module with the compiled schema and a type for everything:
 
 * `User`: the row type (an instance). Its fields are read-only and camelCase
@@ -128,7 +128,7 @@ Named filters (Django's custom managers) go in a subclass of `QuerySet`, in your
 ```ts
 // queries.ts
 import { QuerySet } from "monorm";
-import { Post, type PostSpec } from "./models.js";
+import { Post, type PostSpec } from "./schema.js";
 
 export class PostQueries extends QuerySet<PostSpec> {
   published(): this {
@@ -141,7 +141,7 @@ export class PostQueries extends QuerySet<PostSpec> {
 }
 ```
 
-Generate the models with the class, as `specifier#Export` (the specifier is relative to `models.ts`):
+Generate the models with the class, as `specifier#Export` (the specifier is relative to `schema.ts`):
 
 ```bash
 npx monorm generate --query-set Post=./queries.js#PostQueries
@@ -166,8 +166,8 @@ Then `Post.objects` is a `PostQueries`, and the methods chain with every builder
 `await Post.objects.published().filter(Post.authorId.eq(1n)).popular()`.
 `PostSpec` gets `queries: PostQueries`, and builder methods return `QuerySetOf<PostSpec, ...>`, a query set with those methods.
 
-* `models.ts` imports the module as a namespace and calls `useQuerySet(Post, () => _q0.PostQueries)`.
-  The class is read on the first use of `Post.objects`, so `queries.ts` can import `models.ts` without an error from the import cycle.
+* `schema.ts` imports the module as a namespace and calls `useQuerySet(Post, () => _q0.PostQueries)`.
+  The class is read on the first use of `Post.objects`, so `queries.ts` can import `schema.ts` without an error from the import cycle.
   `useQuerySet(Model, cls)` also takes the class itself, for models from `define()` or `loads()`.
 * Relation sets have the methods too: `user.posts.published()`, `post.tags.<method>()`, typed in the generated row type.
 * `User.posts.objects.published()` uses them for related rows in `load()`.
@@ -176,7 +176,7 @@ Then `Post.objects` is a `PostQueries`, and the methods chain with every builder
 * A proxy model (`@@proxy.of`) takes the class of its root model, or of its nearest ancestor with a class, unless the proxy names its own.
   `Draft.objects.published()` works for a `Draft` proxy of `Post`.
   The row type of an inherited method is the row type of the root model today: `Draft.objects.published().all()` is typed `Post[]`, and the rows are `Draft` at run time.
-  `models.ts` calls `useQuerySet(Draft, (() => _q0.PostQueries) as never)`: the class extends `QuerySet<PostSpec>`, which `useQuerySet` does not accept for the `Draft` spec.
+  `schema.ts` calls `useQuerySet(Draft, (() => _q0.PostQueries) as never)`: the class extends `QuerySet<PostSpec>`, which `useQuerySet` does not accept for the `Draft` spec.
 
 ## Model methods
 
@@ -184,7 +184,7 @@ Then `Post.objects` is a `PostQueries`, and the methods chain with every builder
 
 ```ts
 // methods.ts
-import type { User } from "./models.js";
+import type { User } from "./schema.js";
 
 export class UserMethods {
   checkPassword(this: User, raw: string): boolean {
@@ -193,8 +193,8 @@ export class UserMethods {
 }
 ```
 
-* `models.ts` calls `useModelMethods(User, () => _m0.UserMethods)`, and the row interface extends the class.
-  The class is read on the first use of the model, so `methods.ts` can import `models.ts` (use `import type`) without an import cycle.
+* `schema.ts` calls `useModelMethods(User, () => _m0.UserMethods)`, and the row interface extends the class.
+  The class is read on the first use of the model, so `methods.ts` can import `schema.ts` (use `import type`) without an import cycle.
   `useModelMethods(Model, cls)` also takes the class itself, for models from `define()` or `loads()`. A second call throws once a class is applied (a class is applied at once, a function that gives the class at the first row).
   A function is replaced by a second call until the first row.
 * A consumer replaces the class with `--model-methods User=specifier#Export`, `model_methods` in `monorm.toml`, `"monorm": { "modelMethods": { "User": "..." } }` in `package.json`, or the fourth argument of the tooling addon's `generateTypescript`.
@@ -202,7 +202,7 @@ export class UserMethods {
   A class passed directly is checked at the call. A function that returns the class is checked on the first row, not when the model is prepared: the function must stay lazy for the import cycle.
   A methods class may override `toString`. `valueOf` and the other members of the row still collide.
 * `@@query_set("UserQueries")` in the schema names the query set class of the section above. For an installed schema (a `node_modules` path), codegen reads `name` from the nearest `package.json` and writes `monorm/auth/queries.js#UserQueries`.
-  A schema in your own project (its `package.json` also holds `models.ts`) or outside a package gives `./queries.js#UserQueries`, relative to `models.ts`. `generateTypescript(schema)` assumes `models.ts` is next to the schema file.
+  A schema in your own project (its `package.json` also holds `schema.ts`) or outside a package gives `./queries.js#UserQueries`, relative to `schema.ts`. `generateTypescript(schema)` assumes `schema.ts` is next to the schema file.
   An installed package must list `"./schema.prisma"`, `"./queries.js"` and `"./methods.js"` in `exports`.
 
 ## Queries

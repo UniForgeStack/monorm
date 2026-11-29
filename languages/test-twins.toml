@@ -16,7 +16,6 @@
 "apps_names::define_over_several_apps_keeps_both_enums" = "one-language: a TypeScript record holds models only; the enums of an app are exports of its module, and the module test covers them"
 "apps_names::model_methods_are_keyed_by_identity" = "one-language: TypeScript has no model_methods option on load(); its useModelMethods takes the model class"
 "apps_names::an_ambiguous_plain_name_in_model_methods_is_an_error" = "one-language: TypeScript has no model_methods option on load(); its useModelMethods takes the model class"
-"apps_names::generate_of_a_schema_without_apps_writes_the_module_of_the_file_name" = "one-language: TypeScript still writes models.ts for a schema without apps"
 "apps::a_miss_imports_the_module_of_the_model" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
 "apps::a_path_part_that_is_not_an_identifier_is_an_error" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"
 "apps::an_unknown_model_names_the_app_and_says_run_generate" = "add-ts: J5 writes the TypeScript twin of the per-app module and registry seam"

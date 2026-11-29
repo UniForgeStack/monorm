@@ -71,6 +71,7 @@ from monorm_apps.auth import User      # the module of an installed app
 ```
 
 In TypeScript the installed app is `./monorm_apps/auth.js`.
+TypeScript names the module of a schema file the same way: `generate typescript` writes `schema.ts` for `schema.prisma`, not `models.ts`.
 
 `load()` and `loads()` (Python and TypeScript) take a `database` argument with the keys of `[database]`. It replaces the whole `[database]` table of the settings file: the keys of the file are not merged in, so give every key you need, `provider` first. [Python API](../api/python-api.md), [TypeScript API](../api/typescript-api.md)
 

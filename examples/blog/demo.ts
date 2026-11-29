@@ -13,7 +13,7 @@
  * The file-storage section also needs the `file-storage` extension (run `npm run assemble` in languages/js). Each section creates its demo_* tables and drops them.
  *
  * The demo loads its schemas at run time (`loads`), so its models are untyped. Generated
- * models (`monorm generate typescript`, see examples/blog/models.ts) type every column and row.
+ * models (`monorm generate typescript`, see examples/blog/schema.ts) type every column and row.
  */
 
 import { createRequire } from "node:module";

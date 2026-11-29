@@ -2,7 +2,7 @@
  * Models: the registry, models built from a compiled schema (`define()`), and the
  * instances queries return.
  *
- * Generated `models.ts` modules call `define()` with the schema IR and give the result
+ * Generated modules call `define()` with the schema IR and give the result
  * its static types (`User`, `UserModel`, `UserSpec`, ...). `load("schema.prisma")` does
  * the same at runtime without a generated file (untyped).
  */
@@ -1230,7 +1230,7 @@ function prepareBatch(schema: string | SchemaIR, context: string | undefined): s
 
 /**
  * Builds the models of a compiled schema (the JSON IR `monorm compile` and {@link load}
- * produce). Generated `models.ts` modules call this and type the result.
+ * produce). Generated modules call this and type the result.
  */
 export function define(schema: string | SchemaIR, options: DefineOptions = {}): Models {
   for (const capability of options.requiredCapabilities ?? []) {

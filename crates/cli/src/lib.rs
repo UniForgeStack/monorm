@@ -763,7 +763,7 @@ fn generate(args: &Args, host: Host, schema: &Path, settings: &Settings) -> Resu
         "typescript" => {
             let app_mode = ir.models.iter().any(|m| !m.app.is_empty());
             let explicit_out = out.is_some();
-            let out = out.unwrap_or_else(|| schema.with_file_name("models.ts"));
+            let out = out.unwrap_or_else(|| schema.with_extension("ts"));
             options.with_schema_classes(&ir, &project.units, codegen::lookup::Language::TypeScript, out.parent().unwrap_or(Path::new("."))).map_err(Failure::Failed)?;
             let ext_dir = args.opt(&["--ext-dir"]).map(PathBuf::from).unwrap_or_else(|| out.with_file_name("monorm-ext"));
             if !options.extensions.is_empty() {

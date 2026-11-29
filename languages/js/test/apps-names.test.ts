@@ -1,7 +1,7 @@
 /** Names across apps: an enum or a model that two apps declare with one name stays separate in modules, in the registry and in `@@query_set`. */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import ts from "typescript";
@@ -120,4 +120,14 @@ test("a one-app project keys by identity and by the plain name", (t) => {
   const models = load(join(dir, "monorm.toml"), { registry: new Registry() });
   assert.equal(models["main.User"], models["User"]);
   assert.deepEqual(Object.keys(models), ["main.User"]);
+});
+
+// case: apps_names::generate_of_a_schema_without_apps_writes_the_module_of_the_file_name
+test("generate of a schema without apps writes the module of the file name", async (t) => {
+  const dir = scratch("node-apps-names-file-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  write(dir, { "monorm.toml": '[database]\nprovider = "sqlite"\n', "schema.prisma": "model User {\n  id Int @id\n}\n" });
+  await generate(dir);
+  assert.ok(readFileSync(join(dir, "schema.ts"), "utf8").includes("User"));
+  assert.equal(existsSync(join(dir, "models.ts")), false);
 });

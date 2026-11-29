@@ -1,4 +1,4 @@
-//! TypeScript module generation: one `models.ts` with the runtime models and their
+//! TypeScript module generation: one module (`<schema file name>.ts`) with the runtime models and their
 //! static types.
 //!
 //! The module embeds the compiled schema IR and builds the models from it with the
@@ -200,7 +200,7 @@ fn related_ref(schema: &Schema, r: &RelationIr) -> Result<String, String> {
     Ok(format!("{{ {} }}", keys.join("; ")))
 }
 
-/// Generates `models.ts` for `ir` (already validated as `schema`). `source` names the
+/// Generates the module for `ir` (already validated as `schema`). `source` names the
 /// schema file in the header comment; `runtime` is the module the runtime is imported
 /// from (`"monorm"`).
 pub fn generate(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str) -> Result<String, String> {

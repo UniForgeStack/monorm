@@ -2193,7 +2193,7 @@ pub fn compile_project_dir_staged(env: &Env, dir: String, apps: Option<std::coll
     staged_compile(env, Path::new(&dir), &project_input(&dir, apps, extensions, database.as_deref())?)
 }
 
-/// `models.ts` source for a schema file; the runtime is imported from `runtime`.
+/// TypeScript module source for a schema file; the runtime is imported from `runtime`.
 #[cfg(feature = "generate-typescript")]
 #[napi]
 pub fn generate_typescript(

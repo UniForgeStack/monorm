@@ -211,7 +211,7 @@ test("packaged generated models use runtime without the pass library", { timeout
   assert.equal(generate.status, 0, generate.stderr);
   // Compiled static extensions can write sources here; packaged extensions cannot.
   assert.equal(existsSync(join(root, "monorm-ext", "acme-outside")), false);
-  const generated = readFileSync(join(root, "models.ts"), "utf8");
+  const generated = readFileSync(join(root, "schema.ts"), "utf8");
   write(join(root, "models.mjs"), toModule(generated));
   const embedded = JSON.parse(generated.match(/const SCHEMA: SchemaIR = ([\s\S]+?);\n/)![1]!) as SchemaIR;
   const stamped = embedded.behavior as { packages: Record<string, { languages: string[]; databases: string[] }> };
@@ -251,7 +251,7 @@ test("hash-only package is imported by generated models", { timeout: 300_000 }, 
   writeFileSync(join(dirname(manifest), "index.cjs"), `exports.manifestHash = "${hashOnly}";\n`);
   const generate = spawnSync(process.execPath, [CLI, "generate", "--import", runtime], { cwd: root, encoding: "utf8", env: process.env });
   assert.equal(generate.status, 0, generate.stderr);
-  write(join(root, "models.mjs"), toModule(readFileSync(join(root, "models.ts"), "utf8")));
+  write(join(root, "models.mjs"), toModule(readFileSync(join(root, "schema.ts"), "utf8")));
   const library = readdirSync(dirname(manifest)).find((f) => /^liboutside_extension\.(dylib|so|dll)$/.test(f));
   rmSync(join(dirname(manifest), library!));
   const noClasses = spawnSync(process.execPath, ["--input-type=module", "-e", `import { Post } from './models.mjs'; if (typeof Post.objects.tagged !== 'undefined') throw Error('unexpected mixin');`], { cwd: root, encoding: "utf8", env: process.env });
@@ -431,7 +431,7 @@ test("ESM-only and dual packages share runtime identity across generated models,
     const runtime = new URL(`../src/index.${CLI.endsWith(".ts") ? "ts" : "js"}`, import.meta.url).href;
     const generated = spawnSync(process.execPath, [CLI, "generate", "--import", runtime], { cwd: root, encoding: "utf8", env: process.env });
     assert.equal(generated.status, 0, generated.stderr);
-    write(join(root, "models.mjs"), ts.transpileModule(readFileSync(join(root, "models.ts"), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText);
+    write(join(root, "models.mjs"), ts.transpileModule(readFileSync(join(root, "schema.ts"), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText);
     const execute = spawnSync(process.execPath, ["--input-type=module", "-e", `
       import assert from 'node:assert/strict';
       import { Post } from './models.mjs';

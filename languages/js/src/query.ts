@@ -3144,7 +3144,7 @@ const MIXED: unique symbol = Symbol("monorm.mixed");
  * Makes `querySet` (a `QuerySet` subclass, or an arrow function that gives it) the class of
  * `model.objects`, of the query sets built from it and of the model's relation sets
  * (`user.posts`). A function is called on the first use of `model.objects`, so the
- * class's module can import the models module. Generated `models.ts` modules call this
+ * class's module can import the models module. Generated modules call this
  * for `--query-set Model=specifier#Export`.
  */
 export function useQuerySet<M extends ModelSpec>(
@@ -3167,7 +3167,7 @@ export function useQuerySet<M extends ModelSpec>(
  * Gives the instances of `model` the methods of `methods` (a class, or an arrow function
  * that gives it). A function is called on the first instance, so the class's module can
  * import the models module. A method named like a field, a relation or a runtime member is
- * an error. Generated `models.ts` modules call this for `@@model_methods` and `--model-methods`.
+ * an error. Generated modules call this for `@@model_methods` and `--model-methods`.
  */
 export function useModelMethods<M extends ModelSpec>(model: ModelClass<M>, methods: (new (...args: never[]) => object) | (() => new (...args: never[]) => object)): void {
   const pending = shellRegistry(model);

@@ -1,6 +1,6 @@
 // Source of truth for examples/nested: nested value types on both storages.
 // Slugged and Titled hold the unique indexes that the typing checks read as `Model.indexes`.
-// models.py / models.pyi / models.ts next to this file are generated from it.
+// models.py / models.pyi / schema.ts next to this file are generated from it.
 
 type Geo {
   lat Float

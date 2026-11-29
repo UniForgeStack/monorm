@@ -6,7 +6,7 @@ use monorm_core::{dsl, ir::SchemaIr, loader};
 pub(super) fn check(schema: &Path, out: Option<&str>, installed: &dsl::Installed) -> Result<(), String> {
     let paths = match out {
         Some(out) => vec![PathBuf::from(out)],
-        None => vec![schema.with_extension("py"), schema.with_file_name("models.ts")],
+        None => vec![schema.with_extension("py"), schema.with_extension("ts")],
     };
     for path in paths {
         let source = match std::fs::read_to_string(&path) {
