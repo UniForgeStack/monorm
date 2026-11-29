@@ -49,16 +49,16 @@ test("sign in, open a list and a detail page", async () => {
 
   const nav = page.getByRole("navigation", { name: "Resources" });
   await nav.getByRole("link", { name: "Book", exact: true }).click();
-  await page.waitForURL(`${base}/admin/admin/book`);
+  await page.waitForURL(`${base}/admin/main/book`);
   await page.getByRole("link", { name: "1", exact: true }).waitFor();
   assert.ok(await page.getByText("6:34:05 AM").first().isVisible(), "the time shows in the browser time zone");
 
   await page.getByRole("link", { name: "1", exact: true }).click();
-  await page.waitForURL(`${base}/admin/admin/book/1`);
+  await page.waitForURL(`${base}/admin/main/book/1`);
   await page.getByRole("heading", { name: /Book/ }).waitFor();
   await page.getByText("First").first().waitFor();
   await page.getByRole("link", { name: "Author 1" }).click();
-  await page.waitForURL(`${base}/admin/admin/author/1`);
+  await page.waitForURL(`${base}/admin/main/author/1`);
   // A reload aborts a request still in flight, which the failed-request check would report.
   await page.getByRole("heading", { name: /Author/ }).waitFor();
 
@@ -99,7 +99,7 @@ test("a frame tab shows the sibling admin's read-only embed with its own session
       await page.getByRole("navigation", { name: "Resources" }).waitFor();
     };
     await signIn(page, "/admin");
-    await page.goto(`${origin}/admin/admin/book/1`);
+    await page.goto(`${origin}/admin/main/book/1`);
     const tab = page.getByRole("tab", { name: "Identity health" });
     await tab.waitFor();
     assert.equal(await page.locator("iframe").count(), 0);
@@ -303,7 +303,7 @@ test("the shell: service switcher, colour ramp, favicon, environment chip, comma
   const box = page.getByRole("combobox", { name: "Search the resources" });
   await box.fill("reviewer");
   await box.press("Enter");
-  await page.waitForURL(`${base}/admin/admin/reviewer`);
+  await page.waitForURL(`${base}/admin/main/reviewer`);
   assert.equal(await page.getByTestId("page-title").innerText(), "Reviewer");
 
   // The footer shows the user and opens the account menu.
@@ -357,7 +357,7 @@ test("sort a column and search a list", async () => {
   await page.getByLabel("Password").fill("pw-of-ann");
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.getByRole("navigation", { name: "Resources" }).getByRole("link", { name: "Book", exact: true }).click();
-  await page.waitForURL(`${base}/admin/admin/book`);
+  await page.waitForURL(`${base}/admin/main/book`);
   const titles = async () => (await page.locator("tbody tr td:nth-child(3)").allTextContents()).map((t) => t.trim());
   await page.getByText("2 records").waitFor();
   // The old rows stay on screen until the new ones arrive, so each step polls for its rows.
@@ -404,7 +404,7 @@ test("filter a list, keep the view in the URL, and open a tab", async () => {
   await page.getByLabel("Password").fill("pw-of-ann");
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.getByRole("navigation", { name: "Resources" }).getByRole("link", { name: "Book", exact: true }).click();
-  await page.waitForURL(`${base}/admin/admin/book`);
+  await page.waitForURL(`${base}/admin/main/book`);
   const titles = async () => (await page.locator("tbody tr td:nth-child(3)").allTextContents()).map((t) => t.trim());
   const rowsAre = async (expected) => {
     for (let i = 0; i < 100; i++) {
@@ -430,7 +430,7 @@ test("filter a list, keep the view in the URL, and open a tab", async () => {
   await choose.focus();
   await page.keyboard.press("Enter");
   await page.getByRole("button", { name: "Ada", exact: true }).click();
-  await page.waitForURL(`${base}/admin/admin/book?f.author=1`);
+  await page.waitForURL(`${base}/admin/main/book?f.author=1`);
   await rowsAre(["First"]);
   await page.keyboard.press("Escape");
   await panel.waitFor({ state: "detached" });
@@ -438,14 +438,14 @@ test("filter a list, keep the view in the URL, and open a tab", async () => {
   const chips = page.getByRole("list", { name: "Active filters" });
   await chips.getByText("Author: Ada").waitFor();
   await chips.getByRole("button", { name: /^Remove filter Author/ }).click();
-  await page.waitForURL(`${base}/admin/admin/book`);
+  await page.waitForURL(`${base}/admin/main/book`);
   await rowsAre(["First", "Second"]);
   await chips.waitFor({ state: "detached" });
 
   // One filter: the books with no author. The view is in the URL, and it comes back after a reload.
   await filtersButton.click();
   await page.getByLabel("Author: empty").selectOption("empty");
-  await page.waitForURL(`${base}/admin/admin/book?f.author%3Aempty=1`);
+  await page.waitForURL(`${base}/admin/main/book?f.author%3Aempty=1`);
   await rowsAre(["Second"]);
   await page.getByText("1 record", { exact: true }).waitFor();
   await chips.getByText("Author is empty").waitFor();
@@ -463,20 +463,20 @@ test("filter a list, keep the view in the URL, and open a tab", async () => {
 
   // The detail page links back to the list as the user left it, and the back button does too.
   await page.getByRole("link", { name: "2", exact: true }).click();
-  await page.waitForURL(`${base}/admin/admin/book/2`);
+  await page.waitForURL(`${base}/admin/main/book/2`);
   await page.getByRole("heading", { name: /Book/ }).waitFor();
   await page.getByText("Second").first().waitFor();
   await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Book", exact: true }).click();
-  await page.waitForURL(`${base}/admin/admin/book?f.author%3Aempty=1`);
+  await page.waitForURL(`${base}/admin/main/book?f.author%3Aempty=1`);
   await rowsAre(["Second"]);
   await page.getByText("1 record", { exact: true }).waitFor();
 
   // One tab: the books of the author. A full load aborts a request still in flight, so the list settles first.
   await idle();
-  await page.goto(`${base}/admin/admin/author/1`);
+  await page.goto(`${base}/admin/main/author/1`);
   await page.getByRole("heading", { name: /Author/ }).waitFor();
   await page.getByRole("tab", { name: "Books" }).click();
-  await page.waitForURL(`${base}/admin/admin/author/1?tab=books`);
+  await page.waitForURL(`${base}/admin/main/author/1?tab=books`);
   await rowsAre(["First"]);
   await page.getByText("1 record", { exact: true }).waitFor();
   assert.deepEqual(problems, []);
@@ -485,7 +485,7 @@ test("filter a list, keep the view in the URL, and open a tab", async () => {
 
 test("edit two cells on two rows of a list and save them in one request", async () => {
   const { context, page, problems, idle } = await signedIn();
-  await page.goto(`${base}/admin/admin/shelf`);
+  await page.goto(`${base}/admin/main/shelf`);
   await page.getByLabel("Title of 1").waitFor();
   const saves = [];
   page.on("request", (r) => r.method() === "PATCH" && saves.push(r.url()));
@@ -503,7 +503,7 @@ test("edit two cells on two rows of a list and save them in one request", async 
   await idle();
   assert.equal(asked.length, 1);
   assert.match(asked[0], /^You have unsaved changes/);
-  assert.equal(page.url(), `${base}/admin/admin/shelf`);
+  assert.equal(page.url(), `${base}/admin/main/shelf`);
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByRole("group", { name: "Unsaved changes" }).waitFor({ state: "detached" });
   await idle();
@@ -521,12 +521,12 @@ test("edit two cells on two rows of a list and save them in one request", async 
 
 test("a tab that loaded first still saves after another tab renews the CSRF token", async () => {
   const { context, page, problems, idle } = await signedIn();
-  await page.goto(`${base}/admin/admin/shelf`);
+  await page.goto(`${base}/admin/main/shelf`);
   await page.getByLabel("Title of 1").waitFor();
   await idle();
   // The second tab asks `/me`, which writes a new token to the shared cookie.
   const second = await context.newPage();
-  await second.goto(`${base}/admin/admin/shelf`);
+  await second.goto(`${base}/admin/main/shelf`);
   await second.getByLabel("Title of 1").waitFor();
   const statuses = [];
   page.on("response", (r) => r.request().method() === "PATCH" && statuses.push(r.status()));
@@ -541,7 +541,7 @@ test("a tab that loaded first still saves after another tab renews the CSRF toke
 
 test("a refused cell shows its error on the cell, keeps every change, and saves after the fix", async () => {
   const { context, page, problems, idle } = await signedIn();
-  await page.goto(`${base}/admin/admin/shelf`);
+  await page.goto(`${base}/admin/main/shelf`);
   await page.getByLabel("Title of 2").waitFor();
   await page.getByLabel("Title of 2").fill("A title that is too long");
   await page.getByLabel("Qty of 1").fill("11");
@@ -571,8 +571,8 @@ test("a cell that another user changed shows the stored value, takes it on a cli
   // Another browser, so the CSRF token of each stays its own.
   const second = await signedIn();
   const other = second.page;
-  await page.goto(`${base}/admin/admin/shelf`);
-  await other.goto(`${base}/admin/admin/shelf`);
+  await page.goto(`${base}/admin/main/shelf`);
+  await other.goto(`${base}/admin/main/shelf`);
   await page.getByLabel("Title of 2").waitFor();
   await other.getByLabel("Title of 2").waitFor();
   const save = (p) => p.getByRole("button", { name: "Save", exact: true }).click();
@@ -652,30 +652,30 @@ async function signedIn(timezoneId = ZONE) {
 
 test("add a book from the Books tab of an author, then change it, then delete it", async () => {
   const { context, page, problems, idle } = await signedIn();
-  await page.goto(`${base}/admin/admin/author/1?tab=books`);
+  await page.goto(`${base}/admin/main/author/1?tab=books`);
   await page.getByRole("link", { name: "Add", exact: true }).click();
   // The author comes from the tab: the form opens with it filled in.
-  await page.waitForURL(`${base}/admin/admin/book/-/new?author_id=1`);
+  await page.waitForURL(`${base}/admin/main/book/-/new?author_id=1`);
   await page.getByRole("heading", { name: "Add Book" }).waitFor();
   assert.equal(await page.getByLabel("Author id").inputValue(), "1");
   await page.getByLabel("Title").fill("Third");
   await page.getByLabel("Created at").fill("2026-02-03T10:00:00");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.waitForURL(`${base}/admin/admin/book/3`);
+  await page.waitForURL(`${base}/admin/main/book/3`);
   await page.getByText("Third").first().waitFor();
 
   await page.getByRole("link", { name: "Edit" }).click();
-  await page.waitForURL(`${base}/admin/admin/book/3/edit`);
+  await page.waitForURL(`${base}/admin/main/book/3/edit`);
   await page.getByRole("heading", { name: "Change Book" }).waitFor();
   assert.equal(await page.getByLabel("Title").inputValue(), "Third");
   await page.getByLabel("Title").fill("Third, revised");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.waitForURL(`${base}/admin/admin/book/3`);
+  await page.waitForURL(`${base}/admin/main/book/3`);
   await page.getByText("Third, revised").first().waitFor();
 
   await page.getByRole("button", { name: "Delete" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Delete it" }).click();
-  await page.waitForURL(`${base}/admin/admin/book`);
+  await page.waitForURL(`${base}/admin/main/book`);
   await page.getByText("2 records").waitFor();
   await idle();
   assert.deepEqual(problems, []);
@@ -684,38 +684,38 @@ test("add a book from the Books tab of an author, then change it, then delete it
 
 test("a form shows the field error of the server, and the edit of an author is saved", async () => {
   const { context, page, problems, idle } = await signedIn();
-  await page.goto(`${base}/admin/admin/author/-/new`);
+  await page.goto(`${base}/admin/main/author/-/new`);
   await page.getByRole("heading", { name: "Add Author" }).waitFor();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByText("This field is required.").waitFor();
   await page.getByLabel("Name").fill("Zed");
   await page.getByRole("button", { name: "Save and continue" }).click();
-  await page.waitForURL(`${base}/admin/admin/author/2/edit`);
+  await page.waitForURL(`${base}/admin/main/author/2/edit`);
   await page.getByLabel("Name").fill("Zed Two");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.waitForURL(`${base}/admin/admin/author/2`);
+  await page.waitForURL(`${base}/admin/main/author/2`);
   await page.getByText("Zed Two").first().waitFor();
   await page.getByRole("button", { name: "Delete" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Delete it" }).click();
-  await page.waitForURL(`${base}/admin/admin/author`);
+  await page.waitForURL(`${base}/admin/main/author`);
   await page.getByText("1 record", { exact: true }).waitFor();
   await idle();
   // The 422 of the first save is the one error that the test expects: the response and the console line of the browser.
-  assert.deepEqual(problems, [`HTTP 422: ${base}/admin/api/resources/Author`, "console: Failed to load resource: the server responded with a status of 422 (Unprocessable Entity)"]);
+  assert.deepEqual(problems, [`HTTP 422: ${base}/admin/api/resources/main.Author`, "console: Failed to load resource: the server responded with a status of 422 (Unprocessable Entity)"]);
   await context.close();
 });
 
 test("a protobuf message shows as JSON, a bad JSON is a field error, and the edit is saved", async () => {
   const { context, page, problems, idle } = await signedIn();
-  await page.goto(`${base}/admin/admin/setting`);
+  await page.goto(`${base}/admin/main/setting`);
   // The server sorts the keys of the JSON.
   await page.getByText('{"priority":3,"tags":["a"],"title":"hi"}').waitFor();
   // A full page load fetches /site: let it finish, or the next load aborts it.
   await idle();
-  await page.goto(`${base}/admin/admin/setting/1`);
+  await page.goto(`${base}/admin/main/setting/1`);
   assert.deepEqual(JSON.parse(await page.locator("pre.json-value").innerText()), { title: "hi", priority: 3, tags: ["a"] });
   await idle();
-  await page.goto(`${base}/admin/admin/setting/1/edit`);
+  await page.goto(`${base}/admin/main/setting/1/edit`);
   const config = page.getByLabel("Config");
   assert.match(await config.evaluate((e) => getComputedStyle(e).fontFamily), /mono/i, "the JSON field is monospace");
   assert.deepEqual(JSON.parse(await config.inputValue()), { title: "hi", priority: 3, tags: ["a"] });
@@ -729,16 +729,16 @@ test("a protobuf message shows as JSON, a bad JSON is a field error, and the edi
   assert.equal(await config.getAttribute("aria-invalid"), "true");
   await config.fill('{"title": "new", "priority": 4}');
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.waitForURL(`${base}/admin/admin/setting/1`);
+  await page.waitForURL(`${base}/admin/main/setting/1`);
   await page.locator("pre.json-value").getByText('"new"').waitFor();
   await idle();
-  assert.deepEqual(problems, [`HTTP 422: ${base}/admin/api/resources/Setting/1`, "console: Failed to load resource: the server responded with a status of 422 (Unprocessable Entity)"]);
+  assert.deepEqual(problems, [`HTTP 422: ${base}/admin/api/resources/main.Setting/1`, "console: Failed to load resource: the server responded with a status of 422 (Unprocessable Entity)"]);
   await context.close();
 });
 
 test("pickers, a switch, a select and a JSON editor load, change, validate and save, in the browser time zone", async () => {
   const { context, page, problems, idle } = await signedIn();
-  await page.goto(`${base}/admin/admin/event/1/edit`);
+  await page.goto(`${base}/admin/main/event/1/edit`);
   await page.getByRole("heading", { name: "Change Event" }).waitFor();
   // 03:04:05Z is 06:34:05 in Asia/Tehran (the browser drops zero seconds from a value: 08:00:00 reads 08:00); a date and a time of day have no zone and stay as stored.
   assert.equal(await page.getByLabel("Starts").inputValue(), "2026-01-02T06:34:05");
@@ -770,10 +770,10 @@ test("pickers, a switch, a select and a JSON editor load, change, validate and s
   await live.click();
   await mood.selectOption("calm");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.waitForURL(`${base}/admin/admin/event/1`);
+  await page.waitForURL(`${base}/admin/main/event/1`);
   await idle();
 
-  await page.goto(`${base}/admin/admin/event/1/edit`);
+  await page.goto(`${base}/admin/main/event/1/edit`);
   assert.equal(await page.getByLabel("Starts").inputValue(), "2026-01-02T08:00");
   assert.equal(await page.getByLabel("Day").inputValue(), "2026-12-31");
   assert.equal(await page.getByLabel("At", { exact: true }).inputValue(), "23:59:58");
@@ -786,16 +786,16 @@ test("pickers, a switch, a select and a JSON editor load, change, validate and s
 
 test("a date keeps its day and a date with a time keeps its moment in a zone west of UTC", async () => {
   const { context, page, problems, idle } = await signedIn("America/Los_Angeles");
-  await page.goto(`${base}/admin/admin/event/1/edit`);
+  await page.goto(`${base}/admin/main/event/1/edit`);
   await page.getByRole("heading", { name: "Change Event" }).waitFor();
   // 08:00 in Tehran is 04:30Z, which is the evening before in Los Angeles; the date column does not move.
   assert.equal(await page.getByLabel("Starts").inputValue(), "2026-01-01T20:30");
   assert.equal(await page.getByLabel("Day").inputValue(), "2026-12-31");
   await page.getByLabel("Starts").fill("2026-06-01T12:00:00");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.waitForURL(`${base}/admin/admin/event/1`);
+  await page.waitForURL(`${base}/admin/main/event/1`);
   await idle();
-  await page.goto(`${base}/admin/admin/event/1/edit`);
+  await page.goto(`${base}/admin/main/event/1/edit`);
   assert.equal(await page.getByLabel("Starts").inputValue(), "2026-06-01T12:00");
   await idle();
   assert.deepEqual(problems, []);
@@ -810,15 +810,15 @@ test("an error summary links to the field, a sticky bar stays in view, and unsav
     asked.push(d.message());
     return accept ? d.accept() : d.dismiss();
   });
-  await page.goto(`${base}/admin/admin/event/1/edit`);
+  await page.goto(`${base}/admin/main/event/1/edit`);
   await page.getByRole("heading", { name: "Change Event" }).waitFor();
   // A form nobody changed lets the user leave at once.
   await page.getByRole("link", { name: "Cancel" }).click();
-  await page.waitForURL(`${base}/admin/admin/event/1`);
+  await page.waitForURL(`${base}/admin/main/event/1`);
   assert.deepEqual(asked, []);
   await idle();
 
-  await page.goto(`${base}/admin/admin/event/1/edit`);
+  await page.goto(`${base}/admin/main/event/1/edit`);
   const bar = page.locator(".savebar");
   assert.equal(await bar.evaluate((e) => getComputedStyle(e).position), "sticky");
   const box = await bar.boundingBox();
@@ -837,56 +837,56 @@ test("an error summary links to the field, a sticky bar stays in view, and unsav
   // The page asks before it goes away. Cancel keeps the page.
   await page.getByRole("link", { name: "Cancel" }).click();
   await page.waitForTimeout(200);
-  assert.equal(page.url(), `${base}/admin/admin/event/1/edit`);
+  assert.equal(page.url(), `${base}/admin/main/event/1/edit`);
   assert.equal(asked.length, 1);
   assert.match(asked[0], /unsaved changes/);
   accept = true;
   await page.getByRole("link", { name: "Cancel" }).click();
-  await page.waitForURL(`${base}/admin/admin/event/1`);
+  await page.waitForURL(`${base}/admin/main/event/1`);
   assert.equal(asked.length, 2);
   await idle();
 
   // After a save the page goes away with no question.
-  await page.goto(`${base}/admin/admin/event/1/edit`);
+  await page.goto(`${base}/admin/main/event/1/edit`);
   await page.getByLabel("Title").fill("Launch again");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.waitForURL(`${base}/admin/admin/event/1`);
+  await page.waitForURL(`${base}/admin/main/event/1`);
   assert.equal(asked.length, 2);
   await idle();
 
   // A save that keeps the form open makes the saved values the new start: Cancel asks nothing.
-  await page.goto(`${base}/admin/admin/event/1/edit`);
+  await page.goto(`${base}/admin/main/event/1/edit`);
   await page.getByLabel("Title").fill("Launch once more");
-  const saved = page.waitForResponse((r) => r.request().method() !== "GET" && r.url().includes("/Event/1"));
+  const saved = page.waitForResponse((r) => r.request().method() !== "GET" && r.url().includes("/main.Event/1"));
   await page.getByRole("button", { name: "Save and continue" }).click();
   await saved;
   await idle();
   await page.getByRole("link", { name: "Cancel" }).click();
-  await page.waitForURL(`${base}/admin/admin/event/1`);
+  await page.waitForURL(`${base}/admin/main/event/1`);
   assert.equal(asked.length, 2, "no question after Save and continue");
   await idle();
 
   // The same for an empty form that a save clears for the next record.
-  await page.goto(`${base}/admin/admin/author/-/new`);
+  await page.goto(`${base}/admin/main/author/-/new`);
   await page.getByLabel("Name").fill("Next Author");
-  const added = page.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/Author"));
+  const added = page.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/main.Author"));
   await page.getByRole("button", { name: "Save and add another" }).click();
   await added;
   await idle();
   await page.getByRole("link", { name: "Cancel" }).click();
-  await page.waitForURL(`${base}/admin/admin/author`);
+  await page.waitForURL(`${base}/admin/main/author`);
   assert.equal(asked.length, 2, "no question after Save and add another");
   await idle();
 
   // Browser Back is a page change inside the app: it asks as well, and a refusal keeps the page.
   accept = false;
-  await page.goto(`${base}/admin/admin/event/1`);
+  await page.goto(`${base}/admin/main/event/1`);
   await page.getByRole("link", { name: "Edit" }).click();
-  await page.waitForURL(`${base}/admin/admin/event/1/edit`);
+  await page.waitForURL(`${base}/admin/main/event/1/edit`);
   await page.getByLabel("Title").fill("Back test");
   await page.evaluate(() => history.back());
   await page.waitForTimeout(300);
-  assert.equal(page.url(), `${base}/admin/admin/event/1/edit`);
+  assert.equal(page.url(), `${base}/admin/main/event/1/edit`);
   assert.equal(asked.length, 3);
   assert.match(asked[2], /unsaved changes/);
   assert.equal(await page.getByLabel("Title").inputValue(), "Back test", "the form keeps its edit");
@@ -896,7 +896,7 @@ test("an error summary links to the field, a sticky bar stays in view, and unsav
   await page.waitForFunction(() => document.querySelector("h1")?.textContent?.includes("Event") && location.pathname.endsWith("/event/1"));
   for (let i = 0; i < 50 && asked.length < 4; i++) await page.waitForTimeout(50);
   assert.equal(asked.length, 4);
-  assert.equal(new URL(page.url()).pathname, "/admin/admin/event/1");
+  assert.equal(new URL(page.url()).pathname, "/admin/main/event/1");
   await idle();
   assert.deepEqual(problems, []);
   await context.close();
@@ -910,16 +910,16 @@ async function asks(asked, n, page) {
 
 /** A stack of four entries on Event 1 — list, detail, edit, detail — and a dirty edit form one step back from the end. */
 async function dirtyEditBeforeForward(page, idle) {
-  await page.goto(`${base}/admin/admin/event`);
+  await page.goto(`${base}/admin/main/event`);
   await page.getByRole("link", { name: "1", exact: true }).click();
-  await page.waitForURL(`${base}/admin/admin/event/1`);
+  await page.waitForURL(`${base}/admin/main/event/1`);
   await page.getByRole("link", { name: "Edit" }).click();
-  await page.waitForURL(`${base}/admin/admin/event/1/edit`);
+  await page.waitForURL(`${base}/admin/main/event/1/edit`);
   await page.getByRole("link", { name: "Cancel" }).click();
-  await page.waitForURL(`${base}/admin/admin/event/1`);
+  await page.waitForURL(`${base}/admin/main/event/1`);
   await idle();
   await page.evaluate(() => history.back());
-  await page.waitForURL(`${base}/admin/admin/event/1/edit`);
+  await page.waitForURL(`${base}/admin/main/event/1/edit`);
   await page.getByLabel("Title").fill("Forward test");
 }
 
@@ -932,13 +932,13 @@ test("a refused Forward keeps the stack: the page stays, Forward still works, an
   await page.evaluate(() => history.forward());
   await asks(asked, 1, page);
   await page.waitForTimeout(200);
-  assert.equal(new URL(page.url()).pathname, "/admin/admin/event/1/edit", "the refused Forward leaves the page");
+  assert.equal(new URL(page.url()).pathname, "/admin/main/event/1/edit", "the refused Forward leaves the page");
   assert.equal(await page.getByLabel("Title").inputValue(), "Forward test", "the form keeps its edit");
   // The entry after the page is still there: an accepted Forward reaches it.
   accept = true;
   await page.evaluate(() => history.forward());
   await asks(asked, 2, page);
-  await page.waitForURL(`${base}/admin/admin/event/1`);
+  await page.waitForURL(`${base}/admin/main/event/1`);
   await idle();
   assert.deepEqual(problems, []);
   await context.close();
@@ -956,11 +956,11 @@ test("Back after a refused Forward goes to the entry before the page, not to the
   accept = true;
   await page.evaluate(() => history.back());
   await asks(asked, 2, page);
-  await page.waitForURL(`${base}/admin/admin/event/1`);
+  await page.waitForURL(`${base}/admin/main/event/1`);
   await idle();
   // One more Back reaches the list: the stack holds no copy of the edit page.
   await page.evaluate(() => history.back());
-  await page.waitForURL(`${base}/admin/admin/event`);
+  await page.waitForURL(`${base}/admin/main/event`);
   assert.equal(asked.length, 2, "a clean page asks nothing");
   await idle();
   assert.deepEqual(problems, []);
@@ -972,7 +972,7 @@ test("a radio group takes the focus from the error summary, and a datetime that 
   const asked = [];
   page.on("dialog", (d) => (asked.push(d.message()), d.dismiss()));
   // A radio group with no value: the server refuses the save and the summary links to the group.
-  await page.goto(`${base}/admin/admin/gadget/-/new`);
+  await page.goto(`${base}/admin/main/gadget/-/new`);
   await page.getByLabel("Name").fill("Gizmo");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByRole("group", { name: "1 field needs attention" }).waitFor();
@@ -982,12 +982,12 @@ test("a radio group takes the focus from the error summary, and a datetime that 
   assert.ok(await group.evaluate((e) => e === document.activeElement), "the link focuses the radio group");
   await group.getByLabel("pro").check();
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.waitForURL(/\/admin\/admin\/gadget\/\d+$/);
+  await page.waitForURL(/\/admin\/main\/gadget\/\d+$/);
   assert.equal(asked.length, 0);
   await idle();
 
   // Event 2 stores whole minutes: the browser drops the zero seconds, so a value that goes out and back must still equal the start.
-  await page.goto(`${base}/admin/admin/event/2/edit`);
+  await page.goto(`${base}/admin/main/event/2/edit`);
   const starts = page.getByLabel("Starts");
   const at = page.getByLabel("At", { exact: true });
   assert.equal(await starts.inputValue(), "2026-01-02T07:30");
@@ -997,10 +997,10 @@ test("a radio group takes the focus from the error summary, and a datetime that 
   await starts.fill("2026-01-02T07:30");
   await at.fill("10:00");
   await page.getByRole("link", { name: "Cancel" }).click();
-  await page.waitForURL(`${base}/admin/admin/event/2`);
+  await page.waitForURL(`${base}/admin/main/event/2`);
   assert.equal(asked.length, 0, "no question for a value that is back at the start");
   await idle();
-  assert.deepEqual(problems, [`HTTP 422: ${base}/admin/api/resources/Gadget`, "console: Failed to load resource: the server responded with a status of 422 (Unprocessable Entity)"]);
+  assert.deepEqual(problems, [`HTTP 422: ${base}/admin/api/resources/main.Gadget`, "console: Failed to load resource: the server responded with a status of 422 (Unprocessable Entity)"]);
   await context.close();
 });
 
@@ -1008,21 +1008,21 @@ test("a new record saved with Save and continue opens its edit page, and the for
   const { context, page, problems, idle } = await signedIn();
   const asked = [];
   page.on("dialog", (d) => (asked.push(d.message()), d.dismiss()));
-  await page.goto(`${base}/admin/admin/gadget/-/new`);
+  await page.goto(`${base}/admin/main/gadget/-/new`);
   await page.getByLabel("Name").fill("Continued");
   await page.getByRole("radiogroup", { name: "Tier" }).getByLabel("pro").check();
   await page.getByRole("button", { name: "Save and continue" }).click();
-  await page.waitForURL(/\/admin\/admin\/gadget\/\d+\/edit$/);
+  await page.waitForURL(/\/admin\/main\/gadget\/\d+\/edit$/);
   await page.getByRole("heading", { name: "Change Gadget" }).waitFor();
   assert.equal(await page.getByLabel("Name").inputValue(), "Continued");
   assert.equal(asked.length, 0, "the save leaves with no question");
   await idle();
   // The edit page starts clean: Cancel asks nothing. A change makes it ask.
   await page.getByRole("link", { name: "Cancel" }).click();
-  await page.waitForURL(/\/admin\/admin\/gadget\/\d+$/);
+  await page.waitForURL(/\/admin\/main\/gadget\/\d+$/);
   assert.equal(asked.length, 0, "a clean edit page asks nothing");
   await page.getByRole("link", { name: "Edit" }).click();
-  await page.waitForURL(/\/admin\/admin\/gadget\/\d+\/edit$/);
+  await page.waitForURL(/\/admin\/main\/gadget\/\d+\/edit$/);
   await page.getByLabel("Name").fill("Changed");
   await page.getByRole("link", { name: "Cancel" }).click();
   await page.waitForTimeout(200);
@@ -1037,11 +1037,11 @@ test("closing the tab asks while the form has unsaved changes, and not after a s
   const { context, page, idle } = await signedIn();
   const kinds = [];
   page.on("dialog", (d) => (kinds.push(d.type()), d.dismiss()));
-  await page.goto(`${base}/admin/admin/event/1/edit`);
+  await page.goto(`${base}/admin/main/event/1/edit`);
   await page.getByRole("heading", { name: "Change Event" }).waitFor();
   // A clean form closes with no question.
   const other = await context.newPage();
-  await other.goto(`${base}/admin/admin/event/1/edit`);
+  await other.goto(`${base}/admin/main/event/1/edit`);
   await other.getByRole("heading", { name: "Change Event" }).waitFor();
   await other.close({ runBeforeUnload: true });
   assert.deepEqual(kinds, []);
@@ -1058,7 +1058,7 @@ test("closing the tab asks while the form has unsaved changes, and not after a s
 
 test("a section layout with a collapsed section, and a custom form", async () => {
   const { context, page, problems, idle } = await signedIn();
-  await page.goto(`${base}/admin/admin/book/-/new`);
+  await page.goto(`${base}/admin/main/book/-/new`);
   await page.getByRole("heading", { name: "Add Book" }).waitFor();
   await page.getByText("Basics", { exact: true }).waitFor();
   const more = page.getByRole("button", { name: "More", exact: true });
@@ -1080,22 +1080,22 @@ test("a section layout with a collapsed section, and a custom form", async () =>
 
   await idle();
   // The module of the resource replaces the form. The first save has no title, and the 422 comes back as `errors`.
-  await page.goto(`${base}/admin/admin/note/-/new`);
+  await page.goto(`${base}/admin/main/note/-/new`);
   await page.getByLabel("Note text").waitFor();
   await page.getByRole("button", { name: "Save note" }).click();
   await page.getByRole("note").getByText("This field is required.").waitFor();
   await page.getByLabel("Note text").fill("Hello");
   await page.getByRole("button", { name: "Save note" }).click();
-  await page.waitForURL(`${base}/admin/admin/note/1`);
+  await page.waitForURL(`${base}/admin/main/note/1`);
   await page.getByText("Hello").first().waitFor();
   await idle();
-  assert.deepEqual(problems, [`HTTP 422: ${base}/admin/api/resources/Note`, "console: Failed to load resource: the server responded with a status of 422 (Unprocessable Entity)"]);
+  assert.deepEqual(problems, [`HTTP 422: ${base}/admin/api/resources/main.Note`, "console: Failed to load resource: the server responded with a status of 422 (Unprocessable Entity)"]);
   await context.close();
 });
 
 test("pick a record with the autocomplete, create one in a modal, and upload a file", async () => {
   const { context, page, problems, idle } = await signedIn();
-  await page.goto(`${base}/admin/admin/paper/-/new`);
+  await page.goto(`${base}/admin/main/paper/-/new`);
   await page.getByRole("heading", { name: "Add Paper" }).waitFor();
   await page.getByLabel("Title").fill("Pick");
   const reviewer = page.getByRole("combobox", { name: "Reviewer id" });
@@ -1113,12 +1113,12 @@ test("pick a record with the autocomplete, create one in a modal, and upload a f
   await page.getByRole("option", { name: "Rev 23" }).click();
   assert.equal(await reviewer.inputValue(), "Rev 23");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.waitForURL(`${base}/admin/admin/paper/1`);
+  await page.waitForURL(`${base}/admin/main/paper/1`);
   await page.getByText("23").first().waitFor();
 
   // The modal creates a Reviewer, fills the field and leaves the other fields of the form as they were.
   await idle();
-  await page.goto(`${base}/admin/admin/paper/-/new`);
+  await page.goto(`${base}/admin/main/paper/-/new`);
   await page.getByLabel("Title").fill("Modal");
   await page.getByRole("combobox", { name: "Reviewer id" }).click();
   await page.getByRole("button", { name: /^New Reviewer/ }).click();
@@ -1129,12 +1129,12 @@ test("pick a record with the autocomplete, create one in a modal, and upload a f
   assert.equal(await page.getByRole("combobox", { name: "Reviewer id" }).inputValue(), "Rev New");
   assert.equal(await page.getByLabel("Title").inputValue(), "Modal", "the form keeps its values");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.waitForURL(`${base}/admin/admin/paper/2`);
+  await page.waitForURL(`${base}/admin/main/paper/2`);
   await page.getByText("26").first().waitFor();
 
   // Escape and Cancel ask before they discard typed values; an untouched dialog closes at once.
   await idle();
-  await page.goto(`${base}/admin/admin/paper/-/new`);
+  await page.goto(`${base}/admin/main/paper/-/new`);
   const asked = [];
   let accept = false;
   page.on("dialog", (d) => {
@@ -1172,7 +1172,7 @@ test("pick a record with the autocomplete, create one in a modal, and upload a f
 
   // One upload through the multipart route, then the download as an attachment.
   await idle();
-  await page.goto(`${base}/admin/admin/paper/2/edit`);
+  await page.goto(`${base}/admin/main/paper/2/edit`);
   await page.getByRole("heading", { name: "Change Paper" }).waitFor();
   await page.getByLabel("Cover").setInputFiles({ name: "cover.txt", mimeType: "text/plain", buffer: Buffer.from("cover bytes") });
   const link = page.getByRole("link", { name: "cover.txt" });
@@ -1189,7 +1189,7 @@ test("pick a record with the autocomplete, create one in a modal, and upload a f
 
 test("change an inline row and add another with the album, in one save", async () => {
   const { context, page, problems, idle } = await signedIn();
-  await page.goto(`${base}/admin/admin/album/1/edit`);
+  await page.goto(`${base}/admin/main/album/1/edit`);
   await page.getByRole("heading", { name: "Change Album" }).waitFor();
   const tracks = page.locator(".inline");
   await tracks.getByText("Tracks", { exact: true }).waitFor();
@@ -1200,11 +1200,11 @@ test("change an inline row and add another with the album, in one save", async (
   await titles.nth(1).fill("Outro");
   await tracks.getByLabel("Plays").nth(1).fill("7");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.waitForURL(`${base}/admin/admin/album/1`);
+  await page.waitForURL(`${base}/admin/main/album/1`);
   // The detail page shows the stored rows.
   await page.getByRole("cell", { name: "Intro, revised" }).waitFor();
   await page.getByRole("cell", { name: "Outro" }).waitFor();
-  const stored = await (await context.request.get(`${base}/admin/api/resources/Album/1`)).json();
+  const stored = await (await context.request.get(`${base}/admin/api/resources/main.Album/1`)).json();
   const rows = stored.inlines.tracks.rows.map((r) => JSON.stringify(r.values));
   assert.equal(rows.length, 2);
   assert.ok(rows[0].includes("Intro, revised") && rows[1].includes("Outro") && rows[1].includes("7"), rows.join(" | "));
@@ -1215,7 +1215,7 @@ test("change an inline row and add another with the album, in one save", async (
 
 test("a picker inside an inline table opens its whole list, not a clipped one", async () => {
   const { context, page, problems, idle } = await signedIn();
-  await page.goto(`${base}/admin/admin/album/1/edit`);
+  await page.goto(`${base}/admin/main/album/1/edit`);
   await page.getByRole("heading", { name: "Change Album" }).waitFor();
   const tracks = page.locator(".inline");
   await tracks.getByText("Tracks", { exact: true }).waitFor();
@@ -1236,13 +1236,13 @@ test("a picker inside an inline table opens its whole list, not a clipped one", 
 
 test("a detail page shows a card for each section of the resource, and one Details card when it has none", async () => {
   const { context, page, problems, idle } = await signedIn();
-  await page.goto(`${base}/admin/admin/book/1`);
+  await page.goto(`${base}/admin/main/book/1`);
   await page.getByRole("region", { name: "Basics" }).waitFor();
   await page.getByRole("region", { name: "More" }).waitFor();
   await page.getByRole("region", { name: "Other" }).waitFor();
   assert.equal(await page.getByRole("region", { name: "Details" }).count(), 0, "a resource with sections has no Details card");
   await page.getByRole("region", { name: "Basics" }).getByText("Title", { exact: true }).waitFor();
-  await page.goto(`${base}/admin/admin/event/1`);
+  await page.goto(`${base}/admin/main/event/1`);
   await page.getByRole("region", { name: "Details" }).waitFor();
   assert.equal(await page.getByRole("region").count(), 1, "one card holds every field");
   await idle();
@@ -1252,7 +1252,7 @@ test("a detail page shows a card for each section of the resource, and one Detai
 
 test("run a bulk action on the selected rows, and on all rows that match", async () => {
   const { context, page, problems, idle } = await signedIn();
-  await page.goto(`${base}/admin/admin/ticket?limit=2`);
+  await page.goto(`${base}/admin/main/ticket?limit=2`);
   await page.getByRole("cell", { name: "Ticket 1" }).waitFor();
   assert.equal(await page.getByRole("group", { name: "Bulk actions" }).count(), 0, "no bar before a selection");
   await page.getByLabel("Select row 1").check();
@@ -1265,7 +1265,7 @@ test("run a bulk action on the selected rows, and on all rows that match", async
   // The message shows, the selection ends and the rows reload.
   await page.getByRole("status").filter({ hasText: "Closed 2 tickets" }).waitFor();
   await page.getByRole("group", { name: "Bulk actions" }).waitFor({ state: "detached" });
-  const rows = (await (await context.request.get(`${base}/admin/api/resources/Ticket`)).json()).rows.map((r) => JSON.stringify(r));
+  const rows = (await (await context.request.get(`${base}/admin/api/resources/main.Ticket`)).json()).rows.map((r) => JSON.stringify(r));
   assert.equal(rows.filter((r) => r.includes("closed")).length, 2, rows.join(" | "));
   // The whole page, then all rows that match: the count comes from the server.
   await page.getByLabel("Select all rows of this page").check();
@@ -1281,14 +1281,14 @@ test("run a bulk action on the selected rows, and on all rows that match", async
 
 test("a list shows the related row as a link, hides a column, switches density, and has an empty state and a row menu", async () => {
   const { context, page, problems, idle } = await signedIn();
-  await page.goto(`${base}/admin/admin/book`);
+  await page.goto(`${base}/admin/main/book`);
   await page.getByText("2 records").waitFor();
   // The foreign key shows the label of the related row, not its id, and links to it.
   const ada = page.getByRole("link", { name: "Ada", exact: true });
-  assert.match((await ada.getAttribute("href")) ?? "", /\/admin\/author\/1$/);
+  assert.match((await ada.getAttribute("href")) ?? "", /\/admin\/main\/author\/1$/);
   await idle();
   await ada.click();
-  await page.waitForURL(`${base}/admin/admin/author/1`);
+  await page.waitForURL(`${base}/admin/main/author/1`);
   await page.goBack();
   await page.getByText("2 records").waitFor();
 
@@ -1328,20 +1328,20 @@ test("a list shows the related row as a link, hides a column, switches density, 
   await page.getByText("2 records").waitFor();
   await idle();
 
-  await page.goto(`${base}/admin/admin/ticket`);
+  await page.goto(`${base}/admin/main/ticket`);
   await page.getByLabel("Select row 1").check();
   await page.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("alertdialog", { name: "Confirm Close" }).getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("status").filter({ hasText: "Closed 1 tickets" }).waitFor();
 
   // The closed ticket refuses edits and review, and its reopen action can still run.
-  await page.goto(`${base}/admin/admin/ticket/1`);
+  await page.goto(`${base}/admin/main/ticket/1`);
   const review = page.getByRole("button", { name: "Review", exact: true });
   await review.waitFor();
   assert.equal(await review.isDisabled(), true);
   assert.equal(await review.getAttribute("title"), "You may not run this action on this record");
   assert.equal(await page.getByRole("button", { name: "Edit", exact: true }).isDisabled(), true);
-  await page.goto(`${base}/admin/admin/ticket`);
+  await page.goto(`${base}/admin/main/ticket`);
   await page.getByRole("cell", { name: "Ticket 1" }).waitFor();
   await page.getByRole("button", { name: "Actions for row 1" }).click();
   await page.getByRole("menuitem", { name: "Reopen" }).click();
@@ -1351,7 +1351,7 @@ test("a list shows the related row as a link, hides a column, switches density, 
   assert.equal(await reopen.getAttribute("aria-disabled"), "true");
   assert.equal(await reopen.getAttribute("title"), "You may not run this action on this record");
   await page.keyboard.press("Escape");
-  await page.goto(`${base}/admin/admin/ticket/1`);
+  await page.goto(`${base}/admin/main/ticket/1`);
   await review.waitFor();
   assert.equal(await review.isEnabled(), true);
   await page.getByRole("link", { name: "Edit", exact: true }).click();
@@ -1366,7 +1366,7 @@ test("a list shows the related row as a link, hides a column, switches density, 
 
 test("record banners show under the tabs and above the sections, and a list read has none", async () => {
   const { page, idle } = await signedIn();
-  await page.goto(`${base}/admin/admin/book/1`);
+  await page.goto(`${base}/admin/main/book/1`);
   const banners = page.getByTestId("banners");
   await banners.waitFor();
   assert.equal(await banners.getByRole("status").count(), 2, "an info and a warning banner");
@@ -1378,7 +1378,7 @@ test("record banners show under the tabs and above the sections, and a list read
   });
   assert.ok(above, "the banners come before the first section");
   await idle();
-  await page.goto(`${base}/admin/admin/book`);
+  await page.goto(`${base}/admin/main/book`);
   await page.getByRole("heading", { name: /Book/ }).waitFor();
   assert.equal(await page.getByTestId("banners").count(), 0);
 });
@@ -1386,7 +1386,7 @@ test("record banners show under the tabs and above the sections, and a list read
 test("detail v2: breadcrumbs, the header bar, a folding section and the sticky footer", async () => {
   const { context, page, problems, idle } = await signedIn();
   await page.evaluate(() => localStorage.clear());
-  await page.goto(`${base}/admin/admin/book/1`);
+  await page.goto(`${base}/admin/main/book/1`);
   await page.getByRole("heading", { name: /Book/ }).waitFor();
   const crumbs = page.getByRole("navigation", { name: "Breadcrumb" });
   await crumbs.getByRole("link", { name: "Home" }).waitFor();
@@ -1398,7 +1398,7 @@ test("detail v2: breadcrumbs, the header bar, a folding section and the sticky f
   await page.getByRole("group", { name: "Actions", exact: true }).getByRole("button", { name: "More", exact: true }).click();
   const audit = page.waitForResponse((r) => r.request().method() === "GET" && /\/resources\/admin\.AdminLogEntry\?/.test(r.url()));
   await page.getByRole("menuitem", { name: "History" }).click();
-  await page.waitForURL(/\/admin\/admin\/adminlogentry\?.*f\.resource=Book.*f\.record_key=1|\/admin\/admin\/adminlogentry\?.*f\.record_key=1.*f\.resource=Book/);
+  await page.waitForURL(/\/admin\/admin\/adminlogentry\?.*f\.resource=main\.Book.*f\.record_key=1|\/admin\/admin\/adminlogentry\?.*f\.record_key=1.*f\.resource=main\.Book/);
   const logged = await audit;
   assert.equal(logged.status(), 200, "the audit list accepts the History filters");
   const entries = (await logged.json()).rows;
@@ -1410,7 +1410,7 @@ test("detail v2: breadcrumbs, the header bar, a folding section and the sticky f
   await idle();
 
   // A section with `collapsed` starts folded, opens on a click and keeps its state after a reload.
-  await page.goto(`${base}/admin/admin/book/1`);
+  await page.goto(`${base}/admin/main/book/1`);
   const fold = page.getByRole("region", { name: "More" }).getByRole("button", { name: "More", exact: true });
   await fold.waitFor();
   assert.equal(await fold.getAttribute("aria-expanded"), "false");
@@ -1431,7 +1431,7 @@ test("detail v2: breadcrumbs, the header bar, a folding section and the sticky f
   assert.equal(await page.getByRole("button", { name: "Delete", exact: true }).count(), 1);
 
   // The form footer: a variant action on the right of Delete, and breadcrumbs.
-  await page.goto(`${base}/admin/admin/ticket/1/edit`);
+  await page.goto(`${base}/admin/main/ticket/1/edit`);
   const bar = page.getByRole("group", { name: "Page actions" });
   const mark = bar.getByRole("button", { name: "Save and mark closed" });
   await mark.waitFor();
@@ -1447,7 +1447,7 @@ test("detail v2: breadcrumbs, the header bar, a folding section and the sticky f
 
 test("a package widget and a package detail tab load under the page policy and call a custom route", async () => {
   const { context, page, problems, idle } = await signedIn();
-  await page.goto(`${base}/admin/admin/movie/1/edit`);
+  await page.goto(`${base}/admin/main/movie/1/edit`);
   await page.getByRole("heading", { name: "Change Movie" }).waitFor();
   // The widget comes from the package file, with the page's own React through the import map.
   const stars = page.getByRole("group", { name: "Stars" });
@@ -1455,12 +1455,12 @@ test("a package widget and a package detail tab load under the page policy and c
   assert.equal(await stars.getByRole("button", { pressed: true }).count(), 4);
   await stars.getByRole("button", { name: "5 of 5", exact: true }).click();
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.waitForURL(`${base}/admin/admin/movie/1`);
-  const rows = (await (await context.request.get(`${base}/admin/api/resources/Movie`)).json()).rows.map((r) => JSON.stringify(r));
+  await page.waitForURL(`${base}/admin/main/movie/1`);
+  const rows = (await (await context.request.get(`${base}/admin/api/resources/main.Movie`)).json()).rows.map((r) => JSON.stringify(r));
   assert.ok(rows[0].includes("Alpha") && rows[0].includes("5") && !rows[0].includes("4"), rows.join(" | "));
   // The tab is a component of the page (no frame) and reads the route `rating/1/summary`.
   await page.getByRole("tab", { name: "Summary" }).click();
-  await page.waitForURL(`${base}/admin/admin/movie/1?tab=rating.summary`);
+  await page.waitForURL(`${base}/admin/main/movie/1?tab=rating.summary`);
   await page.getByText("Stars: 5").waitFor();
   await page.getByText("Average of 2 rated: 3.5").waitFor();
   assert.equal(await page.locator("iframe").count(), 0);
@@ -1504,11 +1504,11 @@ test("a site at a non-default base path signs in, opens a list, a deep link and 
     await page.getByLabel("Password").fill("pw-of-ann");
     await page.getByRole("button", { name: "Sign in" }).click();
     await page.getByRole("navigation", { name: "Resources" }).getByRole("link", { name: "Book", exact: true }).click();
-    await page.waitForURL(`${url}/bundler/admin/admin/book`);
+    await page.waitForURL(`${url}/bundler/admin/main/book`);
     await page.getByText("2 records").waitFor();
     // A deep link and a reload load the assets from the base path. A request still in flight would end as a failed one.
     await idle();
-    await page.goto(`${url}/bundler/admin/admin/book/1`);
+    await page.goto(`${url}/bundler/admin/main/book/1`);
     await page.getByRole("heading", { name: /Book/ }).waitFor();
     await idle();
     await page.reload();
@@ -1517,7 +1517,7 @@ test("a site at a non-default base path signs in, opens a list, a deep link and 
     const cookies = await context.cookies(`${url}/bundler/admin/`);
     const session = cookies.find((c) => c.name === "__Secure-monorm-session");
     assert.ok(session && session.path === "/bundler/admin/" && session.httpOnly, JSON.stringify(cookies));
-    assert.equal((await context.request.get(`${url}/admin/api/resources/Book`)).status() === 200, false, "nothing answers under the default base");
+    assert.equal((await context.request.get(`${url}/admin/api/resources/main.Book`)).status() === 200, false, "nothing answers under the default base");
     assert.equal((await context.request.get(`${url}/healthz`)).status(), 200, "the health route stays at the root");
     assert.deepEqual(problems, []);
     await context.close();
@@ -1534,8 +1534,8 @@ test("single sign-on: a user signs in at the provider, gets the roles of the cla
   const copy = `${dir}-sso`;
   cpSync(dir, copy, { recursive: true });
   const module = readFileSync(join(copy, "admin.py"), "utf8");
-  assert.ok(module.includes("admin.register(User)"));
-  writeFileSync(join(copy, "admin.py"), module.replace("admin.register(User)", 'admin.register(User, {"set_password": True, "list": {"columns": [User.username]}})'));
+  // `admin init` registers the models of the schema app only: the installed auth app adds its User here.
+  writeFileSync(join(copy, "admin.py"), `${module}\nfrom monorm_apps.auth import User\n\nadmin.register(User, {"set_password": True, "list": {"columns": [User.username]}})\n`);
   const toml = readFileSync(join(copy, "monorm.toml"), "utf8");
   writeFileSync(join(copy, "monorm.toml"), `${toml.trimEnd()}\n\n[admin.oidc]\nissuer = "${idp.issuer}"\nclient_id = "${CLIENT_ID}"\nhd = "example.com"\n`);
   const env = { ...process.env, PYTHONPATH: ROOT, MONORM_DATABASE_URL: `sqlite://${copy}/app.db`, MONORM_ADMIN_SECRET: SECRET, MONORM_ADMIN_PORT: "0", MONORM_ADMIN_OIDC_CLIENT_SECRET: CLIENT_SECRET };
@@ -1646,12 +1646,12 @@ test("single sign-on with auto_start: no form, the requested page after the prov
     const starts = [];
     page.on("request", (r) => r.url().includes("/admin/auth/start") && starts.push(r.url()));
     // No session: the browser goes to the provider and returns to the page that it asked for.
-    await page.goto(`${url}/admin/admin/author`);
+    await page.goto(`${url}/admin/main/author`);
     await page.getByRole("button", { name: "User menu" }).waitFor();
-    assert.equal(page.url(), `${url}/admin/admin/author`);
+    assert.equal(page.url(), `${url}/admin/main/author`);
     assert.equal((await context.request.get(`${url}/admin/api/me`)).status(), 200, "signed in with no form");
     assert.equal(starts.length, 1);
-    assert.ok(decodeURIComponent(starts[0]).endsWith("next=/admin/admin/author"), starts[0]);
+    assert.ok(decodeURIComponent(starts[0]).endsWith("next=/admin/main/author"), starts[0]);
 
     // A session that ends while the page is open (a 401) starts the flow again with the current page as `next`.
     await context.clearCookies();
@@ -1663,9 +1663,9 @@ test("single sign-on with auto_start: no form, the requested page after the prov
     await page.goBack();
     await restarted;
     await page.getByRole("button", { name: "User menu" }).waitFor();
-    assert.equal(page.url(), `${url}/admin/admin/author`);
+    assert.equal(page.url(), `${url}/admin/main/author`);
     assert.equal(starts.length, 2, "the 401 starts the flow once");
-    assert.ok(decodeURIComponent(starts[1]).endsWith("next=/admin/admin/author"), starts[1]);
+    assert.ok(decodeURIComponent(starts[1]).endsWith("next=/admin/main/author"), starts[1]);
 
     // After the sign-out the form shows, and it does not start the flow again.
     await page.getByRole("button", { name: "User menu" }).click();
@@ -1711,13 +1711,13 @@ test("single sign-on with auto_start: no form, the requested page after the prov
 // Last: it adds an author, and the tests above count the authors.
 test("the home page lists the last audit rows", async () => {
   const { context, page, idle } = await signedIn();
-  await page.goto(`${base}/admin/admin/author/-/new`);
+  await page.goto(`${base}/admin/main/author/-/new`);
   await page.getByLabel("Name").fill("Home Audit Author");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.waitForURL(/\/admin\/admin\/author\/\d+$/);
+  await page.waitForURL(/\/admin\/main\/author\/\d+$/);
   await page.goto(`${base}/admin/`);
   const table = page.getByRole("table");
-  await table.getByRole("cell", { name: "Author", exact: true }).first().waitFor();
+  await table.getByRole("cell", { name: "main.Author", exact: true }).first().waitFor();
   assert.ok((await table.getByRole("row").count()) >= 2, "a header row and at least one audit row");
   await idle();
   await context.close();
@@ -1741,7 +1741,7 @@ for (const scheme of ["light", "dark"]) {
     page.on("pageerror", (e) => problems.push(`page error: ${e.message}`));
     page.on("response", (r) => r.status() >= 400 && r.status() !== 401 && problems.push(`HTTP ${r.status()}: ${r.url()}`));
     await signIn(page);
-    await page.goto(`${base}/admin/admin/parcel`);
+    await page.goto(`${base}/admin/main/parcel`);
     await page.getByRole("cell", { name: "P-2024-03" }).waitFor();
 
     assert.equal(await page.getByRole("img", { name: "Yes" }).count(), 3, "three paid parcels");
@@ -1780,7 +1780,7 @@ test("a date drill-down: a click on a year and then on a month narrows the rows 
   page.on("pageerror", (e) => problems.push(`page error: ${e.message}`));
   page.on("response", (r) => r.status() >= 400 && r.status() !== 401 && problems.push(`HTTP ${r.status()}: ${r.url()}`));
   await signIn(page);
-  await page.goto(`${base}/admin/admin/parcel`);
+  await page.goto(`${base}/admin/main/parcel`);
   const bar = page.getByRole("group", { name: "Date drill-down" });
   // The label and the count of each period button, as "label count".
   const periods = () => bar.locator("ul button").evaluateAll((els) => els.map((el) => [...el.childNodes].map((n) => n.textContent.trim()).filter(Boolean).join(" ")));

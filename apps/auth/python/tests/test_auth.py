@@ -35,7 +35,7 @@ async def test_the_models_get_the_methods_and_the_query_set(auth: Auth) -> None:
     assert isinstance(auth.User.objects, monorm_auth.UserQueries)
     users = await auth.seed()
     assert isinstance(users["staff"], monorm_auth.UserMethods)
-    assert auth.User.__name__ == auth.variant.model
+    assert auth.User.__name__ == auth.variant.model.split(".")[-1]
 
 
 async def test_set_password_hashes_the_snapshot_and_update_writes_it(auth: Auth) -> None:

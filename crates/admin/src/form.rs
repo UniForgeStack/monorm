@@ -154,6 +154,13 @@ fn path_keys(schema: &Schema, ty: &str, path: &[String]) -> Vec<(String, String)
 
 /// What the key names and the type that its widget has to fit: None when the widget is a nested type.
 fn classify(schema: &Schema, own: Option<(&str, &[&Column])>, key: &str) -> Result<(Key, Option<ValueType>), String> {
+    // An enum or a nested type has an identity with a dot (`main.Tier`): the whole key is that name.
+    if let Some(i) = key.contains('.').then(|| schema.enums.iter().position(|e| e.identity() == key)).flatten() {
+        return Ok((Key::Enum(key.to_owned()), Some(ValueType { ty: ColType::String, array: false, enum_idx: Some(i as u32) })));
+    }
+    if key.contains('.') && schema.types.iter().any(|t| t.identity() == key) {
+        return Ok((Key::Nested(key.to_owned()), None));
+    }
     // An identity has a dot (`orders.Order`), so the left part is the longest prefix that names a model or a nested type.
     let is_named = |left: &str| own.is_some_and(|(model, _)| model == left) || schema.model_idx(left).is_ok() || schema.types.iter().any(|t| t.identity() == left);
     let split = key.match_indices('.').rev().map(|(i, _)| (&key[..i], &key[i + 1..])).find(|(left, _)| is_named(left)).or_else(|| key.split_once('.'));

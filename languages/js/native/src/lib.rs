@@ -2160,6 +2160,7 @@ fn project_input(dir: &str, apps: Option<std::collections::HashMap<String, Strin
     let mut installed = installed(apps, extensions)?;
     installed.database = settings.database().map_err(schema_err)?;
     installed.project = entries;
+    installed.settings_dir = Some(std::path::PathBuf::from(dir));
     Ok(installed)
 }
 

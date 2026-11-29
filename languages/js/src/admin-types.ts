@@ -74,6 +74,7 @@ export interface DateHierarchy {
 export interface EmbedConfig {
   readonly ancestors: readonly string[];
   readonly lookup: string;
+  /** The identity of the resource, such as `main.Shop`. */
   readonly resource: string;
   readonly tab: string;
 }

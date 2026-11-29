@@ -531,6 +531,7 @@ function FormBody({ meta, columns, cells, flags, rows, id, zone, site, reload, m
             id={`f-chips-${r.name}`}
             resource={meta.name}
             relation={r}
+            target={site?.resources.find((x) => x.name === r.target)}
             items={chips[r.name]}
             onChange={(items) => setChips((s) => ({ ...s, [r.name]: items }))}
             onCreate={mayCreate(r)}

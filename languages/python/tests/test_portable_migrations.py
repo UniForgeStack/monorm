@@ -1,5 +1,9 @@
 """One migration history applies on SQLite and on PostgreSQL: the files hold no dialect, the engine lowers them at apply time."""
 
+import json
+import subprocess
+import sys
+from types import SimpleNamespace
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
@@ -14,7 +18,7 @@ _url = urlsplit(DATABASE_URL)
 PORTABLE_DB = _url.path.lstrip("/") + "_portable"
 PORTABLE_URL = urlunsplit(_url._replace(path="/" + PORTABLE_DB))
 
-SQLITE = 'datasource db {\n  provider = "sqlite"\n}\n'
+SQLITE = '[database]\nprovider = "sqlite"\n'
 
 # No author-written SQL and no `@db.*` type: every raw fragment of one dialect would fail on the other.
 SOURCE = """
@@ -64,9 +68,9 @@ SEED = "INSERT INTO {{Author}} ({{Author.name}}) VALUES ('seed')"
 UNSEED = "DELETE FROM {{Author}} WHERE {{Author.name}} = 'seed'"
 
 
-def registry(source: str) -> Registry:
+def registry(source: str, dialect: str = "postgres") -> Registry:
     reg = Registry()
-    monorm.loads(source, registry=reg)
+    monorm.loads(source, registry=reg, database={"provider": "sqlite" if dialect == "sqlite" else "postgresql"})
     return reg
 
 
@@ -87,7 +91,7 @@ async def connect(dialect: str, reg: Registry):
 
 @pytest.mark.case("portable_migrations::one_history_applies_on_both_dialects")
 @pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
-async def test_one_history_applies_on_both_dialects(tmp_path, dialect):
+async def test_one_history_applies_on_both_dialects(tmp_path, dialect, monkeypatch):
     # the history is written once, from the PostgreSQL schema file; a schema file keeps native expressions native
     postgres = tmp_path / "postgres.prisma"
     postgres.write_text(SOURCE)
@@ -98,8 +102,11 @@ async def test_one_history_applies_on_both_dialects(tmp_path, dialect):
     assert not any('"dialect"' in p.read_text() for p in history.glob("*.json"))
 
     schema = tmp_path / "schema.prisma"
-    schema.write_text((SQLITE if dialect == "sqlite" else "") + SOURCE)
-    db = await connect(dialect, registry(schema.read_text()))
+    schema.write_text(SOURCE)
+    if dialect == "sqlite":
+        (tmp_path / "monorm.toml").write_text(SQLITE)
+        monkeypatch.chdir(tmp_path)
+    db = await connect(dialect, registry(SOURCE, dialect))
     try:
         migs = Migrations(history, schema)
         migrator = Migrator(db, migs)
@@ -131,7 +138,7 @@ async def test_a_registry_from_loads_writes_the_same_history(tmp_path, dialect):
 
     assert unlabelled(history) == [p.read_text() for p in sorted((tmp_path / "other").glob("*.json"))]
 
-    reg = registry((SQLITE if dialect == "sqlite" else "") + SOURCE)
+    reg = registry(SOURCE, dialect)
     db = await connect(dialect, reg)
     try:
         migrator = Migrator(db, Migrations(history, reg))
@@ -188,7 +195,7 @@ async def test_a_native_enum_gains_a_value_on_both_dialects(tmp_path, dialect):
     assert step is not None
     assert not any('"dialect"' in p.read_text() for p in history.glob("*.json"))
 
-    reg = registry((SQLITE if dialect == "sqlite" else "") + wider)
+    reg = registry(wider, dialect)
     db = await connect(dialect, reg)
     try:
         migrator = Migrator(db, Migrations(history, reg))
@@ -223,9 +230,6 @@ model Touch {
 
 # Two apps with two prefixes and a model that has none: a placeholder names the final table of each.
 APPS = """
-import "app:monorm-auth" (prefix: "auth_")
-import "app:monorm-admin" (prefix: "admin_")
-
 model Note {
   id   Int    @id @default(autoincrement())
   body String
@@ -240,27 +244,39 @@ APPS_SEED = [
 
 @pytest.mark.case("portable_migrations::placeholders_name_the_table_of_each_app_prefix")
 @pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
-async def test_placeholders_name_the_table_of_each_app_prefix(tmp_path, dialect):
+async def test_placeholders_name_the_table_of_each_app_prefix(tmp_path, dialect, monkeypatch):
     schema = tmp_path / "schema.prisma"
-    schema.write_text((SQLITE if dialect == "sqlite" else "") + APPS)
+    schema.write_text(APPS)
+    provider = "sqlite" if dialect == "sqlite" else "postgresql"
+    (tmp_path / "monorm.toml").write_text(
+        f'[database]\nprovider = "{provider}"\n\n[apps]\nmain = "schema.prisma"\nauth = "app:monorm-auth"\nadmin = "app:monorm-admin"\n'
+    )
+    monkeypatch.chdir(tmp_path)
     history = tmp_path / "migrations"
-    Migrations(history, schema).make()
-    data = Migrations(history, schema).make("seed", empty=True)
+    # a project with [apps] makes its migrations on the command line
+    for args in (["makemigrations"], ["makemigrations", "main", "--empty", "--name", "seed"]):
+        made = subprocess.run([sys.executable, "-m", "monorm", *args], capture_output=True, text=True, cwd=tmp_path)
+        assert made.returncode == 0, made.stderr
+    data = SimpleNamespace(path=history / "0002_seed.json")
+    # a file that names a model of another app depends on a file of that app
+    seed = json.loads(data.path.read_text())
+    seed["dependencies"] = ["auth/0001_initial", "admin/0001_initial"]
+    data.path.write_text(json.dumps(seed, indent=2) + "\n")
     for up, down in APPS_SEED:
         append_op(data, {"run_sql": {"portable": True, "sql": up, "reverse_sql": down}})
     # the file keeps the placeholders; the engine resolves them at apply time
     assert "{{auth.Role}}" in (history / "0002_seed.json").read_text()
 
     reg = Registry()
-    monorm.load(schema, registry=reg)
+    monorm.load(tmp_path, registry=reg)
     db = await connect(dialect, reg)
     try:
         migrator = Migrator(db, Migrations(history, schema))
-        assert [m.name for m in await migrator.upgrade()] == ["0001_initial", "0002_seed"]
+        assert [m.name for m in await migrator.upgrade()][-2:] == ["main/0001_initial", "main/0002_seed"]
         assert await db._fetch_text("SELECT name FROM auth_role") == [("editor",)]
         assert await db._fetch_text("SELECT sid FROM admin_adminsessionrevocation") == [("s",)]
         assert await db._fetch_text("SELECT body FROM note") == [("n",)]
-        assert [m.name for m in await migrator.downgrade(steps=1)] == ["0002_seed"]
+        assert [m.name for m in await migrator.downgrade(steps=1)] == ["main/0002_seed"]
         assert await db._fetch_text("SELECT count(*) FROM auth_role") == [("0",)]
     finally:
         await db.close()

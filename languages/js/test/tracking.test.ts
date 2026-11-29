@@ -9,7 +9,7 @@ type Models = Record<string, { objects: any; [key: string]: any }>;
 
 async function open(dialect: string, source: string): Promise<[Database, Models]> {
   const registry = new Registry();
-  const models = await loads((dialect === "sqlite" ? '' : "") + source, { database: { provider: "sqlite" }, registry }) as unknown as Models;
+  const models = await loads(source, { database: { provider: dialect === "sqlite" ? "sqlite" : "postgresql" }, registry }) as unknown as Models;
   const url = dialect === "sqlite" ? "sqlite://:memory:" : process.env.ORM_TEST_DATABASE_URL ?? "postgres://postgres:postgres@localhost/orm_test";
   const db = await connect(url, { registry, default: false });
   await db.dropTables();
@@ -689,7 +689,7 @@ model Grandchild {
 }`;
 const trackingFields = async (source: string) => {
   const registry = new Registry();
-  const models = await loads('' + source, { database: { provider: "sqlite" }, registry }) as unknown as Models;
+  const models = await loads(source, { database: { provider: "sqlite" }, registry }) as unknown as Models;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();
@@ -931,9 +931,9 @@ model Doc {
   @@soft_delete.deleted_at("deleted", mode: "database", rule: "soft_delete")
   @@map("tracking_rule_docs")
 }`;
-  assert.ok("Doc" in loads(source, { database: { provider: "sqlite" }, registry: new Registry() }));
+  assert.ok("Doc" in loads(source, { database: { provider: "postgresql" }, registry: new Registry() }));
   assert.throws(
-    () => loads('' + source, { database: { provider: "sqlite" }, registry: new Registry() }),
+    () => loads(source, { database: { provider: "sqlite" }, registry: new Registry() }),
     (e: Error) => e.message.includes("SQLite has no rules to replace"),
   );
 });

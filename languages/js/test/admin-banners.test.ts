@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { Admin, AdminConfigError } from "../src/admin.js";
 import { connect, load, Registry, type Database } from "../src/index.js";
 
-const API = "/admin/api/resources/Note";
+const API = "/admin/api/resources/main.Note";
 const ROOT = { key: 1, is_superuser: true };
 const SCHEMA = `
 model Note {

@@ -392,9 +392,10 @@ model Pet {
 `;
   writeFileSync(join(dir, "schema.prisma"), source);
   const registry = new Registry();
-  loads(source, { registry });
+  loads(source, { database: { provider: "sqlite" }, registry });
   const db = await connect(`sqlite://${join(dir, "live.db")}`, { default: false, registry });
   opened.push(db);
+  usePulledSettings({ database: '[database]\nprovider = "sqlite"\n' }, dir);
   const made = new Migrations(join(dir, "made"), join(dir, "schema.prisma"));
   made.make();
   await new Migrator(db, made).upgrade();

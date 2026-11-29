@@ -251,11 +251,11 @@ export async function startProject({ frame = false, embed = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "monorm-admin-smoke-"));
   // The built-in apps import from the source tree when `monorm` is an editable install; the root makes that path resolve.
   const env = { ...process.env, PYTHONPATH: ROOT, MONORM_DATABASE_URL: `sqlite://${dir}/app.db`, MONORM_ADMIN_SECRET: embed ? SECRET + "-identity" : SECRET, MONORM_ADMIN_PORT: "0" };
-  writeFileSync(join(dir, "schema.prisma"), SCHEMA);
+  writeFileSync(join(dir, "models.prisma"), SCHEMA);
   writeFileSync(join(dir, "seed.py"), SEED);
   // The generated message classes of the proto field, and the map from the package to its module.
   cpSync(join(ROOT, "languages", "python", "tests", "proto_gen", "acme"), join(dir, "acme"), { recursive: true, filter: (f) => !f.includes("__pycache__") });
-  writeFileSync(join(dir, "monorm.toml"), '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "schema.prisma"\nauth = "app:monorm-auth"\n\n[proto.python]\n"acme" = "acme.note_pb2"\n');
+  writeFileSync(join(dir, "monorm.toml"), '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "models.prisma"\nauth = "app:monorm-auth"\n\n[proto.python]\n"acme" = "acme.note_pb2"\n');
   run(dir, ["-m", "monorm", "admin", "init", "--models", "models"], env);
   // A search box on Book: the title is a plain column, so the search is "contains". A filter on its author.
   const module = readFileSync(join(dir, "admin.py"), "utf8");
@@ -286,7 +286,7 @@ export async function startProject({ frame = false, embed = false } = {}) {
   if (frame) options.push(`frame_origins=["'self'"]`);
   if (embed) {
     options.push('base_path="/identity/admin"', 'brand={"name": "Identity"}');
-    options.push(`embeds={"book_health": {"resource": "Book", "lookup": "id", "tab": "health", "ancestors": ["'self'"]}}`);
+    options.push(`embeds={"book_health": {"resource": "main.Book", "lookup": "id", "tab": "health", "ancestors": ["'self'"]}}`);
   }
   const withStorage = module
     .replace("from monorm.admin import Admin\n", "from monorm.admin import Admin, inline\nfrom monorm_file_storage import Registry\nfrom opendal import AsyncOperator\n")
@@ -296,7 +296,7 @@ export async function startProject({ frame = false, embed = false } = {}) {
     .replace("from monorm.admin import Admin, inline\n", "from monorm.admin import Admin, inline, action, message\n")
     .replace("admin.register(Ticket)", TICKET)
     .replace("admin.register(Movie)", "import sys\nsys.path.insert(0, str(__import__('pathlib').Path(__file__).parent / 'package'))\nfrom rating import install\n\ninstall(admin, Movie)")
-    .replace("admin.register(Gadget)", 'admin.register(Gadget, {"widgets": {"Tier": "radio"}})')
+    .replace("admin.register(Gadget)", 'admin.register(Gadget, {"widgets": {"main.Tier": "radio"}})')
     // Shelf: its cells edit in the list.
     .replace("admin.register(Shelf)", 'admin.register(Shelf, {"list": {"columns": ["title", "qty"], "editable": ["title", "qty"], "order": [Shelf.id]}})')
     // Parcel: a bool icon, badges (a value outside the map shows grey) and a date hierarchy.

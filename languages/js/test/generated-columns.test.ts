@@ -21,7 +21,7 @@ type Line = { id: number; quantity: number; price: number; total: number };
 for (const dialect of ["sqlite", "postgres"]) {
   test(`insert returns the generated value and every write refuses it (${dialect})`, async () => {
     const registry = new Registry();
-    const Line = loads((dialect === "sqlite" ? '' : "") + source, { database: { provider: "sqlite" }, registry }).Line!;
+    const Line = loads(source, { database: { provider: dialect === "sqlite" ? "sqlite" : "postgresql" }, registry }).Line!;
     const url = dialect === "sqlite" ? "sqlite://:memory:" : process.env.ORM_TEST_DATABASE_URL ?? "postgres://postgres:postgres@localhost/orm_test";
     const db = await connect(url, { registry, default: false });
     await db.createTables();
@@ -50,7 +50,7 @@ for (const dialect of ["sqlite", "postgres"]) {
   test(`a unique generated field is a conflict target (${dialect})`, async () => {
     const registry = new Registry();
     const unique = source.replace("total    Int @generated", "total    Int @unique @generated");
-    const Line = loads((dialect === "sqlite" ? '' : "") + unique, { database: { provider: "sqlite" }, registry }).Line!;
+    const Line = loads(unique, { database: { provider: dialect === "sqlite" ? "sqlite" : "postgresql" }, registry }).Line!;
     const url = dialect === "sqlite" ? "sqlite://:memory:" : process.env.ORM_TEST_DATABASE_URL ?? "postgres://postgres:postgres@localhost/orm_test";
     const db = await connect(url, { registry, default: false });
     await db.createTables();
@@ -67,7 +67,7 @@ for (const dialect of ["sqlite", "postgres"]) {
 
 test("a virtual generated column reads on sqlite", async () => {
   const registry = new Registry();
-  const Line = loads('' + source.replace("(quantity * price)", "(quantity * price, stored: false)"), { database: { provider: "sqlite" }, registry }).Line!;
+  const Line = loads(source.replace("(quantity * price)", "(quantity * price, stored: false)"), { database: { provider: "sqlite" }, registry }).Line!;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   await db.createTables();
   try { assert.equal(((await Line.objects.using(db).insert({ id: 1, quantity: 2, price: 7 })) as Line).total, 14); } finally { await db.close(); }
@@ -75,7 +75,7 @@ test("a virtual generated column reads on sqlite", async () => {
 
 test("a virtual generated column reads on postgres", async (t) => {
   const registry = new Registry();
-  const Line = loads(source.replace("(quantity * price)", "(quantity * price, stored: false)"), { database: { provider: "sqlite" }, registry }).Line!;
+  const Line = loads(source.replace("(quantity * price)", "(quantity * price, stored: false)"), { database: { provider: "postgresql" }, registry }).Line!;
   const db = await connect(process.env.ORM_TEST_DATABASE_URL ?? "postgres://postgres:postgres@localhost/orm_test", { registry, default: false });
   try {
     if (Number((await db.fetchText("SHOW server_version_num"))[0]![0]) < 180000) return t.skip("VIRTUAL generated columns need PostgreSQL 18");

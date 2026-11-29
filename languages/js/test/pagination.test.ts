@@ -52,7 +52,7 @@ function edited(cursor: string, values: unknown[]): string {
 
 async function open(dialect: "sqlite" | "postgres") {
   const registry = new Registry();
-  const { Owner, Item } = loads(schema.replace('"sqlite"', dialect === "postgres" ? '"postgresql"' : '"sqlite"'), { database: { provider: "sqlite" }, registry }) as any;
+  const { Owner, Item } = loads(schema, { database: { provider: dialect === "postgres" ? "postgresql" : "sqlite" }, registry }) as any;
   const url = dialect === "sqlite" ? "sqlite://:memory:" : process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
   const db = await connect(url, { registry, default: false });
   await db.dropTables(); await db.createTables();
@@ -235,7 +235,7 @@ for (const dialect of ["sqlite", "postgres"] as const) {
 
 async function postgres(source: string) {
   const registry = new Registry();
-  const models = loads(source, { database: { provider: "sqlite" }, registry }) as any;
+  const models = loads(source, { database: { provider: "postgresql" }, registry }) as any;
   const db = await connect(process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test", { registry, default: false });
   await db.dropTables(); await db.createTables();
   return { db, models };

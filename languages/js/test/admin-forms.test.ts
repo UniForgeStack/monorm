@@ -34,7 +34,7 @@ model FGuard {
 `;
 
 const SU = { key: 1, is_superuser: true };
-const BOOKS = "/admin/api/resources/FBook";
+const BOOKS = "/admin/api/resources/main.FBook";
 
 type Loose = any;
 interface World {
@@ -83,7 +83,7 @@ function siteOf(w: World, config: ResourceConfig, options: AdminOptions = {}): A
 }
 
 const formOf = (meta: Loose) => {
-  const resource = meta.resources.find((r: Loose) => r.name === "FBook");
+  const resource = meta.resources.find((r: Loose) => r.name === "main.FBook");
   return { resource, fields: Object.fromEntries(resource.form.map((f: Loose) => [f.name, f])) as Record<string, Loose> };
 };
 
@@ -154,10 +154,10 @@ for (const provider of PROVIDERS) {
     writeFileSync(module, "export default (React) => function Form() { return null; };");
     const site = siteOf(w, { formComponent: module });
     assert.equal(formOf((await site.testClient(w.db, { user: SU }).get("/admin/api/resources")).json()).resource.form_component, true);
-    const r = await site.testClient(w.db, { user: SU }).get("/admin/api/forms/FBook");
+    const r = await site.testClient(w.db, { user: SU }).get("/admin/api/forms/main.FBook");
     assert.ok(r.status === 200 && r.text.includes("export default"), r.text);
-    assert.equal((await site.testClient(w.db).get("/admin/api/forms/FBook")).status, 401);
-    assert.equal((await siteOf(w, {}).testClient(w.db, { user: SU }).get("/admin/api/forms/FBook")).status, 404);
+    assert.equal((await site.testClient(w.db).get("/admin/api/forms/main.FBook")).status, 401);
+    assert.equal((await siteOf(w, {}).testClient(w.db, { user: SU }).get("/admin/api/forms/main.FBook")).status, 404);
   }));
 
   test(`a read-only guard field is still compared and never written (${provider})`, { skip: !hasExtension("monorm.locking") }, () =>
@@ -165,7 +165,7 @@ for (const provider of PROVIDERS) {
       const site = new Admin(w.registry);
       site.register(w.models["FGuard"], { readonly: ["version"] });
       const client = site.testClient(w.db, { user: SU });
-      const url = "/admin/api/resources/FGuard/1";
+      const url = "/admin/api/resources/main.FGuard/1";
       let r = await client.patch(url, { json: { set: { version: 9 }, loaded: { version: 0 } } });
       assert.deepEqual([r.status, r.json().fields.version], [422, ["This field is read-only."]], r.text);
       r = await client.patch(url, { json: { set: { title: "Two" }, loaded: { title: "One", version: 5 } } });

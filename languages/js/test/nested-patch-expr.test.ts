@@ -46,7 +46,7 @@ for (const kind of ["postgres", "sqlite"] as const) {
     const scenario = (what: string, body: (S: Any, q: Any) => Promise<void>): void => {
       test(`nested patch expression ${what} (${kind}, ${model})`, async () => {
         const registry = new Registry();
-        const models = loads((sqlite ? SQLITE : "") + schema(sqlite), { database: { provider: "sqlite" }, registry }) as Any;
+        const models = loads(schema(sqlite), { database: { provider: sqlite ? "sqlite" : "postgresql" }, registry }) as Any;
         const db = await connect(sqlite ? "sqlite://:memory:" : DATABASE_URL, { registry, default: false, maxConnections: 2 });
         try {
           await db.dropTables();

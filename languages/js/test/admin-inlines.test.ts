@@ -60,7 +60,7 @@ model IBook {
 }
 `;
 
-const ORDER = "/admin/api/resources/IOrder";
+const ORDER = "/admin/api/resources/main.IOrder";
 const SU = { key: 1, is_superuser: true };
 
 type Loose = any;
@@ -159,8 +159,8 @@ for (const provider of PROVIDERS) {
     assert.deepEqual(await lines(w), [[1, 1, "S1", 10], [3, 2, "X", 9], [4, 1, "N1", 5]]);
     assert.equal((await order(w, 1)).status, "paid");
     const rows = await audit(w);
-    assert.deepEqual(rows.map((e) => [e.action, e.resource]), [["delete", "IOrderLine"], ["update", "IOrderLine"], ["create", "IOrderLine"], ["update", "IOrder"]]);
-    assert.equal(rows[1].changes.inline, "IOrder.lines");
+    assert.deepEqual(rows.map((e) => [e.action, e.resource]), [["delete", "main.IOrderLine"], ["update", "main.IOrderLine"], ["create", "main.IOrderLine"], ["update", "main.IOrder"]]);
+    assert.equal(rows[1].changes.inline, "main.IOrder.lines");
   }));
 
   test(`one refused row refuses the whole change set and names the row (${provider})`, () => world(provider, async (w) => {
@@ -187,7 +187,7 @@ for (const provider of PROVIDERS) {
     assert.equal((await client.post(`${ORDER}/1/inlines/lines`, { json: { set: { sku: "q" } } })).status, 404);
     assert.equal((await client.delete(`${ORDER}/1/inlines/notes/${made.id}`)).status, 200);
     assert.deepEqual((await Note.objects.using(w.db).all()).map((n: Loose) => n.body).sort(), ["first", "other"]);
-    assert.deepEqual((await audit(w)).map((e) => [e.action, e.resource]), [["create", "INote"], ["update", "INote"], ["delete", "INote"]]);
+    assert.deepEqual((await audit(w)).map((e) => [e.action, e.resource]), [["create", "main.INote"], ["update", "main.INote"], ["delete", "main.INote"]]);
   }));
 
   test(`the row cap and the new parent rules hold on the server (${provider})`, () => world(provider, async (w) => {
@@ -240,7 +240,7 @@ for (const provider of PROVIDERS) {
 
   test(`an own permission names the write and an inline row links to its page when the user can view it (${provider})`, () => world(provider, async (w) => {
     const site = siteOf(w, { inlines: [inline(w.models["IOrderLine"], { permission: "edit_lines" })] });
-    assert.ok(site.permissions.includes("admin.edit_lines"));
+    assert.ok(site.permissions.includes("main.edit_lines"));
     const detail = (await site.testClient(w.db, { user: SU }).get(`${ORDER}/1`)).json();
     assert.ok(detail.inlines.lines.link);
     assert.notEqual(detail.inlines.lines.rows[0].flags, null);
@@ -255,7 +255,7 @@ for (const provider of PROVIDERS) {
     assert.equal((await client.patch(`${ORDER}/1/inlines/notes/1`, { json: { set: { body: "x" }, loaded: { body: "first" } } })).status, 403);
     assert.equal((await client.delete(`${ORDER}/1/inlines/notes/1`)).status, 403);
     assert.deepEqual((await Note.objects.using(w.db).all()).map((n: Loose) => n.body).sort(), ["first", "other"]);
-    const meta = (await client.get("/admin/api/resources")).json().resources.find((r: Loose) => r.name === "IOrder");
+    const meta = (await client.get("/admin/api/resources")).json().resources.find((r: Loose) => r.name === "main.IOrder");
     assert.deepEqual(meta.inlines[0].ops, []);
     await Order.objects.using(w.db).filter(Order.id.eq(1)).update({ status: "shipped" });
     client = siteOf(w, { can: { change: Order.status.ne("shipped") }, inlines }).testClient(w.db, { user: SU });
@@ -317,7 +317,7 @@ for (const provider of PROVIDERS) {
     const page = { list: { columns: ["sku", "doubled"], computed: computed("page"), searchWith: search("pageSearch") } } as ResourceConfig;
     const wrapper = { list: { columns: ["sku", "doubled"], computed: computed("inline"), searchWith: search("inlineSearch") } } as ResourceConfig;
     const client = siteOf(w, { inlines: [inline(Line, { page: wrapper })] }, page).testClient(w.db, { user: SU });
-    assert.equal((await client.get("/admin/api/resources/IOrderLine?q=S")).status, 200);
+    assert.equal((await client.get("/admin/api/resources/main.IOrderLine?q=S")).status, 200);
     assert.deepEqual([calls.page, calls.pageSearch], [1, 1]);
     assert.equal((await client.get(`${ORDER}/1`)).status, 200);
     assert.deepEqual([calls.inline, calls.inlineSearch], [0, 0]);
@@ -344,6 +344,6 @@ for (const provider of PROVIDERS) {
     assert.equal(r.status, 200, r.text);
     assert.deepEqual(seen["lines"], { model: "IOrderLine", create: [{ sku: "N" }], update: [[{ id: 1 }, { qty: 4 }]], delete: [{ id: 2 }] });
     assert.deepEqual((await lines(w)).map((row) => row[2]), ["S1", "S2", "X", "N"]);
-    assert.deepEqual((await audit(w)).map((e) => [e.action, e.resource]), [["update", "IOrder"]]);
+    assert.deepEqual((await audit(w)).map((e) => [e.action, e.resource]), [["update", "main.IOrder"]]);
   }));
 }

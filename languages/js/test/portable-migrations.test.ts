@@ -1,9 +1,11 @@
 /** One migration history applies on SQLite and on PostgreSQL: the files hold no dialect, the engine lowers them at apply time. */
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 
 import { Migrations, Migrator, Registry, connect, load, loads, type Database } from "../src/index.js";
@@ -14,7 +16,9 @@ import { appendOp } from "./planned.js";
 const PORTABLE_DB = new URL(DATABASE_URL).pathname.slice(1) + "_portable_js";
 const PORTABLE_URL = Object.assign(new URL(DATABASE_URL), { pathname: "/" + PORTABLE_DB }).toString();
 
-const SQLITE = 'datasource db {\n  provider = "sqlite"\n}\n';
+const CLI = [".js", ".ts"].map((ext) => fileURLToPath(new URL(`../src/cli${ext}`, import.meta.url))).find(existsSync)!;
+
+const SQLITE = '[database]\nprovider = "sqlite"\n';
 
 // No author-written SQL and no `@db.*` type: every raw fragment of one dialect would fail on the other.
 const SOURCE = `
@@ -68,9 +72,9 @@ after(async () => {
   for (const db of opened) await db.close();
 });
 
-function registryOf(source: string): Registry {
+function registryOf(source: string, dialect = "postgres"): Registry {
   const registry = new Registry();
-  loads(source, { registry });
+  loads(source, { registry, database: { provider: dialect === "sqlite" ? "sqlite" : "postgresql" } });
   return registry;
 }
 
@@ -85,7 +89,7 @@ function projectDir(provider: string): string {
 const tagged = (history: string) => readdirSync(history).filter((f) => f.endsWith(".json")).some((f) => readFileSync(join(history, f), "utf8").includes('"dialect"'));
 const histories = (history: string) => readdirSync(history).filter((f) => f.endsWith(".json")).sort().map((f) => readFileSync(join(history, f), "utf8"));
 
-async function open(dialect: string, source: string, registry: Registry = registryOf(source)): Promise<Database> {
+async function open(dialect: string, source: string, registry: Registry = registryOf(source, dialect)): Promise<Database> {
   if (dialect === "sqlite") return await connect("sqlite://:memory:", { maxConnections: 1, default: false, registry });
   const admin = await connect(DATABASE_URL, { maxConnections: 1, default: false, registry: new Registry() });
   try {
@@ -115,8 +119,9 @@ for (const dialect of ["sqlite", "postgres"]) {
     assert.ok(!readdirSync(history).filter((f) => f.endsWith(".json")).some((f) => readFileSync(join(history, f), "utf8").includes('"dialect"')));
 
     const schema = join(dir, "schema.prisma");
-    const text = (dialect === "sqlite" ? SQLITE : "") + SOURCE;
+    const text = SOURCE;
     writeFileSync(schema, text);
+    if (dialect === "sqlite") writeFileSync(join(dir, "monorm.toml"), SQLITE);
     const db = await open(dialect, text);
     opened.push(db);
     const migrations = new Migrations(history, schema);
@@ -145,10 +150,10 @@ for (const dialect of ["sqlite", "postgres"]) {
     assert.ok(new Migrations(join(dir, "other"), fromFile).make());
     assert.deepEqual(histories(history), histories(join(dir, "other")));
 
-    const text = (dialect === "sqlite" ? SQLITE : "") + SOURCE;
+    const text = SOURCE;
     const db = await open(dialect, text);
     opened.push(db);
-    const migrator = new Migrator(db, new Migrations(history, registryOf(text)));
+    const migrator = new Migrator(db, new Migrations(history, registryOf(text, dialect)));
     assert.deepEqual((await migrator.upgrade()).map((m) => m.name), ["0001_initial"]);
     assert.equal((await migrator.drift()).steps.length, 0);
     await db.execute("INSERT INTO pt_authors (name, level) VALUES ('a', 'high')");
@@ -185,10 +190,10 @@ for (const dialect of ["sqlite", "postgres"]) {
     assert.ok(new Migrations(history, registryOf(wider)).make("level"));
     assert.ok(!tagged(history));
 
-    const text = (dialect === "sqlite" ? SQLITE : "") + wider;
+    const text = wider;
     const db = await open(dialect, text);
     opened.push(db);
-    const migrator = new Migrator(db, new Migrations(history, registryOf(text)));
+    const migrator = new Migrator(db, new Migrations(history, registryOf(text, dialect)));
     assert.deepEqual((await migrator.upgrade()).map((m) => m.name), ["0001_initial", "0002_level"]);
     await db.execute("INSERT INTO pt_authors (name, level) VALUES ('a', 'mid')");
     assert.equal((await migrator.drift()).steps.length, 0);
@@ -218,9 +223,6 @@ model Touch {
 
 // Two apps with two prefixes and a model that has none: a placeholder names the final table of each.
 const APPS = `
-import "app:auth" (prefix: "auth_")
-import "app:admin" (prefix: "admin_")
-
 model Note {
   id   Int    @id @default(autoincrement())
   body String
@@ -234,32 +236,49 @@ const APPS_SEED: [string, string][] = [
 
 for (const dialect of ["sqlite", "postgres"]) {
   // case: portable_migrations::placeholders_name_the_table_of_each_app_prefix
-  test(`placeholders name the table of each app prefix (${dialect})`, async () => {
-    const dir = mkdtempSync(join(tmpdir(), "monorm-portable-"));
+  test(`placeholders name the table of each app prefix (${dialect})`, async (t) => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "monorm-portable-"))); // the working directory is the real path
     // the built-in apps resolve through the installed `monorm` package
     writeFileSync(join(dir, "package.json"), '{"type":"module"}');
     mkdirSync(join(dir, "node_modules"));
     symlinkSync(PACKAGE, join(dir, "node_modules/monorm"));
     const schema = join(dir, "schema.prisma");
-    const text = (dialect === "sqlite" ? SQLITE : "") + APPS;
+    const text = APPS;
     writeFileSync(schema, text);
+    const provider = dialect === "sqlite" ? "sqlite" : "postgresql";
+    writeFileSync(
+      join(dir, "monorm.toml"),
+      `[database]\nprovider = "${provider}"\n\n[apps]\nmain = "schema.prisma"\nauth = "app:auth"\nadmin = "app:admin"\n`,
+    );
     const history = join(dir, "migrations");
-    new Migrations(history, schema).make();
-    const data = new Migrations(history, schema).make("seed", { empty: true })!;
+    // a project with [apps] makes its migrations on the command line
+    for (const args of [["makemigrations"], ["makemigrations", "main", "--empty", "--name", "seed"]]) {
+      const made = spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: "utf8" });
+      assert.equal(made.status, 0, made.stderr);
+    }
+    const seedPath = join(history, "0002_seed.json");
+    // a file that names a model of another app depends on a file of that app
+    const seed = JSON.parse(readFileSync(seedPath, "utf8")) as Record<string, unknown>;
+    seed.dependencies = ["auth/0001_initial", "admin/0001_initial"];
+    writeFileSync(seedPath, `${JSON.stringify(seed, null, 2)}\n`);
+    const data = { path: seedPath } as Parameters<typeof appendOp>[0];
     for (const [sql, reverse_sql] of APPS_SEED) appendOp(data, { run_sql: { portable: true, sql, reverse_sql } });
     // the file keeps the placeholders; the engine resolves them at apply time
-    assert.ok(readFileSync(join(history, "0002_seed.json"), "utf8").includes("{{auth.Role}}"));
+    assert.ok(readFileSync(seedPath, "utf8").includes("{{auth.Role}}"));
 
+    const before = process.cwd();
+    process.chdir(dir);
+    t.after(() => process.chdir(before));
     const registry = new Registry();
-    load(schema, { registry });
+    load(dir, { registry });
     const db = await open(dialect, text, registry);
     opened.push(db);
     const migrator = new Migrator(db, new Migrations(history, schema));
-    assert.deepEqual((await migrator.upgrade()).map((m) => m.name), ["0001_initial", "0002_seed"]);
+    assert.deepEqual((await migrator.upgrade()).map((m) => m.name).slice(-2), ["main/0001_initial", "main/0002_seed"]);
     assert.deepEqual(await db.fetchText("SELECT name FROM auth_role"), [["editor"]]);
     assert.deepEqual(await db.fetchText("SELECT sid FROM admin_adminsessionrevocation"), [["s"]]);
     assert.deepEqual(await db.fetchText("SELECT body FROM note"), [["n"]]);
-    assert.deepEqual((await migrator.downgrade({ steps: 1 })).map((m) => m.name), ["0002_seed"]);
+    assert.deepEqual((await migrator.downgrade({ steps: 1 })).map((m) => m.name), ["main/0002_seed"]);
     assert.deepEqual(await db.fetchText("SELECT count(*) FROM auth_role"), [["0"]]);
   });
 }

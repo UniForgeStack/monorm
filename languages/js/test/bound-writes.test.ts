@@ -10,8 +10,8 @@ const bound = (b: unknown): any => b;
 
 async function open(dialect: string, source: string): Promise<[Database, Models]> {
   const registry = new Registry();
-  const text = (dialect === "sqlite" ? '' : "") + source;
-  const models = (await loads(text, { database: { provider: "sqlite" }, registry })) as unknown as Models;
+  const text = source;
+  const models = (await loads(text, { database: { provider: dialect === "sqlite" ? "sqlite" : "postgresql" }, registry })) as unknown as Models;
   const url = dialect === "sqlite" ? "sqlite://:memory:" : process.env.ORM_TEST_DATABASE_URL ?? "postgres://postgres:postgres@localhost/orm_test";
   const db = await connect(url, { registry, default: false });
   await db.dropTables();

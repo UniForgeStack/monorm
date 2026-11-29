@@ -130,10 +130,10 @@ test("a filter written as a string warns with its position and the native form",
   try {
     const file = join(dir, "schema.prisma");
     writeFileSync(file, warned);
-    load(file, { registry: new Registry() });
+    load(file, { database: { provider: "sqlite" }, registry: new Registry() });
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(seen.length, 1);
-    assert.match(seen[0]?.message ?? "", /schema\.prisma:8:\d+: warning: this filter is a string; write the expression: rank > 1/);
+    assert.match(seen[0]?.message ?? "", /schema\.prisma:4:\d+: warning: this filter is a string; write the expression: rank > 1/);
   } finally {
     process.off("warning", listener);
     rmSync(dir, { recursive: true });
@@ -196,7 +196,7 @@ const needsShapes = !hasExtension("monorm.query-defaults", "monorm.inherit", "mo
 
 test("a filter resolves on the final shape of every kind of model", { skip: needsShapes }, async () => {
   const registry = new Registry();
-  const models = loads(shapes, { registry }) as Record<string, Any>;
+  const models = loads(shapes, { database: { provider: "sqlite" }, registry }) as Record<string, Any>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   await db.createTables();
   try {
@@ -219,7 +219,7 @@ test("a filter resolves on the final shape of every kind of model", { skip: need
 test("a proxy filter that names an omitted field fails with its position", { skip: needsShapes }, () => {
   const source = shapes.replace('@@query.filter("on", active == true)\n}\n\nmodel FxPerson', '@@query.filter("on", legacy == 0)\n}\n\nmodel FxPerson');
   assert.notEqual(source, shapes);
-  assert.throws(() => loads(source, { registry: new Registry() }), /\d+:\d+: @@query\.filter: unknown field `legacy` on model `FxProxy`/);
+  assert.throws(() => loads(source, { database: { provider: "sqlite" }, registry: new Registry() }), /\d+:\d+: @@query\.filter: unknown field `legacy` on model `FxProxy`/);
 });
 
 const parent = `model FxParent {
@@ -240,7 +240,7 @@ model FxChild {
 
 test("a child filter extends the filter of its parent", { skip }, async () => {
   const registry = new Registry();
-  const models = loads(parent, { registry }) as Record<string, Any>;
+  const models = loads(parent, { database: { provider: "sqlite" }, registry }) as Record<string, Any>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   await db.createTables();
   try {
@@ -248,7 +248,7 @@ test("a child filter extends the filter of its parent", { skip }, async () => {
     await Child.objects.using(db).insertMany([{ id: 1, active: true, rank: 1 }, { id: 2, active: true, rank: 2 }, { id: 3, active: false, rank: 3 }]);
     assert.deepEqual(ids(await Child.objects.using(db).orderBy("id")), [2]);
     assert.deepEqual(ids(await Child.objects.using(db).withoutDefaults("live").orderBy("id")), [1, 2, 3]);
-    assert.throws(() => loads(parent.replace('@@query.parent("FxParent")', ""), { registry: new Registry() }), /parent\.default_filter has no inherited filter/);
+    assert.throws(() => loads(parent.replace('@@query.parent("FxParent")', ""), { database: { provider: "sqlite" }, registry: new Registry() }), /parent\.default_filter has no inherited filter/);
   } finally {
     await db.close();
   }
@@ -287,7 +287,7 @@ for (const provider of ["sqlite", "postgresql"]) {
   for (const [shape, , expected] of SHAPES) {
     test(`each filter shape keeps the same rows on both databases (${provider}, ${shape})`, { skip }, async () => {
       const registry = new Registry();
-      const models = loads(shapeSource(provider), { registry }) as Record<string, Any>;
+      const models = loads(shapeSource(provider), { database: { provider }, registry }) as Record<string, Any>;
       const db = await connect(url, { registry, default: false });
       try {
         await db.dropTables();

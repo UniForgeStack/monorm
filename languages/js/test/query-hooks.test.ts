@@ -22,7 +22,7 @@ model Customer {
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 async function shop(): Promise<{ Person: Any; Customer: Any; db: Database }> {
   const registry = new Registry();
-  const models = loads(source, { registry }) as Record<string, Any>;
+  const models = loads(source, { database: { provider: "sqlite" }, registry }) as Record<string, Any>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   await db.createTables();
   const { Person, Customer } = models;
@@ -267,7 +267,7 @@ const blog = `model Account {
 
 test("postgres: the error of an event has the first line only", async () => {
   const registry = new Registry();
-  const { Account } = loads(blog, { registry }) as Record<string, Any>;
+  const { Account } = loads(blog, { database: { provider: "postgresql" }, registry }) as Record<string, Any>;
   const db = await connect(postgresUrl, { registry, default: false });
   try {
     await db.execute("DROP TABLE IF EXISTS account");

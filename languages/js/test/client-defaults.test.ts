@@ -35,7 +35,7 @@ test("client defaults make fields optional but are not database defaults", () =>
 for (const dialect of ["sqlite", "postgres"]) {
   test(`client defaults fill insert, bulk insert and upsert (${dialect})`, async () => {
     const registry = new Registry();
-    const Item = loads((dialect === "sqlite" ? '' : "") + source, { database: { provider: "sqlite" }, registry }).Item!;
+    const Item = loads(source, { database: { provider: dialect === "sqlite" ? "sqlite" : "postgresql" }, registry }).Item!;
     const url = dialect === "sqlite" ? "sqlite://:memory:" : process.env.ORM_TEST_DATABASE_URL ?? "postgres://postgres:postgres@localhost/orm_test";
     const db = await connect(url, { registry, default: false });
     await db.createTables();
@@ -67,7 +67,7 @@ for (const dialect of ["sqlite", "postgres"]) {
   test(`a JSON null client default writes JSON null (${dialect})`, async () => {
     const registry = new Registry();
     const doc = 'model Doc {\n  id Int @id\n  a Json @client_default("null")\n  @@map("client_default_docs")\n}';
-    const Doc = loads((dialect === "sqlite" ? '' : "") + doc, { database: { provider: "sqlite" }, registry }).Doc!;
+    const Doc = loads(doc, { database: { provider: dialect === "sqlite" ? "sqlite" : "postgresql" }, registry }).Doc!;
     const url = dialect === "sqlite" ? "sqlite://:memory:" : process.env.ORM_TEST_DATABASE_URL ?? "postgres://postgres:postgres@localhost/orm_test";
     const db = await connect(url, { registry, default: false });
     await db.createTables();

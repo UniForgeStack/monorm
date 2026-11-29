@@ -32,8 +32,8 @@ model ExpItem {
 }
 `;
 
-const ITEMS = "/admin/api/export/ExpItem";
-const OWNERS = "/admin/api/export/ExpOwner";
+const ITEMS = "/admin/api/export/main.ExpItem";
+const OWNERS = "/admin/api/export/main.ExpOwner";
 const SU = { key: 1, is_superuser: true };
 
 type Loose = any;
@@ -137,7 +137,7 @@ for (const provider of PROVIDERS) {
     const r = await clientOf(w).get(ITEMS);
     assert.equal(r.status, 200, r.text);
     assert.equal(r.header("content-type"), "text/csv; charset=utf-8");
-    assert.equal(r.header("content-disposition"), 'attachment; filename="ExpItem.csv"');
+    assert.equal(r.header("content-disposition"), 'attachment; filename="mainExpItem.csv"');
     assert.ok(r.text.endsWith("\r\n"));
     assert.deepEqual(table(r), [
       ["Title", "Rank", "Big", "Owner name", "Title length", "Id"],
@@ -209,7 +209,7 @@ for (const provider of PROVIDERS) {
   test(`each export writes one audit row with the query and a refused export writes none (${provider})`, (t) => world(t, provider, async (w) => {
     const client = clientOf(w);
     assert.equal((await client.get(`${ITEMS}?q=t&sort=-id`)).status, 200);
-    assert.deepEqual(await exportsOf(w), [["export", "ExpItem", "", { query: "q=t&sort=-id" }]]);
+    assert.deepEqual(await exportsOf(w), [["export", "main.ExpItem", "", { query: "q=t&sort=-id" }]]);
     assert.equal((await client.get(`${ITEMS}?sort=nothing`)).status, 400);
     assert.equal((await siteOf(w).testClient(w.db, { user: { key: 7 } }).get(ITEMS)).status, 403);
     assert.equal((await siteOf(w).testClient(w.db).get(ITEMS)).status, 401);

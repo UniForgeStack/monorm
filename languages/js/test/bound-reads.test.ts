@@ -488,7 +488,7 @@ const queryDefaults = hasExtension("monorm.query-defaults");
 test("of() applies no query default on the root; withoutDefaults() stays accepted", { skip: !hasExtension("monorm.soft-delete") }, async () => {
   const source = 'model Doc {\n  id Int @id\n  title String\n  @@soft_delete.deleted_at("deleted", mode: "application")\n  @@map("br_doc")\n}\n';
   const registry = new Registry();
-  const { Doc } = loads(source, { registry }) as Record<string, Any>;
+  const { Doc } = loads(source, { database: { provider: "sqlite" }, registry }) as Record<string, Any>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();

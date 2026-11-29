@@ -20,10 +20,12 @@ function useDebounced<T>(value: T, ms: number): T {
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** A search box over the target of a relation. The server pages it by keyset, so a target with millions of rows stays fast. */
-function Combobox({ id, resource, relation, text, disabled, invalid, described, exclude = [], onPick, onCreate }: {
+function Combobox({ id, resource, relation, title, text, disabled, invalid, described, exclude = [], onPick, onCreate }: {
   id: string;
   resource: string;
   relation: api.RelationInfo;
+  /** The title of the target resource, for the button and the list label. */
+  title?: string;
   /** What the box shows while it is closed: the name of the chosen record. */
   text: string;
   disabled?: boolean;
@@ -131,7 +133,7 @@ function Combobox({ id, resource, relation, text, disabled, invalid, described, 
       <ChevronsUpDown aria-hidden="true" className="pointer-events-none absolute right-3 top-2.5 size-4 text-muted-foreground" />
       {open && (
         <div style={place} className="fixed z-40 overflow-y-auto rounded-md border border-border bg-popover text-popover-foreground shadow-md">
-          <ul id={list} role="listbox" aria-label={`${relation.target} choices`} className="m-0 list-none p-1">
+          <ul id={list} role="listbox" aria-label={`${title ?? relation.target} choices`} className="m-0 list-none p-1">
             {items.map((o, i) => (
               <li
                 key={JSON.stringify(o.value)}
@@ -156,7 +158,7 @@ function Combobox({ id, resource, relation, text, disabled, invalid, described, 
               {onCreate && (
                 <Button type="button" variant="ghost" size="sm" onMouseDown={(e) => e.preventDefault()} onClick={() => void make()}>
                   <Plus aria-hidden="true" />
-                  New {relation.target}…
+                  New {title ?? relation.target}…
                 </Button>
               )}
             </div>
@@ -205,6 +207,7 @@ export function Picker({ id, resource, relation, target, value, nullable, disabl
         id={id}
         resource={resource}
         relation={relation}
+        title={target?.title}
         text={text}
         disabled={disabled}
         invalid={invalid}
@@ -226,10 +229,11 @@ export function Picker({ id, resource, relation, target, value, nullable, disabl
 }
 
 /** The chips of a many-to-many relation: the records now linked, each with a remove button, and a search box that adds one. */
-export function Chips({ id, resource, relation, items, disabled, onChange, onCreate }: {
+export function Chips({ id, resource, relation, target, items, disabled, onChange, onCreate }: {
   id: string;
   resource: string;
   relation: api.RelationInfo;
+  target?: api.Resource;
   /** The chips now on the form. `undefined` while the saved links load. */
   items: api.Option[] | undefined;
   disabled?: boolean;
@@ -255,7 +259,7 @@ export function Chips({ id, resource, relation, items, disabled, onChange, onCre
       {items === undefined ? (
         <p className="m-0 text-sm text-muted-foreground">Loading…</p>
       ) : (
-        <Combobox id={id} resource={resource} relation={relation} text="" disabled={disabled} exclude={rows.map((r) => r.value)} onPick={(o) => onChange([...rows, o])} onCreate={onCreate} />
+        <Combobox id={id} resource={resource} relation={relation} title={target?.title} text="" disabled={disabled} exclude={rows.map((r) => r.value)} onPick={(o) => onChange([...rows, o])} onCreate={onCreate} />
       )}
     </div>
   );

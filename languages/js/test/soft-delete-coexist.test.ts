@@ -93,7 +93,7 @@ interface World {
 
 async function world(key: Record<string, string>, body: (w: World) => Promise<void>): Promise<void> {
   const registry = new Registry();
-  const m = loads(SCHEMA(key ? PICK : ""), { database: { provider: "postgresql", ...key }, registry }) as Record<string, Any>;
+  const m = loads(SCHEMA(Object.keys(key).length ? PICK : ""), { database: { provider: "postgresql", ...key }, registry }) as Record<string, Any>;
   const db = await connect(base!, { registry, default: false });
   try {
     for (const sql of DROP_PICKS) await db.execute(sql);

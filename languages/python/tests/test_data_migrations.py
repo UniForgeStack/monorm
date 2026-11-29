@@ -374,14 +374,16 @@ model Tag {
 """
 
 
-async def test_a_code_step_finds_a_table_by_model_name(tmp_path):
+async def test_a_code_step_finds_a_table_by_model_name(tmp_path, monkeypatch):
     schema = tmp_path / "schema.prisma"
+    (tmp_path / "monorm.toml").write_text('[database]\nprovider = "sqlite"\n')
+    monkeypatch.chdir(tmp_path)
     migrations = Migrations(tmp_path / "migrations", schema)
-    schema.write_text(SQLITE + MAPPED)
+    schema.write_text(MAPPED)
     migrations.make()
     data_migration(migrations, "0002_tables", "data.py", TABLES)
     registry = Registry()
-    monorm.loads(SQLITE + MAPPED, registry=registry)
+    monorm.loads(MAPPED, registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect(f"sqlite://{tmp_path / 'app.db'}", max_connections=1, default=False, registry=registry)
     try:
         assert [m.name for m in await Migrator(db, migrations).upgrade()] == ["0001_initial", "0002_tables"]

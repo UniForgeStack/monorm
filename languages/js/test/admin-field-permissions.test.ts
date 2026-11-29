@@ -50,10 +50,10 @@ model FpNote {
 }
 `;
 const API = "/admin/api";
-const PRODUCTS = `${API}/resources/FpProduct`;
-const BASE = ["admin.access", "admin.manage_fpproduct", "admin.manage_fpnote", "admin.manage_fpsupplier"];
-const COST = ["admin.see_cost"];
-const EVERY = ["admin.see_cost", "admin.see_code", "admin.change_price", "admin.see_internal", "admin.see_supplier_name", "admin.see_logo"];
+const PRODUCTS = `${API}/resources/main.FpProduct`;
+const BASE = ["admin.access", "main.manage_fpproduct", "main.manage_fpnote", "main.manage_fpsupplier"];
+const COST = ["main.see_cost"];
+const EVERY = ["main.see_cost", "main.see_code", "main.change_price", "main.see_internal", "main.see_supplier_name", "main.see_logo"];
 
 type Loose = any;
 interface World {
@@ -148,7 +148,7 @@ async function grant(w: World, username: string, names: string[]): Promise<unkno
 /** ann holds the page names only; bob holds every field name; cy holds `see_cost` only; dee holds `see_supplier_name` only. */
 async function users(w: World, site: Admin): Promise<Clients> {
   await site.syncPermissions(w.db);
-  const given = { ann: BASE, bob: [...BASE, ...EVERY], cy: [...BASE, ...COST], dee: [...BASE, "admin.see_supplier_name"] };
+  const given = { ann: BASE, bob: [...BASE, ...EVERY], cy: [...BASE, ...COST], dee: [...BASE, "main.see_supplier_name"] };
   const clients: Loose = {};
   for (const [name, names] of Object.entries(given)) clients[name] = site.testClient(w.db, { user: { key: await grant(w, name, names) } });
   return clients;
@@ -165,7 +165,7 @@ for (const provider of PROVIDERS) {
   test(`a name binds a field and an unbound field follows the page (${provider})`, () => world(provider, async (w) => {
     const site = siteOf(w);
     const c = await users(w, site);
-    for (const name of ["admin.see_cost", "admin.see_code", "admin.change_price", "admin.see_internal", "admin.see_supplier_name"]) assert.ok(site.permissions.includes(name), name);
+    for (const name of ["main.see_cost", "main.see_code", "main.change_price", "main.see_internal", "main.see_supplier_name"]) assert.ok(site.permissions.includes(name), name);
     const [ann, cy, bob] = await Promise.all(["ann", "cy", "bob"].map(async (u) => (await c[u].get(PRODUCTS)).json()));
     assert.deepEqual(labels(ann.columns).slice(0, 3), ["name", "price", "id"]);
     assert.deepEqual(labels(cy.columns).slice(0, 3), ["name", "price", "cost"]);
@@ -180,8 +180,8 @@ for (const provider of PROVIDERS) {
     const c = await users(w, siteOf(w));
     const meta: Loose = {};
     for (const u of ["ann", "bob"]) meta[u] = Object.fromEntries((await c[u].get(`${API}/resources`)).json().resources.map((r: Loose) => [r.name, r]));
-    const ann = meta.ann.FpProduct;
-    const bob = meta.bob.FpProduct;
+    const ann = meta.ann["main.FpProduct"];
+    const bob = meta.bob["main.FpProduct"];
     const keys = (items: Loose[]): string[] => items.map((x) => x.label ?? x.name);
     for (const part of ["columns", "fields", "form"]) {
       assert.ok(!keys(ann[part]).some((k) => k === "cost" || k === "code"), part);
@@ -189,8 +189,8 @@ for (const provider of PROVIDERS) {
     }
     assert.deepEqual(ann.filters.map((f: Loose) => f.name), ["price"]);
     assert.deepEqual(bob.filters.map((f: Loose) => f.name).sort(), ["code", "cost", "price"]);
-    assert.ok(!JSON.stringify(meta.ann.FpNote).includes("internal") && JSON.stringify(meta.bob.FpNote).includes("internal"));
-    assert.ok(JSON.stringify(meta.bob.FpSupplier).includes("name") && JSON.stringify(meta.ann.FpSupplier).includes("iban"));
+    assert.ok(!JSON.stringify(meta.ann["main.FpNote"]).includes("internal") && JSON.stringify(meta.bob["main.FpNote"]).includes("internal"));
+    assert.ok(JSON.stringify(meta.bob["main.FpSupplier"]).includes("name") && JSON.stringify(meta.ann["main.FpSupplier"]).includes("iban"));
     assert.equal(ann.form.find((f: Loose) => f.name === "price").readonly, true);
     assert.equal(bob.form.find((f: Loose) => f.name === "price").readonly, false);
   }));
@@ -215,7 +215,7 @@ for (const provider of PROVIDERS) {
   test(`a filter or a sort on a hidden field is an error (${provider})`, () => world(provider, async (w) => {
     const c = await users(w, siteOf(w));
     assert.deepEqual(names((await c.ann.get(`${PRODUCTS}?f.price=50`)).json().rows), ["chair"]);
-    for (const hidden of [`${PRODUCTS}?f.cost=7`, `${PRODUCTS}?f.code=L-1`, `${PRODUCTS}?sort=cost`, `${API}/counts/FpProduct?f.cost=7`, `${API}/export/FpProduct?f.cost=7`]) {
+    for (const hidden of [`${PRODUCTS}?f.cost=7`, `${PRODUCTS}?f.code=L-1`, `${PRODUCTS}?sort=cost`, `${API}/counts/main.FpProduct?f.cost=7`, `${API}/export/main.FpProduct?f.cost=7`]) {
       assert.equal((await c.ann.get(hidden)).status, 400, hidden);
     }
     assert.equal((await c.ann.get(`${PRODUCTS}?sort=-price`)).status, 200);
@@ -226,7 +226,7 @@ for (const provider of PROVIDERS) {
 
   test(`the export has no hidden column (${provider})`, () => world(provider, async (w) => {
     const c = await users(w, siteOf(w));
-    const exp = `${API}/export/FpProduct`;
+    const exp = `${API}/export/main.FpProduct`;
     assert.deepEqual(csvHeader(await c.ann.get(exp)), ["Name", "Price", "Id"]);
     assert.deepEqual(csvHeader(await c.cy.get(exp)).slice(0, 3), ["Name", "Price", "Cost"]);
     assert.deepEqual(csvHeader(await c.bob.get(exp)).slice(0, 4), ["Name", "Code", "Price", "Cost"]);
@@ -235,7 +235,7 @@ for (const provider of PROVIDERS) {
 
   test(`a picker label that the user cannot see falls back to the key (${provider})`, () => world(provider, async (w) => {
     const c = await users(w, siteOf(w));
-    const url = `${API}/autocomplete/FpProduct/supplier`;
+    const url = `${API}/autocomplete/main.FpProduct/supplier`;
     assert.deepEqual((await c.bob.get(url)).json().items.map((i: Loose) => i.label), ["Acme", "Bolt"]);
     const ann = await c.ann.get(url);
     assert.deepEqual(ann.json().items.map((i: Loose) => i.label), [1, 2]);
@@ -255,7 +255,7 @@ for (const provider of PROVIDERS) {
     const inlineValues = async (u: string): Promise<unknown> => (await c[u].get(`${PRODUCTS}/1`)).json().inlines.notes.rows[0].values;
     assert.deepEqual(await inlineValues("ann"), [1, 1, "fragile"]);
     assert.deepEqual(await inlineValues("bob"), [1, 1, "fragile", "margin 65%"]);
-    assert.equal((await c.ann.get(`${API}/counts/FpProduct/1/notes`)).json().count, 1);
+    assert.equal((await c.ann.get(`${API}/counts/main.FpProduct/1/notes`)).json().count, 1);
   }));
 
   test(`a write on a field the user cannot see or change is a 422 (${provider})`, () => world(provider, async (w) => {
@@ -289,7 +289,7 @@ for (const provider of PROVIDERS) {
 
   test(`a resource without a bound name serves the page to everyone (${provider})`, () => world(provider, async (w) => {
     const c = await users(w, siteOf(w));
-    const supplier = (await c.ann.get(`${API}/resources/FpSupplier`)).json();
+    const supplier = (await c.ann.get(`${API}/resources/main.FpSupplier`)).json();
     assert.deepEqual(labels(supplier.columns).slice(0, 1), ["iban"]);
     assert.ok(!JSON.stringify(supplier).includes("Acme"));
   }));
@@ -320,14 +320,14 @@ for (const provider of PROVIDERS) {
     const ann = c.ann;
     const secrets = ["margin 65%", "L-1", "D-1", "C-1", "DE01", "DE02"];
     const open = [
-      PRODUCTS, `${PRODUCTS}/1`, `${PRODUCTS}/1/notes`, `${PRODUCTS}?q=L-1`, `${API}/export/FpProduct`, `${API}/counts/FpProduct`, `${API}/counts/FpProduct/1/notes`,
-      `${API}/links/FpProduct/1/supplier`, `${API}/autocomplete/FpProduct/supplier`, `${API}/forms/FpProduct`, `${API}/resources`,
+      PRODUCTS, `${PRODUCTS}/1`, `${PRODUCTS}/1/notes`, `${PRODUCTS}?q=L-1`, `${API}/export/main.FpProduct`, `${API}/counts/main.FpProduct`, `${API}/counts/main.FpProduct/1/notes`,
+      `${API}/links/main.FpProduct/1/supplier`, `${API}/autocomplete/main.FpProduct/supplier`, `${API}/forms/main.FpProduct`, `${API}/resources`,
     ];
     for (const uri of open) {
       const reply = await ann.get(uri);
       assert.ok(!secrets.some((secret) => reply.text.includes(secret)), uri);
     }
-    for (const hidden of [`${PRODUCTS}/1/notes?f.internal=x`, `${PRODUCTS}/1/notes?sort=internal`, `${API}/counts/FpProduct/1/notes?f.internal=x`, `${API}/export/FpProduct?sort=cost`]) {
+    for (const hidden of [`${PRODUCTS}/1/notes?f.internal=x`, `${PRODUCTS}/1/notes?sort=internal`, `${API}/counts/main.FpProduct/1/notes?f.internal=x`, `${API}/export/main.FpProduct?sort=cost`]) {
       assert.equal((await ann.get(hidden)).status, 400, hidden);
     }
     const stale = await ann.patch(`${PRODUCTS}/1`, { json: { set: { name: "x" }, loaded: { name: "stale" } } });
@@ -344,7 +344,7 @@ for (const provider of PROVIDERS) {
       const seen: Record<string, unknown> = {};
       for (const name of order) {
         const client = site.testClient(w.db, { user: { key: keys[name] } });
-        seen[name] = (await client.get(`${API}/autocomplete/FpProduct/supplier`)).json().items.map((i: Loose) => i.label);
+        seen[name] = (await client.get(`${API}/autocomplete/main.FpProduct/supplier`)).json().items.map((i: Loose) => i.label);
         assert.deepEqual(labels((await client.get(PRODUCTS)).json().columns), ["name", "price", "id"]);
       }
       assert.deepEqual(seen, { ann: [1, 2], dee: ["Acme", "Bolt"] }, order.join());
@@ -362,7 +362,7 @@ for (const provider of PROVIDERS) {
 
   test(`a bulk delete whose filter names a hidden field is a 400 and deletes nothing (${provider})`, () => world(provider, async (w) => {
     const c = await users(w, siteOf(w));
-    const del = `${API}/actions/FpProduct/bulk_delete`;
+    const del = `${API}/actions/main.FpProduct/bulk_delete`;
     const product = w.models["FpProduct"];
     const hidden = await c.ann.post(`${del}?f.cost=7`, { json: { all: true, inputs: {} } });
     assert.equal(hidden.status, 400, hidden.text);
@@ -391,7 +391,7 @@ for (const provider of PROVIDERS) {
 
   test(`a file field that the user cannot see takes no upload and gives no download (${provider})`, { skip: !files }, () => world(provider, async (w) => {
     const c = await users(w, siteOf(w, { withFiles: true }));
-    const path = `${API}/files/FpSupplier/1/logo`;
+    const path = `${API}/files/main.FpSupplier/1/logo`;
     const up = await c.bob.post(path, { file: ["logo.png", "png-bytes", "image/png"] });
     assert.equal(up.status, 200, up.text);
     assert.equal(Buffer.from((await c.bob.get(path)).content).toString(), "png-bytes");

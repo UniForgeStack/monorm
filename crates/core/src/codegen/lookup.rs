@@ -57,6 +57,7 @@ pub fn target(language: Language, schema: &Path, out_dir: &Path, kind: ClassKind
     match language {
         Language::Python => python(&dir, module, class),
         Language::TypeScript => {
+            let out_dir = if out_dir.as_os_str().is_empty() { Path::new(".") } else { out_dir }; // `-o models.ts` has an empty parent
             let out = std::path::absolute(out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
             typescript(&dir, &out, module, class)
         }

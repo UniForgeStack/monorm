@@ -50,7 +50,7 @@ type Objects = {
 
 async function open(dialect: string, source: string) {
   const registry = new Registry();
-  const models = loads(`${dialect === "sqlite" ? '' : ""}${source}`, { database: { provider: "sqlite" }, registry });
+  const models = loads(`${source}`, { database: { provider: dialect === "sqlite" ? "sqlite" : "postgresql" }, registry });
   const db = await connect(dialect === "sqlite" ? "sqlite://:memory:" : PG, { registry, default: false });
   await db.dropTables();
   await db.createTables();

@@ -40,11 +40,20 @@ const items = (reply: AdminResponse): [string, string][] => reply.json().items.m
 
 async function world(run: (client: Loose) => Promise<void>): Promise<void> {
   const dir = mkdtempSync(join(scratch, "links-"));
-  const path = join(dir, "schema.prisma");
-  writeFileSync(path, SCHEMA);
-  assert.equal(await cli(["--schema", path, "identities"]), 0);
+  writeFileSync(join(dir, "schema.prisma"), SCHEMA);
+  writeFileSync(join(dir, "monorm.toml"), '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "schema.prisma"\n');
+  const before = process.cwd();
+  process.chdir(dir);
   const registry = new Registry();
-  const models = load(path, { database: { provider: "sqlite" }, registry }) as unknown as Record<string, Loose>;
+  let models: Record<string, Loose>;
+  try {
+    assert.equal(await cli(["identities"]), 0);
+    const all = load(join(dir, "monorm.toml"), { registry }) as unknown as Record<string, Loose>;
+    models = Object.fromEntries(Object.entries(all).map(([k, v]) => [k.replace(/^main\./, ""), v]));
+  } catch (e) {
+    process.chdir(before);
+    throw e;
+  }
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();
@@ -53,11 +62,11 @@ async function world(run: (client: Loose) => Promise<void>): Promise<void> {
     await using("GPhoto").insertMany([{ name: "Sunset" }]);
     const kind = registry.getEnum("ContentType");
     await using("GTag").insertMany([
-      { name: "red", targetType: kind["GPost"], targetId: 1 },
-      { name: "blue", targetType: kind["GPost"], targetId: 1 },
-      { name: "warm", targetType: kind["GPhoto"], targetId: 1 },
+      { name: "red", targetType: kind["main_GPost"], targetId: 1 },
+      { name: "blue", targetType: kind["main_GPost"], targetId: 1 },
+      { name: "warm", targetType: kind["main_GPhoto"], targetId: 1 },
       { name: "none" },
-      { name: "gone", targetType: kind["GPost"], targetId: 9 },
+      { name: "gone", targetType: kind["main_GPost"], targetId: 9 },
     ]);
     const { GPost: post, GPhoto: photo, GTag: tag } = models;
     const site = new Admin(registry);
@@ -66,6 +75,7 @@ async function world(run: (client: Loose) => Promise<void>): Promise<void> {
     site.register(tag, { list: { columns: [tag.name, tag.targetId, tag.targetType], order: [tag.id] }, relations: { target: {} } } as never);
     await run(site.testClient(db, { user: SU }));
   } finally {
+    process.chdir(before);
     await db.dropTables();
     await db.close();
     rmSync(dir, { recursive: true, force: true });
@@ -76,24 +86,24 @@ const generic = hasExtension("monorm.generic");
 
 // case: admin_links::a_union_link_leads_to_the_row_that_the_type_selects
 test("a union link leads to the row that the type selects", { skip: !generic }, () => world(async (client) => {
-  assert.deepEqual(items(await client.get(`${API}/links/GTag/1/target`)), [["GPost", "Hello"]]);
-  assert.deepEqual(items(await client.get(`${API}/links/GTag/3/target`)), [["GPhoto", "Sunset"]]);
-  for (const key of [4, 5]) assert.deepEqual(items(await client.get(`${API}/links/GTag/${key}/target`)), [], "no type, or a row that is gone, leaves no link");
-  assert.equal((await client.get(`${API}/links/GTag/99/target`)).status, 404);
+  assert.deepEqual(items(await client.get(`${API}/links/main.GTag/1/target`)), [["main.GPost", "Hello"]]);
+  assert.deepEqual(items(await client.get(`${API}/links/main.GTag/3/target`)), [["main.GPhoto", "Sunset"]]);
+  for (const key of [4, 5]) assert.deepEqual(items(await client.get(`${API}/links/main.GTag/${key}/target`)), [], "no type, or a row that is gone, leaves no link");
+  assert.equal((await client.get(`${API}/links/main.GTag/99/target`)).status, 404);
 }));
 
 // case: admin_links::a_conditioned_to_many_link_lists_the_rows_that_match
 test("a conditioned to-many link lists the rows that match", { skip: !generic }, () => world(async (client) => {
-  assert.deepEqual(items(await client.get(`${API}/links/GPost/1/tags`)), [["GTag", "red"], ["GTag", "blue"]]);
-  assert.deepEqual(items(await client.get(`${API}/links/GPost/2/tags`)), []);
+  assert.deepEqual(items(await client.get(`${API}/links/main.GPost/1/tags`)), [["main.GTag", "red"], ["main.GTag", "blue"]]);
+  assert.deepEqual(items(await client.get(`${API}/links/main.GPost/2/tags`)), []);
 }));
 
 // case: admin_links::a_link_has_no_picker_and_the_meta_names_it
 test("a link has no picker and the meta names it", { skip: !generic }, () => world(async (client) => {
-  assert.equal((await client.get(`${API}/autocomplete/GTag/target`)).status, 404);
+  assert.equal((await client.get(`${API}/autocomplete/main.GTag/target`)).status, 404);
   const meta = (await client.get(`${API}/site`)).json();
-  const tag = meta.resources.find((r: Loose) => r.name === "GTag");
+  const tag = meta.resources.find((r: Loose) => r.name === "main.GTag");
   assert.deepEqual(tag.linked, [{ name: "target", title: "Target", many: false }]);
   const column = tag.fields.find((c: Loose) => c.label === "target_id");
-  assert.deepEqual(column.ref_by, { column: "target_type", targets: { GPost: "GPost", GPhoto: "GPhoto" } });
+  assert.deepEqual(column.ref_by, { column: "target_type", targets: { main_GPost: "main.GPost", main_GPhoto: "main.GPhoto" } });
 }));

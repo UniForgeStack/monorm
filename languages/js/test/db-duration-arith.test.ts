@@ -30,9 +30,9 @@ const SPAN = [us(DAY), us(10n), us(11n)];
 
 async function world(kind: string) {
   const registry = new Registry();
-  const schema = kind === "sqlite" ? '' + SCHEMA : SCHEMA;
+  const schema = SCHEMA;
   // Dynamic schemas intentionally exercise the runtime classes.
-  const classes = loads(schema, { database: { provider: "sqlite" }, registry }) as any;
+  const classes = loads(schema, { database: { provider: kind === "sqlite" ? "sqlite" : "postgresql" }, registry }) as any;
   const db = await connect(kind === "sqlite" ? "sqlite://:memory:" : process.env.ORM_TEST_DATABASE_URL!, { registry, default: false });
   await db.dropTables();
   await db.createTables();

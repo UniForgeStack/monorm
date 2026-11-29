@@ -205,6 +205,7 @@ test("the command line lowers the schema with an installed outside library", { t
 test("packaged generated models use runtime without the pass library", { timeout: 300_000 }, async (t) => {
   const { root, manifest, library } = installOutside(t);
   write(join(root, "schema.prisma"), TAGGED);
+  write(join(root, "monorm.toml"), '[database]\nprovider = "sqlite"\n');
   const runtime = new URL(`../src/index.${CLI.endsWith(".ts") ? "ts" : "js"}`, import.meta.url).href;
   const generate = spawnSync(process.execPath, [CLI, "generate", "--import", runtime], { cwd: root, encoding: "utf8", env: process.env });
   assert.equal(generate.status, 0, generate.stderr);

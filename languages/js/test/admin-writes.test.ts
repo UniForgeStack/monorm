@@ -83,13 +83,13 @@ model GBook {
 }
 `;
 
-const BOOKS = "/admin/api/resources/WBook";
-const AUTHORS = "/admin/api/resources/WAuthor";
+const BOOKS = "/admin/api/resources/main.WBook";
+const AUTHORS = "/admin/api/resources/main.WAuthor";
 const SU = { key: 1, is_superuser: true };
-const LOCKED = "/admin/api/resources/WLocked";
-const CODED = "/admin/api/resources/WCoded";
-const MONEY_URL = "/admin/api/resources/WMoney";
-const CHORE_URL = "/admin/api/resources/WChore";
+const LOCKED = "/admin/api/resources/main.WLocked";
+const CODED = "/admin/api/resources/main.WCoded";
+const MONEY_URL = "/admin/api/resources/main.WMoney";
+const CHORE_URL = "/admin/api/resources/main.WChore";
 
 type Loose = any;
 interface World {
@@ -147,7 +147,7 @@ for (const provider of PROVIDERS) {
     assert.deepEqual([book.authorId, book.title, book.pages, String(book.status), book.meta], [2, "Second", 0, "published", { a: [1] }]);
     const rows = await audit(w);
     assert.equal(rows.length, 1);
-    assert.deepEqual([rows[0].action, rows[0].resource, rows[0].recordKey, rows[0].recordLabel], ["create", "WBook", "2", "Second"]);
+    assert.deepEqual([rows[0].action, rows[0].resource, rows[0].recordKey, rows[0].recordLabel], ["create", "main.WBook", "2", "Second"]);
     const changes = rows[0].changes;
     assert.deepEqual(changes.diff.title, { from: null, to: "Second" });
     for (const k of ["request_id", "ip", "user_agent"]) assert.equal(typeof changes[k], "string");
@@ -305,7 +305,7 @@ for (const provider of PROVIDERS) {
     const site = new Admin(w.registry);
     site.register(Locked, { allowProtectedWrites: true } as never);
     const client = site.testClient(w.db, { user: SU });
-    const r = await client.post("/admin/api/actions/WLocked/bulk_delete", { json: { keys: ["1", "2"], inputs: {} } });
+    const r = await client.post("/admin/api/actions/main.WLocked/bulk_delete", { json: { keys: ["1", "2"], inputs: {} } });
     assert.equal(r.status, 200, r.text);
     assert.deepEqual((await Locked.objects.using(w.db).orderBy(Locked.id)).map((row: Loose) => row.x), [3]);
     assert.deepEqual((await audit(w)).map((a) => a.action), ["bulk_delete"]);
@@ -336,13 +336,13 @@ for (const provider of PROVIDERS) {
 
   test(`a protected model is read only with the reason and the metadata says so (${provider})`, () => world(provider, async (w) => {
     const client = w.site.testClient(w.db, { user: SU });
-    const r = await client.post("/admin/api/resources/WLocked", { json: { set: { x: 1 } } });
+    const r = await client.post("/admin/api/resources/main.WLocked", { json: { set: { x: 1 } } });
     assert.deepEqual([r.status, r.json().error.kind], [403, "ReadOnly"]);
     assert.ok(r.json().error.message.includes("write-protected"));
     const resources = Object.fromEntries((await client.get("/admin/api/resources")).json().resources.map((m: Loose) => [m.name, m]));
-    assert.equal(resources["WLocked"].writable, false);
-    assert.equal(resources["WBook"].writable, true);
-    assert.equal(typeof resources["WLocked"].read_only_reason, "string");
+    assert.equal(resources["main.WLocked"].writable, false);
+    assert.equal(resources["main.WBook"].writable, true);
+    assert.equal(typeof resources["main.WLocked"].read_only_reason, "string");
   }));
 
   test(`an operation that the resource does not allow is a 403 with an audit row (${provider})`, () => world(provider, async (w) => {
@@ -416,7 +416,7 @@ for (const provider of PROVIDERS) {
       const site = new Admin(registry);
       site.register(models["GBook"]);
       const client = site.testClient(db, { user: SU });
-      const url = "/admin/api/resources/GBook/1";
+      const url = "/admin/api/resources/main.GBook/1";
       let r = await client.patch(url, { json: { set: { title: "Two" }, loaded: { title: "One" } } });
       assert.ok(r.status === 400 && r.json().error.message.includes('needs the guard field "version"'), r.text);
       r = await client.patch(url, { json: { set: { title: "Two" }, loaded: { title: "One", version: 5 } } });

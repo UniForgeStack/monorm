@@ -84,7 +84,7 @@ function history(root: string, folder: string): string[][] {
   return readdirSync(dir)
     .filter((f) => f.endsWith(".json"))
     .sort()
-    .flatMap((f) => (JSON.parse(readFileSync(join(dir, f), "utf8")) as { operations: string[][] }).operations.map((op) => [...op]));
+    .flatMap((f) => (JSON.parse(readFileSync(join(dir, f), "utf8")) as { operations: Record<string, unknown>[] }).operations.map((op) => Object.keys(op)));
 }
 
 /** Transpiles each generated `.ts` file under `root` to a `.js` file beside it. */
@@ -119,11 +119,13 @@ test("the code imports each model from the module of its app", (t) => {
   const root = dirOf(t);
   write(root, { "monorm.toml": PROJECT_TOML, "apps/common/common.prisma": COMMON, "apps/orders/orders.prisma": ORDERS, "apps/orders/orders_lines.prisma": ORDER_LINES });
   assert.equal(generate(root).status, 0);
-  transpile(root, ["apps/orders/orders.ts", "apps/common/common.ts"]);
+  transpile(root, ["apps/orders/orders.ts", "apps/common/common.ts", "monorm_apps/auth.ts"]);
   const done = node(root, `
 import { Order } from "./apps/orders/orders.js";
 import { Shop } from "./apps/common/common.js";
-console.log(JSON.stringify([Order.label, Shop.label]));
+import "./monorm_apps/auth.js";
+const id = (m) => m._meta.appLabel + "." + m._meta.name;
+console.log(JSON.stringify([id(Order), id(Shop)]));
 `);
   assert.equal(done.status, 0, done.stderr);
   assert.equal(done.stdout.trim(), '["orders.Order","common.Shop"]');
@@ -173,7 +175,8 @@ test("two apps with one model name keep the name and get two identities", (t) =>
   const done = node(root, `
 import { Order } from "./apps/orders/orders.js";
 import { Order as SaleOrder } from "./apps/sales/sales.js";
-console.log(JSON.stringify([Order.label, SaleOrder.label]));
+const id = (m) => m._meta.appLabel + "." + m._meta.name;
+console.log(JSON.stringify([id(Order), id(SaleOrder)]));
 `);
   assert.equal(done.status, 0, done.stderr);
   assert.equal(done.stdout.trim(), '["orders.Order","sales.Order"]');

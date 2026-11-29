@@ -141,6 +141,8 @@ async def test_offline_native_conversion_preserves_live_rules_and_later_migratio
         ' @@index([sql("abs( \\"Qty\\" )")], where: raw("(\\"Qty\\" > 0)"))\n}\n'
     )
     path.write_text(legacy)
+    (tmp_path / "monorm.toml").write_text(f'[database]\nprovider = "{dialect}"\n')
+    monkeypatch.chdir(tmp_path)
     migrations = Migrations(tmp_path / "migrations", path)
     first = migrations.make()
     connection_registry = monorm.Registry()

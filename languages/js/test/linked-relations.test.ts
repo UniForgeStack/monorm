@@ -2,13 +2,13 @@
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import { connect, exists, load, loads, Migrations, NotLoaded, outer, Registry, scope } from "../src/index.js";
 import { hasExtension } from "./artifact-caps.js";
 import { scratch } from "./scratch.js";
 
 const URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
-const head = (provider: string): string => (provider === "sqlite" ? '' : "");
+const lcProvider = (provider: string): string => (provider === "sqlite" ? "sqlite" : "postgresql");
 const urlOf = (provider: string): string => (provider === "sqlite" ? "sqlite://:memory:" : URL);
 
 const source = `
@@ -66,7 +66,7 @@ model Comment {
 
 async function withData(provider: string, run: (db: any, User: any, names: (qs: any) => Promise<string[]>, Country: any) => Promise<void>): Promise<void> {
   const registry = new Registry();
-  const m: any = loads(head(provider) + source, { database: { provider: "sqlite" }, registry });
+  const m: any = loads(source, { database: { provider: lcProvider(provider) }, registry });
   const db = await connect(urlOf(provider), { registry, default: false });
   await db.dropTables();
   await db.createTables();
@@ -158,7 +158,7 @@ model LhBookTag {
 
 async function withChain(provider: string, run: (db: any, Author: any, names: (qs: any) => Promise<string[]>) => Promise<void>): Promise<void> {
   const registry = new Registry();
-  const m: any = loads(head(provider) + CHAIN, { database: { provider: "sqlite" }, registry });
+  const m: any = loads(CHAIN, { database: { provider: lcProvider(provider) }, registry });
   const db = await connect(urlOf(provider), { registry, default: false });
   await db.dropTables();
   await db.createTables();
@@ -235,12 +235,18 @@ model GRead {
 }
 `;
 
+const START_DIR = process.cwd();
+afterEach(() => process.chdir(START_DIR));
+
+/** The schema folder is also the project folder: its `monorm.toml` names the provider, and the settings come from the cwd. */
 function constraintSchema(constraint: string, provider: string, dir = scratch("monorm-linked-")): string {
   const extra = constraint ? `, ${constraint}` : "";
+  writeFileSync(join(dir, "monorm.toml"), `[database]\nprovider = "${lcProvider(provider)}"\n`);
+  process.chdir(dir);
   const path = join(dir, "schema.prisma");
   writeFileSync(
     path,
-    `${provider === "sqlite" ? '' : ""}
+    `
 model LcItem {
   id   Int    @id
   name String
@@ -394,7 +400,7 @@ for (const provider of ["sqlite", "postgres"]) {
   test(`constraint false reads and writes without a foreign key (${provider})`, async () => {
     const schema = constraintSchema("constraint: false", dialect);
     const registry = new Registry();
-    const m: any = load(schema, { database: { provider: "sqlite" }, registry });
+    const m: any = load(schema, { database: { provider: lcProvider(dialect) }, registry });
     const sql: string = new Migrations(join(schema, "..", "migrations"), schema).make()!.upSql;
     assert.ok(sql.includes("lcn_stat") && !sql.includes("FOREIGN KEY") && !sql.includes("REFERENCES"), sql);
     const db = await connect(urlOf(dbProvider), { registry, default: false });
@@ -449,7 +455,7 @@ for (const bad of ["onDelete: Cascade", "onUpdate: Cascade", "deferrable: true"]
 for (const provider of ["sqlite", "postgresql"]) {
   test(`a self tree loads and filters (${provider})`, async () => {
     const registry = new Registry();
-    const m: any = loads(head(provider) + TREE, { database: { provider: "sqlite" }, registry });
+    const m: any = loads(TREE, { database: { provider: lcProvider(provider) }, registry });
     const db = await connect(urlOf(provider), { registry, default: false });
     await db.dropTables();
     await db.createTables();
@@ -475,7 +481,7 @@ for (const provider of ["sqlite", "postgresql"]) {
 
   test(`a linked relation repeats one relation of a self tree (${provider})`, async () => {
     const registry = new Registry();
-    const m: any = loads(head(provider) + TREE, { database: { provider: "sqlite" }, registry });
+    const m: any = loads(TREE, { database: { provider: lcProvider(provider) }, registry });
     const db = await connect(urlOf(provider), { registry, default: false });
     await db.dropTables();
     await db.createTables();
@@ -500,7 +506,7 @@ for (const provider of ["sqlite", "postgresql"]) {
 
   async function withGuard(run: (db: any, Org: any, Post: any) => Promise<void>): Promise<void> {
     const registry = new Registry();
-    const m: any = loads(head(provider) + GUARD, { database: { provider: "sqlite" }, registry });
+    const m: any = loads(GUARD, { database: { provider: lcProvider(provider) }, registry });
     const db = await connect(urlOf(provider), { registry, default: false });
     await db.dropTables();
     await db.createTables();

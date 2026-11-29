@@ -121,7 +121,7 @@ fn sqlite_targets_and_feature_checks() {
 #[test]
 fn a_native_enum_is_a_check_on_sqlite_and_a_type_on_postgres() {
     let body = "enum Role {\n  user\n  admin\n}\nmodel Item {\n  id BigInt @id\n  role Role @default(user)\n}\n";
-    let sqlite = check(ok(&format!("datasource db {{\n  provider = \"sqlite\"\n}}\n{body}"))).unwrap().1;
+    let sqlite = check(ok(&format!("{SQLITE_MARK}{body}"))).unwrap().1;
     let state = crate::migrate::snapshot(&sqlite).unwrap();
     assert!(state.enums.is_empty());
     assert_eq!(state.tables[0].columns[1].ty, "TEXT");

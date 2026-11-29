@@ -25,7 +25,7 @@ def key(models: Mapping[str, Any], app: str, name: str) -> str:
 
 # an override keeps the join models of `User`; an `extends` child gets its own (`AccountRole`, `account_id`)
 VARIANTS = {
-    "plain": Variant("", "auth.User", "User", base_app="auth"),
+    "plain": Variant("", "User", "User", base_app="auth"),
     "override": Variant('model MyUser {\n  bio String?\n  @@inherit.override("User")\n}\n', "main.MyUser", "User", base_app="auth"),
     "extends": Variant(
         'model Account {\n  bio String?\n  @@inherit.extends("AbstractUser")\n}\n', "main.Account", "Account", extends=True, base_app="main"

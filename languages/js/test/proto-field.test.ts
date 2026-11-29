@@ -120,7 +120,7 @@ for (const provider of [PROVIDER]) {
     }
   }
 
-  const PATH = "/admin/api/resources/ProtoEvent";
+  const PATH = "/admin/api/resources/main.ProtoEvent";
   const HI = { title: "hi", priority: 3, tags: ["a"] };
   /** The value of one field in a detail answer. */
   const shown = (r: { json(): any }, name: string): unknown => {

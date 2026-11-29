@@ -114,6 +114,10 @@ test("the methods module may import the models module", { timeout: 120_000 }, as
     "export class UserQueries extends QuerySet<any> { static readonly model?: typeof User; }",
   ].join("\n"));
   const runtime = pathToFileURL(join(import.meta.dirname, "..", "src", "index.js")).href;
+  writeFileSync(join(dir, "monorm.toml"), '[database]\nprovider = "sqlite"\n');
+  const before = process.cwd();
+  process.chdir(dir);
+  t.after(() => process.chdir(before));
   assert.equal(await native().cli(["--schema", schema, "generate", "typescript", "-o", join(dir, "models.ts")]), 0);
   assert.deepEqual(typeErrors(dir), []);
   writeFileSync(join(dir, "methods.ts"), 'export class UserMethods { password!: number; }\n');

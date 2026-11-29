@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
@@ -389,6 +390,7 @@ async def test_sqlite_pull_baseline_and_drift(tmp_path, monkeypatch):
     source = tmp_path / "schema.prisma"
     source.write_text(SQLITE)
     url = f"sqlite://{tmp_path / 'live.db'}"
+    use_pulled_settings(SimpleNamespace(database='[database]\nprovider = "sqlite"\n'), tmp_path, monkeypatch)
     registry = Registry()
     monorm.load(source, registry=registry, database={"provider": "sqlite"})
     db = await monorm.connect(url, default=False, registry=registry)

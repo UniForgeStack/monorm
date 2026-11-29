@@ -18,8 +18,7 @@ type Open = { objects: any; id: any } & Record<string, any>;
 
 function schemaFile(dialect: Dialect): string {
   const dir = scratch("monorm-sql-views-");
-  let text = dialect === "sqlite" ? '' : "";
-  text += `
+  let text = `
 model User {
   id     Int @id
   name   String
@@ -69,7 +68,7 @@ async function privateUrl(): Promise<string> {
 async function open(dialect: Dialect, at = url) {
   const registry = new Registry();
   const path = schemaFile(dialect);
-  const models = load(path, { database: { provider: "sqlite" }, registry }) as unknown as Record<string, Open>;
+  const models = load(path, { database: { provider: dialect === "sqlite" ? "sqlite" : "postgresql" }, registry }) as unknown as Record<string, Open>;
   const db = await connect(dialect === "sqlite" ? "sqlite://:memory:" : at, { registry, default: false });
   await db.dropTables();
   await db.createTables();
@@ -187,7 +186,7 @@ for (const dialect of ["sqlite", "postgres"] as const) {
 
 async function emptyDatabase(dialect: Dialect, schema?: string) {
   const registry = new Registry();
-  if (schema !== undefined) load(schema, { database: { provider: "sqlite" }, registry });
+  if (schema !== undefined) load(schema, { database: { provider: dialect === "sqlite" ? "sqlite" : "postgresql" }, registry });
   else if (dialect === "sqlite") loads('', { database: { provider: "sqlite" }, registry });
   const db = await connect(dialect === "sqlite" ? "sqlite://:memory:" : await privateUrl(),
     { registry, default: false, maxConnections: 1 });
@@ -197,7 +196,7 @@ async function emptyDatabase(dialect: Dialect, schema?: string) {
 
 function migrationSchema(dir: string, dialect: Dialect, field = "Int", body?: string, extra = "") {
   const path = join(dir, "schema.prisma");
-  writeFileSync(path, (dialect === "sqlite" ? '' : "") + `
+  writeFileSync(path, `
 model ReviewItem {
   id Int @id
   value ${field}
@@ -226,7 +225,7 @@ for (const change of ["body", "column_type", "table"] as const) {
       migrations.make();
       const migrator = new Migrator(db, migrations);
       await migrator.upgrade();
-      const models = load(schema, { database: { provider: "sqlite" }, registry: new Registry() }) as unknown as Record<string, Open>;
+      const models = load(schema, { database: { provider: "postgresql" }, registry: new Registry() }) as unknown as Record<string, Open>;
       await models.ReviewItem!.objects.using(db).insertMany([{ id: 1, value: 7 }, { id: 2, value: 9 }]);
       if (change === "body") migrationSchema(dir, "postgres", "Int", "SELECT id, value::text AS value FROM sv_review_items");
       else if (change === "column_type") migrationSchema(dir, "postgres", "BigInt");
@@ -249,6 +248,9 @@ for (const change of ["body", "column_type", "table"] as const) {
 
 test("sqlite rebuild under a view copies rows with legacy alter table off", async () => {
   const dir = scratch("monorm-view-rebuild-");
+  writeFileSync(join(dir, "monorm.toml"), '[database]\nprovider = "sqlite"\n');
+  const cwd = process.cwd();
+  process.chdir(dir);
   const schema = migrationSchema(dir, "sqlite");
   const db = await emptyDatabase("sqlite", schema);
   try {
@@ -267,7 +269,7 @@ test("sqlite rebuild under a view copies rows with legacy alter table off", asyn
     assert.deepEqual(await db.fetchText("PRAGMA legacy_alter_table"), [["0"]]);
     assert.deepEqual(await db.fetchText("SELECT id, value FROM sv_review_view ORDER BY id"), [["1", "7"], ["2", "9"]]);
     assert.deepEqual(await db.fetchText("SELECT id, value FROM sv_review_items ORDER BY id"), [["1", "7"], ["2", "9"]]);
-  } finally { await db.close(); }
+  } finally { process.chdir(cwd); await db.close(); }
 });
 
 for (const dialect of ["sqlite", "postgres"] as const) {
@@ -296,7 +298,7 @@ for (const dialect of ["sqlite", "postgres"] as const) {
         assert.ok(pulled.schema.includes("@@depends_on([SvPullView])"));
         assert.ok(readFileSync(join(sidecars, "SvPullTotals.sql"), "utf8").includes("sv_pull_view"));
       }
-      load(schema, { database: { provider: "sqlite" }, registry: new Registry() });
+      load(schema, { database: { provider: dialect === "sqlite" ? "sqlite" : "postgresql" }, registry: new Registry() });
       const migrator = new Migrator(db, new Migrations(join(dir, "migrations"), schema));
       await migrator.baseline();
       assert.deepEqual((await migrator.drift()).steps, []);

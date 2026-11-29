@@ -33,7 +33,7 @@ test("a plain string check warns with file, line and column, and names raw()", a
     writeFileSync(file, schema('"qty > 0"'));
     const seen = await schemaWarnings(() => void load(file, { database: { provider: "sqlite" }, registry: new Registry() }));
     assert.equal(seen.length, 1);
-    assert.match(seen[0]?.message ?? "", /schema\.prisma:5:11: warning: .*raw\(/);
+    assert.match(seen[0]?.message ?? "", /schema\.prisma:4:11: warning: .*raw\(/);
   } finally {
     rmSync(dir, { recursive: true });
   }
@@ -47,7 +47,7 @@ test("generateTypescript emits the schema warnings", async () => {
     writeFileSync(file, schema('"qty > 0"'));
     const seen = await schemaWarnings(() => void native().generateTypescript(file));
     assert.equal(seen.length, 1);
-    assert.match(seen[0]?.message ?? "", /schema\.prisma:5:11: warning: .*raw\(/);
+    assert.match(seen[0]?.message ?? "", /schema\.prisma:4:11: warning: .*raw\(/);
   } finally {
     rmSync(dir, { recursive: true });
   }

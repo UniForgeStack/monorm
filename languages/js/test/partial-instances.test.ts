@@ -18,7 +18,7 @@ model Item {
 for (const provider of ["postgres", "sqlite"] as const) {
   test(`delete on a loaded field of a partial instance reads undefined, like a whole instance (${provider})`, async () => {
     const registry = new Registry();
-    const { Item } = loads((provider === "sqlite" ? '' : "") + SCHEMA, { database: { provider: "sqlite" }, registry }) as unknown as { Item: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const { Item } = loads(SCHEMA, { database: { provider: provider === "sqlite" ? "sqlite" : "postgresql" }, registry }) as unknown as { Item: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
     const db = await connect(provider === "sqlite" ? "sqlite://:memory:" : DATABASE_URL, { registry, default: false, maxConnections: 1 });
     try {
       await db.dropTables();

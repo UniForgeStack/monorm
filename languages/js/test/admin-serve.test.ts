@@ -204,7 +204,7 @@ test("monorm admin sync permissions creates the names and a second run creates n
   const { dir, url } = project(true, WITH_AUTH);
   const first = cli(["admin", "sync-permissions"], dir, url);
   assert.equal(first.code, 0, first.err);
-  assert.match(first.out, /permissions: 19 created, 0 stale/);
+  assert.match(first.out, /permissions: 11 created, 0 stale/);
   const second = cli(["admin", "sync-permissions"], dir, url);
   assert.equal(second.code, 0, second.err);
   assert.match(second.out, /permissions: 0 created, 0 stale/);
@@ -223,7 +223,7 @@ test("monorm admin sync permissions seeds the roles of the admin and a second ru
   writeFileSync(file, readFileSync(file, "utf8").replace("new Admin()", 'new Admin(undefined, { roles: { reader: ["admin.access", "admin.read_*", "auth.read_*"] } })'));
   const first = cli(["admin", "sync-permissions"], dir, url);
   assert.equal(first.code, 0, first.err);
-  assert.match(first.out, /roles: 1 created, 10 grants added/);
+  assert.match(first.out, /roles: 1 created, 5 grants added/);
   const second = cli(["admin", "sync-permissions"], dir, url);
   assert.equal(second.code, 0, second.err);
   assert.match(second.out, /roles: 0 created, 0 grants added/);

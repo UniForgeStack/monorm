@@ -12,7 +12,7 @@ import { connect, load, Registry, type Database } from "../src/index.js";
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 const BASE = "/back/admin";
 const API = `${BASE}/api`;
-const ITEMS = `${API}/resources/FrameItem`;
+const ITEMS = `${API}/resources/main.FrameItem`;
 const EMBED = `${API}/embeds/health`;
 const SPECIAL = "é /?#%&=+";
 const schema = (provider: string) => `
@@ -84,7 +84,7 @@ function frame(url: string, extra: Partial<FrameConfig> = {}): FrameConfig {
 }
 
 function embed(extra: Partial<EmbedConfig> = {}): EmbedConfig {
-  return { resource: "shops.FrameItem", lookup: "domain", tab: "health_info", ancestors: ["'self'"], ...extra };
+  return { resource: "main.FrameItem", lookup: "domain", tab: "health_info", ancestors: ["'self'"], ...extra };
 }
 
 function build({ registry, models }: World, options: AdminOptions = {}, resource: ResourceConfig = {}) {
@@ -213,7 +213,7 @@ for (const provider of ["sqlite", "postgres"]) {
     writeFileSync(join(w.dir, "summary.js"), "export const adminMajor = 1;");
     site.package("reports", w.dir, { tabs: { summary: { module: "summary.js", embeddable: true } } });
     await site.syncPermissions(w.db);
-    const reader = site.testClient(w.db, { user: { key: await grant(w, "reader", ["admin.access", "admin.manage_frameitem"]) } });
+    const reader = site.testClient(w.db, { user: { key: await grant(w, "reader", ["admin.access", "main.manage_frameitem"]) } });
     const denied = site.testClient(w.db, { user: { key: await grant(w, "denied", ["admin.access"]) } });
     const root = site.testClient(w.db, { user: { is_superuser: true } });
     const rootDetail = await root.get(`${ITEMS}/1`);
@@ -258,9 +258,9 @@ for (const provider of ["sqlite", "postgres"]) {
   test(`frame relation hop needs the read grant of the target (${provider})`, () => withWorld(provider, async (w) => {
     const site = build(w, { frameOrigins: ["'self'"] }, { frames: [frame("/identity?owner={owner.name}", { name: "owner" })] });
     await site.syncPermissions(w.db);
-    const see = ["admin.access", "admin.manage_frameitem", "admin.see_owner_name"];
+    const see = ["admin.access", "main.manage_frameitem", "main.see_owner_name"];
     const hopper = site.testClient(w.db, { user: { key: await grant(w, "hopper", see) } });
-    const linked = site.testClient(w.db, { user: { key: await grant(w, "linked", [...see, "admin.manage_frameowner"]) } });
+    const linked = site.testClient(w.db, { user: { key: await grant(w, "linked", [...see, "main.manage_frameowner"]) } });
     assert.equal((await hopper.get(`${ITEMS}/1`)).json().frames[0].url, null);
     assert.equal((await linked.get(`${ITEMS}/1`)).json().frames[0].url, "/identity?owner=Private+owner");
   }));

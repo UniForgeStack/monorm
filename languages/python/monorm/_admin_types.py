@@ -76,6 +76,7 @@ class EmbedConfig(TypedDict):
     ancestors: Sequence[str]
     lookup: str
     resource: str
+    """The identity of the resource, such as ``main.Shop``."""
     tab: str
 
 

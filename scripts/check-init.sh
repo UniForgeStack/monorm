@@ -21,7 +21,7 @@ grep -q "Alice" "$WORK/py-run.out"
 # monorm.toml is the settings file of the project: a moved schema is found through it, with no flag.
 test -f "$WORK/py-app/monorm.toml"
 mkdir "$WORK/py-app/db" && mv "$WORK/py-app/schema.prisma" "$WORK/py-app/db/"
-printf '[apps]\nmain = "db/schema.prisma"\n' > "$WORK/py-app/monorm.toml"
+printf '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "db/schema.prisma"\n' > "$WORK/py-app/monorm.toml"
 (cd "$WORK/py-app" && "$PYTHON" -m monorm check | tee "$WORK/py-check.out")
 grep -q "db/schema.prisma: ok" "$WORK/py-check.out"
 
@@ -50,7 +50,7 @@ grep -q "Alice" "$WORK/bun-run.out"
 # The same for TypeScript: monorm.toml, not package.json, holds the settings.
 test -f "$WORK/ts-app/monorm.toml"
 mkdir "$WORK/ts-app/db" && mv "$WORK/ts-app/schema.prisma" "$WORK/ts-app/db/"
-printf '[apps]\nmain = "db/schema.prisma"\n' > "$WORK/ts-app/monorm.toml"
+printf '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "db/schema.prisma"\n' > "$WORK/ts-app/monorm.toml"
 (cd "$WORK/ts-app" && node "$JS/dist/src/cli.js" check | tee "$WORK/ts-check.out")
 grep -q "db/schema.prisma: ok" "$WORK/ts-check.out"
 

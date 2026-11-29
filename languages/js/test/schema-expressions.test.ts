@@ -79,6 +79,9 @@ for (const dialect of Object.keys(PROVIDERS) as Provider[]) {
   test(`offline native conversion preserves live rules and later migrations (${dialect})`, async () => {
     const [provider, url] = PROVIDERS[dialect];
     const dir = mkdtempSync(join(tmpdir(), "monorm-conversion-"));
+    writeFileSync(join(dir, "monorm.toml"), `[database]\nprovider = "${provider}"\n`);
+    const before = process.cwd();
+    process.chdir(dir);
     const path = join(dir, "schema.prisma");
     const legacy =
       `` +
@@ -117,6 +120,7 @@ for (const dialect of Object.keys(PROVIDERS) as Provider[]) {
       await runner.downgrade({ allowDestructive: true });
       await insert(3, 1);
     } finally {
+      process.chdir(before);
       if (dialect === "postgres") await db.execute("SET search_path = public; DROP SCHEMA IF EXISTS pl12_conversion_js CASCADE");
       await db.close();
       rmSync(dir, { recursive: true });

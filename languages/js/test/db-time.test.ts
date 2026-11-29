@@ -51,9 +51,9 @@ function clockEqual(actual: Date, expected = when()): void {
 }
 async function world(kind: string) {
   const registry = new Registry();
-  let schema = kind === "sqlite" ? '' + SCHEMA : SCHEMA.replace('  zone DateTime?', '  times DateTime[] @db.Time\n  zones DateTime[] @db.Timetz\n  zone DateTime?');
+  let schema = kind === "sqlite" ? SCHEMA : SCHEMA.replace('  zone DateTime?', '  times DateTime[] @db.Time\n  zones DateTime[] @db.Timetz\n  zone DateTime?');
   // Dynamic schemas intentionally exercise the runtime classes.
-  const classes = loads(schema, { database: { provider: "sqlite" }, registry }) as any;
+  const classes = loads(schema, { database: { provider: kind === "sqlite" ? "sqlite" : "postgresql" }, registry }) as any;
   const db = await connect(kind === "sqlite" ? "sqlite://:memory:" : process.env.ORM_TEST_DATABASE_URL!, { registry, default: false });
   await db.dropTables();
   await db.createTables();

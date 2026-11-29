@@ -91,6 +91,7 @@ const CLI = [".js", ".ts"].map((ext) => fileURLToPath(new URL(`../src/cli${ext}`
 test("cli migrate runs data steps", () => {
   const dir = mkdtempSync(join(tmpdir(), "monorm-data-cli-"));
   const sqlite = '';
+  writeFileSync(join(dir, "monorm.toml"), '[database]\nprovider = "sqlite"\n');
   const schema = join(dir, "schema.prisma");
   const migrations = new Migrations(join(dir, "migrations"), schema);
   writeFileSync(schema, sqlite + V1);
@@ -227,9 +228,10 @@ test("concurrent upgrades run a data step once", async () => {
 
 test("cli migrate needs no schema file and skips applied data steps", () => {
   const dir = mkdtempSync(join(tmpdir(), "monorm-data-cli-"));
+  writeFileSync(join(dir, "monorm.toml"), '[database]\nprovider = "sqlite"\n');
   const schema = join(dir, "schema.prisma");
   const migrations = new Migrations(join(dir, "migrations"), schema);
-  writeFileSync(schema, '' + V1);
+  writeFileSync(schema, V1);
   migrations.make();
   const old = dataMigration(migrations, "0002_old", "data.ts", "export async function run() {}\n");
   const env = { ...process.env, MONORM_DATABASE_URL: `sqlite://${join(dir, "app.db")}` };
@@ -286,13 +288,14 @@ test("a code step finds a table by model name", async () => {
   const dir = mkdtempSync(join(tmpdir(), "monorm-data-tables-"));
   const schema = join(dir, "schema.prisma");
   const migrations = new Migrations(join(dir, "migrations"), schema);
-  const text = 'datasource db {\n  provider = "sqlite"\n}\n' + MAPPED;
+  const text = MAPPED;
+  writeFileSync(join(dir, "monorm.toml"), '[database]\nprovider = "sqlite"\n');
   writeFileSync(schema, text);
   migrations.make();
   const second = migrations.make("tables", { empty: true })!;
   addCode(migrations, second, "0002_tables.ts", TABLES);
   const registry = new Registry();
-  loads(text, { registry });
+  loads(text, { registry, database: { provider: "sqlite" } });
   const db = await connect(`sqlite://${join(dir, "app.db")}`, { maxConnections: 1, default: false, registry });
   opened.push(db);
   assert.deepEqual((await new Migrator(db, migrations).upgrade()).map((m) => m.name), ["0001_initial", "0002_tables"]);

@@ -1766,6 +1766,7 @@ fn file_input(path: &str, apps: Option<std::collections::BTreeMap<String, std::p
             installed.extensions = extensions.unwrap_or_default().into_iter().collect();
             installed.database = settings.database().map_err(schema_err)?;
             installed.project = entries;
+            installed.settings_dir = Some(dir.clone());
             (installed, anchor)
         }
         None => (installed(apps, extensions, database)?, target.to_path_buf()),

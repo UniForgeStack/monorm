@@ -50,8 +50,7 @@ type Env = { db: any; m: any };
 
 async function open(provider: string): Promise<Env> {
   const registry = new Registry();
-  const head = provider === "sqlite" ? '' : "";
-  const m: any = loads(head + SCHEMA, { database: { provider: "sqlite" }, registry });
+  const m: any = loads(SCHEMA, { database: { provider: provider === "sqlite" ? "sqlite" : "postgresql" }, registry });
   const db = await connect(provider === "sqlite" ? "sqlite://:memory:" : PG, { registry, default: false });
   await db.dropTables();
   await db.createTables();

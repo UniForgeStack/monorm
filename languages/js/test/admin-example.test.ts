@@ -83,7 +83,7 @@ for (const provider of PROVIDERS) {
   test(`the example package plugs in with one call and its files and metadata are served (${provider})`, () => world(provider, async (w) => {
     const client = w.site.testClient(w.db, { user: ROOT });
     const body = (await client.get(`${BASE}/resources`)).json() as Loose;
-    const movie = body.resources.find((r: Loose) => r.name === "Movie");
+    const movie = body.resources.find((r: Loose) => r.name === "main.Movie");
     assert.deepEqual(movie.package_tabs, [{ name: "rating.summary", title: "Summary", module: "packages/rating/summary.js" }]);
     assert.deepEqual(body.packages.map((p: Loose) => p.name), ["rating"]);
     const stars = movie.form.find((f: Loose) => f.name === "stars");
@@ -105,7 +105,7 @@ for (const provider of PROVIDERS) {
   test(`the example action clears the stars of one record (${provider})`, () => world(provider, async (w) => {
     const client = w.site.testClient(w.db, { user: ROOT });
     const first = await movieId(w, "Alpha");
-    const r = await client.post(`${BASE}/actions/Movie/reset_stars`, { json: { keys: [first], inputs: {} } });
+    const r = await client.post(`${BASE}/actions/main.Movie/reset_stars`, { json: { keys: [first], inputs: {} } });
     assert.equal(r.status, 200);
     const rows = (await w.models["Movie"].objects.using(w.db)) as Loose[];
     assert.deepEqual(rows.map((m) => [m.title, m.stars]).sort(), [["Alpha", null], ["Beta", 2], ["Gamma", null]]);

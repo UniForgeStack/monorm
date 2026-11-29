@@ -17,7 +17,7 @@ model Doc {
 
 const registry = new Registry();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const Doc = loads(SCHEMA, { database: { provider: "sqlite" }, registry })["Doc"] as any;
+const Doc = loads(SCHEMA, { database: { provider: "postgresql" }, registry })["Doc"] as any;
 let db: Database;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const objects = () => Doc.objects.using(db) as any;
@@ -113,7 +113,7 @@ async function onBothDatabases(body: (Keys: any, objects: any) => Promise<void>)
     const lite = url.startsWith("sqlite");
     const reg = new Registry();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const Keys = loads(`${lite ? '' : ""}${KEYS_SCHEMA}`, { database: { provider: "sqlite" }, registry: reg })["Doc"] as any;
+    const Keys = loads(`${KEYS_SCHEMA}`, { database: { provider: lite ? "sqlite" : "postgresql" }, registry: reg })["Doc"] as any;
     const conn = await connect(url, { registry: reg, default: false, maxConnections: 2 });
     try {
       await conn.dropTables();
@@ -218,7 +218,7 @@ test("full-text search", async () => {
   body String
   @@index([sql("to_tsvector('english', body)")], type: Gin, name: "articles_js_body_search")
   @@map("expr_articles_js")
-}`, { database: { provider: "sqlite" }, registry: fts })["Article"] as any;
+}`, { database: { provider: "postgresql" }, registry: fts })["Article"] as any;
   const pg = await connect(DATABASE_URL, { default: false, registry: fts, maxConnections: 1 });
   try {
     await pg.dropTables();
@@ -264,7 +264,7 @@ async function withArticles(run: (articles: Any, Article: Any) => Promise<void>)
   id   BigInt @id @default(autoincrement())
   body String
   @@map("expr_articles_js2")
-}`, { database: { provider: "sqlite" }, registry: fts })["Article"] as Any;
+}`, { database: { provider: "postgresql" }, registry: fts })["Article"] as Any;
   const pg = await connect(DATABASE_URL, { default: false, registry: fts, maxConnections: 1 });
   try {
     await pg.dropTables();
@@ -284,7 +284,7 @@ test("full-text search config names", () => {
   id   BigInt @id @default(autoincrement())
   body String
   @@map("expr_articles_js2")
-}`, { database: { provider: "sqlite" }, registry: fts })["Article"] as Any;
+}`, { database: { provider: "postgresql" }, registry: fts })["Article"] as Any;
   assert.ok(Article.objects.filter(func.toTsvector("español", Article.body).matches("x")).sql().includes("'español'::regconfig"));
   for (const name of ["a'b", "a b", "a.b.c", "1a", ""]) {
     assert.throws(() => Article.objects.filter(func.toTsvector(name, Article.body).matches("x")).sql(), (e: unknown) => e instanceof QueryError && /text search configuration/.test(String(e)));
@@ -310,7 +310,7 @@ test("matches forms", () => withArticles(async (articles, Article) => {
 test("CASE of plain strings takes the enum type of the column it is assigned to", async () => {
   const lite = new Registry();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const Member = loads(`enum Level {\n  basic\n  admin\n}\nmodel Member {\n  id BigInt @id @default(autoincrement())\n  n Int\n  level Level @default(basic)\n  @@map("expr_members_js")\n}`, { database: { provider: "sqlite" }, registry: lite })["Member"] as any;
+  const Member = loads(`enum Level {\n  basic\n  admin\n}\nmodel Member {\n  id BigInt @id @default(autoincrement())\n  n Int\n  level Level @default(basic)\n  @@map("expr_members_js")\n}`, { database: { provider: "postgresql" }, registry: lite })["Member"] as any;
   const pg = await connect(DATABASE_URL, { default: false, registry: lite, maxConnections: 1 });
   try {
     await pg.dropTables();

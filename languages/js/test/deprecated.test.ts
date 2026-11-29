@@ -25,7 +25,7 @@ test("a deprecated field is not in the class", () => {
 for (const dialect of ["sqlite", "postgres"]) {
   test(`a deprecated not null default column does not stop writes and reads (${dialect})`, async () => {
     const registry = new Registry();
-    const Item = loads((dialect === "sqlite" ? '' : "") + source, { database: { provider: "sqlite" }, registry }).Item as Any;
+    const Item = loads(source, { database: { provider: dialect === "sqlite" ? "sqlite" : "postgresql" }, registry }).Item as Any;
     const url = dialect === "sqlite" ? "sqlite://:memory:" : process.env.ORM_TEST_DATABASE_URL ?? "postgres://postgres:postgres@localhost/orm_test";
     const db = await connect(url, { registry, default: false });
     await db.createTables();
@@ -65,11 +65,11 @@ async function ownDatabaseUrl(): Promise<string> {
 
 for (const dialect of ["sqlite", "postgres"]) {
   test(`a deprecated column that exists is no drift and no migration (${dialect})`, async () => {
-    const prefix = dialect === "sqlite" ? '' : "";
+    const prefix = "";
     const table = "deprecated_node_drift_items";
     const plain = prefix + source.replace(" @deprecated", "").replace("deprecated_node_items", table);
     const deprecated = prefix + source.replace("deprecated_node_items", table);
-    const registry = (text: string) => { const r = new Registry(); loads(text, { database: { provider: "sqlite" }, registry: r }); return r; };
+    const registry = (text: string) => { const r = new Registry(); loads(text, { database: { provider: dialect === "sqlite" ? "sqlite" : "postgresql" }, registry: r }); return r; };
     const dir = mkdtempSync(join(tmpdir(), "monorm-deprecated-"));
     const url = dialect === "sqlite" ? "sqlite://:memory:" : await ownDatabaseUrl();
     const db = await connect(url, { registry: registry(plain), default: false });

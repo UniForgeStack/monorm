@@ -474,7 +474,7 @@ test("add and set with every link present run no prepare", async () => {
 test("a copy prepares the pending values, then loads the stored ones", async () => {
   const url = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
   const registry = new Registry();
-  const models = loads(source.replace('"sqlite"', '"postgresql"').replaceAll("Doc", "JsCopyDoc").replaceAll("Locked", "JsCopyLocked"), { database: { provider: "sqlite" }, registry }) as Record<string, any>;
+  const models = loads(source.replaceAll("Doc", "JsCopyDoc").replaceAll("Locked", "JsCopyLocked"), { database: { provider: "postgresql" }, registry }) as Record<string, any>;
   const db = await connect(url, { registry, default: false });
   try {
     await db.dropTables();

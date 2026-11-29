@@ -49,7 +49,7 @@ interface World {
 
 async function world(kind: "postgres" | "sqlite"): Promise<World> {
   const registry = new Registry();
-  const classes = loads((kind === "sqlite" ? SQLITE : "") + SCHEMA, { database: { provider: "sqlite" }, registry }) as Any;
+  const classes = loads(SCHEMA, { database: { provider: kind === "sqlite" ? "sqlite" : "postgresql" }, registry }) as Any;
   const db = await connect(kind === "sqlite" ? "sqlite://:memory:" : DATABASE_URL, { registry, default: false, maxConnections: 2 });
   await db.dropTables();
   await db.createTables();

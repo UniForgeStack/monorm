@@ -208,19 +208,19 @@ for dialect in dialects:
     if not docker:
         # The outside extension next to five built-in ones.
         generate(base, SCHEMA, "py", dialect)
-        generate(base, SCHEMA, "ts", dialect, "node")
-        (base / "schema.prisma").write_text(main)
+        generate(base, SCHEMA, "ts", dialect)
+        (base / "schema.prisma").write_text(SCHEMA)
         consume(base, "package", url)
     # Generic: each language freezes the identities of its own schema before generation.
     generic = base / "generic"
     source = plain_schema("generic-relations.prisma", dialect)
     generate(generic, source, "py", dialect, identities=True)
-    generate(generic, source, "ts", dialect, "node", identities=True)
+    generate(generic, source, "ts", dialect, identities=True)
     consume(generic, "generic", url)
     for name, demo in (("proxy", "proxy-models.prisma"), ("composition", "model-composition.prisma")):
         source = plain_schema(demo, dialect)
         generate(base / name, source, "py", dialect)
-        generate(base / name, source, "ts", dialect, "node")
+        generate(base / name, source, "ts", dialect)
         consume(base / name, name, url)
     # The auth app of the same wheel and tarball, in both languages.
     auth = base / "auth"

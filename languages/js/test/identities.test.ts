@@ -25,7 +25,7 @@ for (const [provider, url] of [
     assert.equal(await cli(["--schema", path, "identities"]), 0);
     const frozen = readFileSync(join(dir, "monorm.identities.json"), "utf8");
     const registry = new Registry();
-    const models = load(path, { registry });
+    const models = load(path, { database: { provider }, registry });
     const Post = models["Post"]!;
     const Tag = models["Tag"]!;
     const types = registry.getEnum("ContentType");
@@ -77,7 +77,7 @@ test("a generic relation schema loads and round-trips", async () => {
     writeFileSync(path, `model Post {\nid Int @id\n@@map("generic08_node_posts")\n}\nmodel Tag {\nid Int @id\ncontent_type ContentType?\nobject_id Int?\n@@generic.relation("target", type: "content_type", key: "object_id", targets: ["Post"])\n@@map("generic08_node_tags")\n}`);
     assert.equal(await cli(["--schema", path, "identities"]), 0);
     const registry = new Registry();
-    const models = load(path, { registry });
+    const models = load(path, { database: { provider: "sqlite" }, registry });
     const types = registry.getEnum("ContentType");
     const db = await connect("sqlite://:memory:", { registry, default: false });
     try {
@@ -110,7 +110,7 @@ for (const [provider, url] of [
       writeFileSync(path, header + `model Tag {\nid Int @id\ntarget Generic? @generic.relation(targets: ["Post", "Photo"])\nnote String\n@@map("generic_field_node_tags")\n}`);
       assert.equal(await cli(["--schema", path, "identities"]), 0);
       const registry = new Registry();
-      const models = load(path, { registry });
+      const models = load(path, { database: { provider }, registry });
       const generated = join(dir, "models.ts");
       assert.equal(await cli(["--schema", path, "generate", "typescript", "-o", generated]), 0);
       const source = readFileSync(generated, "utf8");
@@ -198,7 +198,7 @@ test("a union relation refuses what is not a target and what is not whole", asyn
       + `model Tag {\nid Int @id\ntarget Generic? @generic.relation(targets: ["Post", "Photo"])\nnote String?\n@@map("generic_err_node_tags")\n}`);
     assert.equal(await cli(["--schema", path, "identities"]), 0);
     const registry = new Registry();
-    const models = load(path, { registry });
+    const models = load(path, { database: { provider: "sqlite" }, registry });
     type Dynamic = any; // eslint-disable-line @typescript-eslint/no-explicit-any -- this schema is loaded at runtime
     const Post: Dynamic = models["Post"], Tag: Dynamic = models["Tag"];
     const types = registry.getEnum("ContentType");
@@ -239,7 +239,7 @@ test("a union relation loads targets with string keys", async () => {
       + `model Tag {\nid Int @id\ntarget Generic? @generic.relation(targets: ["Post", "Photo"])\n@@map("generic_str_node_tags")\n}`);
     assert.equal(await cli(["--schema", path, "identities"]), 0);
     const registry = new Registry();
-    const models = load(path, { registry });
+    const models = load(path, { database: { provider: "sqlite" }, registry });
     type Dynamic = any; // eslint-disable-line @typescript-eslint/no-explicit-any -- this schema is loaded at runtime
     const Post: Dynamic = models["Post"], Photo: Dynamic = models["Photo"], Tag: Dynamic = models["Tag"];
     const types = registry.getEnum("ContentType");
@@ -274,7 +274,7 @@ test("moving to the Generic field form keeps the columns", async () => {
       writeFileSync(path, genericHeader.replace("tags Tag[] @generic.reverse", `tags Tag[] @generic.reverse(relation: "target")`) + model);
       assert.equal(await cli(["--schema", path, "identities"]), 0);
       const registry = new Registry();
-      load(path, { registry });
+      load(path, { database: { provider: "sqlite" }, registry });
       const migrations = new Migrations(join(dir, "migrations"), registry);
       const made = migrations.make("initial");
       assert.notEqual(made, null);
@@ -306,7 +306,7 @@ for (const [provider, url] of [
     writeFileSync(path, header + post + tag);
     assert.equal(await cli(["--schema", path, "identities"]), 0);
     const old = new Registry();
-    const models = load(path, { registry: old });
+    const models = load(path, { database: { provider }, registry: old });
     const migrations = join(dir, "migrations");
     new Migrations(migrations, old).make("initial");
     const db = await connect(url!, { registry: old, default: false });
@@ -321,7 +321,7 @@ for (const [provider, url] of [
       writeFileSync(path, header + tag);
       assert.equal(await cli(["--schema", path, "identities"]), 0);
       const current = new Registry();
-      load(path, { registry: current });
+      load(path, { database: { provider }, registry: current });
       new Migrations(migrations, current).make("retire_post");
       await assert.rejects(runner.upgrade(), DatabaseError);
       assert.equal(await Tag.objects.using(db).count(), 1);
@@ -347,7 +347,7 @@ test("a proxy that keeps a generic field fails and one without it loads", { skip
       writeFileSync(path, genericHeader + tag + `model NotedTag {\n@@proxy.of(Tag)\n@@proxy.fields(${fields})\n}`);
       assert.equal(await cli(["--schema", path, "identities"]), 0);
       const registry = new Registry();
-      const models = load(path, { registry });
+      const models = load(path, { database: { provider: "sqlite" }, registry });
       const db = await connect("sqlite://:memory:", { registry, default: false });
       try {
         await db.createTables();

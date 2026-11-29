@@ -75,7 +75,7 @@ model Book {
 
 function models(source: string): Registry {
   const registry = new Registry();
-  loads(source, { database: { provider: "sqlite" }, registry });
+  loads(source, { database: { provider: source.startsWith(GATE_SQLITE) ? "sqlite" : "postgresql" }, registry });
   return registry;
 }
 
@@ -226,7 +226,7 @@ test("online makemigrations leaves a new table alone", () => {
 });
 
 test("online makemigrations changes nothing on sqlite", () => {
-  const source = '';
+  const source = GATE_SQLITE;
   const [on, off] = [join(tmp(), "on"), join(tmp(), "off")];
   mkdirSync(on);
   mkdirSync(off);
@@ -301,7 +301,7 @@ test("the CLI", () => {
   assert.equal(run("nope").code, 2);
   assert.match(run("--help").out, /^usage: npx monorm /);
   assert.equal(run("migrate").code, 2); // no database URL
-  writeFileSync(join(dir, "package.json"), JSON.stringify({ monorm: { schema: "db/schema.prisma", migrations: "db/migrations" } }));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ monorm: { apps: { main: "db/schema.prisma" } } }));
   assert.match(run("check").err, /db\/schema.prisma/);
   writeFileSync(join(dir, "package.json"), "{}");
   writeFileSync(join(dir, "schema.prisma"), "model X {");
@@ -435,7 +435,7 @@ test("Node launcher converts native expressions offline and preserves pending ch
 
 // -- the destructive gate ---------------------------------------------------------------------------
 
-const GATE_SQLITE = '';
+const GATE_SQLITE = "// sqlite\n";
 const GATE_KEEP = 'model Keep {\n  id BigInt @id @default(autoincrement())\n\n  @@map("keep")\n}\n';
 const GATE_SHOP = 'model Shop {\n  id   BigInt @id @default(autoincrement())\n  name String\n  note String?\n\n  @@map("shop")\n}\n';
 const GATE_TABLES = ["item", "shop", "venue", "keep", "ghost_done", "after_tx", "half", "extra", "monorm_migrations"];

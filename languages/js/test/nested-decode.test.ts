@@ -68,7 +68,7 @@ type Any = any;
 
 async function world(kind: "postgres" | "sqlite", schema: string) {
   const registry = new Registry();
-  const models = loads((kind === "sqlite" ? SQLITE : "") + schema, { database: { provider: "sqlite" }, registry }) as Any;
+  const models = loads(schema, { database: { provider: kind === "sqlite" ? "sqlite" : "postgresql" }, registry }) as Any;
   const db = await connect(kind === "sqlite" ? "sqlite://:memory:" : DATABASE_URL, { registry, default: false, maxConnections: 2 });
   await db.dropTables();
   await db.createTables();

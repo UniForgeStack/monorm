@@ -13,7 +13,6 @@ model Item {
   @@map("grp_items_js")
 }
 `;
-const SQLITE = '';
 const JSON_DOC = `
 model Doc {
   id   BigInt @id @default(autoincrement())
@@ -34,7 +33,7 @@ type Model = any;
 
 async function open(source: string, name: string, url: string) {
   const registry = new Registry();
-  const model = loads(source, { database: { provider: "sqlite" }, registry })[name] as Model;
+  const model = loads(source, { database: { provider: url.startsWith("sqlite") ? "sqlite" : "postgresql" }, registry })[name] as Model;
   const db = await connect(url, { default: false, registry, maxConnections: 2 });
   await db.dropTables();
   await db.createTables();
@@ -43,7 +42,7 @@ async function open(source: string, name: string, url: string) {
 
 for (const provider of ["postgres", "sqlite"] as const) {
   const url = provider === "postgres" ? DATABASE_URL : "sqlite://:memory:";
-  const source = provider === "postgres" ? PLAIN : SQLITE + PLAIN;
+  const source = provider === "postgres" ? PLAIN : PLAIN;
 
   async function withItems(run: (objects: Model, Item: Model) => Promise<void>) {
     const { db, model } = await open(source, "Item", url);

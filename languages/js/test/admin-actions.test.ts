@@ -48,7 +48,7 @@ model AVault {
 }
 `;
 
-const ITEMS = "/admin/api/actions/AItem";
+const ITEMS = "/admin/api/actions/main.AItem";
 const SU = { key: 1, is_superuser: true };
 
 type Loose = any;
@@ -131,7 +131,7 @@ for (const provider of PROVIDERS) {
     }, { name: "own", placement: "row", can: item.shopId.eq(param("user")) });
     const client = siteOf(w, [own]).testClient(w.db, { user: SU });
     const preamble = (await client.get("/admin/api/resources")).queries;
-    const page = await client.get("/admin/api/resources/AItem");
+    const page = await client.get("/admin/api/resources/main.AItem");
     assert.equal(page.status, 200, page.text);
     assert.equal(page.queries, preamble + 1);
     const { keys, flags } = page.json();
@@ -154,7 +154,7 @@ for (const provider of PROVIDERS) {
     assert.deepEqual(seen, [1]);
     assert.deepEqual(await qtys(w), [["a", 11], ["b", 2], ["c", 3], ["d", 4], ["e", 5]]);
     assert.deepEqual((await audit(w)).map(([a, res, key]) => [a, res, key]), [
-      ["action_denied", "AItem", "4"], ["action_denied", "AItem", "2"], ["action:own", "AItem", "1"],
+      ["action_denied", "main.AItem", "4"], ["action_denied", "main.AItem", "2"], ["action:own", "main.AItem", "1"],
     ]);
   }));
 
@@ -180,9 +180,9 @@ for (const provider of PROVIDERS) {
     const client = siteOf(w, [row, detail, submit, bulk, listing], config).testClient(w.db, { user: SU });
     const metadata = await client.get("/admin/api/resources");
     const preamble = metadata.queries;
-    const meta = metadata.json().resources.find((r: Loose) => r.name === "AItem");
+    const meta = metadata.json().resources.find((r: Loose) => r.name === "main.AItem");
     assert.deepEqual(new Set(meta.can), new Set(["change", "delete", "applies:row", "can:row", "can:reopen", "applies:matching"]));
-    const path = "/admin/api/resources/AItem";
+    const path = "/admin/api/resources/main.AItem";
     const page = await client.get(path);
     assert.equal(page.status, 200, page.text);
     assert.equal(page.queries, (await baseline.get(path)).queries);
@@ -243,11 +243,11 @@ for (const provider of PROVIDERS) {
     assert.deepEqual(seen, [[1, false, "keys", ["a"]]]);
     assert.deepEqual(await qtys(w), [["a", 2], ["b", 2], ["c", 3], ["d", 4], ["e", 5]]);
     const rows = await audit(w);
-    assert.deepEqual(rows.map(([a, res, key]) => [a, res, key]), [["action:double", "AItem", ""]]);
+    assert.deepEqual(rows.map(([a, res, key]) => [a, res, key]), [["action:double", "main.AItem", ""]]);
     const summary = rows[0]![3];
     assert.deepEqual([summary.placement, summary.count, summary.selection, summary.keys], ["bulk", 1, "keys", ["1", "3"]]);
     const meta = (await client.get("/admin/api/resources")).json();
-    const actions = meta.resources.find((x: Loose) => x.name === "AItem").actions;
+    const actions = meta.resources.find((x: Loose) => x.name === "main.AItem").actions;
     assert.deepEqual(actions, [{ name: "double", label: "Double", placement: "bulk", variant: null, icon: null, menu: null, confirm: "Double these?", inputs: [], applies: false }]);
   }));
 
@@ -324,7 +324,7 @@ for (const provider of PROVIDERS) {
       { placement: "row", appliesTo: item.status.eq("new") },
     );
     const client = siteOf(w, [ship]).testClient(w.db, { user: SU });
-    const page = (await client.get("/admin/api/resources/AItem")).json();
+    const page = (await client.get("/admin/api/resources/main.AItem")).json();
     assert.ok(page.rows.length > 0 && JSON.stringify(page).includes("applies:ship"), JSON.stringify(page));
     assert.equal((await post(client, "ship", { keys: ["1"], inputs: {} })).status, 200);
     assert.equal((await post(client, "ship", { keys: ["3"], inputs: {} })).status, 403);
@@ -377,7 +377,7 @@ for (const provider of PROVIDERS) {
       async function show(ctx) {
         const results: Record<string, unknown> = {
           message: message("done", "warning"),
-          redirect: redirect("/resources/AShop"),
+          redirect: redirect("/resources/main.AShop"),
           download: download("out.txt", "hello", "text/plain"),
           text: "plain text",
           bad: 42,
@@ -390,7 +390,7 @@ for (const provider of PROVIDERS) {
     const client = siteOf(w, [show]).testClient(w.db, { user: SU });
     const run = (kind: string | null) => post(client, "show", { keys: ["1"], inputs: kind ? { kind } : {} });
     assert.deepEqual((await run("message")).json().result, { kind: "message", message: "done", level: "warning" });
-    assert.deepEqual((await run("redirect")).json().result, { kind: "redirect", to: "/resources/AShop" });
+    assert.deepEqual((await run("redirect")).json().result, { kind: "redirect", to: "/resources/main.AShop" });
     assert.deepEqual((await run("download")).json().result, { kind: "download", filename: "out.txt", content_type: "text/plain", base64: Buffer.from("hello").toString("base64") });
     assert.deepEqual((await run("text")).json().result, { kind: "message", message: "plain text", level: "info" });
     assert.deepEqual((await run(null)).json().result, { kind: "refresh" });
@@ -467,7 +467,7 @@ for (const provider of PROVIDERS) {
     assert.equal(r.status, 200, r.text);
     assert.deepEqual(seen, [[null, 2, ["a", "b"]]]);
     assert.deepEqual(await names(w), ["c", "d", "e"]);
-    assert.equal((await client.delete("/admin/api/resources/AItem/3")).status, 200);
+    assert.equal((await client.delete("/admin/api/resources/main.AItem/3")).status, 200);
     assert.deepEqual(seen[1]![0], { id: 3 });
     assert.deepEqual((await audit(w)).map(([a]) => a), ["trash", "bulk_delete", "trash"]);
   }));
@@ -491,7 +491,7 @@ for (const provider of PROVIDERS) {
       { placement: "detail" },
     );
     const client = siteOf(w, [double, only_detail]).testClient(w.db, { user: SU });
-    const tab = "/admin/api/tab-actions/AShop/1/items";
+    const tab = "/admin/api/tab-actions/main.AShop/1/items";
     let r = await post(client, "double", { keys: ["1", "4"], inputs: {} }, tab);
     assert.equal(r.status, 200, r.text);
     assert.deepEqual(seen, [["a"]]);
@@ -504,7 +504,7 @@ for (const provider of PROVIDERS) {
     const refund = action(async function refund() {}, { placement: "bulk", permission: "refund" });
     const plain = action(async function plain() {}, { placement: "bulk" });
     const site = siteOf(w, [refund, plain, "export"]);
-    assert.ok(site.permissions.includes("admin.refund_aitem") && site.permissions.includes("admin.export_aitem"));
+    assert.ok(site.permissions.includes("main.refund_aitem") && site.permissions.includes("main.export_aitem"));
     assert.ok(!site.permissions.some((p) => p.includes("plain")));
     const stranger = site.testClient(w.db, { user: { key: 99 } });
     assert.equal((await post(stranger, "refund", { keys: ["1"], inputs: {} })).status, 403);
@@ -542,7 +542,7 @@ for (const provider of PROVIDERS) {
     const site = new Admin(w.registry);
     site.register(big, { actions: [tag] } as ResourceConfig);
     const client = site.testClient(w.db, { user: SU });
-    const r = await client.post("/admin/api/actions/ABig/tag", { json: { keys: [String(base + 1n)], inputs: {} } });
+    const r = await client.post("/admin/api/actions/main.ABig/tag", { json: { keys: [String(base + 1n)], inputs: {} } });
     assert.equal(r.status, 200, r.text);
     assert.deepEqual(seen, [[base + 1n]]);
   }));
@@ -564,7 +564,7 @@ for (const provider of PROVIDERS) {
   test(`an action variant, icon and menu reach the metadata and are checked (${provider})`, () => world(provider, async (w) => {
     const make = (options: Parameters<typeof action>[1]) => action(async function close() {}, { name: "close", placement: "detail", ...options });
     const client = siteOf(w, [make({ variant: "danger", icon: "x-circle", menu: "Status" })]).testClient(w.db, { user: SU });
-    const meta = (await client.get("/admin/api/resources")).json().resources.find((r: Loose) => r.name === "AItem");
+    const meta = (await client.get("/admin/api/resources")).json().resources.find((r: Loose) => r.name === "main.AItem");
     const shown = meta.actions.find((a: Loose) => a.name === "close");
     assert.deepEqual([shown.variant, shown.icon, shown.menu], ["danger", "x-circle", "Status"]);
     for (const [options, text] of [[{ variant: "loud" }, /variant/], [{ icon: "Not A Name" }, /lucide icon name/], [{ menu: "" }, /menu/]] as [Loose, RegExp][]) {
@@ -612,7 +612,7 @@ for (const provider of PROVIDERS) {
     const run = (optIn: boolean) => {
       const site = new Admin(w.registry);
       site.register(vault, { allowProtectedWrites: optIn, actions: [seal] } as ResourceConfig);
-      return post(site.testClient(w.db, { user: SU }), "seal", { keys: ["1"] }, "/admin/api/actions/AVault");
+      return post(site.testClient(w.db, { user: SU }), "seal", { keys: ["1"] }, "/admin/api/actions/main.AVault");
     };
     const notes = async () => (await vault.objects.using(w.db).all()).map((r: Loose) => r.note);
     const refused = await run(false);

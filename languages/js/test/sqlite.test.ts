@@ -180,7 +180,7 @@ test("file database and target mismatch", async () => {
       await new Migrator(reopened, migrations).downgrade({ target: "zero", allowDestructive: true });
     } finally { await reopened.close(); }
     await assert.rejects(connect("sqlite://:memory:", { registry: new Registry(), default: false }), (e: unknown) => e instanceof SchemaError && /schema targets postgres, connection uses sqlite/.test(e.message));
-    assert.throws(() => loads(source.replace("provider = \"sqlite\"", "provider = \"postgresql\""), { database: { provider: "sqlite" }, registry: reg }), /same database/);
+    assert.throws(() => loads(source, { database: { provider: "postgresql" }, registry: reg }), /same database/);
   } finally {
     await db.close();
     rmSync(dir, { recursive: true, force: true });

@@ -22,7 +22,7 @@ model LNote {
 }
 `;
 
-const NOTES = "/admin/api/resources/LNote";
+const NOTES = "/admin/api/resources/main.LNote";
 const SU = { key: 1, is_superuser: true };
 
 type Loose = any;
@@ -82,7 +82,7 @@ for (const provider of PROVIDERS) {
   test(`the list names its editable columns and a wrong name is a build error (${provider})`, () => world(provider, async (w) => {
     const Note = w.models["LNote"];
     const r = await clientOf(w).get("/admin/api/resources");
-    const meta = r.json().resources.find((res: Loose) => res.name === "LNote");
+    const meta = r.json().resources.find((res: Loose) => res.name === "main.LNote");
     assert.deepEqual(meta.editable, ["title", "slug"]);
     const site = new Admin(w.registry);
     site.register(Note, { list: { columns: ["title"], editable: [Note.slug] } } as ResourceConfig);
