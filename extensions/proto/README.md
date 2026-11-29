@@ -33,7 +33,7 @@ Add the package map to `monorm.toml`, then run `python -m monorm generate`:
 
 ```python
 from acme.note_pb2 import Note
-from models import Event  # written by `monorm generate`
+from schema import Event  # written by `monorm generate` for `schema.prisma`
 
 await Event.objects.using(db).insert(payload=Note(title="first"))
 event = await Event.objects.using(db).get(Event.id == 1)

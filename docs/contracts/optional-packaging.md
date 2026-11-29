@@ -391,7 +391,7 @@ A changed version or manifest, or a missing package, fails with the locked and i
 Unused installed packages add no lock requirement.
 Python and npm commands discover packages as they do for generation. The standalone binary takes repeated `--extension ID=MANIFEST` options and, for generation, `--extension-module ID=MODULE` for each selected package (a Python import name or npm package name). The binding commands supply both automatically.
 Use `check -o FILE` (or `--out FILE`) for a custom models path; a missing explicit path fails with a regeneration hint.
-All hosts check `models.py` and `models.ts` beside the schema when they carry a generated header, and skip other files.
+All hosts check `<schema file name>.py` (`schema.py`) and `models.ts` beside the schema when they carry a generated header, and skip other files.
 Rust models are outside this lock check.
 Python schema facades are checked through their shared `_orm_models.py`.
 With no generated models file, the command compiles the schema as usual.

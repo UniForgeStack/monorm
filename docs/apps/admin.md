@@ -48,11 +48,11 @@ See [Start the admin](#start-the-admin) for every setting.
    ```python
    import asyncio, monorm
    from monorm_auth import make_password
-   import models
+   import schema
 
    async def main():
        db = await monorm.connect("postgres://localhost/app")
-       await models.User.objects.insert_many([{"username": "ann", "email": "ann@example.com", "password": make_password("a-long-password"), "is_superuser": True}])
+       await schema.User.objects.insert_many([{"username": "ann", "email": "ann@example.com", "password": make_password("a-long-password"), "is_superuser": True}])
        await db.close()
 
    asyncio.run(main())
@@ -90,7 +90,7 @@ A column through a to-one relation is one more column in the same statement.
 
 ```python
 from monorm.admin import Admin
-from models import Post
+from schema import Post
 
 admin = Admin()
 admin.register(Post, {"list": {"columns": [Post.title, Post.author.name], "order": [Post.created_at.desc()], "page_size": 25}})

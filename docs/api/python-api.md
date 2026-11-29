@@ -31,7 +31,7 @@ composition, file fields, generic relations) have their own docs: see [README.md
 | `languages/python/native/` | Rust crate `monorm-python` (PyO3) on top of `monorm-engine`: `build.rs` (rows → instances and `Row`s), `convert.rs` (Python ↔ values), `errors.rs`, `lib.rs`. It is packaged as `monorm._native` in the one `monorm` wheel |
 | `languages/python/packaging/` | `stage.py` (the nine extension libraries), the wheel checks and the smoke scripts: [`optional-packaging.md`](../contracts/optional-packaging.md) |
 | `languages/js/`, `languages/js/native/` | The TypeScript package on the same engine: [`typescript-api.md`](typescript-api.md) |
-| `examples/blog/` | `schema.prisma`, the `models.py` / `models.pyi` generated from it, its migrations, `demo.py` |
+| `examples/blog/` | `schema.prisma`, the `models.py` / `models.pyi` generated from it (`-o models.py`), its migrations, `demo.py` |
 | `languages/python/tests/` | SQL shape tests (no DB), Postgres end-to-end tests, mypy + pyright stub checks |
 
 Python 3.11 or newer (`select()` rows are typed with `TypeVarTuple`).
@@ -57,13 +57,15 @@ It refuses a directory that is not empty.
 
 `python -m monorm generate` turns `schema.prisma` into two files (see [`schema.md`](../schema/schema.md)):
 
-* **`models.py` (runtime).** The compiled schema IR plus `monorm.define()`, which builds
+* **`schema.py` (runtime, named like the schema file; `models.py` with `-o models.py`).** The compiled schema IR plus `monorm.define()`, which builds
   the model classes (field and relation descriptors) from it. `monorm.load("schema.prisma")`
   does the same at runtime without a generated file.
   With `[apps]` in the settings file, `python -m monorm generate` writes one module for each app, beside its entry file.
   A module imports no other app module. The registry keys models by `label.Model` and imports the module of a missing model.
+  The result of `load()` and `define()` has the same keys. A plain name (`models["Order"]`) works only where one app declares it; the same holds for the keys of `model_methods=` and `members`.
+  Two apps can declare one enum name: each module exports its own, and the result keeps both as `label.Status`.
   `monorm.load("monorm.toml")` (or a folder) compiles the whole project with its `[apps]`.
-* **`models.pyi` (types).** Per model:
+* **`schema.pyi` (types).** Per model:
   * the model class (`id: f.BigInt[int]`, `posts: f.HasMany[Post, _PostPath]`, a typed
     `update()`);
   * a **path class** `_PostPath` listing the model's columns as `ColumnRef[T]` and its
@@ -161,15 +163,15 @@ module, stub = _native.generate_python(
 )
 ```
 
-It returns the `models.py` and `models.pyi` source strings. Omitting `query_sets`,
+It returns the module and stub source strings. Omitting `query_sets`,
 passing `None`, or passing `{}` keeps the default query-set classes. This native
 call uses only the supplied mapping; it does not read the CLI configuration.
 
 Then `Post.objects` is a `PostQueries`, and the methods chain with every builder method in both orders:
 `await Post.objects.published().filter(Post.author_id == 1).popular()`.
-`models.pyi` types `Post.objects` as the class, so mypy and pyright check the calls.
+The stub types `Post.objects` as the class, so mypy and pyright check the calls.
 
-* `models.py` calls `monorm.use_query_set(Post, "blog.queries:PostQueries")`.
+* The module calls `monorm.use_query_set(Post, "blog.queries:PostQueries")`.
   The module is imported on the first use of `Post.objects`, so it can import `blog.models` without an import cycle.
   `use_query_set(Model, cls)` also takes the class itself, for models from `monorm.load()`.
 * Relation sets have the methods too: `await user.posts.published()`, `post.tags.<method>()`.
@@ -198,7 +200,7 @@ class UserMethods:
         return verify(raw, self.password)
 ```
 
-* `models.py` declares `class User(UserMethods, monorm.Model)`, so `models.pyi` types the methods.
+* The module declares `class User(UserMethods, monorm.Model)`, so the stub types the methods.
   The methods module must not import `auth.models` at import time: use `TYPE_CHECKING`, as above.
 * A consumer replaces the class with `--model-methods User=module:Class`, `model_methods` in `monorm.toml` (or `[tool.monorm.model_methods]` in `pyproject.toml`), or the `model_methods=` argument of `_native.generate_python`.
 * `define(..., model_methods={"User": UserMethods})`, `monorm.load(path, model_methods=...)` and `monorm.loads(text, model_methods=...)` set it for a model from a schema file or text.

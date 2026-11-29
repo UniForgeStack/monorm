@@ -60,7 +60,7 @@ db = await monorm.connect("sqlite://:memory:")
 await db.create_tables()
 ```
 
-For typed models, run `python -m monorm generate` to write `models.py` and `models.pyi` ([schema.md](../schema/schema.md)).
+For typed models, run `python -m monorm generate` to write `schema.py` and `schema.pyi` (named like the schema file) ([schema.md](../schema/schema.md)).
 Use `python -m monorm makemigrations` and `migrate` in place of `prisma migrate`, or `create_tables()` in a test.
 `python -m monorm pull` writes a schema file from a live database.
 

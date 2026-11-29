@@ -3,7 +3,7 @@
 The schema is written once, in a `.prisma` file, and every language uses it:
 
 ```
-schema.prisma ──▶ monorm-core (Rust) ──▶ schema IR (JSON) ──▶ Python: monorm.load() / generated models.py + .pyi
+schema.prisma ──▶ monorm-core (Rust) ──▶ schema IR (JSON) ──▶ Python: monorm.load() / generated schema.py + .pyi
    ▲                 │                                └──▶ TypeScript: loads() / generated models.ts
 extension files      │
   postgres/*.toml    │
@@ -264,7 +264,7 @@ auth = "app:monorm-auth"
 * An app that is not installed is an error: ``[apps]: app `auth` is `app:monorm-auth`, which is not installed; install the `monorm-auth` package``. There is no version lock.
 * The module lookup of `@@query_set` and `@@model_methods` starts from the resolved schema file (see [Query set and model methods](#query-set-and-instance-methods-query_set-model_methods)).
 
-Python generation writes `models.py` and `models.pyi` beside each schema. Keep
+Python generation writes `<schema file name>.py` and `.pyi` beside each schema (`schema.py` for `schema.prisma`; with `[apps]`, the module of each app is named like its entry file). Keep
 schema modules in separate directories. Use a shared Python package tree, or put
 the main schema in an importable package when importing an external library. Each
 public module exports its own models, enums and generated typing helpers. A private
@@ -842,6 +842,7 @@ model User {
     The `package.json` of the package must list `"./schema.prisma"`, `"./queries.js"` and `"./methods.js"` in `exports`.
   * TypeScript, your own project (the nearest `package.json` of the schema also holds the generated file), or no `package.json`: the import is relative to the generated models file (`./queries.js#UserQueries`).
     `generateTypescript(schema)` of the tooling addon assumes `models.ts` is next to the schema file.
+* With several apps, a key of `--query-set`, `--model-methods`, `query_sets` and `model_methods` is the identity (`crm.Order`) or a plain name that only one app declares. A plain name that two apps declare is an error that lists the identities. `@@query_set` in a schema file always names the model of its own app.
 * A consumer replaces the schema class: `--query-set User=...` and `--model-methods User=...` (or `query_sets` / `model_methods` in the settings file: a table in `monorm.toml`, `[tool.monorm.query_sets]` / `[tool.monorm.model_methods]`, `"monorm": {"querySets"}` / `{"modelMethods"}`).
   The order is flag, then config, then the attribute.
 * The attributes create no DDL. Migrations ignore them. The model IR keeps both names.
@@ -970,13 +971,13 @@ An extension that the schema does not use is not loaded and adds no stamp.
 ## Code generation
 
 ```bash
-python -m monorm generate                   # models.py + models.pyi next to the schema (or -o path)
+python -m monorm generate                   # schema.py + schema.pyi next to the schema (or -o path)
 npx monorm generate                         # models.ts
 monorm generate python -o app/models.py     # the standalone binary: say which language
 ```
 
-`models.py` embeds the compiled IR and builds the classes with `monorm.define()`, so no
-schema detail is restated in Python. `models.pyi` gives editors and type checkers the
+The generated `.py` module embeds the compiled IR and builds the classes with `monorm.define()`, so no
+schema detail is restated in Python. The `.pyi` file gives editors and type checkers the
 typed classes, relation paths (`User.posts.created_at` is `ColumnRef[datetime]`),
 insert / update `TypedDict`s and query sets (see [`python-api.md`](../api/python-api.md)).
 `languages/python/tests/test_migrations.py` and `languages/js/test/migrations.test.ts` check that the committed blog modules are up to date.

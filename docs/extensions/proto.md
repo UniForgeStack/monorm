@@ -96,7 +96,7 @@ Python:
 
 ```python
 from acme.note_pb2 import Note
-from models import Event  # written by `python -m monorm generate`
+from schema import Event  # written by `python -m monorm generate` for `schema.prisma`
 
 event = await Event.objects.using(db).insert(payload=Note(title="first"))
 event.payload.title                                          # "first": a Note, not bytes
