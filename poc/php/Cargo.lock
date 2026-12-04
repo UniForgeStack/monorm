@@ -1103,7 +1103,9 @@ dependencies = [
  "monorm-core",
  "monorm-engine",
  "sea-query",
+ "serde_json",
  "tokio",
+ "tokio-postgres",
 ]
 
 [[package]]

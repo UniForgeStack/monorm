@@ -17,6 +17,8 @@ monorm-engine = { path = "../../crates/engine", default-features = false, featur
 ext-php-rs = "0.17"
 sea-query = "1.0"
 tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio-postgres = "0.7"
+serde_json = "1"
 
 [profile.release]
 lto = "fat"
