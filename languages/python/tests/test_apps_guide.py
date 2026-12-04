@@ -317,7 +317,7 @@ class Upgrade:
         self.env["PATH"] = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
 
     def database(self) -> str:
-        name = f"orm_upgrade_{uuid.uuid4().hex[:8]}"
+        name = f"monorm_upgrade_{uuid.uuid4().hex[:8]}"
         subprocess.run(["psql", PG_URL, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", f'CREATE DATABASE "{name}"'], check=True)
         self.created.append(name)
         return PG_URL.rsplit("/", 1)[0] + "/" + name
