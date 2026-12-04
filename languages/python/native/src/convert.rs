@@ -186,7 +186,10 @@ pub fn py_to_value(obj: &Bound<'_, PyAny>, ty: Option<ValueType>) -> PyResult<Va
     }
     Ok(match ty.map(|t| t.ty) {
         Some(ColType::BigInt) => Value::BigInt(Some(obj.extract()?)),
-        Some(ColType::Int) => Value::Int(Some(obj.extract()?)),
+        Some(ColType::Int) => Value::Int(Some(
+            // Our own text: PyO3's i32 overflow message differs between Python builds.
+            i32::try_from(obj.extract::<i64>()?).map_err(|_| pyo3::exceptions::PyOverflowError::new_err("integer out of range for a 32-bit column"))?,
+        )),
         Some(ColType::Float) => Value::Double(Some(obj.extract()?)),
         Some(ColType::Bool) => Value::Bool(Some(obj.extract()?)),
         Some(ColType::String | ColType::Text) => Value::String(Some(obj.extract()?)),

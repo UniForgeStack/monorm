@@ -92,14 +92,15 @@ async def _serve(config: dict[str, Any]) -> int:
     admin, db = await _open(config)
     try:
         site = admin._site(db._registry)
-        try:
-            server = await site.serve(db._engine, json.dumps(config), db, admin._host(site.handles), os.environ.get("MONORM_ADMIN_SECRET"))
-        except ValueError as e:
-            raise _SettingsError(str(e)) from None
+        # Before serve(): the listening line may reach a host that sends SIGTERM at once.
         loop = asyncio.get_running_loop()
         stopping = asyncio.Event()
         for name in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(name, stopping.set)
+        try:
+            server = await site.serve(db._engine, json.dumps(config), db, admin._host(site.handles), os.environ.get("MONORM_ADMIN_SECRET"))
+        except ValueError as e:
+            raise _SettingsError(str(e)) from None
         waiting = asyncio.ensure_future(server.wait())
         await asyncio.wait([waiting, asyncio.ensure_future(stopping.wait())], return_when=asyncio.FIRST_COMPLETED)
         if stopping.is_set():
