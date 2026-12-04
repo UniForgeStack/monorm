@@ -1,0 +1,23 @@
+[package]
+name = "monorm-php-poc"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# A standalone workspace: not a member of the repository's root workspace.
+[workspace]
+
+[lib]
+name = "monorm_php_poc"
+crate-type = ["cdylib"]
+
+[dependencies]
+monorm-core = { path = "../../crates/core" }
+monorm-engine = { path = "../../crates/engine", default-features = false, features = ["postgres"] }
+ext-php-rs = "0.17"
+sea-query = "1.0"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1

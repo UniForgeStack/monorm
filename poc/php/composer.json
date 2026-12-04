@@ -1,0 +1,10 @@
+{
+    "name": "monorm/php-poc",
+    "description": "A PHP proof of concept on the Rust engine (not published)",
+    "type": "project",
+    "require": {
+        "php": ">=8.2",
+        "ext-pdo_pgsql": "*",
+        "illuminate/database": "^12.0"
+    }
+}
