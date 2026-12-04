@@ -63,15 +63,23 @@ async function sync(settings: Settings): Promise<number> {
 }
 
 async function serve(settingsJson: string, settings: Settings): Promise<number> {
+  // Before the server logs `listening`: a SIGTERM sent on that line must not meet the default action.
+  let stopServer = (): void => undefined;
+  let stopped = false;
+  const stop = () => {
+    stopped = true;
+    stopServer();
+  };
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
   await loadPasswordRules().catch((e) => {
     throw new AdminSettingsError(e instanceof Error ? e.message : String(e));
   });
   const { admin, database } = await open(settings);
   try {
     const server = await admin.serve(database, settingsJson, process.env.MONORM_ADMIN_SECRET ?? null);
-    const stop = () => void server.stop().catch(() => undefined);
-    process.once("SIGTERM", stop);
-    process.once("SIGINT", stop);
+    stopServer = () => void server.stop().catch(() => undefined);
+    if (stopped) stopServer();
     await server.wait();
   } finally {
     await database.close();

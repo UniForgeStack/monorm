@@ -85,6 +85,11 @@ async def _sync(config: dict[str, Any]) -> int:
 async def _serve(config: dict[str, Any]) -> int:
     from ._admin_host import load_password_rules
 
+    # Before the server logs `listening`: a SIGTERM sent on that line must not meet the default action.
+    loop = asyncio.get_running_loop()
+    stopping = asyncio.Event()
+    for name in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(name, stopping.set)
     try:
         load_password_rules()
     except (RuntimeError, ValueError) as e:
@@ -96,10 +101,6 @@ async def _serve(config: dict[str, Any]) -> int:
             server = await site.serve(db._engine, json.dumps(config), db, admin._host(site.handles), os.environ.get("MONORM_ADMIN_SECRET"))
         except ValueError as e:
             raise _SettingsError(str(e)) from None
-        loop = asyncio.get_running_loop()
-        stopping = asyncio.Event()
-        for name in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(name, stopping.set)
         waiting = asyncio.ensure_future(server.wait())
         await asyncio.wait([waiting, asyncio.ensure_future(stopping.wait())], return_when=asyncio.FIRST_COMPLETED)
         if stopping.is_set():
