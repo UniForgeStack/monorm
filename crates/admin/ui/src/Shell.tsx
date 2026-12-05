@@ -43,7 +43,6 @@ export function Shell({ user, route: page }: { user: api.User | null; route: Rou
     if (!brand) return;
     const serviceHasColor = !!brand.switcher?.services.some((svc) => svc.key === brand.switcher?.current && svc.color);
     applyBrand(brand.colors, serviceHasColor);
-    document.title = brand.name;
   }, [brand]);
 
   const toggle = () => {
@@ -65,6 +64,10 @@ export function Shell({ user, route: page }: { user: api.User | null; route: Rou
   const footer = <UserFooter user={user} zone={zone} onZone={(z) => { setZone(z); setZoneState(z); }} onSignOut={signOut} />;
 
   const title = pageTitle(route, site.data);
+  // The tab, the history and a screen reader name the page; a route change then changes the name.
+  useEffect(() => {
+    document.title = brand ? `${title} – ${brand.name}` : title;
+  }, [title, brand?.name]);
 
   return (
     <div className="flex min-h-screen">
@@ -91,7 +94,7 @@ export function Shell({ user, route: page }: { user: api.User | null; route: Rou
           <Button variant="ghost" size="icon" onClick={toggle} aria-label={open ? "Hide the sidebar" : "Show the sidebar"} aria-expanded={open} aria-controls="sidebar">
             {open ? <PanelLeftClose /> : <PanelLeftOpen />}
           </Button>
-          <p className="m-0 truncate text-lg font-semibold text-foreground" data-testid="page-title">{title}</p>
+          <h1 id="page-title" className="m-0 truncate text-lg font-semibold text-foreground" data-testid="page-title">{title}</h1>
           {brand && <EnvChip brand={brand} />}
           <nav className="ml-4 hidden items-center gap-4 text-sm sm:flex" aria-label="Links">
             {brand?.links.map((l) => (
@@ -105,7 +108,7 @@ export function Shell({ user, route: page }: { user: api.User | null; route: Rou
             </Button>
           )}
         </header>
-        <main className="min-w-0 flex-1 p-4 md:p-6">
+        <main className="min-w-0 flex-1 p-4 md:p-6" aria-labelledby="page-title">
           {site.isError && <Alert>{message(site.error)}</Alert>}
           {/* A page names its resource by page path until the site list resolves the identity, so a resource page waits until the list loads or is refused. */}
           {route.page === "password" && <Password />}
@@ -128,5 +131,8 @@ function pageTitle(route: Route, site: api.Site | undefined): string {
   if (route.page === "password") return "Change password";
   if (route.page === "login") return "Sign in";
   const title = site?.resources.find((r) => r.name === route.resource)?.title ?? route.resource;
-  return route.page === "new" ? `Add ${title}` : title;
+  if (route.page === "new") return `Add ${title}`;
+  if (route.page === "list") return title;
+  const key = decodeURIComponent(route.key);
+  return route.page === "edit" ? `Change ${title} ${key}` : `${title} ${key}`;
 }

@@ -16,7 +16,7 @@ export function Home({ site, zone }: { site: api.Site | undefined; zone: Zone })
   const byName = new Map(site.resources.map((r) => [r.name, r]));
   return (
     <div className="grid grid-cols-1 gap-6">
-      <h1 className="m-0">{site.brand.name}</h1>
+      <h2 className="m-0 text-[1.35rem] font-semibold normal-case tracking-normal text-foreground">{site.brand.name}</h2>
       {site.nav.length === 0 && <p className="text-muted-foreground">No resource is available to this account.</p>}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         {site.nav.map((g) => (

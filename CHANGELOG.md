@@ -4,6 +4,8 @@ All notable changes are listed here, in the [Keep a Changelog](https://keepachan
 
 ## [Unreleased]
 
+- Admin: the page title shows in the top bar only (the list, detail and form pages hold no heading of their own). The browser back button, a nav link and a breadcrumb ask before they drop unsaved list edits. A guard field that is not a list column no longer fails the build of `list.editable`: the list page carries the loaded guard values of each row (`guards`) and the save sends them in `loaded`; a save without them still gets `400`. Breaking: none.
+
 ## [0.1.6] - 2026-12-04
 
 - Names across apps. Two apps can declare one enum (or type) name: each generated module exports its own, and `define()` and `load()` keep both. `@@query_set` and `@@model_methods` take the identity (`label.Model`) or a plain name that one app declares; a plain name that two apps declare is an error that lists the identities. In Python, `load()`, `define()`, `model_methods=` and `members` key by identity in every project, as TypeScript does; a plain name still finds the model where it is unique. Breaking (alpha): the keys of `load()`, `loads()` and `define()` are identities (`main.Order`, not `Order`), so iterating or comparing keys changes (`models["Order"]` still works as an alias); `generate` of a schema file with no `[apps]` entry writes `<schema file name>.py` (`schema.py`) in Python and `<schema file name>.ts` (`schema.ts`) in TypeScript, not `models.py` and `models.ts`; `-o` is unchanged.

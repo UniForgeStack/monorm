@@ -43,10 +43,11 @@ export function DetailPage({ resource, id, zone, site }: { resource: string; id:
   return (
     <section>
       <Breadcrumbs group={meta?.group} items={[{ label: meta?.title ?? resource, href: listBack(resource) }, { label: decodeURIComponent(d.key) }]} />
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <h1 className="m-0">{meta?.title ?? resource} <span className="muted">{decodeURIComponent(d.key)}</span></h1>
-        {!active && meta && <DetailHeaderActions meta={meta} id={id} flags={d.flags ?? {}} detail={d} hasAudit={!!site?.resources.some((r) => r.name === "admin.AdminLogEntry")} />}
-      </div>
+      {!active && meta && (
+        <div className="mb-4 flex flex-wrap items-center justify-end gap-3">
+          <DetailHeaderActions meta={meta} id={id} flags={d.flags ?? {}} detail={d} hasAudit={!!site?.resources.some((r) => r.name === "admin.AdminLogEntry")} />
+        </div>
+      )}
       {meta?.writable === false && <p className="muted" role="note">Read-only here: {meta.read_only_reason}</p>}
       {!active && meta?.bypass && meta.bypass.length > 0 && <div className="toolbar"><Bypass names={meta.bypass} params={params} change={change} /></div>}
       {allTabs.length > 0 && <DetailTabs tabs={allTabs} current={active?.name ?? null} base={detailUrl(resource, id)} />}

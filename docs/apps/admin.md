@@ -1060,9 +1060,9 @@ The UI keeps the changes by row and shows a bar with the count, Save and Discard
 A changed cell is marked, and a cell error or a conflict shows on its cell (a conflict shows the stored value, with "Use that value").
 A row error (a form message, or a field that the list does not edit) shows under the first editable cell of its row.
 After an error every change stays; after `200` the list reloads its current state.
-A page change, sort, filter, search, link to another page or bulk action asks before it drops the changes, and closing the tab warns.
+A page change, sort, filter, search, link to another page, breadcrumb, the browser back button or a bulk action asks before it drops the changes, and closing the tab warns.
 Tab and Shift+Tab move between the cells; the row selection and the link to the detail page stay.
-A guard field that is not a column of the list has no value in the page, so the build refuses the editable list: put the guard field in the columns.
+A guard field that is not a column of the list needs no column: each row of the list page carries the loaded value of the guard fields (`guards`, not shown), and the UI sends them in `loaded`. A raw save without them still gets a `400`. The build refuses the list only when the host shows such a guard field as another value (a `view`).
 
 ## Permissions
 
@@ -2068,7 +2068,7 @@ A site without `switcher` has `brand.switcher: null`.
 
 The sidebar header shows the current service and opens the list of the other services; the current row does nothing.
 The colour of the current service sets a colour ramp (steps 50 to 950, from its hue) and the favicon, so each service has its own accent.
-The environment label shows in the top bar, and Ctrl+K (⌘K on a Mac) searches the resources by title.
+The title of the page (`Book 12`, `Change Book 12`, `Add Book`) is the one `h1` of the page, in the top bar, and it names the main area. The tab title is `<page title> – <brand name>` and changes with the page. The environment label shows in the top bar, and Ctrl+K (⌘K on a Mac) searches the resources by title.
 
 `[admin.switcher]` of `monorm.toml` takes the same keys, and every string in it may hold `${NAME}`, which reads the environment variable `NAME`:
 

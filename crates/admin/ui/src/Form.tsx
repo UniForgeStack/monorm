@@ -34,10 +34,7 @@ export function FormPage({ resource, id, zone, site }: { resource: string; id?: 
   if (!meta) return <p className="muted">Loading…</p>;
   const back = id === undefined ? listBack(resource) : detailUrl(resource, id);
   const head = (
-    <>
-      <Breadcrumbs group={meta.group} items={id === undefined ? [{ label: meta.title, href: listBack(resource) }, { label: "Add" }] : [{ label: meta.title, href: listBack(resource) }, { label: decodeURIComponent(id), href: back }, { label: "Change" }]} />
-      <h1>{id === undefined ? `Add ${meta.title}` : `Change ${meta.title}`} {id !== undefined && <span className="muted">{decodeURIComponent(id)}</span>}</h1>
-    </>
+    <Breadcrumbs group={meta.group} items={id === undefined ? [{ label: meta.title, href: listBack(resource) }, { label: "Add" }] : [{ label: meta.title, href: listBack(resource) }, { label: decodeURIComponent(id), href: back }, { label: "Change" }]} />
   );
   if (meta.writable === false) return <section>{head}<Alert>{meta.read_only_reason ?? "The admin does not write to this model."}</Alert></section>;
   if (q.isError) return <section>{head}<Alert>{message(q.error)}</Alert></section>;
