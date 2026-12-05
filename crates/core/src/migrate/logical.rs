@@ -36,8 +36,8 @@ fn physical_table(m: &Value, prefixes: &BTreeMap<String, String>) -> String {
 
 /// The behavior keys that the passes of the `storage` phase and later own, or that hold a runtime copy of the logical state.
 const BEHAVIOR_DERIVED: [&str; 6] = ["packages", "lowered_models", "schema_contract", "schema_contract_minor", "storage", "declarations"];
-/// The model keys that the logical state leaves out: runtime binding data and the rename hint.
-const MODEL_DROPPED: [&str; 4] = ["query_set", "model_methods", "classes_from", "renamed_from"];
+/// The model keys that the logical state leaves out: runtime binding data, the rename hint and the label, which changes no SQL.
+const MODEL_DROPPED: [&str; 5] = ["query_set", "model_methods", "classes_from", "renamed_from", "label"];
 /// The collections of a model. They have their own operations.
 const COLLECTIONS: [&str; 6] = ["fields", "relations", "indexes", "constraints", "triggers", "policies"];
 
@@ -202,6 +202,7 @@ pub fn normalize(ir: &SchemaIr) -> Result<State, String> {
             for item in m.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
                 if let Some(o) = item.as_object_mut() {
                     o.remove("renamed_from");
+                    o.remove("label");
                 }
             }
         }

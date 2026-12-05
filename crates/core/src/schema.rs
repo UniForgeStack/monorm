@@ -82,6 +82,7 @@ impl Model {
             policies: vec![],
             renamed_from: None,
             comment: None,
+            label: None,
             query_set: None,
             model_methods: None,
             classes_from: None,

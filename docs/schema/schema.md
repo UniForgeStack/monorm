@@ -187,6 +187,7 @@ END;
 
 A model's table is the model name in lower case, or `@@map("name")`.
 `@@comment("...")` and `@@renamed_from("old_table")` set its comment and previous name.
+`@@label("Name")` sets a short human name for the admin (the model name in the menu and the page title); it changes no table.
 
 ### Unmanaged models
 
@@ -451,7 +452,8 @@ On SQLite a native enum is a text column with the same `CHECK` constraint, so on
 | `@db.*` | the SQL type (above) |
 | `@check("views >= 0")` | column check constraint |
 | `@generated(quantity * price)` | generated column (below) |
-| `@comment("...")` | column comment |
+| `@comment("...")` | column comment; the admin shows it as the help text of the field |
+| `@label("Name")` | a short human name of the field: the admin shows it as the column header and the field label; no effect on the table (one string, not empty, once per field) |
 | `@renamed_from("old")` | previous column name: the migration renames it instead of dropping |
 | `@deprecated` | the field leaves the model, the generated types and every query; its column stays in the table (see [Backward-compatible rollouts](#backward-compatible-rollouts)) |
 

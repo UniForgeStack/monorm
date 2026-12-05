@@ -2837,3 +2837,12 @@ fn an_enum_of_text_or_int_storage_creates_the_column_of_its_db_type() {
         }
     }
 }
+
+#[test]
+fn a_label_is_no_difference_between_two_states() {
+    use crate::dialect::Dialect::Postgres;
+    let (_, a) = compile_for("model User {\n  id Int @id\n  name String\n}\n", Postgres).unwrap();
+    let (_, b) = compile_for("model User {\n  id Int @id\n  name String @label(\"Full name\")\n  @@label(\"Member\")\n}\n", Postgres).unwrap();
+    assert!(logical::diff(&a.state, &b.state, &logical::Hints::default()).is_empty());
+    assert_eq!(a.state, b.state);
+}

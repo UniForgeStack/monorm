@@ -2929,3 +2929,27 @@ fn tables_that_differ_only_in_case_clash_and_two_plain_models_cannot_share_a_tab
     ]).err().unwrap();
     assert!(error.contains("orders.Order") && error.contains("orders.Line") && error.contains("both use the table `items`"), "{error}");
 }
+
+#[test]
+fn a_label_and_a_comment_reach_the_ir_of_a_field_and_a_model() {
+    let ir = ok("model Order {\n  id Int @id\n  ref String @label(\"Reference\") @comment(\"shown to the buyer\")\n  note String\n  @@label(\"Sales order\")\n  @@comment(\"one per checkout\")\n}\n");
+    let m = &ir.models[0];
+    assert_eq!((m.label.as_deref(), m.comment.as_deref()), (Some("Sales order"), Some("one per checkout")));
+    let by = |n: &str| m.fields.iter().find(|f| f.name == n).unwrap();
+    assert_eq!((by("ref").label.as_deref(), by("ref").comment.as_deref()), (Some("Reference"), Some("shown to the buyer")));
+    assert!(by("note").label.is_none() && by("note").comment.is_none());
+    let v = serde_json::to_value(&ir).unwrap();
+    assert!(v["models"][0]["fields"][2].get("label").is_none());
+}
+
+#[test]
+fn a_label_that_is_given_twice_or_blank_is_refused() {
+    let field = |attrs: &str| format!("model Order {{\n  id Int @id\n  ref String {attrs}\n}}\n");
+    let model = |attrs: &str| format!("model Order {{\n  id Int @id\n  {attrs}\n}}\n");
+    assert!(fails(&field("@label(\"A\") @label(\"B\")")).contains("@label is given twice"));
+    assert!(fails(&field("@label(\"  \")")).contains("not blank"));
+    assert!(fails(&field("@label(1)")).contains("takes a string"));
+    assert!(fails(&model("@@label(\"A\")\n  @@label(\"B\")")).contains("@@label is given twice"));
+    assert!(fails(&model("@@label(\"\")")).contains("not blank"));
+    assert!(fails(&model("@@label(1)")).contains("takes one string"));
+}

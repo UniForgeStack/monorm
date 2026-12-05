@@ -341,7 +341,7 @@ fn expression(pending: Option<&Pendings>, model: &str, context: Context, what: &
     }
 }
 
-const FIELD_ATTRS: &str = "@id, @unique, @default, @client_default, @map, @db.*, @check, @generated, @comment, @renamed_from, @deprecated";
+const FIELD_ATTRS: &str = "@id, @unique, @default, @client_default, @map, @db.*, @check, @generated, @comment, @label, @renamed_from, @deprecated";
 
 pub struct Lowering<'l> {
     /// Reads an imported file (path as written in the schema).
@@ -563,6 +563,14 @@ fn names_word(sql: &str, word: &str) -> bool {
     })
 }
 
+/// The text of a `@label` or `@@label`: a short name, so it is not blank.
+fn label_text(text: String, pos: super::syntax::Pos, what: &str, attr: &str) -> Result<String> {
+    if text.trim().is_empty() {
+        return err(pos, format!("{what}: {attr}(\"...\") needs a text that is not blank"));
+    }
+    Ok(text)
+}
+
 /// `enum Name { a b @map("B") ... @@map("db_name") @@storage(text) }`
 fn enum_block(e: &EnumDecl) -> Result<EnumIr> {
     let what = format!("enum {}", e.name);
@@ -735,6 +743,7 @@ fn model_fields(m: &ModelDecl, models: &HashMap<&str, &ModelDecl>, ctx: &Ctx<'_>
         policies: vec![],
         renamed_from: None,
         comment: None,
+        label: None,
         query_set: None,
         model_methods: None,
         classes_from: None,
@@ -753,6 +762,12 @@ fn model_fields(m: &ModelDecl, models: &HashMap<&str, &ModelDecl>, ctx: &Ctx<'_>
         match a.name.as_str() {
             "map" => ir.table = text(a)?,
             "comment" => ir.comment = Some(text(a)?),
+            "label" => {
+                if ir.label.is_some() {
+                    return err(a.pos, format!("{}: @@label is given twice", m.name));
+                }
+                ir.label = Some(label_text(text(a)?, a.pos, &m.name, "@@label")?);
+            }
             "renamed_from" => ir.renamed_from = Some(text(a)?),
             "protected_write" => return err(a.pos, format!("{}: @@protected_write was removed; use @@write_rules.protect(layer: app)", m.name)),
             "managed" => {
@@ -921,6 +936,7 @@ fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pending
         generated: None,
         renamed_from: None,
         comment: None,
+        label: None,
         requires: vec![],
         hints: BTreeMap::new(),
         nested: None,
@@ -1165,6 +1181,12 @@ fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pending
                 f.generated = Some(GeneratedIr { sql, stored });
             }
             "comment" => f.comment = Some(text(a)?),
+            "label" => {
+                if f.label.is_some() {
+                    return err(a.pos, format!("{what}: @label is given twice"));
+                }
+                f.label = Some(label_text(text(a)?, a.pos, &what, "@label")?);
+            }
             "map" => f.column = text(a)?,
             "renamed_from" => f.renamed_from = Some(text(a)?),
             "default" => {
@@ -2323,7 +2345,7 @@ fn model_block(m: &mut ModelIr, b: &Attr, pending: Option<&Pendings>) -> Result<
             n.finish()?;
             m.partition = Some(partition.ok_or_else(|| super::syntax::Error { pos: b.pos, msg: format!("{what}: give list:, range: or hash:") })?);
         }
-        "map" | "comment" | "renamed_from" | "managed" | "query_set" | "model_methods" | "materialized" | "depends_on" => {}
+        "map" | "comment" | "label" | "renamed_from" | "managed" | "query_set" | "model_methods" | "materialized" | "depends_on" => {}
         "index" => {
             extra_positional(1)?;
             let columns: Vec<IndexColumnIr> = keys(m, pending, b.pos, first, &what, false)?.into_iter().map(|(k, _)| k).collect();
@@ -2427,7 +2449,7 @@ fn model_block(m: &mut ModelIr, b: &Attr, pending: Option<&Pendings>) -> Result<
                 b.pos,
                 format!(
                     "{}: unknown attribute @@{other}; use @@map, @@index, @@unique, @@check, @@exclude, @@trigger, \
-                     @@comment or @@renamed_from",
+                     @@comment, @@label or @@renamed_from",
                     m.name
                 ),
             )

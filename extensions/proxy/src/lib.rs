@@ -221,6 +221,7 @@ pub fn lower_specs(ir: &mut SchemaIr, specs: &[ProxyModel]) -> Result<(), String
             let mut comparable = declared.clone();
             comparable.nullable = inherited.nullable;
             comparable.comment = inherited.comment.clone();
+            comparable.label = inherited.label.clone();
             comparable.hints = inherited.hints.clone();
             comparable.client_default = inherited.client_default.clone();
             comparable.enum_subset = inherited.enum_subset.clone();
@@ -300,6 +301,7 @@ pub fn lower_specs(ir: &mut SchemaIr, specs: &[ProxyModel]) -> Result<(), String
         }
         (model.name, model.app) = (placeholder.name.clone(), placeholder.app.clone());
         model.comment = placeholder.comment.clone();
+        model.label = placeholder.label.clone();
         model.indexes.clear(); model.constraints.clear(); model.triggers.clear(); model.renamed_from = None;
         // Relations retain logical targets; the physical schema resolves FKs to
         // owners below, avoiding references to nonexistent proxy tables.

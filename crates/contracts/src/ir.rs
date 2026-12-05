@@ -540,6 +540,9 @@ pub struct ModelIr {
     pub renamed_from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub comment: Option<String>,
+    /// `@@label("...")`: the short human name of the model. Apps read it; it changes no SQL.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub label: Option<String>,
     /// `@@query_set("Class")`: the class name only. Codegen finds the module.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub query_set: Option<String>,
@@ -708,6 +711,9 @@ pub struct FieldIr {
     pub renamed_from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub comment: Option<String>,
+    /// `@label("...")`: the short human name of the field. Apps read it; it changes no SQL.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub label: Option<String>,
     /// Extensions this column's type needs.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub requires: Vec<String>,
@@ -863,6 +869,7 @@ impl FieldIr {
             generated: None,
             renamed_from: None,
             comment: None,
+            label: None,
             requires: vec![],
             hints: Default::default(),
             nested: None,

@@ -99,6 +99,7 @@ Fields are `name Type @attr...` with no colon. `Type?` is nullable, as before.
 | `@column("db_name")` | `@map("db_name")` | native |
 | `@check("views >= 0")` | `@check("views >= 0")` | ours |
 | `@comment("...")` | `@comment("...")` | ours |
+| `@label("Name")` | `@label("Name")` | ours: a short human name for the admin; one string, not empty, once per field; no database effect |
 | `@renamed_from("old")` | `@renamed_from("old")` | ours |
 | (none: the column is dropped with the field) | `@deprecated` | ours |
 
@@ -168,6 +169,7 @@ already does.
 | `@@exclude([...], where: "...")` | same | ours |
 | `@@trigger(name, when: before, operation: [update_of(a)], level: row, condition: any_change(a), func: f, args: [...])`; also `referencing(old: o, new: n)` (right after the name), `deferrable:`, `declare:`, `skippable:` | same, on one line | ours |
 | `@@comment("...")`, `@@renamed_from("old")` | same | ours |
+| `@@label("Name")` | same | ours: a short human name of the model for the admin; one string, not empty, once per model; no database effect |
 
 ## The blog example
 
