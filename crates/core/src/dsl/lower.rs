@@ -581,6 +581,7 @@ fn enum_block(e: &EnumDecl) -> Result<EnumIr> {
         storage: EnumStorage::Native,
         values: vec![],
         comment: None,
+        label: None,
     };
     for a in &e.blocks {
         let one = || -> Result<&Value> {
@@ -592,6 +593,12 @@ fn enum_block(e: &EnumDecl) -> Result<EnumIr> {
         match (a.name.as_str(), one()?) {
             ("map", Value::Str(s)) => out.db_name = s.clone(),
             ("comment", Value::Str(s)) => out.comment = Some(s.clone()),
+            ("label", Value::Str(s)) => {
+                if out.label.is_some() {
+                    return err(a.pos, format!("{what}: @@label is given twice"));
+                }
+                out.label = Some(label_text(s.clone(), a.pos, &what, "@@label")?);
+            }
             ("storage", v) => {
                 out.storage = match name_of(a.pos, v, &what)?.as_str() {
                     "native" => EnumStorage::Native,
@@ -600,8 +607,8 @@ fn enum_block(e: &EnumDecl) -> Result<EnumIr> {
                     o => return err(a.pos, format!("{what}: @@storage is native, text or int, not {o}")),
                 }
             }
-            ("map" | "comment", _) => return err(a.pos, format!("{what}: @@{}(\"...\") takes a string", a.name)),
-            (o, _) => return err(a.pos, format!("{what}: unknown attribute @@{o}; use @@map, @@storage or @@comment")),
+            ("map" | "comment" | "label", _) => return err(a.pos, format!("{what}: @@{}(\"...\") takes a string", a.name)),
+            (o, _) => return err(a.pos, format!("{what}: unknown attribute @@{o}; use @@map, @@storage, @@comment or @@label")),
         }
     }
     if e.values.is_empty() {
@@ -613,7 +620,8 @@ fn enum_block(e: &EnumDecl) -> Result<EnumIr> {
         if !seen_names.insert(name.as_str()) {
             return err(*pos, format!("{what}: {name} is declared twice"));
         }
-        let mut label: Option<String> = None;
+        let mut stored: Option<String> = None;
+        let mut member_label: Option<String> = None;
         let mut number: Option<i64> = None;
         for a in attrs {
             let v = match a.args.positional.as_slice() {
@@ -621,7 +629,13 @@ fn enum_block(e: &EnumDecl) -> Result<EnumIr> {
                 _ => return err(a.pos, format!("{what}.{name}: @{} takes one argument", a.name)),
             };
             match (a.name.as_str(), v) {
-                ("map", Value::Str(s)) => label = Some(s.clone()),
+                ("map", Value::Str(s)) => stored = Some(s.clone()),
+                ("label", Value::Str(s)) => {
+                    if member_label.is_some() {
+                        return err(a.pos, format!("{what}.{name}: @label is given twice"));
+                    }
+                    member_label = Some(label_text(s.clone(), a.pos, &format!("{what}.{name}"), "@label")?);
+                }
                 ("value", Value::Num(n)) => {
                     number = Some(n.parse().map_err(|_| super::syntax::Error {
                         pos: a.pos,
@@ -629,13 +643,14 @@ fn enum_block(e: &EnumDecl) -> Result<EnumIr> {
                     })?)
                 }
                 ("map", _) => return err(a.pos, format!("{what}.{name}: @map takes a string")),
+                ("label", _) => return err(a.pos, format!("{what}.{name}: @label takes a string")),
                 ("value", _) => return err(a.pos, format!("{what}.{name}: @value takes an integer")),
-                (o, _) => return err(a.pos, format!("{what}.{name}: unknown attribute @{o}; use @map or @value")),
+                (o, _) => return err(a.pos, format!("{what}.{name}: unknown attribute @{o}; use @map, @label or @value")),
             }
         }
         let value = match out.storage {
             EnumStorage::Int => {
-                if label.is_some() {
+                if stored.is_some() {
                     return err(*pos, format!("{what}.{name}: an int enum stores @value(n), not @map"));
                 }
                 match number {
@@ -647,13 +662,13 @@ fn enum_block(e: &EnumDecl) -> Result<EnumIr> {
                 if number.is_some() {
                     return err(*pos, format!("{what}.{name}: @value(n) is for @@storage(int); use @map(\"...\")"));
                 }
-                serde_json::Value::String(label.unwrap_or_else(|| name.clone()))
+                serde_json::Value::String(stored.unwrap_or_else(|| name.clone()))
             }
         };
         if !seen_values.insert(value.to_string()) {
             return err(*pos, format!("{what}: two values are stored as {value}"));
         }
-        out.values.push(EnumValueIr { name: name.clone(), value });
+        out.values.push(EnumValueIr { name: name.clone(), value, label: member_label });
     }
     Ok(out)
 }

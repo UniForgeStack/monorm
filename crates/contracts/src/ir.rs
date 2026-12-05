@@ -115,6 +115,9 @@ pub struct EnumValueIr {
     pub name: String,
     /// What the database stores: the label (`native`, `text`) or an integer (`int`).
     pub value: serde_json::Value,
+    /// `@label("...")`: the short human name of the member. Apps read it; it changes no SQL.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub label: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
@@ -130,6 +133,9 @@ pub struct EnumIr {
     pub values: Vec<EnumValueIr>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub comment: Option<String>,
+    /// `@@label("...")`: the short human name of the enum. Apps read it; it changes no SQL.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub label: Option<String>,
 }
 
 /// How the values of a nested type are stored.

@@ -170,6 +170,7 @@ already does.
 | `@@trigger(name, when: before, operation: [update_of(a)], level: row, condition: any_change(a), func: f, args: [...])`; also `referencing(old: o, new: n)` (right after the name), `deferrable:`, `declare:`, `skippable:` | same, on one line | ours |
 | `@@comment("...")`, `@@renamed_from("old")` | same | ours |
 | `@@label("Name")` | same | ours: a short human name of the model for the admin; one string, not empty, once per model; no database effect |
+| `@label("Name")` on an enum member, `@@label("Name")` on an enum | same | ours: a short human name of the member or the enum for the admin and the generated models; one string, not empty, once each; no database effect. `@comment` on a member is not accepted; `@@comment` on an enum is |
 
 ## The blog example
 

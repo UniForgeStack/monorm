@@ -7,7 +7,7 @@ fn physical_enum_values_remain_representable_and_warnings_aggregate_without_valu
     let mut field = FieldIr::plain("status", ColType::String);
     field.enum_idx = Some(0); field.enum_name = Some("Status".into());
     let enumeration = EnumIr { name: "Status".into(), app: String::new(), db_name: "status".into(), storage: EnumStorage::Text,
-        values: vec![EnumValueIr { name: "ACTIVE".into(), value: json!("active") }, EnumValueIr { name: "OLD".into(), value: json!("old-private-value") }], comment: None };
+        values: vec![EnumValueIr { name: "ACTIVE".into(), value: json!("active"), label: None }, EnumValueIr { name: "OLD".into(), value: json!("old-private-value"), label: None }], comment: None, label: None };
     let check = ResultCheck { model: "Active".into(), field: "status".into(), non_null: true, allowed: Some(vec!["ACTIVE".into()]), code: "acme.shape".into() };
     let prepared = prepare("Active", &[field], &[enumeration], &[&check]).unwrap().unwrap();
     let contract = &prepared.fields[0];

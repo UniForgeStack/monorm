@@ -426,6 +426,8 @@ database and are kept to the enum's values by a `CHECK` constraint named
 `<table>_<column>_enum_check`. Integer enums give each value with `@value(n)` (there is
 no implicit numbering, so reordering the schema never changes stored data).
 
+`@label("Name")` on a member and `@@label("Name")` on the enum give a short human name (one string, not empty, once each); they change no type, no `CHECK` and no migration. The admin shows the member label wherever it shows the value; the stored value and the member name stay the same in every write and filter. `generate` writes the labels, and `@@comment`, as the docstring of the class and of each member (Python) and as the JSDoc of the type and of each member (TypeScript).
+
 In Python each enum is a class of the generated module: a `StrEnum` whose values are the
 stored labels, or an `IntEnum`. Columns read back as members (`profile.role is
 Role.member`); writes and filters take members or the stored values (`"admin"`, `3`).

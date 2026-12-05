@@ -211,6 +211,11 @@ pub fn normalize(ir: &SchemaIr) -> Result<State, String> {
     for model in &mut models { if let Some(m) = model.as_object_mut() { tag_model(m, dialect); } }
     sort_by_name(&mut models);
     let mut enums = take_list(&mut top, "enums");
+    // A label changes no SQL, on the enum or on a member.
+    for e in enums.iter_mut().filter_map(Value::as_object_mut) {
+        e.remove("label");
+        for v in e.get_mut("values").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) { v.remove("label"); }
+    }
     sort_by_name(&mut enums);
     let mut extensions = take_list(&mut top, "extensions");
     sort_by_name(&mut extensions);
