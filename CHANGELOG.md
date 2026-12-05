@@ -4,6 +4,8 @@ All notable changes are listed here, in the [Keep a Changelog](https://keepachan
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-05
+
 - Nested types and relation fields accept display labels in the schema. The admin uses them for nested columns and form fields, foreign keys and inlines. App settings accept `title` for sidebar groups. Generated history models and the fields that extensions add supply default titles; a field that you declare keeps its own name. Generated Python and TypeScript types carry the applicable labels as documentation. Display labels leave the database and migration state unchanged.
 
 - Admin: home count cards. A resource with `count=True` (`count: true` in TypeScript, off by default) shows a card with the row count of its table on the home page: the planner estimate with "≈" on PostgreSQL, an exact `count(*)` on SQLite. The number ignores `queryset`, scope, row-level security and soft-deleted rows. `GET /admin/api/resources` carries all cards in one `counts` field, without a card for a resource that the user cannot view. Breaking: none.

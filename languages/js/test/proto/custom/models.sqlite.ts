@@ -49,8 +49,8 @@ const SCHEMA: SchemaIR = {
   ],
   "packages":{
    "monorm.proto":{
-    "version":"0.1.6",
-    "manifest_hash":"493cfe731c34dab68a5a719826ef0dfa2aa9d477071388f556293ae283989346",
+    "version":"0.1.7",
+    "manifest_hash":"9abdb60c448033cc1400b6697c0dceff10e9afc2fd3f5f8f5aa3ac8292c91cde",
     "passes":["monorm.proto.fields"],
     "attributes":["proto.message"],
     "languages":["python","typescript"],

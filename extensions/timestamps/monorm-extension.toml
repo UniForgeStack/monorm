@@ -1,5 +1,5 @@
 id = "monorm.timestamps"
-version = "0.1.6"
+version = "0.1.7"
 abi = "0.2"
 library = "monorm_timestamps"
 schema_contract = "5.4"
