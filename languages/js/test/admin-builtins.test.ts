@@ -119,3 +119,19 @@ for (const provider of PROVIDERS) {
     assert.equal((await client.post(`${API}/resources/auth.User`, { json: { set: { username: "bob" } } })).status, 403);
   }));
 }
+
+for (const provider of PROVIDERS) {
+  test(`a request that searches, sorts or filters by the password hash never reaches it (${provider})`, () => world(provider, async ({ site, db, models }) => {
+    const client = site.testClient(db, { user: SU });
+    const user = await models["User"].objects.using(db).filter(models["User"].username.eq("ann")).first();
+    const hashText = String(user.password);
+    for (const query of ["sort=password", "sort=-password", `f.password=${hashText}`, "f.password:contains=pbkdf2", `q=${hashText}`]) {
+      const reply = await client.get(`${API}/resources/auth.User?${query}`);
+      assert.ok(!reply.text.includes(hashText), `${query}: ${reply.text}`);
+      assert.ok([400, 422].includes(reply.status) || !reply.text.includes("ann"), `${query}: ${reply.status} ${reply.text}`);
+    }
+    const exported = await client.get(`${API}/export/auth.User`);
+    assert.equal(exported.status, 200, exported.text);
+    assert.ok(exported.text.includes("ann") && !exported.text.replaceAll("set_password", "").includes("password") && !exported.text.includes(hashText));
+  }));
+}

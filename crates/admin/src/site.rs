@@ -1411,7 +1411,7 @@ fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Stra
     let mut columns = match &list.columns {
         Some(names) if names.is_empty() => return invalid_in(&name, "\u{1}list.columns\u{2} is empty".to_string()),
         Some(names) => names.iter().map(|n| extra(n).map_or_else(|| column(schema, idx, n), Ok)).collect::<Result<Vec<_>, _>>()?,
-        None => model.ir.fields.iter().filter(|f| listable(f) && !is_secret(schema, idx, &f.name)).map(|f| column(schema, idx, &f.name)).collect::<Result<Vec<_>, _>>()?,
+        None => default_columns(schema, idx)?,
     };
     for e in &extras.columns {
         if !columns.iter().any(|c| c.label == e.label) {
@@ -1461,7 +1461,7 @@ fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Stra
         key_positions.push(columns.iter().position(|o| o.label == c.label).ok_or_else(|| Fault::new(code::UNKNOWN_FIELD, format!("{name}: the key field {:?} is not a column", k.name)))?);
         key_columns.push(c);
     }
-    let mut detail = model.ir.fields.iter().filter(|f| listable(f) && !is_secret(schema, idx, &f.name)).map(|f| column(schema, idx, &f.name)).collect::<Result<Vec<_>, _>>()?;
+    let mut detail = default_columns(schema, idx)?;
     if !config.views.is_empty() && !config.host_behavior {
         return invalid_in(&name, "views needs \u{1}host_behavior\u{2}: the host converts a view field and writes it".to_string());
     }
@@ -1729,12 +1729,17 @@ fn listable(f: &monorm_core::ir::FieldIr) -> bool {
     f.generated.is_none()
 }
 
-/// The password hash field of the user model: the model with to-many `roles` and `permissions` through join models and a string `password`.
+/// The columns of a list and a detail page with no `columns` option: every listable field but a secret.
+fn default_columns(schema: &Schema, idx: usize) -> Result<Vec<Column>, Fault> {
+    schema.model(idx).ir.fields.iter().filter(|f| listable(f) && !is_secret(schema, idx, &f.name)).map(|f| column(schema, idx, &f.name)).collect()
+}
+
+/// The password hash field of the user model of the installed `auth` app: the `password` field of `auth.User`.
 /// No page, form, search, filter or write ever reaches it; a person sets the password with the `set_password` action.
+/// A user model of another app is not detected: name `list.columns` and the form fields to keep its hash out.
 pub(crate) fn secret_field(schema: &Schema, idx: usize) -> Option<&monorm_core::ir::FieldIr> {
     let m = schema.model(idx);
-    let many = |n: &str| matches!(m.relation(n), Ok((r, _)) if r.kind == RelKind::Many && r.through.is_some());
-    if !many("roles") || !many("permissions") {
+    if m.ir.app != "auth" || m.ir.name != "User" {
         return None;
     }
     m.ir.fields.iter().find(|f| f.name == "password" && f.ty == ColType::String && !f.array)

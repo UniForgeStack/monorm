@@ -1,0 +1,51 @@
+app settings {
+  label = "auth"
+}
+
+model User {
+  id           Int          @id @default(autoincrement())
+  username     String       @unique
+  password     String
+  is_active    Boolean      @default(true)
+  is_superuser Boolean      @default(false)
+  roles        Role[]       @relation(through: UserRole)
+  permissions  Permission[] @relation(through: UserPermission)
+}
+
+model Role {
+  id          Int          @id @default(autoincrement())
+  name        String       @unique
+  permissions Permission[] @relation(through: RolePermission)
+}
+
+model Permission {
+  id       Int    @id @default(autoincrement())
+  label    String
+  codename String
+  name     String
+  @@unique([label, codename])
+}
+
+model RolePermission {
+  id            Int        @id @default(autoincrement())
+  role_id       Int
+  permission_id Int
+  role          Role       @relation(fields: [role_id], references: [id], onDelete: Cascade)
+  permission    Permission @relation(fields: [permission_id], references: [id], onDelete: Cascade)
+}
+
+model UserRole {
+  id      Int  @id @default(autoincrement())
+  user_id Int
+  role_id Int
+  user    User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  role    Role @relation(fields: [role_id], references: [id], onDelete: Cascade)
+}
+
+model UserPermission {
+  id            Int        @id @default(autoincrement())
+  user_id       Int
+  permission_id Int
+  user          User       @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  permission    Permission @relation(fields: [permission_id], references: [id], onDelete: Cascade)
+}

@@ -71,6 +71,8 @@ See [Start the admin](#start-the-admin) for every setting.
 `admin init` registers every concrete model of the schema app and of the installed apps, and each resource allows all four operations (`read`, `create`, `update` and `delete`).
 The one config is `User` of the auth app: it has `set_password` on, and it has no create, because `create_user` makes users.
 The user page never shows, lists, searches or accepts the password hash; a new password goes through the `set_password` action.
+The admin finds the hash by the identity of the model: the `password` field of `User` in the installed `auth` app.
+A user model of another app is not found this way: name its columns with `list.columns` and the fields of its form, and leave the hash out.
 Add `allow: ["read"]` to a `register` config to make a resource read-only.
 The server needs the variable `MONORM_ADMIN_SECRET` to sign sessions (see [`MONORM_ADMIN_SECRET`](#monorm_admin_secret)).
 A login needs an active user with a valid password: the login creates the session.

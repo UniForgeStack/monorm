@@ -1068,7 +1068,7 @@ fn unmanaged_check(dir: &Path, url: &str, provider: &str) {
     assert_eq!(same.status.code(), Some(0), "{}", text(&same.stdout));
     assert!(text(&same.stdout).contains("The unmanaged models match the database."), "{}", text(&same.stdout));
     // a table that is gone is one warning for the table
-    let lonely = format!("model Order {{\n  id Int @id\n  @@map(\"order_gone\")\n  @@managed(false)\n}}\n");
+    let lonely = "model Order {\n  id Int @id\n  @@map(\"order_gone\")\n  @@managed(false)\n}\n".to_string();
     std::fs::write(dir.join("gone.prisma"), lonely).unwrap();
     let gone = check("gone.prisma", &[]);
     assert!(text(&gone.stdout).contains("warning: Order (order_gone): table: the schema has order_gone, the database has no such table"), "{}", text(&gone.stdout));
@@ -1282,18 +1282,15 @@ fn a_changed_setting_is_a_refresh_that_migrate_prints_and_drift_reports() {
 /// A table that plain SQL made, the way Django makes a `choices` column; an enum with a `@db.*` type must match it.
 fn enum_storage_drift(dir: &Path, url: &str, provider: &str) {
     std::fs::write(dir.join("monorm.toml"), format!("[database]\nprovider = \"{provider}\"\n")).unwrap();
-    let schema = format!(
-        "enum Tier {{\n  free\n  paid\n  @@storage(text)\n}}\n\nenum Level {{\n  low @value(1)\n  high @value(10)\n  @@storage(int)\n}}\n\n\
-         model Ticket {{\n  id Int @id\n  tier Tier @db.VarChar(16)\n  level Level @db.SmallInt\n  rank Level @db.BigInt\n  note Tier @db.Text\n\n  @@managed(false)\n}}\n"
-    );
+    let schema = "enum Tier {\n  free\n  paid\n  @@storage(text)\n}\n\nenum Level {\n  low @value(1)\n  high @value(10)\n  @@storage(int)\n}\n\n\
+         model Ticket {\n  id Int @id\n  tier Tier @db.VarChar(16)\n  level Level @db.SmallInt\n  rank Level @db.BigInt\n  note Tier @db.Text\n\n  @@managed(false)\n}\n"
+    .to_string();
     std::fs::write(dir.join("schema.prisma"), &schema).unwrap();
     std::fs::write(dir.join("plain.prisma"), schema.replace("@db.VarChar(16)", "").replace("@db.SmallInt", "")).unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(monorm_engine::db::connect(url, 1)).unwrap();
     runtime
-        .block_on(db.batch(format!(
-            "CREATE TABLE ticket (id integer PRIMARY KEY, tier varchar(16) NOT NULL, level smallint NOT NULL, rank bigint NOT NULL, note text NOT NULL)"
-        )))
+        .block_on(db.batch("CREATE TABLE ticket (id integer PRIMARY KEY, tier varchar(16) NOT NULL, level smallint NOT NULL, rank bigint NOT NULL, note text NOT NULL)".into()))
         .unwrap();
     let check = |schema: &str| monorm(dir, &["--url", url, "--schema", schema, "drift", "--unmanaged", "--strict"]);
     let same = check("schema.prisma");

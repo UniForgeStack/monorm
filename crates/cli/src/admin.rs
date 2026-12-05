@@ -178,6 +178,8 @@ fn history(request: &Request, lang: Lang) -> Option<String> {
     fn first_file(dir: &Path) -> Option<PathBuf> {
         for entry in std::fs::read_dir(dir).ok()?.flatten() {
             let path = entry.path();
+            // `.gitkeep` and `.DS_Store` keep a folder, not a history.
+            if entry.file_name().to_string_lossy().starts_with('.') { continue; }
             if path.is_dir() { if let Some(found) = first_file(&path) { return Some(found); } } else { return Some(path); }
         }
         None
@@ -190,7 +192,8 @@ fn history(request: &Request, lang: Lang) -> Option<String> {
             let named = request.models.map(|m| m.replace('.', "/"));
             [named, Some("models".to_owned()), Some(generated_module(request.schema, true).replace('.', "/"))].into_iter().flatten().map(|m| PathBuf::from(format!("{m}.py"))).collect()
         }
-        Lang::TypeScript => request.models.map(|m| PathBuf::from(m.strip_suffix(".js").unwrap_or(m)).with_extension("ts")).into_iter().collect(),
+        // Without `--models`, `generate typescript` writes the module beside the schema file.
+        Lang::TypeScript => vec![request.models.map_or_else(|| request.schema.with_extension("ts"), |m| PathBuf::from(m.strip_suffix(".js").unwrap_or(m)).with_extension("ts"))],
     };
     candidates.into_iter().find(|c| c.is_file()).map(|c| format!("the generated module `{}`", c.display()))
 }
@@ -280,6 +283,10 @@ fn generated_module(schema: &Path, app_module: bool) -> String {
     parts.join(".")
 }
 
+fn ts_set_password(r: &Reg) -> &'static str {
+    if r.set_password { ", { setPassword: true }" } else { "" }
+}
+
 fn module_text(lang: Lang, request: &Request, source: &str, regs: &[Reg], app_module: bool) -> String {
     let spec = if Path::new(source).is_absolute() { source.to_owned() } else { format!("./{source}") };
     // `from` module -> the names it gives, each `Model` or `Model as alias`.
@@ -310,7 +317,7 @@ fn module_text(lang: Lang, request: &Request, source: &str, regs: &[Reg], app_mo
             let mut out = format!("import {{ fileURLToPath }} from \"node:url\";\nimport {{ load }} from \"monorm\";\nimport {{ Admin }} from \"monorm/admin\";\n\nconst models = load(fileURLToPath(new URL(\"{spec}\", import.meta.url)));\nexport const admin = new Admin();\n");
             for r in regs {
                 let model = if r.own && r.alias.is_none() { format!("models.{}", r.model) } else { format!("models[\"{}.{}\"]", r.label, r.model) };
-                let config = if r.set_password { ", { setPassword: true }" } else { "" };
+                let config = ts_set_password(r);
                 out.push_str(&format!("admin.register({model}{config});\n"));
             }
             out
@@ -321,7 +328,7 @@ fn module_text(lang: Lang, request: &Request, source: &str, regs: &[Reg], app_mo
             let lines: String = imports.iter().map(|(from, names)| format!("import {{ {} }} from \"{from}\";\n", names.join(", "))).collect();
             let mut out = format!("import {{ Admin }} from \"monorm/admin\";\n{lines}\nexport const admin = new Admin();\n");
             for r in regs {
-                let config = if r.set_password { ", { setPassword: true }" } else { "" };
+                let config = ts_set_password(r);
                 out.push_str(&format!("admin.register({}{config});\n", r.name()));
             }
             out

@@ -1,5 +1,6 @@
 """`monorm admin init` in a project directory, and the copies of the `app:admin` schema."""
 
+import json
 from pathlib import Path
 
 from monorm.__main__ import main as cli
@@ -67,8 +68,6 @@ def test_admin_init_without_apps_writes_the_apps_table_in_each_settings_file(tmp
     (root / "package.json").write_text('{\n  "name": "x",\n  "monorm": {\n    "url_env": "X"\n  }\n}\n')
     monkeypatch.chdir(root)
     assert cli(["admin", "init"]) == 0
-    import json
-
     value = json.loads((root / "package.json").read_text())["monorm"]
     assert value["apps"] == {"main": "schema.prisma", "auth": "app:monorm-auth", "admin": "app:monorm-admin"}
     assert value["admin"] == {"app": "admin:admin"}

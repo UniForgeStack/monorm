@@ -5,6 +5,8 @@ use monorm_core::ir::SchemaIr;
 
 pub const ADMIN: &str = "import \"app:monorm-admin\"\n";
 pub const SHOP: &str = "import \"app:monorm-shop\"\n";
+/// The auth app of `auth_hash.prisma`: its `User` has the password hash, as the installed auth app has.
+pub const AUTH_APP: &str = "import \"app:monorm-authpw\"\n";
 pub const ADMIN_AUTH: &str = "import \"app:monorm-admin\"\nimport \"app:monorm-auth\"\n";
 
 /// The keys of the `[database]` table that a test project sets.
@@ -17,7 +19,7 @@ pub fn compile(source: &str, database: &str) -> Result<SchemaIr, String> {
     use monorm_core::settings::{AppEntry, AppSource};
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let packages = [("monorm-admin", "admin", root.join("../../apps/admin/schema.prisma")), ("monorm-auth", "auth", root.join("tests/common/auth.prisma")), ("monorm-shop", "shop", root.join("tests/common/shop.prisma"))];
+    let packages = [("monorm-admin", "admin", root.join("../../apps/admin/schema.prisma")), ("monorm-auth", "auth", root.join("tests/common/auth.prisma")), ("monorm-shop", "shop", root.join("tests/common/shop.prisma")), ("monorm-authpw", "auth", root.join("tests/common/auth_hash.prisma"))];
     let mut body = String::new();
     let mut apps = vec![];
     for line in source.lines() {

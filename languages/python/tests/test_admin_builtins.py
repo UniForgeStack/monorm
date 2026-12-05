@@ -96,3 +96,17 @@ async def test_the_user_page_never_shows_lists_or_accepts_the_password_hash(worl
     assert (await models["auth.User"].objects.using(db).filter(models["auth.User"].id == user.id).first()).password == hash_text
     # No form carries the hash a new user needs, so the user page cannot create.
     assert (await client.post(f"{API}/resources/auth.User", json={"set": {"username": "bob"}})).status == 403
+
+
+async def test_a_request_that_searches_sorts_or_filters_by_the_password_hash_never_reaches_it(world):
+    site, db, models = world
+    client = site.test_client(db, user=SU)
+    user = await models["auth.User"].objects.using(db).filter(models["auth.User"].username == "ann").first()
+    hash_text = user.password
+    for query in ("sort=password", "sort=-password", f"f.password={hash_text}", "f.password:contains=pbkdf2", f"q={hash_text}"):
+        reply = await client.get(f"{API}/resources/auth.User?{query}")
+        assert hash_text not in reply.text, f"{query}: {reply.text}"
+        assert reply.status in (400, 422) or "ann" not in reply.text, f"{query}: {reply.status} {reply.text}"
+    exported = await client.get(f"{API}/export/auth.User")
+    assert exported.status == 200, exported.text
+    assert "ann" in exported.text and "password" not in exported.text.replace("set_password", "") and hash_text not in exported.text
