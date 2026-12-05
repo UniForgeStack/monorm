@@ -22,6 +22,26 @@ models and use them for queries and writes while Django continues to migrate the
 tables. Run Django migrations first when a managed monorm table has a foreign
 key to a Django table.
 
+### What pull writes for an unmanaged model
+
+`pull --unmanaged` writes the models as the database shows them, with no argument that only DDL reads.
+An unmanaged model has no `@relation(map:, deferrable:)` name, no constraint name and no index name, because `drift` never compares them.
+It keeps `onDelete`, `onUpdate`, and the index arguments that change the index (`unique`, `type`, `where`, `include`, `with`).
+A managed model keeps every name and argument.
+
+- A check on one column becomes a `@check(...)` on that field.
+  A check on more than one column becomes a `@@check` with no name.
+- A text or int column with a one-column check `col IN (...)` or `col = ANY (ARRAY[...])` becomes an enum.
+  The enum has `@@storage(text)` or `@@storage(int)`, and the field has the `@db.*` type of the column.
+  The enum name is the model name and the field name in PascalCase (`BlogPostStatus`).
+  Member names come from the values; a value that is no valid name gets `@map` (text) or `@value` (int, `V10`, `VMinus1`).
+  The enum carries the constraint, so pull writes no separate check for it.
+- A column that is a key, a foreign key, an array or a generated column stays `String` or `Int`.
+
+Limit: the database has no record of the Django `choices` of a field.
+A column with `choices` and no check constraint pulls as `String` or `Int`.
+Edit the enum into the schema by hand to get one; `drift --unmanaged --strict` stays clean.
+
 Run `python -m monorm drift --unmanaged` to compare the unmanaged models with the live tables.
 It checks the columns, their types, their nullability and the foreign keys.
 It prints one `warning:` line for each model column that the table lacks or that differs, and for a missing table.

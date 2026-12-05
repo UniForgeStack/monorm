@@ -349,7 +349,8 @@ Where the mapping above leaves something open:
   and `Integer` range. A `Char(n)` column pads a shorter value, so with `@db.Char(n)`
   (`@db.Char` alone means 1) every value must have exactly `n` characters.
   The DDL, `drift` and the read use that type. SQLite accepts the names and ignores them.
-  A `@db.BigInt` field reads as a `bigint` in TypeScript.
+  An int enum field reads as the enum's number in TypeScript on every width, `@db.BigInt` too.
+  A `@value` outside ±(2^53 − 1) fails at build, because a TypeScript number holds only that range exactly.
   In `@check`, an int enum compares with an int literal and a text enum with a text
   literal, through the stored value (`level == 10`, `tier == "free"`).
 * `Type[]` on a scalar type is an array column (Prisma's scalar lists), `text[]` for
