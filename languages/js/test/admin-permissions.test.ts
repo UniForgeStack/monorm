@@ -245,4 +245,15 @@ for (const provider of PROVIDERS) {
     unsynced.register(models["Role"]);
     await assert.rejects(unsynced.seedRoles(db), (e: Error) => e instanceof AdminConfigError && e.message.includes("sync-permissions"));
   }));
+
+  test(`a user without the view permission gets no home count card (${provider})`, () => world(provider, async ({ registry, db, models }) => {
+    const counted = new Admin(registry);
+    counted.register(models["Role"], { count: true });
+    counted.register(models["Permission"], { count: true, allow: ["read"] });
+    await counted.syncPermissions(db);
+    const ann = await grant(db, models, "ann", ["admin.access", "auth.read_role"]);
+    const bob = await grant(db, models, "bob", ["admin.access"]);
+    assert.deepEqual(Object.keys((await counted.testClient(db, { user: { key: ann } }).get(LIST)).json().counts).sort(), ["auth.Role"]);
+    assert.deepEqual((await counted.testClient(db, { user: { key: bob } }).get(LIST)).json().counts, {});
+  }));
 }

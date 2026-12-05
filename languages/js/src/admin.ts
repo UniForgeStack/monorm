@@ -902,6 +902,7 @@ export class Admin {
       ...(config.actions === undefined ? {} : { actions: actionsJson(model, cls, config.actions, (d) => this.#fnEntry(fns, d.fn, top, () => actionFunction(cls, config, d, this.#inlineModels()), true)) }),
       ...(config.setPassword === undefined ? {} : { set_password: config.setPassword }),
       ...(config.bulkDelete === undefined ? {} : { bulk_delete: config.bulkDelete }),
+      ...(config.count === undefined ? {} : { count: config.count }),
       ...(config.inlines === undefined ? {} : { inlines: inlineDefs(model, config.inlines).map((d) => this.#inlineJson(model, d, registry, fns)) }),
     };
   }

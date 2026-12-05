@@ -892,6 +892,8 @@ class Admin:
             resource["set_password"] = config["set_password"]
         if "bulk_delete" in config:
             resource["bulk_delete"] = config["bulk_delete"]
+        if "count" in config:
+            resource["count"] = config["count"]
         raw: dict[str, Any] = dict(config)
         for key in ("title", "group", "icon", "allow", "perms", "label", "field_permissions"):
             if key in raw:

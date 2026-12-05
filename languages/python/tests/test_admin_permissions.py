@@ -233,3 +233,15 @@ async def test_a_pattern_that_matches_nothing_and_a_missing_sync_are_errors(worl
     unsynced.register(models["auth.Role"])
     with pytest.raises(admin.AdminConfigError, match="sync-permissions"):
         await unsynced.seed_roles(db)
+
+
+async def test_a_user_without_the_view_permission_gets_no_home_count_card(world):
+    site, db, models = world
+    counted = admin.Admin(site._registry)
+    counted.register(models["auth.Role"], {"count": True})
+    counted.register(models["auth.Permission"], {"count": True, "allow": ["read"]})
+    await counted.sync_permissions(db)
+    ann = await grant(db, models, "ann", ["admin.access", "auth.read_role"])
+    bob = await grant(db, models, "bob", ["admin.access"])
+    assert sorted((await counted.test_client(db, user={"key": ann}).get(LIST)).json()["counts"]) == ["auth.Role"]
+    assert (await counted.test_client(db, user={"key": bob}).get(LIST)).json()["counts"] == {}
