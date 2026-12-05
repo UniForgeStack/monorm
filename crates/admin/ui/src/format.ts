@@ -22,6 +22,9 @@ export function dateTime(value: string, zone: Zone): string {
 /** The text of an enum value: its `@label`, else the value as it is. */
 export const choiceTitle = (column: { choice_titles?: Record<string, string> }, value: string): string => column.choice_titles?.[value] ?? value;
 
+/** The note of an enum value (its `@comment`), for a tooltip: undefined when it has none. */
+export const choiceHelp = (column: { choice_help?: Record<string, string> }, value: string): string | undefined => column.choice_help?.[value];
+
 /** One cell as text. A `Date` (no time of day) has no zone and shows as the server gave it. */
 export function cell(value: unknown, column: Column, zone: Zone): string {
   if (value === null || value === undefined) return "";

@@ -78,13 +78,13 @@ test("generated enums carry label and comment as docstrings", (t) => {
     [
       "enum Grade {",
       '  fair @label("Fair play")',
-      "  foul",
+      '  foul @comment("A foul.")',
       "  @@storage(text)",
       '  @@label("Verdict")',
       '  @@comment("How the match went.")',
       "}",
       "enum Rank {",
-      '  low  @value(1) @label("Low */ rank")',
+      '  low  @value(1) @label("Low */ rank") @comment("Rank one")',
       "  high @value(300)",
       "  @@storage(int)",
       "}",
@@ -97,8 +97,8 @@ test("generated enums carry label and comment as docstrings", (t) => {
     ].join("\n"),
   );
   const generated = native().generateTypescript(schema);
-  assert.ok(generated.includes('/**\n * Verdict\n *\n * How the match went.\n */\nexport const Grade = {\n  /**\n   * Fair play\n   */\n  fair: "fair",\n  foul: "foul",\n} as const;'));
-  assert.ok(generated.includes("export const Rank = {\n  /**\n   * Low *\\/ rank\n   */\n  low: 1,\n  high: 300,\n} as const;"));
+  assert.ok(generated.includes('/**\n * Verdict\n *\n * How the match went.\n */\nexport const Grade = {\n  /**\n   * Fair play\n   */\n  fair: "fair",\n  /**\n   * A foul.\n   */\n  foul: "foul",\n} as const;'));
+  assert.ok(generated.includes("export const Rank = {\n  /**\n   * Low *\\/ rank\n   *\n   * Rank one\n   */\n  low: 1,\n  high: 300,\n} as const;"));
 });
 
 test("generated nested types and relations carry labels", (t) => {

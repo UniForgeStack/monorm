@@ -435,7 +435,7 @@ pub(super) fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, optio
         }
         for v in &e.values {
             writeln!(body, "    {} = {}", v.name, v.value).unwrap();
-            if let Some(doc) = py_doc(v.label.as_deref(), None, "    ") {
+            if let Some(doc) = py_doc(v.label.as_deref(), v.comment.as_deref(), "    ") {
                 writeln!(body, "{doc}").unwrap();
             }
         }

@@ -391,6 +391,8 @@ The label changes only the text on screen: the value in a form, a filter or a wr
 The metadata of a column and of an enum filter carries `choice_titles`: the labels of the labelled members, keyed by the member name and by the stored text.
 A column or filter without a labelled member has no `choice_titles`.
 A key that two members give with different labels (`a @map("b")` next to a member `b`) has no title and shows as it is.
+`@comment("...")` on a member shows as the tooltip (`title`) of its option in a form, a list edit and an enum filter, and of its radio button.
+The metadata carries it as `choice_help`, keyed like `choice_titles`; it is absent when no member has a comment.
 The CSV export keeps the raw values.
 The admin shows no enum name, so `@@label` on an enum reaches only the generated models.
 

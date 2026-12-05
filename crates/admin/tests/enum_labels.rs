@@ -10,13 +10,13 @@ use serde_json::{json, Value};
 const SOURCE: &str = r#"
 enum Judgement {
   fair   @map("f") @label("Fair play")
-  foul   @map("x")
+  foul   @map("x") @comment("A foul")
   @@storage(text)
   @@label("Ruling")
 }
 
 enum Rank {
-  low  @value(1) @label("Low rank")
+  low  @value(1) @label("Low rank") @comment("The lowest")
   high @value(300)
   @@storage(int)
 }
@@ -76,10 +76,15 @@ async fn a_member_label_reaches_the_column_and_the_filter_by_name_and_by_stored_
     assert_eq!(verdict["choice_titles"], json!({"fair": "Fair play", "f": "Fair play"}), "the name and the stored text; the unlabelled member is absent");
     assert_eq!(column(resource, "rank")["choice_titles"], json!({"low": "Low rank"}), "an int enum is keyed by the name only");
     assert!(column(resource, "plain").get("choice_titles").is_none(), "no label, no map");
+    assert_eq!(verdict["choice_help"], json!({"foul": "A foul", "x": "A foul"}), "a comment is keyed like a label and needs no label");
+    assert_eq!(column(resource, "rank")["choice_help"], json!({"low": "The lowest"}));
+    assert!(column(resource, "plain").get("choice_help").is_none());
     let filters = resource["filters"].as_array().unwrap();
     assert_eq!(filters[0]["choice_titles"], json!({"fair": "Fair play", "f": "Fair play"}));
     assert_eq!(filters[1]["choice_titles"], json!({"low": "Low rank"}));
     assert!(filters[2].get("choice_titles").is_none());
+    assert_eq!(filters[0]["choice_help"], json!({"foul": "A foul", "x": "A foul"}));
+    assert!(filters[2].get("choice_help").is_none());
     assert_eq!(verdict["choices"], json!(["fair", "foul"]), "the values sent back stay the member names");
     let field = column(&Value::Object([("columns".into(), resource["fields"].clone())].into_iter().collect()), "verdict").clone();
     assert_eq!(field["choice_titles"], verdict["choice_titles"], "the detail and the form read the same metadata");

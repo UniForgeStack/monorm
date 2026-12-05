@@ -621,6 +621,7 @@ fn enum_block(e: &EnumDecl) -> Result<EnumIr> {
         }
         let mut stored: Option<String> = None;
         let mut member_label: Option<String> = None;
+        let mut member_comment: Option<String> = None;
         let mut number: Option<i64> = None;
         for a in attrs {
             let v = match a.args.positional.as_slice() {
@@ -630,6 +631,7 @@ fn enum_block(e: &EnumDecl) -> Result<EnumIr> {
             match (a.name.as_str(), v) {
                 ("map", Value::Str(s)) => stored = Some(s.clone()),
                 ("label", Value::Str(s)) => set_label(&mut member_label, s.clone(), a.pos, &format!("{what}.{name}"), "@label")?,
+                ("comment", Value::Str(s)) => set_label(&mut member_comment, s.clone(), a.pos, &format!("{what}.{name}"), "@comment")?,
                 ("value", Value::Num(n)) => {
                     number = Some(n.parse().map_err(|_| super::syntax::Error {
                         pos: a.pos,
@@ -638,8 +640,9 @@ fn enum_block(e: &EnumDecl) -> Result<EnumIr> {
                 }
                 ("map", _) => return err(a.pos, format!("{what}.{name}: @map takes a string")),
                 ("label", _) => return err(a.pos, format!("{what}.{name}: @label takes a string")),
+                ("comment", _) => return err(a.pos, format!("{what}.{name}: @comment takes a string")),
                 ("value", _) => return err(a.pos, format!("{what}.{name}: @value takes an integer")),
-                (o, _) => return err(a.pos, format!("{what}.{name}: unknown attribute @{o}; use @map, @label or @value")),
+                (o, _) => return err(a.pos, format!("{what}.{name}: unknown attribute @{o}; use @map, @label, @comment or @value")),
             }
         }
         let value = match out.storage {
@@ -662,7 +665,7 @@ fn enum_block(e: &EnumDecl) -> Result<EnumIr> {
         if !seen_values.insert(value.to_string()) {
             return err(*pos, format!("{what}: two values are stored as {value}"));
         }
-        out.values.push(EnumValueIr { name: name.clone(), value, label: member_label });
+        out.values.push(EnumValueIr { name: name.clone(), value, label: member_label, comment: member_comment });
     }
     Ok(out)
 }

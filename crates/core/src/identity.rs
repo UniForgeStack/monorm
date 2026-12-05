@@ -123,7 +123,7 @@ pub fn changes(previous: &IdentityManifest, next: &IdentityManifest) -> Vec<Stri
 
 pub fn content_type(manifest: &IdentityManifest) -> Result<EnumIr, String> {
     manifest.validate()?;
-    let mut values: Vec<_> = manifest.active().map(|e| EnumValueIr { name: e.model.replace('.', "_"), value: e.id.into(), label: None }).collect();
+    let mut values: Vec<_> = manifest.active().map(|e| EnumValueIr { name: e.model.replace('.', "_"), value: e.id.into(), label: None, comment: None }).collect();
     values.sort_by_key(|v| v.value.as_i64());
     if values.is_empty() { return Err("ContentType needs at least one concrete stored model".into()); }
     Ok(EnumIr { name: "ContentType".into(), app: String::new(), db_name: "contenttype".into(), storage: EnumStorage::Int, values, comment: None, label: None })

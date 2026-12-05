@@ -118,6 +118,9 @@ pub struct EnumValueIr {
     /// `@label("...")`: the short human name of the member. Apps read it; it changes no SQL.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub label: Option<String>,
+    /// `@comment("...")` on the member: a longer note. Apps read it; it changes no SQL.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub comment: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]

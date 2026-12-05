@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import * as api from "./api";
 import { Input as TextInput, Select, Textarea } from "./components/ui/input";
 import { cn } from "./lib/utils";
-import { cell, choiceTitle, fromInput, inputType, toInput, type Input, type Zone } from "./format";
+import { cell, choiceHelp, choiceTitle, fromInput, inputType, toInput, type Input, type Zone } from "./format";
 import { blockNavigation } from "./router";
 import { Alert, Button, message } from "./ui";
 
@@ -46,7 +46,7 @@ function EditCell({ id, column, w, value, label, changed, errors, rowErrors, sto
     control = (
       <Select {...common} className={mark} value={String(value)} onChange={(e) => onChange(e.target.value)}>
         <option value="">{column.nullable ? "—" : "Choose…"}</option>
-        {column.choices?.map((v) => <option key={v} value={v}>{choiceTitle(column, v)}</option>)}
+        {column.choices?.map((v) => <option key={v} value={v} title={choiceHelp(column, v)}>{choiceTitle(column, v)}</option>)}
       </Select>
     );
   } else if (w === "textarea" || w === "json" || w === "list") control = <Textarea {...common} className={cn(mark, "min-h-8")} rows={1} value={String(value)} onChange={(e) => onChange(e.target.value)} />;

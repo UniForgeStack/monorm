@@ -76,13 +76,13 @@ def test_generated_enums_carry_label_and_comment_as_docstrings(tmp_path):
     schema.write_text(
         "enum Grade {\n"
         '  fair @label("Fair play")\n'
-        "  foul\n"
+        '  foul @comment("A foul.")\n'
         "  @@storage(text)\n"
         '  @@label("Verdict")\n'
         '  @@comment("How the match went.")\n'
         "}\n"
         "enum Rank {\n"
-        '  low  @value(1) @label("Low */ rank")\n'
+        '  low  @value(1) @label("Low */ rank") @comment("Rank one")\n'
         "  high @value(300)\n"
         "  @@storage(int)\n"
         "}\n"
@@ -97,11 +97,11 @@ def test_generated_enums_carry_label_and_comment_as_docstrings(tmp_path):
         docs = {}
         for node, nxt in zip(cls.body, cls.body[1:]):
             if isinstance(node, ast.Assign) and isinstance(nxt, ast.Expr) and isinstance(nxt.value, ast.Constant) and isinstance(nxt.value.value, str):
-                docs[node.targets[0].id] = nxt.value.value
+                docs[node.targets[0].id] = inspect.cleandoc(nxt.value.value)
         return docs
 
-    assert member_docs(classes["Grade"]) == {"fair": "Fair play"}
-    assert member_docs(classes["Rank"]) == {"low": "Low */ rank"}
+    assert member_docs(classes["Grade"]) == {"fair": "Fair play", "foul": "A foul."}
+    assert member_docs(classes["Rank"]) == {"low": "Low */ rank\n\nRank one"}
 
 
 def test_generated_nested_types_and_relations_carry_labels(tmp_path):

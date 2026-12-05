@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "./api";
 import { PackageWidget, packageWidget, versionProblem, widgetCall, widgetStream } from "./Packages";
-import { cell, choiceTitle, fromInput, toInput, widgetFor, type Input, type Zone } from "./format";
+import { cell, choiceHelp, choiceTitle, fromInput, toInput, widgetFor, type Input, type Zone } from "./format";
 import { Link, blockNavigation, detailUrl, editUrl, listBack, navigate, newUrl, useSearch } from "./router";
 import { Chips, FileField, Picker } from "./relations";
 import { ValueControl } from "./controls";
@@ -476,7 +476,7 @@ function FormBody({ meta, columns, cells, flags, rows, id, zone, site, reload, m
         ) : w === "radio" ? (
           <div id={id_} role="radiogroup" tabIndex={-1} aria-labelledby={`${id_}-label`} aria-invalid={common["aria-invalid"]} aria-describedby={common["aria-describedby"]} className="flex flex-wrap gap-x-4 gap-y-1 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring">
             {(c.nullable || creating ? ["", ...(c.choices ?? [])] : (c.choices ?? [])).map((v) => (
-              <label key={v} className="inline-flex items-center gap-1.5 text-sm">
+              <label key={v} title={choiceHelp(c, v)} className="inline-flex items-center gap-1.5 text-sm">
                 <input type="radio" name={name} disabled={locked} value={v} checked={value === v} onChange={() => set(name, v)} /> {v === "" ? "—" : choiceTitle(c, v)}
               </label>
             ))}

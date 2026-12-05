@@ -2967,6 +2967,17 @@ fn a_label_reaches_the_ir_of_an_enum_and_of_its_members() {
 }
 
 #[test]
+fn a_comment_on_an_enum_member_reaches_the_ir() {
+    let ir = ok("enum Status {\n  open @comment(\"Waits for a clerk\")\n  held @label(\"On hold\")\n}\nmodel Order {\n  id Int @id\n  status Status\n}\n");
+    let e = &ir.enums[0];
+    assert_eq!((e.values[0].comment.as_deref(), e.values[0].label.as_deref()), (Some("Waits for a clerk"), None));
+    assert_eq!((e.values[1].comment.as_deref(), e.values[1].label.as_deref()), (None, Some("On hold")));
+    let v = serde_json::to_value(&ir).unwrap();
+    assert_eq!(v["enums"][0]["values"][0]["comment"], "Waits for a clerk");
+    assert!(v["enums"][0]["values"][1].get("comment").is_none());
+}
+
+#[test]
 fn an_enum_label_that_is_given_twice_or_blank_is_refused() {
     let member = |attrs: &str| format!("enum Status {{\n  open {attrs}\n}}\nmodel Order {{\n  id Int @id\n  s Status\n}}\n");
     let block = |attrs: &str| format!("enum Status {{\n  open\n  {attrs}\n}}\nmodel Order {{\n  id Int @id\n  s Status\n}}\n");
@@ -2976,5 +2987,8 @@ fn an_enum_label_that_is_given_twice_or_blank_is_refused() {
     assert!(fails(&block("@@label(\"A\")\n  @@label(\"B\")")).contains("@@label is given twice"));
     assert!(fails(&block("@@label(\"\")")).contains("not blank"));
     assert!(fails(&block("@@label(1)")).contains("takes a string"));
-    assert!(fails(&member("@comment(\"x\")")).contains("unknown attribute @comment"));
+    assert!(fails(&member("@comment(\"x\") @comment(\"y\")")).contains("@comment is given twice"));
+    assert!(fails(&member("@comment(\" \")")).contains("not blank"));
+    assert!(fails(&member("@comment(1)")).contains("@comment takes a string"));
+    assert!(fails(&member("@note(\"x\")")).contains("unknown attribute @note"));
 }

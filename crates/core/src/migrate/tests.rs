@@ -2850,10 +2850,10 @@ fn a_label_is_no_difference_between_two_states() {
 #[test]
 fn an_enum_label_is_no_difference_between_two_states() {
     use crate::dialect::Dialect::Postgres;
-    let schema = |labels: &str, member: &str| format!("enum Status {{\n  open{member}\n  closed\n  {labels}\n}}\nmodel Order {{\n  id Int @id\n  status Status\n}}\n");
-    let (_, a) = compile_for(&schema("", ""), Postgres).unwrap();
-    let (_, b) = compile_for(&schema("@@label(\"Order status\")", " @label(\"Open now\")"), Postgres).unwrap();
-    let (_, c) = compile_for(&schema("@@label(\"Other\")", " @label(\"Changed\")"), Postgres).unwrap();
+    let schema = |labels: &str, member: &str, note: &str| format!("enum Status {{\n  open{member}\n  closed{note}\n  {labels}\n}}\nmodel Order {{\n  id Int @id\n  status Status\n}}\n");
+    let (_, a) = compile_for(&schema("", "", ""), Postgres).unwrap();
+    let (_, b) = compile_for(&schema("@@label(\"Order status\")", " @label(\"Open now\")", " @comment(\"Done\")"), Postgres).unwrap();
+    let (_, c) = compile_for(&schema("@@label(\"Other\")", " @label(\"Changed\")", " @comment(\"Other note\")"), Postgres).unwrap();
     assert!(logical::diff(&a.state, &b.state, &logical::Hints::default()).is_empty());
     assert!(logical::diff(&b.state, &c.state, &logical::Hints::default()).is_empty());
     assert_eq!(a.state, b.state);

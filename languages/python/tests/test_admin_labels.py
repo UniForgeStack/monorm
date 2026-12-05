@@ -74,13 +74,13 @@ async def test_the_labels_of_the_register_call_beat_the_label_of_the_schema(worl
 ENUM_SOURCE = """
 enum LbJudgement {
   fair @map("f") @label("Fair play")
-  foul @map("x")
+  foul @map("x") @comment("A foul")
   @@storage(text)
   @@label("Verdict")
 }
 
 enum LbRank {
-  low  @value(1) @label("Low rank")
+  low  @value(1) @label("Low rank") @comment("The lowest")
   high @value(300)
   @@storage(int)
 }
@@ -128,6 +128,10 @@ async def test_a_member_label_reaches_the_column_and_the_filter_by_name_and_by_s
     assert filters[0]["choice_titles"] == {"fair": "Fair play", "f": "Fair play"}
     assert filters[1]["choice_titles"] == {"low": "Low rank"}
     assert "choice_titles" not in filters[2]
+    assert verdict["choice_help"] == {"foul": "A foul", "x": "A foul"}
+    assert rank["choice_help"] == {"low": "The lowest"}
+    assert "choice_help" not in plain and "choice_help" not in filters[2]
+    assert filters[0]["choice_help"] == verdict["choice_help"]
 
 
 MORE_SOURCE = """

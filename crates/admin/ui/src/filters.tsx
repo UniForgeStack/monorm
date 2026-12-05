@@ -7,7 +7,7 @@ import { Input, Select } from "./components/ui/input";
 import { Collapsible } from "./components/ui/collapsible";
 import { Popover } from "./components/ui/popover";
 import { dayOf, plusDays, writeRange } from "./dates";
-import { choiceTitle, type Zone } from "./format";
+import { choiceHelp, choiceTitle, type Zone } from "./format";
 import { Button } from "./ui";
 
 /** The keys of a list URL that hold a position, not a view: any change of the view drops them. */
@@ -237,7 +237,7 @@ function Choices({ filter, params, change }: { filter: api.Filter; params: Param
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1">
       {(filter.choices ?? []).map((c) => (
-        <label key={c} className="inline-flex items-center gap-1.5 text-sm">
+        <label key={c} title={choiceHelp(filter, c)} className="inline-flex items-center gap-1.5 text-sm">
           <input
             type="checkbox"
             checked={chosen.includes(c)}

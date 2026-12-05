@@ -417,7 +417,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
         }
         writeln!(body, "export const {} = {{", e.name).unwrap();
         for v in &e.values {
-            if let Some(doc) = js_doc(None, v.label.as_deref(), None, "  ") {
+            if let Some(doc) = js_doc(None, v.label.as_deref(), v.comment.as_deref(), "  ") {
                 writeln!(body, "{doc}").unwrap();
             }
             let value = match e.storage {

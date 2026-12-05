@@ -78,13 +78,13 @@ test("the labels of the register call beat the label of the schema", (t) => worl
 const ENUM_SOURCE = `
 enum LbJudgement {
   fair @map("f") @label("Fair play")
-  foul @map("x")
+  foul @map("x") @comment("A foul")
   @@storage(text)
   @@label("Verdict")
 }
 
 enum LbRank {
-  low  @value(1) @label("Low rank")
+  low  @value(1) @label("Low rank") @comment("The lowest")
   high @value(300)
   @@storage(int)
 }
@@ -133,6 +133,11 @@ test("a member label reaches the column and the filter by name and by stored val
   assert.deepEqual(match.filters[0].choice_titles, { fair: "Fair play", f: "Fair play" });
   assert.deepEqual(match.filters[1].choice_titles, { low: "Low rank" });
   assert.equal("choice_titles" in match.filters[2], false);
+  assert.deepEqual(verdict.choice_help, { foul: "A foul", x: "A foul" });
+  assert.deepEqual(rank.choice_help, { low: "The lowest" });
+  assert.equal("choice_help" in plain, false);
+  assert.deepEqual(match.filters[0].choice_help, verdict.choice_help);
+  assert.equal("choice_help" in match.filters[2], false);
 }, t));
 
 const MORE_SOURCE = `
