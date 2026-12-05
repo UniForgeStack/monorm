@@ -8,7 +8,7 @@ import { cell, choiceTitle, fromInput, toInput, widgetFor, type Input, type Zone
 import { Link, blockNavigation, detailUrl, editUrl, listBack, navigate, newUrl, useSearch } from "./router";
 import { Chips, FileField, Picker } from "./relations";
 import { ValueControl } from "./controls";
-import { InlineSections, planInlines, startInlines, type InlineState } from "./Inlines";
+import { InlineSections, ProblemLink, inlineProblems, planInlines, startInlines, type InlineState } from "./Inlines";
 import { InputFields, inputBody, startInputs, type InputValues } from "./Inputs";
 import { actionDisabled, ActionDialog, needsDialog, request, toast, useFinish } from "./Actions";
 import { Breadcrumbs, StickyFooter } from "./Bars";
@@ -189,6 +189,7 @@ function FormBody({ meta, columns, cells, flags, rows, id, zone, site, reload, m
   // The message that a widget reports with `onError`. A field with a message does not save.
   const [widgetErrors, setWidgetErrors] = useState<Record<string, string>>({});
   const [problems, setProblems] = useState<Problems>({ fields: {}, form: [] });
+  const [inlineErrors, setInlineErrors] = useState(() => inlineProblems({}));
   const [conflicts, setConflicts] = useState<NonNullable<api.ErrorBody["conflicts"]>>({});
   const [busy, setBusy] = useState(false);
   const finish = useFinish();
@@ -247,14 +248,15 @@ function FormBody({ meta, columns, cells, flags, rows, id, zone, site, reload, m
   const dirty = (c: api.Column, w: string) => (own(w) ? JSON.stringify(raws[c.label] ?? null) !== JSON.stringify(rawStart(c.label)) : vals[c.label] !== blank(c, w));
 
   /** The one write of both paths. The guard values go along even for a field that the form cannot change. */
-  const send = async (set: api.Values, action: Action, changes?: api.Links, inlines?: api.InlineChanges, then?: Then): Promise<boolean> => {
+  const send = async (set: api.Values, action: Action, changes?: api.Links, plan?: ReturnType<typeof planInlines>, then?: Then): Promise<boolean> => {
     const loaded: api.Values = {};
     if (!creating) for (const { column: c } of fields) loaded[c.label] = c.label in uploaded ? uploaded[c.label] : cells[c.label];
     setConflicts({});
+    setInlineErrors(inlineProblems({}));
     setProblems({ fields: {}, form: [] });
     setBusy(true);
     try {
-      const done = creating ? await api.create(meta.name, set, changes, inputBody(meta.inputs, ins), inlines) : await api.update(meta.name, id, set, loaded, changes, inputBody(meta.inputs, ins), inlines);
+      const done = creating ? await api.create(meta.name, set, changes, inputBody(meta.inputs, ins), plan?.body) : await api.update(meta.name, id, set, loaded, changes, inputBody(meta.inputs, ins), plan?.body);
       await client.invalidateQueries({ queryKey: ["list"] });
       await client.invalidateQueries({ queryKey: ["count"] });
       await client.invalidateQueries({ queryKey: ["detail"] });
@@ -294,8 +296,10 @@ function FormBody({ meta, columns, cells, flags, rows, id, zone, site, reload, m
         if (e.status === 409) setConflicts(e.body.conflicts ?? {});
         // A failure with field messages shows under the summary: the generic server message would repeat it.
         const fields = e.body.fields ?? {};
-        const named = Object.values(fields).some((m) => m.length > 0);
-        setProblems({ fields, form: e.body.form?.length ? e.body.form : e.status === 409 || named ? [] : [e.message] });
+        const issues = inlineProblems(e.body, plan?.targets);
+        setInlineErrors(issues);
+        const named = issues.items.length > 0 || Object.values(fields).some((m) => m.length > 0);
+        setProblems({ fields, form: e.body.form?.length ? issues.form : e.status === 409 || named ? [] : [e.message] });
       }
       return false;
     } finally {
@@ -321,11 +325,13 @@ function FormBody({ meta, columns, cells, flags, rows, id, zone, site, reload, m
       if ("error" in out) local[c.label] = [out.error];
       else set[c.label] = out.value;
     }
-    const plan = inlined ? planInlines(meta, inl, zone) : { body: undefined, local: {} };
-    Object.assign(local, plan.local);
+    Object.assign(local, inlinePlan?.local);
     setConflicts({});
-    if (Object.keys(local).length > 0) return setProblems({ fields: local, form: [] });
-    await send(set, action, links(), plan.body, then);
+    if (Object.keys(local).length > 0) {
+      setInlineErrors(inlineProblems({ fields: local }, inlinePlan?.targets));
+      return setProblems({ fields: local, form: [] });
+    }
+    await send(set, action, links(), inlinePlan, then);
   };
   const on = (action: Action) => (e: FormEvent) => {
     e.preventDefault();
@@ -339,7 +345,8 @@ function FormBody({ meta, columns, cells, flags, rows, id, zone, site, reload, m
   const first = useRef<string | undefined>(undefined);
   const snapshot = JSON.stringify([vals, raws, ins]);
   first.current ??= snapshot;
-  const changed = !modal && (first.current !== snapshot || links() !== undefined || (inlined && planInlines(meta, inl, zone).body !== undefined));
+  const inlinePlan = inlined ? planInlines(meta, inl, zone) : undefined;
+  const changed = !modal && (first.current !== snapshot || links() !== undefined || inlinePlan?.body !== undefined || !!inlinePlan?.invalid);
   const typedNow = first.current !== snapshot;
   useEffect(() => {
     if (modal) modal.typed.current = typedNow;
@@ -390,14 +397,16 @@ function FormBody({ meta, columns, cells, flags, rows, id, zone, site, reload, m
   }
 
   const stale = Object.keys(conflicts).length > 0;
-  const inlineNames = (meta.inlines ?? []).map((i) => `${i.name}[`);
-  const unplaced = Object.keys(problems.fields).filter((n) => !inlineNames.some((p) => n.startsWith(p)) && !fields.some(({ column }) => column.label === n) && !(meta.inputs ?? []).some((d) => d.name === n));
-  // One line for each field that has a message: a link to the field, or only its name for an inline row or an input.
-  const sumItems = [...new Set([...Object.keys(problems.fields).filter((n) => (problems.fields[n]?.length ?? 0) > 0), ...Object.keys(conflicts)])].flatMap((n) => {
-    const own_ = fields.find(({ column }) => column.label === n);
-    const label = own_ ? own_.column.title : (inlineNames.find((p) => n.startsWith(p))?.slice(0, -1) ?? n);
-    return [{ label, target: own_ ? `f-${modal ? "m-" : ""}${n}` : undefined }];
-  }).filter((it, i, all) => all.findIndex((x) => x.label === it.label) === i);
+  const unplaced = Object.keys(problems.fields).filter((n) => !inlineErrors.handled.has(n) && !fields.some(({ column }) => column.label === n) && !(meta.inputs ?? []).some((d) => d.name === n));
+  const sumItems = [
+    ...[...new Set([...Object.keys(problems.fields).filter((n) => (problems.fields[n]?.length ?? 0) > 0), ...Object.keys(conflicts)])]
+      .filter((n) => !inlineErrors.handled.has(n))
+      .map((n) => {
+        const ownField = fields.find(({ column }) => column.label === n);
+        return { key: n, label: ownField?.column.title ?? n, target: ownField ? `f-${modal ? "m-" : ""}${n}` : undefined };
+      }),
+    ...inlineErrors.items,
+  ];
   const configured = creating ? meta.sections?.create : meta.sections?.edit;
   // The fields that no section names come last in a section that the server marks: beside other cards it gets "Other", as on the detail page.
   const layout = configured?.map((s) => (s.other && configured.length > 1 ? { ...s, title: "Other" } : s)) ?? [{ title: null, fields: fields.map(({ column }) => column.label), collapsed: false }];
@@ -501,15 +510,7 @@ function FormBody({ meta, columns, cells, flags, rows, id, zone, site, reload, m
             {sumItems.length === 1 ? "1 field needs attention" : `${sumItems.length} fields need attention`}
           </h2>
           <ul className="m-0 mt-1 list-disc pl-5">
-            {sumItems.map((it) => (
-              <li key={it.label}>
-                {it.target ? (
-                  <a href={`#${it.target}`} onClick={(e) => (e.preventDefault(), document.getElementById(it.target as string)?.focus())}>{it.label}</a>
-                ) : (
-                  it.label
-                )}
-              </li>
-            ))}
+            {sumItems.map((item) => <li key={item.key}><ProblemLink item={item} /></li>)}
           </ul>
         </div>
       )}
@@ -537,7 +538,7 @@ function FormBody({ meta, columns, cells, flags, rows, id, zone, site, reload, m
           {capped.includes(r.name) && <p className="m-0 text-sm text-muted-foreground">Only the first 200 links show. The others stay as they are.</p>}
         </div>
       ))}
-      {inlined && <InlineSections meta={meta} state={inl} setState={setInl} errors={problems.fields} conflicts={conflicts} zone={zone} site={site} parentKey={id} />}
+      {inlined && <InlineSections meta={meta} state={inl} setState={setInl} problems={inlineErrors} zone={zone} site={site} parentKey={id} />}
       <StickyFooter left={!creating && !modal && id !== undefined ? <DeleteButton meta={meta} id={id} flags={flags ?? {}} loaded={loadedValues(meta, columns, columns.map((c) => cells[c.label]))} /> : undefined}>
         {modal ? (
           <>

@@ -140,6 +140,31 @@ model Track {
   @@map("tracks")
 }
 
+model Offer {
+  id    BigInt @id @default(autoincrement())
+  name  String
+  tiers OfferTier[]
+  @@map("offers")
+}
+
+model OfferTier {
+  id       BigInt @id @default(autoincrement())
+  name     String
+  offer_id BigInt
+  offer    Offer  @relation(fields: [offer_id], references: [id])
+  rewards  Reward[]
+  @@map("offer_tiers")
+}
+
+model Reward {
+  id      BigInt @id @default(autoincrement())
+  name    String
+  percent Int
+  tier_id BigInt
+  tier    OfferTier @relation(fields: [tier_id], references: [id])
+  @@map("rewards")
+}
+
 // A radio group: the widget map of its admin sets it.
 enum Tier {
   free
@@ -248,6 +273,7 @@ async def main():
     await models.Setting.objects.insert_many([{"name": "Welcome", "config": note_pb2.Note(title="hi", priority=3, tags=["a"])}])
     (debut,) = await models.Album.objects.insert_many([{"title": "Debut"}]).returning()
     await models.Track.objects.insert_many([{"title": "Intro", "plays": 1, "album_id": debut.id}])
+    await models.Offer.objects.insert_many([{"name": "Spring"}, {"name": "Summer"}])
     await db.close()
 
 asyncio.run(main())
@@ -305,6 +331,7 @@ export async function startProject({ frame = false, embed = false } = {}) {
     .replace("from monorm.admin import Admin\n", "from monorm.admin import Admin, inline\nfrom monorm_file_storage import Registry\nfrom opendal import AsyncOperator\n")
     // Album: its Track rows as an inline that saves with the album.
     .replace("admin.register(Album)", 'admin.register(Album, {"inlines": [inline(Track)]})')
+    .replace("admin.register(Offer)", 'admin.register(Offer, {"inlines": [inline(OfferTier, label="Tiers", collapsed=True, page={"inlines": [inline(Reward, label="Rewards", collapsed=True)]})]})')
     .replace("admin = Admin()", `admin = Admin(${options.join(", ")})`)
     .replace("from monorm.admin import Admin, inline\n", "from monorm.admin import Admin, inline, action, message\n")
     .replace("admin.register(Ticket)", TICKET)

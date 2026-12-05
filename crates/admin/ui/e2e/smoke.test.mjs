@@ -1090,10 +1090,11 @@ test("a radio group takes the focus from the error summary, and a datetime that 
   await page.goto(`${base}/admin/main/gadget/-/new`);
   await page.getByLabel("Name").fill("Gizmo");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.getByRole("group", { name: "1 field needs attention" }).waitFor();
+  const summary = page.getByRole("group", { name: "1 field needs attention" });
+  await summary.waitFor();
   assert.equal(await page.locator("form [role=alert]").count(), 0, "the failure shows under the summary only, not again as a message");
   const group = page.getByRole("radiogroup", { name: "Tier" });
-  await page.getByRole("link", { name: "Tier" }).click();
+  await summary.getByRole("link", { name: "Tier", exact: true }).click();
   assert.ok(await group.evaluate((e) => e === document.activeElement), "the link focuses the radio group");
   await group.getByLabel("pro").check();
   await page.getByRole("button", { name: "Save", exact: true }).click();
@@ -1325,6 +1326,98 @@ test("change an inline row and add another with the album, in one save", async (
   assert.ok(rows[0].includes("Intro, revised") && rows[1].includes("Outro") && rows[1].includes("7"), rows.join(" | "));
   await idle();
   assert.deepEqual(problems, []);
+  await context.close();
+});
+
+test("save a new tier with two rewards and display the stored rows", { timeout: 90_000 }, async () => {
+  const { context, page, problems, idle } = await signedIn();
+  await page.goto(`${base}/admin/main/offer/1/edit`);
+  await page.getByRole("button", { name: "Tiers", exact: true }).click();
+  const tiers = page.locator(".inline").filter({ has: page.getByRole("button", { name: "Tiers", exact: true }) });
+  await tiers.getByRole("button", { name: "Add row" }).click();
+  await tiers.getByLabel("Name", { exact: true }).fill("Gold");
+  await tiers.getByRole("button", { name: "Rewards (0)" }).click();
+  const rewards = tiers.locator(".inline");
+  for (const [name, percent] of [["Store credit", "10"], ["Cash back", "15"]]) {
+    await rewards.getByRole("button", { name: "Add row" }).click();
+    await rewards.getByLabel("Name", { exact: true }).last().fill(name);
+    await rewards.getByLabel("Percent", { exact: true }).last().fill(percent);
+  }
+  const save = page.waitForResponse((r) => r.request().method() === "PATCH" && r.url().endsWith("/resources/main.Offer/1"));
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const saved = await save;
+  assert.equal(saved.status(), 200, await saved.text());
+  const { inlines } = saved.request().postDataJSON();
+  assert.deepEqual(inlines.tiers.create[0].inlines.rewards.create, [
+    { set: { name: "Store credit", percent: "10" } },
+    { set: { name: "Cash back", percent: "15" } },
+  ]);
+  await page.waitForURL(`${base}/admin/main/offer/1`);
+  await page.getByRole("cell", { name: "Gold" }).waitFor();
+  const fold = page.getByRole("button", { name: "Rewards (2)" });
+  assert.equal(await fold.getAttribute("aria-expanded"), "false");
+  await fold.click();
+  const storedReward = (name, percent) => page.getByRole("cell", { name, exact: true })
+    .locator("xpath=..").getByRole("cell", { name: percent, exact: true });
+  await storedReward("Store credit", "10").waitFor();
+  await storedReward("Cash back", "15").waitFor();
+
+  // Changing only the reward sends a children-only update for its existing tier.
+  await page.getByRole("link", { name: "Edit", exact: true }).click();
+  await page.getByRole("button", { name: "Tiers", exact: true }).click();
+  await page.getByRole("button", { name: "Rewards (2)" }).click();
+  await page.getByRole("row").filter({ has: page.locator('input[value="Store credit"]') }).getByLabel("Percent").fill("12");
+  const update = page.waitForResponse((r) => r.request().method() === "PATCH" && r.url().endsWith("/resources/main.Offer/1"));
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const updated = await update;
+  assert.equal(updated.status(), 200, await updated.text());
+  const tier = updated.request().postDataJSON().inlines.tiers.update[0];
+  assert.deepEqual(tier.set, {});
+  assert.deepEqual(tier.inlines.rewards.update[0].set, { percent: "12" });
+  await page.waitForURL(`${base}/admin/main/offer/1`);
+  await fold.click();
+  await storedReward("Store credit", "12").waitFor();
+  await idle();
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+test("a reward field error opens the folded blocks and links to its row", { timeout: 90_000 }, async () => {
+  const { context, page } = await signedIn();
+  await page.goto(`${base}/admin/main/offer/2/edit`);
+  const tiersButton = page.getByRole("button", { name: "Tiers", exact: true });
+  await tiersButton.click();
+  const tiers = page.locator(".inline").filter({ has: tiersButton });
+  await tiers.getByRole("button", { name: "Add row" }).click();
+  await tiers.getByLabel("Name", { exact: true }).fill("Silver");
+  await tiers.getByRole("button", { name: "Rewards (0)" }).click();
+  const rewards = tiers.locator(".inline");
+  await rewards.getByRole("button", { name: "Add row" }).click();
+  await rewards.getByRole("button", { name: "Add row" }).click();
+  // The blank first row is omitted. The second row is rewards[+0] on the wire.
+  await rewards.getByLabel("Name", { exact: true }).nth(1).fill("Missing percent");
+  const rewardsButton = rewards.getByRole("button", { name: "Rewards (2)" });
+  await rewardsButton.click();
+  await tiersButton.click();
+  const rejected = page.waitForResponse((r) => r.request().method() === "PATCH" && r.url().endsWith("/resources/main.Offer/2"));
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const refused = await rejected;
+  assert.equal(refused.status(), 422, await refused.text());
+  const answer = await refused.json();
+  assert.deepEqual(answer.fields["tiers[+0].rewards[+0].percent"], ["This field is required."]);
+  const invalid = rewards.getByRole("row").filter({ hasText: "This field is required." });
+  await invalid.waitFor();
+  assert.equal(await tiersButton.getAttribute("aria-expanded"), "true");
+  assert.equal(await rewardsButton.getAttribute("aria-expanded"), "true");
+  assert.equal(await invalid.getByLabel("Percent").getAttribute("aria-invalid"), "true");
+  assert.equal(await invalid.getByLabel("Name", { exact: true }).inputValue(), "Missing percent");
+
+  // The summary link also works after the user folds the blocks again.
+  await rewardsButton.click();
+  await tiersButton.click();
+  await page.getByRole("link", { name: "Rewards, row 2: Percent" }).click();
+  await page.waitForFunction(() => document.activeElement?.matches("tr[id^=inline-row-]"));
+  assert.equal(await invalid.evaluate((row) => row === document.activeElement), true);
   await context.close();
 });
 

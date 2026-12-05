@@ -131,13 +131,16 @@ export interface Detail {
 }
 
 export interface InlineRows {
-  rows: { key: string; values: unknown[]; flags?: Flags }[];
+  rows: { key: string; values: unknown[]; flags?: Flags; inlines?: Record<string, InlineRows> }[];
   truncated: boolean;
   link: string | null;
 }
 
 /** The inline rows of a parent save, for each inline. An update row and a delete row name the row by its encoded key. */
-export type InlineChanges = Record<string, { create: { set: Values }[]; update: { key: string; set: Values; loaded: Values }[]; delete: { key: string; loaded: Values }[] }>;
+type InlineWrite = { set: Values; inlines?: InlineChanges };
+export interface InlineChanges {
+  [name: string]: { create: InlineWrite[]; update: (InlineWrite & { key: string; loaded: Values })[]; delete: { key: string; loaded: Values }[] };
+}
 
 export interface User {
   key: unknown;
@@ -150,6 +153,7 @@ export interface ErrorBody {
   error?: { errors?: { code: string; message: string }[] };
   fields?: Record<string, string[]>;
   form?: string[];
+  rows?: Record<string, string[]>;
   conflicts?: Record<string, { loaded: unknown; current: unknown }>;
 }
 
@@ -326,9 +330,10 @@ export const saveRows = (resource: string, rows: { key: string; set: Values; loa
 const rowPath = (resource: string, key: string, inline: string) => `${recordPath(resource, key)}/inlines/${encodeURIComponent(inline)}`;
 
 /** Row mode: each call writes one row of an inline alone, through the page of the child. */
-export const rowCreate = (resource: string, key: string, inline: string, set: Values) => call<{ key: string }>("POST", rowPath(resource, key, inline), { set });
-export const rowUpdate = (resource: string, key: string, inline: string, row: string, set: Values, loaded: Values) =>
-  call<{ key: string; changed: string[] }>("PATCH", `${rowPath(resource, key, inline)}/${row}`, { set, loaded });
+export const rowCreate = (resource: string, key: string, inline: string, set: Values, inlines?: InlineChanges) =>
+  call<{ key: string }>("POST", rowPath(resource, key, inline), { set, inlines });
+export const rowUpdate = (resource: string, key: string, inline: string, row: string, set: Values, loaded: Values, inlines?: InlineChanges) =>
+  call<{ key: string; changed: string[] }>("PATCH", `${rowPath(resource, key, inline)}/${row}`, { set, loaded, inlines });
 export const rowDestroy = (resource: string, key: string, inline: string, row: string, loaded: Values) => call<{ key: string }>("DELETE", `${rowPath(resource, key, inline)}/${row}`, { loaded });
 
 /** One page of the picker of a relation field, by keyset: `next` is the cursor of the following page. */
