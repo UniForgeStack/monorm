@@ -2824,3 +2824,16 @@ fn the_summary_of_an_alter_field_leaves_out_the_dialect_tag() {
     let alter = ops.iter().find(|o| matches!(o, logical::LOp::AlterField { set, .. } if set.contains_key("dialect"))).expect("the tag travels in the operation");
     assert!(!alter.summary().contains("dialect"), "{}", alter.summary());
 }
+
+#[test]
+fn an_enum_of_text_or_int_storage_creates_the_column_of_its_db_type() {
+    let src = format!("enum Tier {{\n  free\n  paid\n  @@storage(text)\n}}\n\nenum Level {{\n  low @value(1)\n  high @value(10)\n  @@storage(int)\n}}\n\nmodel S {{\n  id Int @id\n  tier Tier @db.VarChar(16)\n  level Level @db.SmallInt\n  rank Level @db.BigInt\n  plain Level\n}}\n");
+    for dialect in DIALECTS {
+        let plan = super::plan(&json_source(dialect, &src), &DbSchema::default()).unwrap();
+        let up = sql(&plan.up).join("\n").to_lowercase();
+        let wants: [&str; 4] = if dialect == "sqlite" { ["\"tier\" text", "\"level\" integer", "\"rank\" integer", "in ('free', 'paid')"] } else { ["\"tier\" varchar(16)", "\"level\" smallint", "\"rank\" bigint", "in ('free', 'paid')"] };
+        for want in wants {
+            assert!(up.contains(want), "{dialect}: {want} in {up}");
+        }
+    }
+}

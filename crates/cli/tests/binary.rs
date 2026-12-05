@@ -1278,3 +1278,58 @@ fn a_changed_setting_is_a_refresh_that_migrate_prints_and_drift_reports() {
     });
     if let Err(panic) = outcome { std::panic::resume_unwind(panic) }
 }
+
+/// A table that plain SQL made, the way Django makes a `choices` column; an enum with a `@db.*` type must match it.
+fn enum_storage_drift(dir: &Path, url: &str, provider: &str) {
+    std::fs::write(dir.join("monorm.toml"), format!("[database]\nprovider = \"{provider}\"\n")).unwrap();
+    let schema = format!(
+        "enum Tier {{\n  free\n  paid\n  @@storage(text)\n}}\n\nenum Level {{\n  low @value(1)\n  high @value(10)\n  @@storage(int)\n}}\n\n\
+         model Ticket {{\n  id Int @id\n  tier Tier @db.VarChar(16)\n  level Level @db.SmallInt\n  rank Level @db.BigInt\n  note Tier @db.Text\n\n  @@managed(false)\n}}\n"
+    );
+    std::fs::write(dir.join("schema.prisma"), &schema).unwrap();
+    std::fs::write(dir.join("plain.prisma"), schema.replace("@db.VarChar(16)", "").replace("@db.SmallInt", "")).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(monorm_engine::db::connect(url, 1)).unwrap();
+    runtime
+        .block_on(db.batch(format!(
+            "CREATE TABLE ticket (id integer PRIMARY KEY, tier varchar(16) NOT NULL, level smallint NOT NULL, rank bigint NOT NULL, note text NOT NULL)"
+        )))
+        .unwrap();
+    let check = |schema: &str| monorm(dir, &["--url", url, "--schema", schema, "drift", "--unmanaged", "--strict"]);
+    let same = check("schema.prisma");
+    assert_eq!(same.status.code(), Some(0), "{}{}", text(&same.stdout), text(&same.stderr));
+    assert!(text(&same.stdout).contains("The unmanaged models match the database."), "{}", text(&same.stdout));
+    // without the `@db.*` types the enum columns are `text` and `integer`: the table differs on PostgreSQL
+    if provider == "postgresql" {
+        let plain = check("plain.prisma");
+        let out = text(&plain.stdout);
+        assert_eq!(plain.status.code(), Some(1), "{out}");
+        assert!(out.contains("Ticket.tier") && out.contains("Ticket.level"), "{out}");
+    }
+}
+
+#[test]
+fn drift_unmanaged_is_clean_for_an_enum_on_a_plain_sql_column_on_sqlite() {
+    let dir = project("enum-storage-sqlite", &[]);
+    let url = format!("sqlite://{}", dir.join("live.db").display());
+    enum_storage_drift(&dir, &url, "sqlite");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn drift_unmanaged_is_clean_for_an_enum_on_a_plain_sql_column_on_postgres() {
+    let Ok(base) = std::env::var("ORM_RUST_TEST_POSTGRES_URL") else { return };
+    let (server, _) = base.rsplit_once('/').unwrap();
+    let name = format!("monorm_cli_enum_storage_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let admin = runtime.block_on(monorm_engine::db::connect(&base, 1)).unwrap();
+    runtime.block_on(admin.batch(format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))).unwrap();
+    runtime.block_on(admin.batch(format!("CREATE DATABASE {name}"))).unwrap();
+    let dir = project("enum-storage-postgres", &[]);
+    let result = std::panic::catch_unwind(|| enum_storage_drift(&dir, &format!("{server}/{name}"), "postgresql"));
+    let _ = runtime.block_on(admin.batch(format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)")));
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(e) = result {
+        std::panic::resume_unwind(e);
+    }
+}
