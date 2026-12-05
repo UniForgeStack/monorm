@@ -60,6 +60,9 @@ pub struct ColumnMeta {
     pub nullable: bool,
     pub array: bool,
     pub widget: String,
+    /// The `@comment` of the field: the help text under its input.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub choices: Option<Vec<String>>,
     /// What an empty value shows, when the config sets a text.
@@ -340,6 +343,9 @@ pub struct ActionInfo {
 pub struct ResourceMeta {
     pub name: String,
     pub title: String,
+    /// The `@@comment` of the model: the text under the title of the list page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub group: Option<String>,
     /// A lucide icon name.
     pub icon: Option<String>,

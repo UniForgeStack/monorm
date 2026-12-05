@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use crate::meta::humanize;
+use crate::meta::column_title;
 use crate::site::{Column, Resource, Site};
 use monorm_core::ir::ColType;
 
@@ -17,7 +17,7 @@ pub fn header(resource: &Resource) -> String {
         if i > 0 {
             out.push(',');
         }
-        let title = resource.labels.get(&c.label).cloned().unwrap_or_else(|| humanize(&c.label));
+        let title = column_title(resource, c);
         field(&escape(&title), &mut out);
     }
     out.push_str("\r\n");

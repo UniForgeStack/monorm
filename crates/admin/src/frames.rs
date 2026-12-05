@@ -409,6 +409,8 @@ mod tests {
             nullable: true,
             source: crate::site::Source::Field,
             view: None,
+            schema_label: None,
+            help: None,
             sort: None,
         }
     }

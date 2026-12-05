@@ -160,7 +160,7 @@ A column has no label when the user may not read the target, when the target has
 Then the UI shows the raw value.
 The `columns` of the resource carry `ref: {"resource": <target>}` for each column with a label, and the resource has `name_column`: the label of the column that names a record (or `null`).
 The filter chips of the UI use `name_column`, so a chip and a list label show the same name.
-The title of a foreign key column is the name of its relation (`Author`), unless `labels` gives one.
+The title of a foreign key column is the name of its relation (`Author`), unless `labels` or the `@label` of the field gives one.
 
 ### Count
 
@@ -360,6 +360,21 @@ It also makes a `function` column sortable.
 The build refuses an array or enum type, a relation that can be `NULL`, and a field with `write_sql`.
 A user who may not see the `order_by` field gets no sort header on the column.
 The primary key stays the last order column.
+
+### Labels and help text
+
+A schema can name its fields and models for the admin: `@label("Full name")` on a field, `@@label("Writer")` on a model.
+The same lines can carry `@comment("...")` and `@@comment("...")`.
+
+| Where | Order of the title | Other text |
+| --- | --- | --- |
+| Column header, field label, filter title, CSV header | `labels` of the resource, then `@label`, then the field name made readable | The `@comment` of the field is the help text under the input |
+| Model name in the menu and the page title | `@@label`, then the model name made readable | The `@@comment` of the model shows under the title of the list page |
+
+`labels` of `admin.register(...)` still wins for one page.
+A foreign key column keeps its own `@label` over the name of its relation.
+A column of a related model (`author.name`) has the readable path as its title; it shows the help text of its field.
+SQLite refuses `@comment`; `@label` works on every database.
 
 ### To-many tabs
 

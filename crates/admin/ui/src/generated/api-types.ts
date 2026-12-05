@@ -47,6 +47,8 @@ export interface Column {
   computed?: boolean;
   /** What an empty value shows, when the config sets a text. */
   empty?: string;
+  /** The `@comment` of the field: the help text under its input. */
+  help?: string;
   label: string;
   nullable: boolean;
   /** A foreign key: the resource that the value names. The page carries the row label in `labels`. */
@@ -233,6 +235,8 @@ export interface Resource {
   columns: Column[];
   /** The field of the date drill-down bar over the list, or null. */
   date_hierarchy: DateHierarchyMeta | null;
+  /** The `@@comment` of the model: the text under the title of the list page. */
+  description?: string;
   /** The labels of the columns that the list edits in its cells (`list.editable`). Empty: the list is read-only. */
   editable: string[];
   empty: string | null;

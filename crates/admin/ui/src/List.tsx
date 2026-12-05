@@ -77,6 +77,7 @@ export function ListPage({ resource, zone, site }: { resource: string; zone: Zon
   return (
     <section>
       <Breadcrumbs group={meta?.group} items={[{ label: meta?.title ?? resource }]} />
+      {meta?.description && <p className="m-0 mb-3 text-sm text-muted-foreground">{meta.description}</p>}
       <ListView key={resource} resource={resource} zone={zone} meta={meta} params={params} change={change} />
     </section>
   );

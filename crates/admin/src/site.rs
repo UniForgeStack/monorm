@@ -286,6 +286,10 @@ pub struct Column {
     pub nullable: bool,
     pub source: Source,
     pub view: Option<View>,
+    /// The `@label` of the field, when this column is a field of the model itself.
+    pub schema_label: Option<String>,
+    /// The `@comment` of the field: the help text of its input.
+    pub help: Option<String>,
     /// The column that orders a list sorted by this one, when it is not this column itself.
     pub sort: Option<Box<Column>>,
 }
@@ -389,6 +393,8 @@ pub struct Resource {
     /// A count card on the home page.
     pub count: bool,
     pub title: String,
+    /// The `@@comment` of the model: the text under the title of the list page.
+    pub description: Option<String>,
     pub group: Option<String>,
     /// A lucide icon name for the navigation item.
     pub icon: Option<String>,
@@ -1456,6 +1462,7 @@ fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Stra
     let title = match &config.title {
         Some(t) if t.trim().is_empty() || t.chars().count() > 80 => return invalid_in(&name, "title has 1 to 80 characters".to_string()),
         Some(t) => t.clone(),
+        None if model.ir.label.is_some() => model.ir.label.clone().unwrap_or_default(),
         // The plain model name, and the identity only when two apps hold a model of that name.
         None if schema.models.iter().filter(|m| m.ir.name == model.ir.name).count() > 1 => meta::humanize(&name),
         None => meta::humanize(&model.ir.name),
@@ -1528,6 +1535,7 @@ fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Stra
         set_password: config.set_password,
         count: config.count,
         title,
+        description: model.ir.comment.clone(),
         group: config.group.clone(),
         icon: config.icon.clone(),
         key_columns,
@@ -1783,7 +1791,8 @@ pub(crate) fn column(schema: &Schema, root: usize, spec: &str) -> Result<Column,
     let mut ty = ValueType::scalar(field.ty);
     ty.array = field.array;
     ty.enum_idx = field.enum_idx;
-    Ok(Column { label: spec.to_owned(), path, field: field.name.clone(), ty, nullable: field.nullable, source: Source::Field, view: None, sort: None })
+    let schema_label = if path.is_empty() { field.label.clone() } else { None };
+    Ok(Column { label: spec.to_owned(), path, field: field.name.clone(), ty, nullable: field.nullable, source: Source::Field, view: None, schema_label, help: field.comment.clone(), sort: None })
 }
 
 fn order_column(schema: &Schema, root: usize, field: &str, desc: bool, name: &str) -> Result<OrderColumn, Fault> {
@@ -2126,7 +2135,7 @@ fn extra_columns(schema: &Schema, idx: usize, name: &str, list: &ListConfig) -> 
             }
             sortable.push(c.name.clone());
         }
-        columns.push(Column { label: c.name.clone(), path: Vec::new(), field: c.name.clone(), ty: ValueType::scalar(declared), nullable, source, view: None, sort });
+        columns.push(Column { label: c.name.clone(), path: Vec::new(), field: c.name.clone(), ty: ValueType::scalar(declared), nullable, source, view: None, schema_label: None, help: None, sort });
     }
     for a in &list.aggregates {
         taken(&columns, &a.name)?;
@@ -2149,7 +2158,7 @@ fn extra_columns(schema: &Schema, idx: usize, name: &str, list: &ListConfig) -> 
             (other, _) => return invalid_in(name, format!("aggregate {:?}: function {other:?} is not count, sum, min, max or avg", a.name)),
         };
         let found = probe_type(schema, &model.ir.identity(), &expr).map_err(|e| invalid_fault(format!("{name}: aggregate {:?}: {e}", a.name)))?;
-        columns.push(Column { label: a.name.clone(), path: Vec::new(), field: a.name.clone(), ty: found, nullable: a.function != "count", source: Source::Expr(expr), view: None, sort: None });
+        columns.push(Column { label: a.name.clone(), path: Vec::new(), field: a.name.clone(), ty: found, nullable: a.function != "count", source: Source::Expr(expr), view: None, schema_label: None, help: None, sort: None });
     }
     for (c, label) in list.computed.iter().map(|c| (&c.name, &c.label)).chain(list.aggregates.iter().map(|a| (&a.name, &a.label))) {
         if label.as_ref().is_some_and(|l| l.trim().is_empty() || l.chars().count() > 80) {
@@ -2204,7 +2213,7 @@ fn order_by_column(schema: &Schema, idx: usize, name: &str, computed: &str, by: 
             if !orderable(found) {
                 return invalid(format!("{who}: an expression of this type cannot order a list"));
             }
-            Ok(Column { label: format!("{computed}.sort"), path: Vec::new(), field: computed.to_owned(), ty: found, nullable: false, source: Source::Expr(by.clone()), view: None, sort: None })
+            Ok(Column { label: format!("{computed}.sort"), path: Vec::new(), field: computed.to_owned(), ty: found, nullable: false, source: Source::Expr(by.clone()), view: None, schema_label: None, help: None, sort: None })
         }
         _ => invalid(format!("{who} takes a field path or an expression")),
     }

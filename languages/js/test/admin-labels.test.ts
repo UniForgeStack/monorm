@@ -1,0 +1,76 @@
+// Admin labels and help texts: `@label` and `@comment` reach the metadata, and `labels` of the register call wins.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { Admin } from "../src/admin.js";
+import { connect, loads, Registry } from "../src/index.js";
+
+const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
+
+// PostgreSQL: SQLite refuses `@comment`, and the metadata needs no table.
+const SOURCE = `
+model LbAuthor {
+  id       Int         @id
+  name     String      @label("Full name") @comment("As printed on the cover")
+  pen      String?     @comment("Needs no label")
+  comments LbComment[]
+  @@label("Writer")
+  @@comment("A person who writes comments")
+}
+
+model LbComment {
+  id        Int       @id
+  body      String    @label("Text")
+  rank      Int       @label("Position")
+  author_id Int?      @label("Written by")
+  author    LbAuthor? @relation(fields: [author_id], references: [id])
+}
+`;
+
+// Models are loose here: the columns are reached by name.
+type Loose = any;
+
+async function world(run: (w: { registry: Registry; db: Awaited<ReturnType<typeof connect>>; Author: Loose; Comment: Loose }) => Promise<void>, t: { skip: (why: string) => void }): Promise<void> {
+  const registry = new Registry();
+  const models = loads(SOURCE, { database: { provider: "postgres" }, registry }) as Record<string, Loose>;
+  let db;
+  try {
+    db = await connect(PG_URL, { registry, default: false });
+  } catch (e) {
+    t.skip(`${PG_URL} not reachable: ${e}`);
+    return;
+  }
+  try {
+    await run({ registry, db, Author: models["LbAuthor"], Comment: models["LbComment"] });
+  } finally {
+    await db.close();
+  }
+}
+
+const resources = async (client: { get: (uri: string) => Promise<{ json: () => any }> }) => {
+  const body = (await client.get("/admin/api/resources")).json();
+  return Object.fromEntries(body.resources.map((r: { name: string }) => [r.name.split(".").pop(), r])) as Record<string, any>;
+};
+
+test("a label and a comment reach the titles, the help texts and the description", (t) => world(async ({ registry, db, Author, Comment }) => {
+  const site = new Admin(registry);
+  site.register(Author, { list: { columns: [Author.name, Author.pen], order: [Author.id] } } as any);
+  site.register(Comment, { list: { columns: [Comment.body, Comment.rank, Comment.authorId], order: [Comment.id], filters: [Comment.rank] } } as any);
+  const r = await resources(site.testClient(db, { user: { key: 1, is_superuser: true } }));
+  const author = r["LbAuthor"], comment = r["LbComment"];
+  assert.deepEqual([author.title, author.description], ["Writer", "A person who writes comments"]);
+  assert.deepEqual(author.columns.slice(0, 2).map((c: any) => [c.title, c.help]), [["Full name", "As printed on the cover"], ["Pen", "Needs no label"]]);
+  assert.equal(comment.title, "Lb comment");
+  assert.equal("description" in comment, false);
+  assert.deepEqual(comment.columns.slice(0, 3).map((c: any) => c.title), ["Text", "Position", "Written by"]);
+  assert.equal("help" in comment.columns[0], false);
+  assert.equal(comment.filters[0].title, "Position");
+}, t));
+
+test("the labels of the register call beat the label of the schema", (t) => world(async ({ registry, db, Comment }) => {
+  const site = new Admin(registry);
+  site.register(Comment, { list: { columns: [Comment.body, Comment.rank], order: [Comment.id], filters: [Comment.rank], labels: { body: "Message", rank: "Order" } } } as any);
+  const comment = (await resources(site.testClient(db, { user: { key: 1, is_superuser: true } })))["LbComment"];
+  assert.deepEqual(comment.columns.slice(0, 2).map((c: any) => c.title), ["Message", "Order"]);
+  assert.equal(comment.filters[0].title, "Order");
+}, t));

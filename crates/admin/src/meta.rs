@@ -228,15 +228,21 @@ pub(crate) fn widget(c: &Column) -> &'static str {
     }
 }
 
+/// The title of a column: the config `labels`, then the `@label` of the field, then the name.
+pub fn column_title(r: &Resource, c: &Column) -> String {
+    r.labels.get(&c.label).cloned().or_else(|| c.schema_label.clone()).unwrap_or_else(|| humanize(&c.label))
+}
+
 /// One column or field: the key in a row, the title, the type and the widget.
 pub fn column(schema: &Schema, c: &Column) -> wire::ColumnMeta {
     wire::ColumnMeta {
         label: c.label.clone(),
-        title: humanize(&c.label),
+        title: c.schema_label.clone().unwrap_or_else(|| humanize(&c.label)),
         ty: c.ty.ty,
         nullable: c.nullable,
         array: c.ty.array,
         widget: widget(c).to_owned(),
+        help: c.help.clone(),
         choices: enum_names(schema, c),
         empty: None,
         computed: None,
@@ -274,7 +280,7 @@ fn list_column(schema: &Schema, r: &Resource, c: &Column) -> wire::ColumnMeta {
 /// A column of the list: a foreign key shows the name of its relation ("Author") as the title, unless the config gives one.
 fn list_header(schema: &Schema, r: &Resource, c: &Column) -> wire::ColumnMeta {
     let mut out = list_column(schema, r, c);
-    if !r.labels.contains_key(&c.label) && c.path.is_empty() && c.source == Source::Field {
+    if !r.labels.contains_key(&c.label) && c.schema_label.is_none() && c.path.is_empty() && c.source == Source::Field {
         if let Some(link) = r.links.iter().find(|l| l.from.len() == 1 && r.detail.get(l.from[0]).is_some_and(|d| d.label == c.label)) {
             out.title = humanize(&link.name);
         }
@@ -284,7 +290,11 @@ fn list_header(schema: &Schema, r: &Resource, c: &Column) -> wire::ColumnMeta {
 
 /// One filter of the filter bar: the name in the URL, the kind of value, and the operators that it takes.
 fn filter(schema: &Schema, r: &Resource, f: &Filter) -> wire::FilterMeta {
-    let title = r.labels.get(&f.name).cloned().unwrap_or_else(|| humanize(&f.name));
+    let schema_label = match &f.kind {
+        FilterKind::Field(c) => c.schema_label.clone(),
+        FilterKind::Relation { .. } => None,
+    };
+    let title = r.labels.get(&f.name).cloned().or(schema_label).unwrap_or_else(|| humanize(&f.name));
     match &f.kind {
         FilterKind::Field(c) => {
             let kind = if c.ty.enum_idx.is_some() {
@@ -365,6 +375,7 @@ pub fn resource(schema: &Schema, r: &Resource, builds: &AtomicUsize) -> wire::Re
     let meta = wire::ResourceMeta {
         name: r.name.clone(),
         title: r.title.clone(),
+        description: r.description.clone(),
         group: r.group.clone(),
         icon: r.icon.clone(),
         columns: r.columns.iter().map(|c| list_header(schema, r, c)).collect(),

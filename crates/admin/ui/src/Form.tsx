@@ -475,6 +475,7 @@ function FormBody({ meta, columns, cells, flags, rows, id, zone, site, reload, m
           <ValueControl w={w} column={c} value={value} set={(v) => set(name, v)} blank={c.nullable || creating ? "—" : "Choose…"} id={id_} name={name} disabled={locked} invalid={errors.length > 0} described={common["aria-describedby"]} maxLength={f.max_length} rows={w === "textarea" ? 4 : w === "json" ? 10 : 6} />
         )}
         <div id={`${id_}-msg`}>
+          {c.help && <p className="m-0 text-sm text-muted-foreground">{c.help}</p>}
           {errors.map((m) => <p key={m} className="msg msg-error m-0 text-sm text-destructive">{m}</p>)}
           {conflict && (
             <p className="msg msg-error m-0 text-sm text-destructive">
