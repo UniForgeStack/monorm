@@ -118,6 +118,8 @@ export interface InlineInfo {
   chips: RelationInfo[];
   collapsed: boolean;
   delete: boolean;
+  /** The inline levels above this node: 1 for an inline of the page. */
+  depth: number;
   fields: Column[];
   form: FormField[];
   /** A module of the resource replaces the whole form: see `formModuleUrl`. */
@@ -126,6 +128,8 @@ export interface InlineInfo {
   form_module: string | null;
   /** True when host code does the writes of this resource. */
   host_write: boolean;
+  /** The inlines of the row page, for the user: only the nodes the user may read. */
+  inlines: InlineInfo[];
   /** The controls that only the service of the resource reads: they go along with a write as `inputs`. */
   inputs: InputInfo[];
   key: string[];

@@ -292,6 +292,10 @@ pub struct InlineInfo {
     /// The resource of the row page, when the user may read it.
     pub link: Option<String>,
     pub model: String,
+    /// The inline levels above this node: 1 for an inline of the page.
+    pub depth: usize,
+    /// The inlines of the row page, for the user: only the nodes the user may read.
+    pub inlines: Vec<InlineInfo>,
     pub fields: Vec<ColumnMeta>,
     /// The child fields that the parent fixes: the form does not show them.
     pub pins: Vec<String>,

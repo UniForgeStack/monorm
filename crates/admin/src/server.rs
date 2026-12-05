@@ -767,10 +767,12 @@ pub(crate) fn segment(uri: &Uri, back: usize) -> &str {
 
 
 /// The rows of each inline of the record that the user may read: the child rows that the record fixes, inside the `queryset` of the inline page.
+/// A row of a node with inlines carries `inlines`: the rows of its child nodes, read the same way.
 async fn inline_rows(s: &State_, parent: &Resource, user: &User, grants: &Grants, key: &[Value], parent_reach: &Reach, mut scope: Scoped) -> Result<(Scoped, Value), Box<Response>> {
     let mut out = serde_json::Map::new();
+    let mut walk = InlineWalk { s, user, grants, page: parent, reaches: std::collections::HashMap::new() };
     for inline in &parent.inlines {
-        if !s.site.inline_allows(grants, parent, inline, Op::Read) {
+        if !s.site.inline_allows(grants, parent, &[inline], Op::Read) {
             continue;
         }
         let related = s.site.inline_related(inline);
@@ -786,9 +788,36 @@ async fn inline_rows(s: &State_, parent: &Resource, user: &User, grants: &Grants
             }
         };
         let pins: Vec<_> = inline.child_to.iter().cloned().zip(values).collect();
-        let (next, child_reach) = reach(s, &inline.resource, user, grants, Vec::new(), scope).await?;
+        let (next, value) = inline_node(&mut walk, vec![inline], pins, scope).await?;
         scope = next;
-        let rows = match list::read_pinned(&s.site, &inline.resource, scope.executor(), s.target, s.viewer(), &pins, &child_reach.rows, inline.max + 1, false).await {
+        out.insert(inline.name.clone(), value);
+    }
+    Ok((scope, Value::Object(out)))
+}
+
+/// What the read of one inline tree shares: the user, the page, and the row scope of each node (built once per node).
+struct InlineWalk<'a> {
+    s: &'a State_,
+    user: &'a User,
+    grants: &'a Grants,
+    page: &'a Resource,
+    reaches: std::collections::HashMap<String, Reach>,
+}
+
+type NodeRead<'w> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(Scoped, Value), Box<Response>>> + Send + 'w>>;
+
+/// The rows of the last node of `path` under the parent row that `pins` fix, with the rows of the nodes below.
+fn inline_node<'w, 'a>(w: &'w mut InlineWalk<'a>, path: Vec<&'a crate::site::Inline>, pins: Vec<(crate::site::Column, Value)>, mut scope: Scoped) -> NodeRead<'w> {
+    Box::pin(async move {
+        let s = w.s;
+        let inline = *path.last().expect("a node path holds a node");
+        let id = path.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(".");
+        if !w.reaches.contains_key(&id) {
+            let (next, reach) = reach(s, &inline.resource, w.user, w.grants, Vec::new(), scope).await?;
+            scope = next;
+            w.reaches.insert(id.clone(), reach);
+        }
+        let rows = match list::read_pinned(&s.site, &inline.resource, scope.executor(), s.target, s.viewer(), &pins, &w.reaches[&id].rows, inline.max + 1, false).await {
             Ok(r) => r,
             Err(e) => {
                 scope.rollback().await;
@@ -796,11 +825,31 @@ async fn inline_rows(s: &State_, parent: &Resource, user: &User, grants: &Grants
             }
         };
         let truncated = rows.len() > inline.max;
-        let link = inline.link.as_deref().filter(|l| s.site.resource(l).is_some_and(|t| s.site.allows(grants, t, Op::Read)));
-        let shown: Vec<Value> = rows.into_iter().take(inline.max).map(|r| json!({"key": r.key, "values": r.cells, "flags": r.flags})).collect();
-        out.insert(inline.name.clone(), json!({"rows": shown, "truncated": truncated, "link": link}));
-    }
-    Ok((scope, Value::Object(out)))
+        let link = inline.link.as_deref().filter(|l| s.site.resource(l).is_some_and(|t| s.site.allows(w.grants, t, Op::Read)));
+        let mut shown: Vec<Value> = Vec::new();
+        for r in rows.into_iter().take(inline.max) {
+            let mut row = json!({"key": r.key, "values": r.cells, "flags": r.flags});
+            if !inline.resource.inlines.is_empty() {
+                let mut below = serde_json::Map::new();
+                for child in &inline.resource.inlines {
+                    let mut at = path.clone();
+                    at.push(child);
+                    if !s.site.inline_allows(w.grants, w.page, &at, Op::Read) {
+                        continue;
+                    }
+                    let values: Option<Vec<Value>> = child.parent_from.iter().map(|f| inline.resource.detail.iter().position(|d| d.field == f.field && d.path.is_empty()).map(|i| r.cells[i].clone())).collect();
+                    let Some(values) = values else { continue };
+                    let child_pins = child.child_to.iter().cloned().zip(values).collect();
+                    let (next, value) = inline_node(w, at, child_pins, scope).await?;
+                    scope = next;
+                    below.insert(child.name.clone(), value);
+                }
+                row["inlines"] = Value::Object(below);
+            }
+            shown.push(row);
+        }
+        Ok((scope, json!({"rows": shown, "truncated": truncated, "link": link})))
+    })
 }
 
 const BANNER_LEVELS: &[&str] = &["info", "warning", "danger"];

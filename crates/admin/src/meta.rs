@@ -327,7 +327,7 @@ fn prefill(schema: &Schema, parent: &Resource, tab: &crate::site::Tab) -> Vec<wi
 }
 
 /// The metadata of one inline: how it looks and saves, and the form of its rows without the fields that the parent fixes.
-fn inline(schema: &Schema, inline: &crate::site::Inline) -> wire::InlineInfo {
+fn inline_info(schema: &Schema, inline: &crate::site::Inline, depth: usize) -> wire::InlineInfo {
     let r = &inline.resource;
     let pins: Vec<String> = inline.child_to.iter().map(|c| c.label.clone()).collect();
     let mut form = crate::write::form_meta(schema, r);
@@ -348,6 +348,8 @@ fn inline(schema: &Schema, inline: &crate::site::Inline) -> wire::InlineInfo {
         save: match inline.save { crate::site::InlineSave::WithParent => "with_parent", crate::site::InlineSave::Row => "row" },
         link: inline.link.clone(),
         model: r.name.clone(),
+        depth,
+        inlines: r.inlines.iter().map(|i| inline_info(schema, i, depth + 1)).collect(),
         fields: r.detail.iter().map(|c| list_column(schema, r, c)).collect(),
         pins,
         key: r.key_columns.iter().map(|c| c.label.clone()).collect(),
@@ -390,7 +392,7 @@ pub fn resource(schema: &Schema, r: &Resource, builds: &AtomicUsize) -> wire::Re
         tabs: r.tabs.iter().map(|t| wire::TabMeta { name: t.name.clone(), title: r.labels.get(&t.name).cloned().unwrap_or_else(|| humanize(&t.name)), target: t.target.clone(), prefill: prefill(schema, r, t) }).collect(),
         fieldsets: r.fieldsets.iter().map(|f| wire::FieldsetMeta { name: f.name.clone(), title: f.title.clone().unwrap_or_else(|| humanize(&f.name)), fields: f.fields.clone() }).collect(),
         package_tabs: r.package_tabs.iter().map(|t| wire::PackageTabMeta { name: t.name.clone(), title: t.title.clone(), module: t.module.clone() }).collect(),
-        inlines: r.inlines.iter().map(|i| inline(schema, i)).collect(),
+        inlines: r.inlines.iter().map(|i| inline_info(schema, i, 1)).collect(),
         empty: r.empty.clone(),
         can: r.can.iter().map(|(n, _)| n.clone()).collect(),
         form: crate::write::form_meta(schema, r),
