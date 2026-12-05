@@ -14,8 +14,6 @@ import { Label } from "./components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./components/ui/table";
 import { cn } from "./lib/utils";
 
-/** One row of an inline on the form. `key` is null for a row that the server does not have yet. */
-
 export function ProblemLink({ item }: { item: ProblemItem }) {
   const id = item.target;
   if (!id) return item.label;

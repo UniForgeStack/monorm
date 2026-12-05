@@ -76,7 +76,7 @@ enum LbJudgement {
   fair @map("f") @label("Fair play")
   foul @map("x") @comment("A foul")
   @@storage(text)
-  @@label("Verdict")
+  @@label("Ruling")
 }
 
 enum LbRank {
@@ -118,6 +118,8 @@ async def test_a_member_label_reaches_the_column_and_the_filter_by_name_and_by_s
     site.register(Match, {"list": {"columns": [Match.verdict, Match.rank, Match.plain], "order": [Match.id], "filters": [Match.verdict, Match.rank, Match.plain]}})
     match = (await resources(site.test_client(db, user={"key": 1, "is_superuser": True})))["LbMatch"]
     verdict, rank, plain = match["columns"][:3]
+    assert [f["title"] for f in match["filters"]] == ["Ruling", "Rank", "Plain"], "the enum `@@label` titles its filter"
+    assert verdict["title"] == "Verdict"
     assert verdict["choice_titles"] == {"fair": "Fair play", "f": "Fair play"}
     assert rank["choice_titles"] == {"low": "Low rank"}
     assert "choice_titles" not in plain

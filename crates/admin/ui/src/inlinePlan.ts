@@ -3,6 +3,7 @@ import type * as api from "./api";
 // The `.ts` suffix lets the Node unit tests load this module; the bundler accepts it.
 import { fromInput, toInput, widgetFor, type Input, type Zone } from "./format.ts";
 
+/** One row of an inline on the form. `key` is null for a row that the server does not have yet. */
 export interface Row {
   uid: number;
   key: string | null;

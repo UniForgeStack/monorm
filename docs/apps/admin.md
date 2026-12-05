@@ -394,7 +394,7 @@ A key that two members give with different labels (`a @map("b")` next to a membe
 `@comment("...")` on a member shows as the tooltip (`title`) of its option in a form, a list edit and an enum filter, and of its radio button.
 The metadata carries it as `choice_help`, keyed like `choice_titles`; it is absent when no member has a comment.
 The CSV export keeps the raw values.
-The admin shows no enum name, so `@@label` on an enum reaches only the generated models.
+The admin shows the enum `@@label` in one place only: the title of a list filter on an enum field that has no `@label` and no `labels` entry in the config. The column title keeps the field name.
 
 ### To-many tabs
 

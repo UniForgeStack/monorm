@@ -80,7 +80,7 @@ enum LbJudgement {
   fair @map("f") @label("Fair play")
   foul @map("x") @comment("A foul")
   @@storage(text)
-  @@label("Verdict")
+  @@label("Ruling")
 }
 
 enum LbRank {
@@ -125,6 +125,8 @@ test("a member label reaches the column and the filter by name and by stored val
   site.register(Match, { list: { columns: [Match.verdict, Match.rank, Match.plain], order: [Match.id], filters: [Match.verdict, Match.rank, Match.plain] } } as any);
   const match = (await resources(site.testClient(db, { user: { key: 1, is_superuser: true } })))["LbMatch"];
   const [verdict, rank, plain] = match.columns.slice(0, 3);
+  assert.deepEqual(match.filters.map((f: any) => f.title), ["Ruling", "Rank", "Plain"], "the enum `@@label` titles its filter");
+  assert.equal(verdict.title, "Verdict");
   assert.deepEqual(verdict.choice_titles, { fair: "Fair play", f: "Fair play" });
   assert.deepEqual(rank.choice_titles, { low: "Low rank" });
   assert.equal("choice_titles" in plain, false);

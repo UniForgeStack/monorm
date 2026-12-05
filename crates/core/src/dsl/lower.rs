@@ -563,7 +563,7 @@ fn names_word(sql: &str, word: &str) -> bool {
     })
 }
 
-/// Sets the `@label` or `@@label` of `what`: given once, and a short name, so not blank.
+/// Sets the text of a `@label`, `@@label` or member `@comment` of `what`: given once, and not blank.
 fn set_label(slot: &mut Option<String>, text: String, pos: super::syntax::Pos, what: &str, attr: &str) -> Result<()> {
     if slot.is_some() {
         return err(pos, format!("{what}: {attr} is given twice"));

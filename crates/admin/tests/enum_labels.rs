@@ -33,6 +33,13 @@ model Match {
   rank    Rank
   plain   Plain
 }
+
+model Pick {
+  id    Int       @id
+  own   Judgement @label("Own title")
+  set   Judgement
+  bare  Judgement
+}
 "#;
 
 fn schema() -> Arc<Schema> {
@@ -102,6 +109,18 @@ async fn an_enum_label_titles_a_filter_with_no_field_label_and_nothing_else() {
     assert_eq!(filters[0]["title"], "Ruling", "the enum has `@@label`");
     assert_eq!(filters[1]["title"], "Position", "a config label wins; Rank has no `@@label`");
     assert_eq!(column(resource, "verdict")["title"], "Verdict", "the column keeps its own title");
+}
+
+#[tokio::test]
+async fn a_field_label_and_a_config_label_win_over_the_enum_label_in_a_filter_title() {
+    let schema = schema();
+    let conn = empty(&schema).await;
+    let config = json!({"resources": [{"model": "Pick", "list": {"columns": ["own", "set", "bare"], "order": ["id"], "filters": ["own", "set", "bare"], "labels": {"set": "Config title"}}}]});
+    let site = Arc::new(Site::build(schema, &config.to_string()).unwrap());
+    let m = get(&site, &conn, "/admin/api/resources").await;
+    let resource = m["resources"].as_array().unwrap().iter().find(|r| r["name"] == "Pick").unwrap();
+    let titles: Vec<&Value> = resource["filters"].as_array().unwrap().iter().map(|f| &f["title"]).collect();
+    assert_eq!(titles, ["Own title", "Config title", "Ruling"], "all three fields hold the enum `@@label(\"Ruling\")`");
 }
 
 #[tokio::test]

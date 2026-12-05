@@ -266,12 +266,12 @@ fn enum_names(schema: &Schema, c: &Column) -> Option<Vec<String>> {
 }
 
 /// The `@label` of each member that has one, under its name and under its stored text (a row cell shows the stored text).
-/// A key that two members would give with different labels (`a @map("b")` next to a member `b`) has no title: it shows as it is.
+/// A key that two members would give with different labels, or with a label and none (`a @map("b") @label("X")` next to a member `b`), has no title: it shows as it is.
 fn enum_titles(schema: &Schema, c: &Column) -> Option<BTreeMap<String, String>> {
     enum_texts(schema, c, |v| v.label.as_deref())
 }
 
-/// The `@comment` of each member that has one, keyed like `enum_titles`.
+/// The `@comment` of each member that has one, keyed like `enum_titles` (a key with two different comments, or a comment and none, has no help).
 fn enum_help(schema: &Schema, c: &Column) -> Option<BTreeMap<String, String>> {
     enum_texts(schema, c, |v| v.comment.as_deref())
 }
