@@ -208,12 +208,12 @@ monorm adds no rule mode: it replaces the rule with its triggers, in one migrati
    A new database has no rule, so the drop does nothing there.
 4. A parent with `onDelete: Cascade` to a child without soft delete now fails the schema load (see above).
    Add `@@soft_delete.deleted_at` to the child, or `@soft_delete.keep_child_rows` to the relation.
-5. If code sets `rules.hard_deletion` to delete rows for real, change it before you run the move migration.
-   After the move that setting has no effect: use `hard_delete()`.
+5. If code sets `rules.hard_deletion` to delete rows for real, set `hard_delete_setting = "rules.hard_deletion"` under `[database]` before you run the move migration (see [The hard delete setting](#the-hard-delete-setting)).
+   Without the key, that setting has no effect after the move: use `hard_delete()`.
 
 What changes after the move:
 
-* The setting `rules.hard_deletion` has no effect. Use `hard_delete()`, or delete rows that are already soft-deleted.
+* Without `hard_delete_setting`, the setting `rules.hard_deletion` has no effect. Use `hard_delete()`, or delete rows that are already soft-deleted. With the key, the triggers skip when the setting is `'on'`.
 * A second `DELETE` of a soft-deleted row deletes it. The guitars rule left it as it was.
 * `rule:` needs `mode: "database"` and PostgreSQL. The schema load refuses `rule:` on SQLite, which has no rules.
 * The `down` of the move migration warns and does not bring the rule back, so deletes are hard after the `down` until you create the rule again.

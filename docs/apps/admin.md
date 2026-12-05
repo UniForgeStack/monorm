@@ -2237,7 +2237,7 @@ A failure includes a database without the admin tables: the message names the mi
 `db_settings` is a table of text values.
 On PostgreSQL, the admin runs `set_config(key, value, true)` at the start of each request transaction for every entry.
 A row-level security policy can read the value with `current_setting('app.tenant')`.
-The setting name is free: `db_settings` is separate from the `scope.<key>` settings of `monorm.scope()`.
+The setting name is free: `db_settings` is separate from the settings of `monorm.scope()` (`scope.<key>`, or `<prefix>.<key>` with `scope_prefix`).
 The default writer and the actions of a resource run in that transaction, so the settings and the policies apply to their writes.
 A service opens its own transaction and does not get them.
 The value is static for the whole process.
