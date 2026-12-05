@@ -168,7 +168,7 @@ for (const provider of PROVIDERS) {
     const body = { set: { status: "paid" }, loaded: { status: "open" }, inlines: { lines: { create: [{ set: { sku: "ok" } }, { set: { qty: 2 } }] } } };
     const r = await client.patch(`${ORDER}/1`, { json: body });
     assert.equal(r.status, 422, r.text);
-    assert.ok(Object.keys(r.json().fields).some((key) => key.startsWith("lines.new.1")), r.text);
+    assert.ok(Object.keys(r.json().fields).some((key) => key.startsWith("lines[+1]")), r.text);
     assert.deepEqual(await lines(w), ORIGINAL.slice(0, 3).map((row, i) => (i === 2 ? [3, 2, "X", 9] : row)));
     assert.equal((await order(w, 1)).status, "open");
     assert.deepEqual(await audit(w), []);

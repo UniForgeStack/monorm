@@ -147,7 +147,7 @@ async def test_one_refused_row_refuses_the_whole_change_set_and_names_the_row(wo
     body = {"set": {"status": "paid"}, "loaded": {"status": "open"}, "inlines": {"lines": {"create": [{"set": {"sku": "ok"}}, {"set": {"qty": 2}}]}}}
     r = await client.patch(f"{ORDER}/1", json=body)
     assert r.status == 422, r.text
-    assert any(key.startswith("lines.new.1") for key in r.json()["fields"]), r.text
+    assert any(key.startswith("lines[+1]") for key in r.json()["fields"]), r.text
     assert await lines(db, models) == [(1, 1, "S1", 1), (2, 1, "S2", 2), (3, 2, "X", 9)]
     assert (await models["IOrder"].objects.using(db).filter(models["IOrder"].id == 1).first()).status == "open"
     assert await audit(db, models) == []

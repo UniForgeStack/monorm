@@ -1,4 +1,4 @@
-// Admin nested inlines: the page of an inline holds inlines, so a record shows a tree of rows. Build refusals, metadata, detail read and permissions, on PostgreSQL and SQLite.
+// Admin nested inlines: the page of an inline holds inlines, so a record shows a tree of rows. Build refusals, metadata, detail read, permissions and the nested write, on PostgreSQL and SQLite.
 import { writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -36,7 +36,7 @@ model NReward {
   id      Int    @id @default(autoincrement())
   tier_id Int
   label   String @db.VarChar(20)
-  tier    NTier  @relation(fields: [tier_id], references: [id], onDelete: Cascade)
+  tier    NTier  @relation(fields: [tier_id], references: [id], onDelete: Restrict)
   @@map("n_rewards")
 }
 
@@ -44,7 +44,7 @@ model NClause {
   id         Int          @id @default(autoincrement())
   tier_id    Int
   name       String       @db.VarChar(20)
-  tier       NTier        @relation(fields: [tier_id], references: [id], onDelete: Cascade)
+  tier       NTier        @relation(fields: [tier_id], references: [id], onDelete: Restrict)
   conditions NCondition[]
   @@map("n_clauses")
 }
@@ -53,7 +53,7 @@ model NCondition {
   id        Int       @id @default(autoincrement())
   clause_id Int
   text      String    @db.VarChar(20)
-  clause    NClause   @relation(fields: [clause_id], references: [id], onDelete: Cascade)
+  clause    NClause   @relation(fields: [clause_id], references: [id], onDelete: Restrict)
   remarks   NRemark[]
   @@map("n_conditions")
 }
@@ -181,6 +181,26 @@ function offerWith(w: World, tier: InlineDef): Admin {
 
 const keys = (node: Loose): string[] => node.rows.map((r: Loose) => r.key);
 const refused = (site: Admin, pattern: RegExp) => assert.throws(() => site.check(), (e) => e instanceof AdminConfigError && pattern.test(e.message));
+
+const REWARDS = [[1, 1, "r1"], [2, 1, "r2"], [3, 1, "r3"], [4, 2, "r4"], [5, 3, "r5"]];
+const NODE = "main.NOffer.tiers";
+
+const table = async (w: World, name: string, ...cols: string[]): Promise<unknown[][]> => {
+  const model = w.models[name];
+  return (await model.objects.using(w.db).orderBy(model.id)).map((r: Loose) => cols.map((c) => r[c]));
+};
+const rewards = (w: World) => table(w, "NReward", "id", "tierId", "label");
+const audit = async (w: World): Promise<string[]> => {
+  const entry = w.models["AdminLogEntry"];
+  return (await entry.objects.using(w.db).orderBy(entry.id)).map((r: Loose) => `${r.action} ${r.recordKey} ${r.changes?.inline ?? "-"}`);
+};
+/** An unchanged page row: the save only carries the inlines. */
+const offer = (inlines: Loose) => ({ set: { name: "Spring" }, loaded: { name: "Spring" }, inlines });
+const capped = (w: World, max: number): Admin => {
+  const tier = inline(w.models["NTier"], { max: 10, style: "stacked", page: { inlines: [inline(w.models["NReward"], { max })] } });
+  return offerWith(w, tier);
+};
+const create = (set: Loose, inlines?: Loose) => (inlines === undefined ? { set } : { set, inlines });
 
 for (const provider of PROVIDERS) {
   // -- the build --------------------------------------------------------------------------------------------------
@@ -316,13 +336,222 @@ for (const provider of PROVIDERS) {
     assert.deepEqual([keys(bronze), keys(silver)], [["2", "3"], ["4"]]);
   }));
 
-  test(`a nested change set is refused until it saves (${provider})`, () => world(provider, async (w) => {
+  // -- the nested write -------------------------------------------------------------------------------------------
+
+  test(`a new tier with rewards and a clause saves in one request with one audit row each (${provider})`, () => world(provider, async (w) => {
     const client = treeSite(w).testClient(w.db, { user: SU });
-    const body = {
-      set: { name: "x" },
-      loaded: { name: "Spring" },
-      inlines: { tiers: { update: [{ key: "1", set: { name: "B" }, inlines: { rewards: { create: [{ set: { label: "n" } }] } } }] } },
+    const tier = create({ name: "Gold" }, {
+      rewards: { create: [create({ label: "a" }), create({ label: "b" })] },
+      clauses: { create: [create({ name: "k" }, { conditions: { create: [create({ text: "t" })] } })] },
+    });
+    const r = await client.patch(`${OFFER}/1`, { json: offer({ tiers: { create: [tier] } }) });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual((await table(w, "NTier", "id", "offerId", "name")).slice(3), [[4, 1, "Gold"]]);
+    assert.deepEqual((await rewards(w)).slice(5), [[6, 4, "a"], [7, 4, "b"]]);
+    assert.deepEqual((await table(w, "NClause", "id", "tierId", "name")).slice(2), [[3, 4, "k"]]);
+    assert.deepEqual((await table(w, "NCondition", "id", "clauseId", "text")).slice(3), [[4, 3, "t"]]);
+    const log = await audit(w);
+    for (const want of [`create 4 ${NODE}`, `create 6 ${NODE}.rewards`, `create 3 ${NODE}.clauses`, `create 4 ${NODE}.clauses.conditions`]) assert.ok(log.includes(want), `${want} in ${log}`);
+    assert.equal(log.length, 5, String(log));
+  }));
+
+  test(`a new tier works on a new offer too (${provider})`, () => world(provider, async (w) => {
+    const client = treeSite(w).testClient(w.db, { user: SU });
+    const body = { set: { name: "Fresh" }, inlines: { tiers: { create: [create({ name: "T" }, { rewards: { create: [create({ label: "x" })] } })] } } };
+    const r = await client.post(OFFER, { json: body });
+    assert.equal(r.status, 201, r.text);
+    assert.deepEqual((await rewards(w)).slice(5), [[6, 4, "x"]]);
+    assert.deepEqual((await table(w, "NTier", "id", "offerId")).slice(3), [[4, 3]]);
+  }));
+
+  test(`a children-only entry writes no row and no audit row for the tier (${provider})`, () => world(provider, async (w) => {
+    const client = treeSite(w).testClient(w.db, { user: SU });
+    const update = { key: "2", set: { label: "R2" }, loaded: { label: "r2" } };
+    const body = offer({ tiers: { update: [{ key: "1", inlines: { rewards: { create: [create({ label: "n" })], update: [update] } } }] } });
+    const r = await client.patch(`${OFFER}/1`, { json: body });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(await rewards(w), [[1, 1, "r1"], [2, 1, "R2"], [3, 1, "r3"], [4, 2, "r4"], [5, 3, "r5"], [6, 1, "n"]]);
+    assert.deepEqual(await audit(w), [`update 2 ${NODE}.rewards`, `create 6 ${NODE}.rewards`]);
+  }));
+
+  test(`a reward key under another tier is a 404 and writes nothing (${provider})`, () => world(provider, async (w) => {
+    const client = treeSite(w).testClient(w.db, { user: SU });
+    // Reward 5 belongs to tier 3 of the other offer; reward 4 to tier 2 of this offer.
+    for (const key of ["5", "4"]) {
+      const entry = { key: "1", set: { name: "B2" }, loaded: { name: "Bronze" }, inlines: { rewards: { update: [{ key, set: { label: "forged" }, loaded: { label: "x" } }] } } };
+      assert.equal((await client.patch(`${OFFER}/1`, { json: offer({ tiers: { update: [entry] } }) })).status, 404);
+    }
+    const other = offer({ tiers: { update: [{ key: "3", inlines: { rewards: { create: [create({ label: "n" })] } } }] } });
+    assert.equal((await client.patch(`${OFFER}/1`, { json: other })).status, 404);
+    assert.deepEqual(await rewards(w), REWARDS);
+    assert.deepEqual((await table(w, "NTier", "name"))[0], ["Bronze"]);
+    assert.deepEqual(await audit(w), []);
+  }));
+
+  test(`a stale value at level three is a 409 that names the path (${provider})`, () => world(provider, async (w) => {
+    const client = treeSite(w).testClient(w.db, { user: SU });
+    const condition = { key: "2", set: { text: "new" }, loaded: { text: "old" } };
+    const clause = { key: "1", inlines: { conditions: { update: [condition] } } };
+    const r = await client.patch(`${OFFER}/1`, { json: offer({ tiers: { update: [{ key: "1", inlines: { clauses: { update: [clause] } } }] } }) });
+    assert.equal(r.status, 409, r.text);
+    assert.deepEqual(r.json().conflicts["tiers[1].clauses[1].conditions[2].text"], { loaded: "old", current: "x2" });
+    assert.deepEqual((await table(w, "NCondition", "text"))[1], ["x2"]);
+    assert.deepEqual(await audit(w), []);
+  }));
+
+  test(`a problem at level two is a 422 with the path and writes nothing (${provider})`, () => world(provider, async (w) => {
+    const client = treeSite(w).testClient(w.db, { user: SU });
+    const tiers = { create: [create({ name: "ok" }, { rewards: { create: [create({ label: "fine" }), create({})] } }), create({})] };
+    const r = await client.patch(`${OFFER}/1`, { json: offer({ tiers }) });
+    assert.equal(r.status, 422, r.text);
+    const body = r.json();
+    assert.deepEqual(body.fields["tiers[+0].rewards[+1].label"], ["This field is required."]);
+    assert.deepEqual(body.fields["tiers[+1].name"], ["This field is required."]);
+    assert.equal("rows" in body, false);
+    assert.equal((await table(w, "NTier", "id")).length, 3);
+    assert.deepEqual(await rewards(w), REWARDS);
+    assert.deepEqual(await audit(w), []);
+  }));
+
+  test(`the row cap counts the rows under each parent row and nets out deletes (${provider})`, () => world(provider, async (w) => {
+    const client = capped(w, 3).testClient(w.db, { user: SU });
+    // Tier 1 holds three rewards already: one more is over, one more with one delete is not. Tier 2 holds one.
+    const over = offer({ tiers: { update: [{ key: "1", inlines: { rewards: { create: [create({ label: "n" })] } } }] } });
+    const r = await client.patch(`${OFFER}/1`, { json: over });
+    assert.equal(r.status, 422, r.text);
+    assert.deepEqual(r.json().form, ["Rewards holds at most 3 rows."]);
+    assert.deepEqual(r.json().rows["tiers[1]"], ["Rewards holds at most 3 rows."]);
+    assert.deepEqual(await rewards(w), REWARDS);
+    const net = offer({ tiers: { update: [
+      { key: "1", inlines: { rewards: { create: [create({ label: "n" })], delete: ["3"] } } },
+      { key: "2", inlines: { rewards: { create: [create({ label: "m" }), create({ label: "o" })] } } },
+    ] } });
+    const ok = await client.patch(`${OFFER}/1`, { json: net });
+    assert.equal(ok.status, 200, ok.text);
+    assert.deepEqual(await rewards(w), [[1, 1, "r1"], [2, 1, "r2"], [4, 2, "r4"], [5, 3, "r5"], [6, 1, "n"], [7, 2, "m"], [8, 2, "o"]]);
+  }));
+
+  test(`a change set over the request cap is a 400 (${provider})`, () => world(provider, async (w) => {
+    const client = capped(w, 200).testClient(w.db, { user: SU });
+    const many = Array.from({ length: 200 }, (_, i) => create({ label: `r${i}` }));
+    const tiers = Array.from({ length: 10 }, (_, i) => create({ name: `t${i}` }, { rewards: { create: many } }));
+    assert.equal((await client.patch(`${OFFER}/1`, { json: offer({ tiers: { create: tiers } }) })).status, 400);
+    assert.equal((await table(w, "NTier", "id")).length, 3);
+  }));
+
+  test(`a key in another spelling is the same row and the path has the encoded key (${provider})`, () => world(provider, async (w) => {
+    const client = treeSite(w).testClient(w.db, { user: SU });
+    // "01" and "1" are the key 1: an update and a delete of it in one change set is a row twice.
+    const twice = offer({ tiers: { update: [{ key: "01", inlines: {} }], delete: ["1"] } });
+    assert.equal((await client.patch(`${OFFER}/1`, { json: twice })).status, 400);
+    assert.equal((await table(w, "NTier", "id")).length, 3);
+    // A conflict names the row by its encoded key, not by the text that the client sent.
+    const stale = offer({ tiers: { update: [{ key: "01", set: { name: "New" }, loaded: { name: "Old" } }] } });
+    const r = await client.patch(`${OFFER}/1`, { json: stale });
+    assert.equal(r.status, 409, r.text);
+    assert.deepEqual(r.json().conflicts["tiers[1].name"], { loaded: "Old", current: "Bronze" });
+    assert.deepEqual(await audit(w), []);
+  }));
+
+  test(`the structural refusals are 400 (${provider})`, () => world(provider, async (w) => {
+    const client = treeSite(w).testClient(w.db, { user: SU });
+    const r1 = { key: "1", set: { label: "x" }, loaded: { label: "r1" } };
+    const cases: Record<string, Loose> = {
+      "inlines under a delete entry": { tiers: { delete: [{ key: "2", inlines: { rewards: {} } }] } },
+      "a name that is not a child": { tiers: { update: [{ key: "1", inlines: { nope: {} } }] } },
+      "an update under a new row": { tiers: { create: [create({ name: "n" }, { rewards: { update: [r1] } })] } },
+      "a delete under a new row": { tiers: { create: [create({ name: "n" }, { rewards: { delete: ["1"] } })] } },
+      "a list over 200": { tiers: { create: Array.from({ length: 201 }, () => create({ name: "n" })) } },
+      "a key twice": { tiers: { update: [{ key: "1", inlines: {} }, { key: "1", inlines: {} }] } },
+      "an update with no set and no inlines": { tiers: { update: [{ key: "1" }] } },
     };
-    assert.equal((await client.patch(`${OFFER}/1`, { json: body })).status, 400);
+    for (const [what, inlines] of Object.entries(cases)) {
+      const r = await client.patch(`${OFFER}/1`, { json: offer(inlines) });
+      assert.equal(r.status, 400, `${what}: ${r.text}`);
+    }
+    assert.equal((await table(w, "NTier", "id")).length, 3);
+    assert.deepEqual(await audit(w), []);
+  }));
+
+  test(`a row that cannot change closes its whole subtree even for a children-only entry (${provider})`, () => world(provider, async (w) => {
+    const Tier = w.models["NTier"];
+    const clauses = inline(w.models["NClause"], { style: "stacked", page: { inlines: [inline(w.models["NCondition"])] } });
+    const tier = inline(Tier, { style: "stacked", page: { can: { change: Tier.name.ne("Bronze") }, inlines: [inline(w.models["NReward"]), clauses] } });
+    const client = offerWith(w, tier).testClient(w.db, { user: SU });
+    // Tier 1 (Bronze) is locked: its rewards and clauses cannot change.
+    const locked = [
+      { tiers: { update: [{ key: "1", inlines: { rewards: { create: [create({ label: "n" })] } } }] } },
+      { tiers: { update: [{ key: "1", inlines: { clauses: { update: [{ key: "1", inlines: { conditions: { create: [create({ text: "n" })] } } }] } } }] } },
+    ];
+    for (const inlines of locked) assert.equal((await client.patch(`${OFFER}/1`, { json: offer(inlines) })).status, 403);
+    assert.deepEqual(await rewards(w), REWARDS);
+    assert.deepEqual(await table(w, "NCondition", "id", "text"), [[1, "x1"], [2, "x2"], [3, "x3"]]);
+    // A refusal leaves one denial row for each request and no write row.
+    assert.deepEqual((await audit(w)).map((a) => a.split(" ")[0]), ["permission_denied", "permission_denied"]);
+    const open = offer({ tiers: { update: [{ key: "2", inlines: { rewards: { create: [create({ label: "n" })] } } }] } });
+    assert.equal((await client.patch(`${OFFER}/1`, { json: open })).status, 200);
+  }));
+
+  test(`deleting a tier deletes its rows bottom up with one audit row each (${provider})`, () => world(provider, async (w) => {
+    // The foreign keys restrict: the tier goes only after its rewards, clauses and conditions.
+    const client = treeSite(w).testClient(w.db, { user: SU });
+    const r = await client.patch(`${OFFER}/1`, { json: offer({ tiers: { delete: ["1"] } }) });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(await table(w, "NTier", "id"), [[2], [3]]);
+    assert.deepEqual(await rewards(w), [[4, 2, "r4"], [5, 3, "r5"]]);
+    assert.deepEqual(await table(w, "NClause", "id"), [[2]]);
+    assert.deepEqual(await table(w, "NCondition", "id"), [[3]]);
+    assert.deepEqual(await audit(w), [
+      `delete 1 ${NODE}.rewards`, `delete 2 ${NODE}.rewards`, `delete 3 ${NODE}.rewards`,
+      `delete 1 ${NODE}.clauses.conditions`, `delete 2 ${NODE}.clauses.conditions`, `delete 1 ${NODE}.clauses`, `delete 1 ${NODE}`,
+    ]);
+  }));
+
+  test(`a subtree delete is refused when a node below does not allow delete (${provider})`, () => world(provider, async (w) => {
+    const tier = inline(w.models["NTier"], { style: "stacked", page: { inlines: [inline(w.models["NReward"], { delete: false })] } });
+    const client = offerWith(w, tier).testClient(w.db, { user: SU });
+    const r = await client.patch(`${OFFER}/1`, { json: offer({ tiers: { delete: ["1"] } }) });
+    assert.equal(r.status, 403, r.text);
+    assert.equal((await table(w, "NTier", "id")).length, 3);
+    assert.deepEqual(await rewards(w), REWARDS);
+    assert.deepEqual(await audit(w), []);
+  }));
+
+  test(`a subtree over the node max is a 422 at the row (${provider})`, () => world(provider, async (w) => {
+    const tier = inline(w.models["NTier"], { style: "stacked", page: { inlines: [inline(w.models["NReward"], { max: 2 })] } });
+    const client = offerWith(w, tier).testClient(w.db, { user: SU });
+    const r = await client.patch(`${OFFER}/1`, { json: offer({ tiers: { delete: ["1"] } }) });
+    assert.equal(r.status, 422, r.text);
+    assert.deepEqual(r.json().rows["tiers[1]"], ["holds more than 2 Rewards: delete them on their page first"]);
+    assert.equal((await table(w, "NTier", "id")).length, 3);
+  }));
+
+  test(`a row inline takes with_parent children in its own save (${provider})`, () => world(provider, async (w) => {
+    const tier = inline(w.models["NTier"], { save: "row", style: "stacked", page: { inlines: [inline(w.models["NReward"])] } });
+    const client = offerWith(w, tier).testClient(w.db, { user: SU });
+    const made = create({ name: "Row" }, { rewards: { create: [create({ label: "a" }), create({ label: "b" })] } });
+    const r = await client.post(`${OFFER}/1/inlines/tiers`, { json: made });
+    assert.equal(r.status, 201, r.text);
+    assert.deepEqual((await rewards(w)).slice(5), [[6, 4, "a"], [7, 4, "b"]]);
+    const update = { set: { name: "Row2" }, loaded: { name: "Row" }, inlines: { rewards: { update: [{ key: "6", set: { label: "A" }, loaded: { label: "a" } }], delete: ["7"] } } };
+    const ok = await client.patch(`${OFFER}/1/inlines/tiers/4`, { json: update });
+    assert.equal(ok.status, 200, ok.text);
+    assert.deepEqual((await rewards(w)).slice(5), [[6, 4, "A"]]);
+    const log = await audit(w);
+    assert.ok(log.includes(`update 6 ${NODE}.rewards`) && log.includes(`delete 7 ${NODE}.rewards`), String(log));
+    // A reward of another tier is not reachable through this one.
+    const forged = { set: { name: "Row3" }, loaded: { name: "Row2" }, inlines: { rewards: { update: [{ key: "5", set: { label: "x" }, loaded: { label: "r5" } }] } } };
+    assert.equal((await client.patch(`${OFFER}/1/inlines/tiers/4`, { json: forged })).status, 404);
+  }));
+
+  test(`a node that cannot update or create closes the ops of its subtree and the server agrees (${provider})`, () => world(provider, async (w) => {
+    const tier = inline(w.models["NTier"], { style: "stacked", page: { allow: ["read", "delete"], inlines: [inline(w.models["NReward"])] } });
+    const client = offerWith(w, tier).testClient(w.db, { user: SU });
+    const meta = (await client.get("/admin/api/resources")).json().resources.find((r: Loose) => r.name === "main.NOffer");
+    const node = meta.inlines[0];
+    assert.deepEqual([node.ops, node.inlines[0].ops], [["delete"], []]);
+    const body = offer({ tiers: { update: [{ key: "1", inlines: { rewards: { create: [create({ label: "n" })] } } }] } });
+    assert.equal((await client.patch(`${OFFER}/1`, { json: body })).status, 403);
+    assert.deepEqual(await rewards(w), REWARDS);
   }));
 }

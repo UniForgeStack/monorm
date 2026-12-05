@@ -1,4 +1,4 @@
-"""Admin nested inlines: the page of an inline holds inlines, so a record shows a tree of rows. Build refusals, metadata, detail read and permissions, on PostgreSQL and SQLite."""
+"""Admin nested inlines: the page of an inline holds inlines, so a record shows a tree of rows. Build refusals, metadata, detail read, permissions and the nested write, on PostgreSQL and SQLite."""
 
 import os
 
@@ -34,7 +34,7 @@ model NReward {
   id      Int    @id @default(autoincrement())
   tier_id Int
   label   String @db.VarChar(20)
-  tier    NTier  @relation(fields: [tier_id], references: [id], onDelete: Cascade)
+  tier    NTier  @relation(fields: [tier_id], references: [id], onDelete: Restrict)
   @@map("n_rewards")
 }
 
@@ -42,7 +42,7 @@ model NClause {
   id         Int          @id @default(autoincrement())
   tier_id    Int
   name       String       @db.VarChar(20)
-  tier       NTier        @relation(fields: [tier_id], references: [id], onDelete: Cascade)
+  tier       NTier        @relation(fields: [tier_id], references: [id], onDelete: Restrict)
   conditions NCondition[]
   @@map("n_clauses")
 }
@@ -51,7 +51,7 @@ model NCondition {
   id        Int       @id @default(autoincrement())
   clause_id Int
   text      String    @db.VarChar(20)
-  clause    NClause   @relation(fields: [clause_id], references: [id], onDelete: Cascade)
+  clause    NClause   @relation(fields: [clause_id], references: [id], onDelete: Restrict)
   remarks   NRemark[]
   @@map("n_conditions")
 }
@@ -318,12 +318,269 @@ async def test_a_model_is_an_inline_of_two_parents_in_one_tree(world):
     assert (keys(bronze), keys(silver)) == (["2", "3"], ["4"])
 
 
-async def test_a_nested_change_set_is_refused_until_it_saves(world):
+
+
+# -- the nested write --------------------------------------------------------------------------------------------------
+
+REWARDS = [(1, 1, "r1"), (2, 1, "r2"), (3, 1, "r3"), (4, 2, "r4"), (5, 3, "r5")]
+NODE = "main.NOffer.tiers"
+
+
+async def table(db, models, name, *cols):
+    model = models[name]
+    return [tuple(getattr(r, c) for c in cols) for r in await model.objects.using(db).order_by(model.id)]
+
+
+async def rewards(db, models):
+    return await table(db, models, "NReward", "id", "tier_id", "label")
+
+
+async def audit(db, models):
+    entry = models["admin.AdminLogEntry"]
+    return [f"{r.action} {r.record_key} {(r.changes or {}).get('inline', '-')}" for r in await entry.objects.using(db).order_by(entry.id)]
+
+
+def offer(inlines):
+    """An unchanged page row: the save only carries the inlines."""
+    return {"set": {"name": "Spring"}, "loaded": {"name": "Spring"}, "inlines": inlines}
+
+
+def capped(registry, models, max):
+    tier = admin.inline(models["NTier"], max=10, style="stacked", page={"inlines": [admin.inline(models["NReward"], max=max)]})
+    return offer_with(registry, models, tier)
+
+
+async def test_a_new_tier_with_rewards_and_a_clause_saves_in_one_request_with_one_audit_row_each(world):
     registry, db, models = world
     client = tree_site(registry, models).test_client(db, user=SU)
-    body = {
-        "set": {"name": "x"},
-        "loaded": {"name": "Spring"},
-        "inlines": {"tiers": {"update": [{"key": "1", "set": {"name": "B"}, "inlines": {"rewards": {"create": [{"set": {"label": "n"}}]}}}]}},
+    tier = {
+        "set": {"name": "Gold"},
+        "inlines": {
+            "rewards": {"create": [{"set": {"label": "a"}}, {"set": {"label": "b"}}]},
+            "clauses": {"create": [{"set": {"name": "k"}, "inlines": {"conditions": {"create": [{"set": {"text": "t"}}]}}}]},
+        },
     }
-    assert (await client.patch(f"{OFFER}/1", json=body)).status == 400
+    r = await client.patch(f"{OFFER}/1", json=offer({"tiers": {"create": [tier]}}))
+    assert r.status == 200, r.text
+    assert (await table(db, models, "NTier", "id", "offer_id", "name"))[3:] == [(4, 1, "Gold")]
+    assert (await rewards(db, models))[5:] == [(6, 4, "a"), (7, 4, "b")]
+    assert (await table(db, models, "NClause", "id", "tier_id", "name"))[2:] == [(3, 4, "k")]
+    assert (await table(db, models, "NCondition", "id", "clause_id", "text"))[3:] == [(4, 3, "t")]
+    log = await audit(db, models)
+    for want in (f"create 4 {NODE}", f"create 6 {NODE}.rewards", f"create 3 {NODE}.clauses", f"create 4 {NODE}.clauses.conditions"):
+        assert want in log, (want, log)
+    assert len(log) == 5, log
+
+
+async def test_a_new_tier_works_on_a_new_offer_too(world):
+    registry, db, models = world
+    client = tree_site(registry, models).test_client(db, user=SU)
+    body = {"set": {"name": "Fresh"}, "inlines": {"tiers": {"create": [{"set": {"name": "T"}, "inlines": {"rewards": {"create": [{"set": {"label": "x"}}]}}}]}}}
+    r = await client.post(OFFER, json=body)
+    assert r.status == 201, r.text
+    assert (await rewards(db, models))[5:] == [(6, 4, "x")]
+    assert (await table(db, models, "NTier", "id", "offer_id"))[3:] == [(4, 3)]
+
+
+async def test_a_children_only_entry_writes_no_row_and_no_audit_row_for_the_tier(world):
+    registry, db, models = world
+    client = tree_site(registry, models).test_client(db, user=SU)
+    update = {"key": "2", "set": {"label": "R2"}, "loaded": {"label": "r2"}}
+    body = offer({"tiers": {"update": [{"key": "1", "inlines": {"rewards": {"create": [{"set": {"label": "n"}}], "update": [update]}}}]}})
+    r = await client.patch(f"{OFFER}/1", json=body)
+    assert r.status == 200, r.text
+    assert await rewards(db, models) == [(1, 1, "r1"), (2, 1, "R2"), (3, 1, "r3"), (4, 2, "r4"), (5, 3, "r5"), (6, 1, "n")]
+    assert await audit(db, models) == [f"update 2 {NODE}.rewards", f"create 6 {NODE}.rewards"]
+
+
+async def test_a_reward_key_under_another_tier_is_a_404_and_writes_nothing(world):
+    registry, db, models = world
+    client = tree_site(registry, models).test_client(db, user=SU)
+    # Reward 5 belongs to tier 3 of the other offer; reward 4 to tier 2 of this offer.
+    for key in ("5", "4"):
+        entry = {"key": "1", "set": {"name": "B2"}, "loaded": {"name": "Bronze"}, "inlines": {"rewards": {"update": [{"key": key, "set": {"label": "forged"}, "loaded": {"label": "x"}}]}}}
+        assert (await client.patch(f"{OFFER}/1", json=offer({"tiers": {"update": [entry]}}))).status == 404
+    other = offer({"tiers": {"update": [{"key": "3", "inlines": {"rewards": {"create": [{"set": {"label": "n"}}]}}}]}})
+    assert (await client.patch(f"{OFFER}/1", json=other)).status == 404
+    assert await rewards(db, models) == REWARDS
+    assert (await table(db, models, "NTier", "name"))[0] == ("Bronze",)
+    assert await audit(db, models) == []
+
+
+async def test_a_stale_value_at_level_three_is_a_409_that_names_the_path(world):
+    registry, db, models = world
+    client = tree_site(registry, models).test_client(db, user=SU)
+    condition = {"key": "2", "set": {"text": "new"}, "loaded": {"text": "old"}}
+    clause = {"key": "1", "inlines": {"conditions": {"update": [condition]}}}
+    r = await client.patch(f"{OFFER}/1", json=offer({"tiers": {"update": [{"key": "1", "inlines": {"clauses": {"update": [clause]}}}]}}))
+    assert r.status == 409, r.text
+    assert r.json()["conflicts"]["tiers[1].clauses[1].conditions[2].text"] == {"loaded": "old", "current": "x2"}
+    assert (await table(db, models, "NCondition", "text"))[1] == ("x2",)
+    assert await audit(db, models) == []
+
+
+async def test_a_problem_at_level_two_is_a_422_with_the_path_and_writes_nothing(world):
+    registry, db, models = world
+    client = tree_site(registry, models).test_client(db, user=SU)
+    tiers = {"create": [{"set": {"name": "ok"}, "inlines": {"rewards": {"create": [{"set": {"label": "fine"}}, {"set": {}}]}}}, {"set": {}}]}
+    r = await client.patch(f"{OFFER}/1", json=offer({"tiers": tiers}))
+    assert r.status == 422, r.text
+    body = r.json()
+    assert body["fields"]["tiers[+0].rewards[+1].label"] == ["This field is required."]
+    assert body["fields"]["tiers[+1].name"] == ["This field is required."]
+    assert "rows" not in body
+    assert len(await table(db, models, "NTier", "id")) == 3
+    assert await rewards(db, models) == REWARDS
+    assert await audit(db, models) == []
+
+
+async def test_the_row_cap_counts_the_rows_under_each_parent_row_and_nets_out_deletes(world):
+    registry, db, models = world
+    client = capped(registry, models, 3).test_client(db, user=SU)
+    # Tier 1 holds three rewards already: one more is over, one more with one delete is not. Tier 2 holds one.
+    over = offer({"tiers": {"update": [{"key": "1", "inlines": {"rewards": {"create": [{"set": {"label": "n"}}]}}}]}})
+    r = await client.patch(f"{OFFER}/1", json=over)
+    assert r.status == 422, r.text
+    assert r.json()["form"] == ["Rewards holds at most 3 rows."]
+    assert r.json()["rows"]["tiers[1]"] == ["Rewards holds at most 3 rows."]
+    assert await rewards(db, models) == REWARDS
+    net = offer({"tiers": {"update": [
+        {"key": "1", "inlines": {"rewards": {"create": [{"set": {"label": "n"}}], "delete": ["3"]}}},
+        {"key": "2", "inlines": {"rewards": {"create": [{"set": {"label": "m"}}, {"set": {"label": "o"}}]}}},
+    ]}})
+    r = await client.patch(f"{OFFER}/1", json=net)
+    assert r.status == 200, r.text
+    assert await rewards(db, models) == [(1, 1, "r1"), (2, 1, "r2"), (4, 2, "r4"), (5, 3, "r5"), (6, 1, "n"), (7, 2, "m"), (8, 2, "o")]
+
+
+async def test_a_change_set_over_the_request_cap_is_a_400(world):
+    registry, db, models = world
+    client = capped(registry, models, 200).test_client(db, user=SU)
+    many = [{"set": {"label": f"r{i}"}} for i in range(200)]
+    tiers = [{"set": {"name": f"t{i}"}, "inlines": {"rewards": {"create": many}}} for i in range(10)]
+    assert (await client.patch(f"{OFFER}/1", json=offer({"tiers": {"create": tiers}}))).status == 400
+    assert len(await table(db, models, "NTier", "id")) == 3
+
+
+async def test_a_key_in_another_spelling_is_the_same_row_and_the_path_has_the_encoded_key(world):
+    registry, db, models = world
+    client = tree_site(registry, models).test_client(db, user=SU)
+    # "01" and "1" are the key 1: an update and a delete of it in one change set is a row twice.
+    twice = offer({"tiers": {"update": [{"key": "01", "inlines": {}}], "delete": ["1"]}})
+    assert (await client.patch(f"{OFFER}/1", json=twice)).status == 400
+    assert len(await table(db, models, "NTier", "id")) == 3
+    # A conflict names the row by its encoded key, not by the text that the client sent.
+    stale = offer({"tiers": {"update": [{"key": "01", "set": {"name": "New"}, "loaded": {"name": "Old"}}]}})
+    r = await client.patch(f"{OFFER}/1", json=stale)
+    assert r.status == 409, r.text
+    assert r.json()["conflicts"]["tiers[1].name"] == {"loaded": "Old", "current": "Bronze"}
+    assert await audit(db, models) == []
+
+
+async def test_the_structural_refusals_are_400(world):
+    registry, db, models = world
+    client = tree_site(registry, models).test_client(db, user=SU)
+    r1 = {"key": "1", "set": {"label": "x"}, "loaded": {"label": "r1"}}
+    cases = {
+        "inlines under a delete entry": {"tiers": {"delete": [{"key": "2", "inlines": {"rewards": {}}}]}},
+        "a name that is not a child": {"tiers": {"update": [{"key": "1", "inlines": {"nope": {}}}]}},
+        "an update under a new row": {"tiers": {"create": [{"set": {"name": "n"}, "inlines": {"rewards": {"update": [r1]}}}]}},
+        "a delete under a new row": {"tiers": {"create": [{"set": {"name": "n"}, "inlines": {"rewards": {"delete": ["1"]}}}]}},
+        "a list over 200": {"tiers": {"create": [{"set": {"name": "n"}} for _ in range(201)]}},
+        "a key twice": {"tiers": {"update": [{"key": "1", "inlines": {}}, {"key": "1", "inlines": {}}]}},
+        "an update with no set and no inlines": {"tiers": {"update": [{"key": "1"}]}},
+    }
+    for what, inlines in cases.items():
+        r = await client.patch(f"{OFFER}/1", json=offer(inlines))
+        assert r.status == 400, (what, r.text)
+    assert len(await table(db, models, "NTier", "id")) == 3
+    assert await audit(db, models) == []
+
+
+async def test_a_row_that_cannot_change_closes_its_whole_subtree_even_for_a_children_only_entry(world):
+    registry, db, models = world
+    tier_model = models["NTier"]
+    clauses = admin.inline(models["NClause"], style="stacked", page={"inlines": [admin.inline(models["NCondition"])]})
+    tier = admin.inline(tier_model, style="stacked", page={"can": {"change": tier_model.name != "Bronze"}, "inlines": [admin.inline(models["NReward"]), clauses]})
+    client = offer_with(registry, models, tier).test_client(db, user=SU)
+    # Tier 1 (Bronze) is locked: its rewards and clauses cannot change.
+    locked = (
+        {"tiers": {"update": [{"key": "1", "inlines": {"rewards": {"create": [{"set": {"label": "n"}}]}}}]}},
+        {"tiers": {"update": [{"key": "1", "inlines": {"clauses": {"update": [{"key": "1", "inlines": {"conditions": {"create": [{"set": {"text": "n"}}]}}}]}}}]}},
+    )
+    for inlines in locked:
+        assert (await client.patch(f"{OFFER}/1", json=offer(inlines))).status == 403
+    assert await rewards(db, models) == REWARDS
+    assert await table(db, models, "NCondition", "id", "text") == [(1, "x1"), (2, "x2"), (3, "x3")]
+    # A refusal leaves one denial row for each request and no write row.
+    assert [a.split()[0] for a in await audit(db, models)] == ["permission_denied"] * 2
+    open_ = offer({"tiers": {"update": [{"key": "2", "inlines": {"rewards": {"create": [{"set": {"label": "n"}}]}}}]}})
+    assert (await client.patch(f"{OFFER}/1", json=open_)).status == 200
+
+
+async def test_deleting_a_tier_deletes_its_rows_bottom_up_with_one_audit_row_each(world):
+    registry, db, models = world
+    # The foreign keys restrict: the tier goes only after its rewards, clauses and conditions.
+    client = tree_site(registry, models).test_client(db, user=SU)
+    r = await client.patch(f"{OFFER}/1", json=offer({"tiers": {"delete": ["1"]}}))
+    assert r.status == 200, r.text
+    assert await table(db, models, "NTier", "id") == [(2,), (3,)]
+    assert await rewards(db, models) == [(4, 2, "r4"), (5, 3, "r5")]
+    assert await table(db, models, "NClause", "id") == [(2,)]
+    assert await table(db, models, "NCondition", "id") == [(3,)]
+    assert await audit(db, models) == [
+        f"delete 1 {NODE}.rewards", f"delete 2 {NODE}.rewards", f"delete 3 {NODE}.rewards",
+        f"delete 1 {NODE}.clauses.conditions", f"delete 2 {NODE}.clauses.conditions", f"delete 1 {NODE}.clauses", f"delete 1 {NODE}",
+    ]
+
+
+async def test_a_subtree_delete_is_refused_when_a_node_below_does_not_allow_delete(world):
+    registry, db, models = world
+    tier = admin.inline(models["NTier"], style="stacked", page={"inlines": [admin.inline(models["NReward"], delete=False)]})
+    client = offer_with(registry, models, tier).test_client(db, user=SU)
+    r = await client.patch(f"{OFFER}/1", json=offer({"tiers": {"delete": ["1"]}}))
+    assert r.status == 403, r.text
+    assert len(await table(db, models, "NTier", "id")) == 3
+    assert await rewards(db, models) == REWARDS
+    assert await audit(db, models) == []
+
+
+async def test_a_subtree_over_the_node_max_is_a_422_at_the_row(world):
+    registry, db, models = world
+    tier = admin.inline(models["NTier"], style="stacked", page={"inlines": [admin.inline(models["NReward"], max=2)]})
+    client = offer_with(registry, models, tier).test_client(db, user=SU)
+    r = await client.patch(f"{OFFER}/1", json=offer({"tiers": {"delete": ["1"]}}))
+    assert r.status == 422, r.text
+    assert r.json()["rows"]["tiers[1]"] == ["holds more than 2 Rewards: delete them on their page first"]
+    assert len(await table(db, models, "NTier", "id")) == 3
+
+
+async def test_a_row_inline_takes_with_parent_children_in_its_own_save(world):
+    registry, db, models = world
+    tier = admin.inline(models["NTier"], save="row", style="stacked", page={"inlines": [admin.inline(models["NReward"])]})
+    client = offer_with(registry, models, tier).test_client(db, user=SU)
+    create = {"set": {"name": "Row"}, "inlines": {"rewards": {"create": [{"set": {"label": "a"}}, {"set": {"label": "b"}}]}}}
+    r = await client.post(f"{OFFER}/1/inlines/tiers", json=create)
+    assert r.status == 201, r.text
+    assert (await rewards(db, models))[5:] == [(6, 4, "a"), (7, 4, "b")]
+    update = {"set": {"name": "Row2"}, "loaded": {"name": "Row"}, "inlines": {"rewards": {"update": [{"key": "6", "set": {"label": "A"}, "loaded": {"label": "a"}}], "delete": ["7"]}}}
+    r = await client.patch(f"{OFFER}/1/inlines/tiers/4", json=update)
+    assert r.status == 200, r.text
+    assert (await rewards(db, models))[5:] == [(6, 4, "A")]
+    log = await audit(db, models)
+    assert f"update 6 {NODE}.rewards" in log and f"delete 7 {NODE}.rewards" in log, log
+    # A reward of another tier is not reachable through this one.
+    forged = {"set": {"name": "Row3"}, "loaded": {"name": "Row2"}, "inlines": {"rewards": {"update": [{"key": "5", "set": {"label": "x"}, "loaded": {"label": "r5"}}]}}}
+    assert (await client.patch(f"{OFFER}/1/inlines/tiers/4", json=forged)).status == 404
+
+
+async def test_a_node_that_cannot_update_or_create_closes_the_ops_of_its_subtree_and_the_server_agrees(world):
+    registry, db, models = world
+    tier = admin.inline(models["NTier"], style="stacked", page={"allow": ["read", "delete"], "inlines": [admin.inline(models["NReward"])]})
+    client = offer_with(registry, models, tier).test_client(db, user=SU)
+    meta = next(r for r in (await client.get("/admin/api/resources")).json()["resources"] if r["name"] == "main.NOffer")
+    node = meta["inlines"][0]
+    assert (node["ops"], node["inlines"][0]["ops"]) == (["delete"], [])
+    body = offer({"tiers": {"update": [{"key": "1", "inlines": {"rewards": {"create": [{"set": {"label": "n"}}]}}}]}})
+    assert (await client.patch(f"{OFFER}/1", json=body)).status == 403
+    assert await rewards(db, models) == REWARDS
