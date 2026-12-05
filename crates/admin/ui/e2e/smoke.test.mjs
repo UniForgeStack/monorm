@@ -150,6 +150,10 @@ test("the shell: home, sidebar filter, theme toggle, keyboard focus, kit import 
   await page.getByRole("heading", { name: "Admin", exact: true }).waitFor();
   await page.getByRole("heading", { name: "Users and access" }).waitFor();
   await page.getByRole("heading", { name: "Recent activity" }).waitFor();
+  const countCard = page.getByTestId("count-cards").getByRole("link", { name: /^Book/ });
+  assert.match(await countCard.innerText(), /^Book\s+\d+$/, "the count card of Book shows its exact SQLite row count with no mark");
+  assert.equal(await page.getByTestId("count-cards").getByRole("link").count(), 1, "only the resource with the count option has a card");
+  assert.match((await countCard.getAttribute("href")) ?? "", /\/admin\/main\/book$/, "the card links to the list");
   await idle();
 
   // The sidebar: a group collapses, and the filter finds a resource and opens its group.

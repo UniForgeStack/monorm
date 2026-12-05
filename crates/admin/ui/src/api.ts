@@ -57,6 +57,8 @@ export interface Site {
   admin_major: number;
   packages: PackageInfo[];
   frame_cards?: Frame[];
+  /** The home count cards by resource name: `count` is null when the table has no statistics yet. */
+  counts?: Record<string, { count: number | null; estimate: boolean }>;
 }
 
 /** One flag for each `can` rule of the resource: whether the rule holds for the row. */

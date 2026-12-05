@@ -278,7 +278,7 @@ export async function startProject({ frame = false, embed = false } = {}) {
   } else if (embed) {
     book = book.replace('{"list":', '{"fieldsets": [{"name": "health", "title": "Book health", "fields": ["title"]}], "list":');
   }
-  book = BOOK_BANNERS + book.replace("admin.register(Book, {", 'admin.register(Book, {"banners": book_banners, ');
+  book = BOOK_BANNERS + book.replace("admin.register(Book, {", 'admin.register(Book, {"count": True, "banners": book_banners, ');
   writeFileSync(join(dir, "note-form.js"), NOTE_FORM);
   // Paper: a picker over Reviewer (with a create modal) and a file field in a memory store.
   assert.ok(module.includes("admin.register(Reviewer)") && module.includes("admin.register(Paper)"), "the generated admin.py registers Reviewer and Paper");

@@ -4,6 +4,7 @@ All notable changes are listed here, in the [Keep a Changelog](https://keepachan
 
 ## [Unreleased]
 
+- Admin: home count cards. A resource with `count=True` (`count: true` in TypeScript, off by default) shows a card with the row count of its table on the home page: the planner estimate with "≈" on PostgreSQL, an exact `count(*)` on SQLite. The number ignores `queryset`, scope, row-level security and soft-deleted rows. `GET /admin/api/resources` carries all cards in one `counts` field, without a card for a resource that the user cannot view. Breaking: none.
 - Admin: the page title shows in the top bar only, as the one `h1` of the page (the list, detail and form pages hold no heading of their own); the detail and change titles carry the record key, and the tab title follows the page. The browser back button, a nav link and a breadcrumb ask before they drop unsaved list edits. A guard field that is not a list column no longer fails the build of `list.editable`: the list page carries the loaded guard values of each row (`guards`) and the save sends them in `loaded`; a save without them still gets `400`. Breaking: none. A conflict on such a guard field holds the save until the list reloads.
 
 ## [0.1.6] - 2026-12-04

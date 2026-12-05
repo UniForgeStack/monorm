@@ -18,6 +18,7 @@ export function Home({ site, zone }: { site: api.Site | undefined; zone: Zone })
     <div className="grid grid-cols-1 gap-6">
       <h2 className="m-0 text-[1.35rem] font-semibold normal-case tracking-normal text-foreground">{site.brand.name}</h2>
       {site.nav.length === 0 && <p className="text-muted-foreground">No resource is available to this account.</p>}
+      <CountCards site={site} />
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         {site.nav.map((g) => (
           <Card key={g.group ?? ""}>
@@ -47,6 +48,38 @@ export function Home({ site, zone }: { site: api.Site | undefined; zone: Zone })
         </Card>
       ))}
       {byName.has(LOG) && <Recent zone={zone} />}
+    </div>
+  );
+}
+
+/** One card for each resource with a count: the title, the row count and a link to the list. */
+function CountCards({ site }: { site: api.Site }) {
+  const cards = site.resources.flatMap((r) => {
+    const c = site.counts?.[r.name];
+    return c ? [{ resource: r, ...c }] : [];
+  });
+  if (cards.length === 0) return null;
+  return (
+    <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-4" data-testid="count-cards">
+      {cards.map(({ resource, count, estimate }) => (
+        <Link key={resource.name} href={listUrl(resource.name)} className="no-underline">
+          <Card className="h-full transition-colors hover:bg-muted/50">
+            <CardHeader>
+              <CardDescription>{resource.title}</CardDescription>
+              <CardTitle className="text-2xl tabular-nums">
+                {count === null ? (
+                  "–"
+                ) : (
+                  <>
+                    {estimate && <span title="estimate from table statistics">≈ </span>}
+                    {count.toLocaleString("en-US")}
+                  </>
+                )}
+              </CardTitle>
+            </CardHeader>
+          </Card>
+        </Link>
+      ))}
     </div>
   );
 }
