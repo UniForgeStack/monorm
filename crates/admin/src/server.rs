@@ -315,7 +315,13 @@ pub(crate) async fn queryset_rows(s: &State_, resource: &Resource, q: &crate::si
     Ok(())
 }
 
-async fn resources(State(s): Shared, user: Option<Extension<User>>) -> Response {
+#[derive(Deserialize)]
+struct SiteQuery {
+    /// `1` or `true`: the home page asks for the count cards; every other load leaves the row counts out.
+    counts: Option<String>,
+}
+
+async fn resources(State(s): Shared, Query(q): Query<SiteQuery>, user: Option<Extension<User>>) -> Response {
     let (_, scope, grants) = match authorize(&s, user).await {
         Ok(t) => t,
         Err(r) => return *r,
@@ -326,12 +332,20 @@ async fn resources(State(s): Shared, user: Option<Extension<User>>) -> Response 
     }
     let visible: Vec<&str> = meta.resources.iter().map(|r| r.name.as_str()).collect();
     // One statement for every count card; a resource that the user may not view is not in `visible`.
-    let tables: Vec<(&str, &str)> = s.site.resources.iter().filter(|r| r.count && visible.contains(&r.name.as_str())).map(|r| (r.name.as_str(), s.site.schema.model(r.model).table())).collect();
-    let counts: serde_json::Map<String, Value> = crate::counts::read(scope.executor(), &tables).await.into_iter().map(|(name, c)| (name, json!(c))).collect();
+    let counts = if flag(&q.counts) {
+        let tables: Vec<(&str, &str)> = s.site.resources.iter().filter(|r| r.count && visible.contains(&r.name.as_str())).map(|r| (r.name.as_str(), s.site.schema.model(r.model).table())).collect();
+        Some(crate::counts::read(scope.executor(), &tables).await.into_iter().map(|(name, c)| (name, json!(c))).collect::<serde_json::Map<String, Value>>())
+    } else {
+        None
+    };
     if let Err(e) = scope.commit().await {
         return database_error(&e.message);
     }
-    Json(json!({"ok": true, "brand": s.site.brand, "nav": s.site.nav(&visible), "resources": meta.resources, "permissions": meta.permissions, "admin_major": crate::packages::ADMIN_MAJOR, "packages": s.site.packages.meta(), "frame_cards": s.site.frame_cards, "counts": counts})).into_response()
+    let mut body = json!({"ok": true, "brand": s.site.brand, "nav": s.site.nav(&visible), "resources": meta.resources, "permissions": meta.permissions, "admin_major": crate::packages::ADMIN_MAJOR, "packages": s.site.packages.meta(), "frame_cards": s.site.frame_cards});
+    if let Some(counts) = counts {
+        body["counts"] = Value::Object(counts);
+    }
+    Json(body).into_response()
 }
 
 /// With no host, a resource whose write needs host code cannot save: say so in its form metadata.

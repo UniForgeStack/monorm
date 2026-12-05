@@ -253,7 +253,7 @@ for (const provider of PROVIDERS) {
     await counted.syncPermissions(db);
     const ann = await grant(db, models, "ann", ["admin.access", "auth.read_role"]);
     const bob = await grant(db, models, "bob", ["admin.access"]);
-    assert.deepEqual(Object.keys((await counted.testClient(db, { user: { key: ann } }).get(LIST)).json().counts).sort(), ["auth.Role"]);
-    assert.deepEqual((await counted.testClient(db, { user: { key: bob } }).get(LIST)).json().counts, {});
+    assert.deepEqual(Object.keys((await counted.testClient(db, { user: { key: ann } }).get(`${LIST}?counts=1`)).json().counts).sort(), ["auth.Role"]);
+    assert.deepEqual((await counted.testClient(db, { user: { key: bob } }).get(`${LIST}?counts=1`)).json().counts, {});
   }));
 }

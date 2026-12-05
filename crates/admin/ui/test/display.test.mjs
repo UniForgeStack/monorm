@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { BADGE_COLOURS, shown } from "../src/display.ts";
+import { BADGE_COLOURS, countText, shown } from "../src/display.ts";
 
 const bool = { widget: "checkbox", array: false };
 
@@ -43,4 +43,12 @@ test("a badge shows the label of an enum member", () => {
   const column = { widget: "select", array: false, badge: { open: "green" }, choice_titles: { open: "Open now" } };
   assert.deepEqual(shown("open", column, false), { kind: "badge", colour: "green", text: "Open now" });
   assert.deepEqual(shown("held", column, false), { kind: "badge", colour: "grey", text: "held" });
+});
+
+test("a count card shows an estimate with a mark, an exact number with none, and a missing number as a dash", () => {
+  assert.equal(countText(1234567, true), "≈ 1,234,567");
+  assert.equal(countText(1234567, false), "1,234,567");
+  assert.equal(countText(0, true), "≈ 0");
+  assert.equal(countText(null, true), "–");
+  assert.equal(countText(null, false), "–");
 });

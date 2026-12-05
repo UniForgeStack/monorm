@@ -64,12 +64,21 @@ function countsOf(w: World, count = true) {
 }
 
 async function home(client: ReturnType<typeof countsOf>): Promise<Record<string, { count: number | null; estimate: boolean }>> {
-  const reply = await client.get("/admin/api/resources");
+  const reply = await client.get("/admin/api/resources?counts=1");
   assert.equal(reply.status, 200, JSON.stringify(reply.json()));
   return reply.json().counts;
 }
 
 for (const provider of PROVIDERS) {
+  test(`a load that does not ask for the counts has none (${provider})`, () => world(provider, async (w) => {
+    const client = countsOf(w);
+    for (const uri of ["/admin/api/resources", "/admin/api/site", "/admin/api/resources?counts=0"]) {
+      const reply = await client.get(uri);
+      assert.equal(reply.status, 200, uri);
+      assert.ok(!("counts" in reply.json()), uri);
+    }
+  }));
+
   test(`a resource with the count option has a card and one without has none (${provider})`, () => world(provider, async (w) => {
     assert.deepEqual(Object.keys(await home(countsOf(w))).sort(), ["CtNote", "CtOrder"], "CtBlank did not opt in");
     assert.deepEqual(await home(countsOf(w, false)), {});

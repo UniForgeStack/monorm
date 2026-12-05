@@ -30,9 +30,7 @@ async fn database(schema: &Schema, url: &str) -> Arc<dyn Driver> {
         "INSERT INTO \"order\" (id) VALUES (1), (2)",
         "INSERT INTO \"tag\" (id) VALUES (1)",
     ];
-    for sql in seed {
-        driver.batch(sql.to_string()).await.unwrap();
-    }
+    driver.batch(seed.join("; ")).await.unwrap();
     driver
 }
 
@@ -46,11 +44,16 @@ fn config(count: bool) -> Value {
     ]})
 }
 
-async fn home(site: &Arc<Site>, conn: &Arc<dyn Driver>, user: Value) -> Value {
+/// The home page asks with `?counts=1`; `uri` is another load of the site.
+async fn load(site: &Arc<Site>, conn: &Arc<dyn Driver>, uri: &str, user: Value) -> Value {
     let conn: Arc<dyn Executor> = conn.clone();
-    let (status, body) = call(site.clone(), conn, "GET", "/admin/api/resources", Some(user)).await;
+    let (status, body) = call(site.clone(), conn, "GET", uri, Some(user)).await;
     assert_eq!(status, 200, "{body}");
-    serde_json::from_str::<Value>(&body).unwrap()["counts"].clone()
+    serde_json::from_str(&body).unwrap()
+}
+
+async fn home(site: &Arc<Site>, conn: &Arc<dyn Driver>, user: Value) -> Value {
+    load(site, conn, "/admin/api/resources?counts=1", user).await["counts"].clone()
 }
 
 #[tokio::test]
@@ -60,6 +63,18 @@ async fn sqlite_counts_the_whole_table_exactly_with_no_estimate_mark() {
     let site = Arc::new(Site::build(schema, &config(true).to_string()).unwrap());
     let counts = home(&site, &conn, json!({"key": 1, "is_superuser": true})).await;
     assert_eq!(counts, json!({"Note": {"count": 3, "estimate": false}, "Order": {"count": 2, "estimate": false}, "Blank": {"count": 0, "estimate": false}}), "the queryset hides one note and the card ignores it; Tag did not opt in");
+}
+
+#[tokio::test]
+async fn a_load_that_does_not_ask_for_the_counts_has_none_and_reads_no_table() {
+    let schema = schema(common::SQLITE);
+    // No migration ran: a count statement would fail on the missing tables, and the load must not run one.
+    let conn: Arc<dyn Driver> = db::connect("sqlite://:memory:", 1).await.unwrap();
+    let site = Arc::new(Site::build(schema, &config(true).to_string()).unwrap());
+    for uri in ["/admin/api/resources", "/admin/api/site", "/admin/api/resources?counts=0"] {
+        let body = load(&site, &conn, uri, json!({"key": 1, "is_superuser": true})).await;
+        assert!(body.get("counts").is_none() && body["resources"].as_array().is_some_and(|r| !r.is_empty()), "{uri}: {body}");
+    }
 }
 
 #[tokio::test]

@@ -4,6 +4,7 @@ import { FrameView } from "./Frame";
 import * as api from "./api";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./components/ui/table";
+import { countText } from "./display";
 import { cell, type Zone } from "./format";
 import { Link, detailUrl, listUrl } from "./router";
 
@@ -54,8 +55,10 @@ export function Home({ site, zone }: { site: api.Site | undefined; zone: Zone })
 
 /** One card for each resource with a count: the title, the row count and a link to the list. */
 function CountCards({ site }: { site: api.Site }) {
+  // Only the home page asks for the counts: the shared site load leaves them out.
+  const home = useQuery({ queryKey: ["home-counts"], queryFn: api.homeCounts, staleTime: 15_000, retry: false });
   const cards = site.resources.flatMap((r) => {
-    const c = site.counts?.[r.name];
+    const c = home.data?.counts?.[r.name];
     return c ? [{ resource: r, ...c }] : [];
   });
   if (cards.length === 0) return null;
@@ -66,15 +69,8 @@ function CountCards({ site }: { site: api.Site }) {
           <Card className="h-full transition-colors hover:bg-muted/50">
             <CardHeader>
               <CardDescription>{resource.title}</CardDescription>
-              <CardTitle className="text-2xl tabular-nums">
-                {count === null ? (
-                  "–"
-                ) : (
-                  <>
-                    {estimate && <span title="estimate from table statistics">≈ </span>}
-                    {count.toLocaleString("en-US")}
-                  </>
-                )}
+              <CardTitle className="text-2xl tabular-nums" title={estimate && count !== null ? "estimate from table statistics" : undefined}>
+                {countText(count, estimate)}
               </CardTitle>
             </CardHeader>
           </Card>

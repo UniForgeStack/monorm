@@ -248,6 +248,8 @@ export async function routeJson(method: string, path: string, body?: unknown): P
 /** Where the module of a custom form comes from: the same origin, so the CSP allows it. */
 export const formModuleUrl = (resource: string) => `${base}/forms/${encodeURIComponent(resource)}`;
 export const site = () => call<Site>("GET", "/site");
+/** The site with the home count cards: the row counts cost a read of each table, so only the home page asks. */
+export const homeCounts = () => call<Site>("GET", "/site?counts=1");
 
 export const embed = (name: string, search: string) => call<Embed>("GET", `/embeds/${encodeURIComponent(name)}${search}`);
 

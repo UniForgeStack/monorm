@@ -60,9 +60,16 @@ def counts_of(w, count=True, user=SU):
 
 
 async def home(client):
-    reply = await client.get("/admin/api/resources")
+    reply = await client.get("/admin/api/resources?counts=1")
     assert reply.status == 200, reply.json()
     return reply.json()["counts"]
+
+
+async def test_a_load_that_does_not_ask_for_the_counts_has_none(world):
+    client = counts_of(world)
+    for uri in ("/admin/api/resources", "/admin/api/site", "/admin/api/resources?counts=0"):
+        reply = await client.get(uri)
+        assert reply.status == 200 and "counts" not in reply.json(), uri
 
 
 async def test_a_resource_with_the_count_option_has_a_card_and_one_without_has_none(world):

@@ -38,3 +38,9 @@ export function shown(value: unknown, column: DisplayColumn, icons: boolean): Sh
   if (value === null || value === undefined) return { kind: "icon", icon: "dash", label: "Empty" };
   return value ? { kind: "icon", icon: "check", label: "Yes" } : { kind: "icon", icon: "x", label: "No" };
 }
+
+/** The text of a home count card: "–" with no number, "≈ " before a planner estimate, the exact number as it is. */
+export function countText(count: number | null, estimate: boolean): string {
+  if (count === null) return "–";
+  return `${estimate ? "≈ " : ""}${count.toLocaleString("en-US")}`;
+}

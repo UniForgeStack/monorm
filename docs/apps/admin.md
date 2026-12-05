@@ -136,8 +136,8 @@ A resource is named after its model.
 
 `count=True` on a resource (`count: true` in TypeScript, off by default) shows a card with the row count of its table on the admin home page.
 The card shows the title and the number, and links to the list.
-The home request (`GET {prefix}/resources`) carries all numbers in one field, `counts`, and holds no card for a resource that the user cannot view.
-On PostgreSQL the number is an estimate from the table statistics (`n_live_tup`, or `reltuples` before the first `ANALYZE`) and the card shows "≈" before it; a table with no statistics shows "–".
+The home page asks with `GET {prefix}/site?counts=1` (or `GET {prefix}/resources?counts=1`); the answer carries all numbers in one field, `counts`, and holds no card for a resource that the user cannot view. Every other load of the site leaves `counts` out and reads no table.
+On PostgreSQL the number is an estimate from the table statistics (`n_live_tup`, or `reltuples` when `n_live_tup` is 0 after an `ANALYZE`) and the card shows "≈" before it; a table that no `ANALYZE` has seen yet shows "–".
 On SQLite the number is an exact `count(*)` with no mark.
 The number ignores `queryset`, staff scope, row-level security and soft-deleted rows: it counts every row of the table.
 
