@@ -90,6 +90,24 @@ async fn a_label_on_a_foreign_key_beats_the_name_of_the_relation_in_the_list_hea
 }
 
 #[tokio::test]
+async fn a_relation_filter_takes_the_label_of_its_foreign_key() {
+    let conn = database().await;
+    let m = meta(&site(json!({"columns": ["body"], "order": ["id"], "filters": ["author"]})), &conn).await;
+    assert_eq!(resource(&m, "Comment")["filters"][0]["title"], "Written by");
+}
+
+#[tokio::test]
+async fn two_models_with_one_model_label_get_no_shared_title() {
+    let source = "model Cat {\n  id Int @id\n  @@label(\"Pet\")\n}\nmodel Dog {\n  id Int @id\n  @@label(\"Pet\")\n}\nmodel Fish {\n  id Int @id\n  @@label(\"Water pet\")\n}\n";
+    let schema = Arc::new(dsl::check(common::compile(&format!("{source}\n{}", common::ADMIN), common::SQLITE).unwrap()).unwrap().1);
+    let config = json!({"resources": [{"model": "Cat"}, {"model": "Dog"}, {"model": "Fish"}]});
+    let site = Arc::new(Site::build(schema, &config.to_string()).unwrap());
+    let m = meta(&site, &database().await).await;
+    let titles: Vec<&str> = ["Cat", "Dog", "Fish"].iter().map(|n| resource(&m, n)["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["Cat", "Dog", "Water pet"], "a label that two models share names neither");
+}
+
+#[tokio::test]
 async fn the_export_header_uses_the_label_and_the_config_labels() {
     let source = "model Comment {\n  id Int @id\n  body String @label(\"Text\")\n  rank Int @label(\"Position\")\n}";
     let source = format!("{source}\n{}", common::ADMIN);

@@ -231,7 +231,12 @@ pub(crate) fn widget(c: &Column) -> &'static str {
 
 /// The title of a column: the config `labels`, then the `@label` of the field, then the name.
 pub fn column_title(r: &Resource, c: &Column) -> String {
-    r.labels.get(&c.label).cloned().or_else(|| c.schema_label.clone()).unwrap_or_else(|| humanize(&c.label))
+    title_of(r, &c.label, c.schema_label.as_deref())
+}
+
+/// The title order of one name: the config `labels`, then the `@label` of the schema, then the readable name.
+fn title_of(r: &Resource, name: &str, schema_label: Option<&str>) -> String {
+    r.labels.get(name).cloned().or_else(|| schema_label.map(str::to_owned)).unwrap_or_else(|| humanize(name))
 }
 
 /// One column or field: the key in a row, the title, the type and the widget.
@@ -260,20 +265,20 @@ fn enum_names(schema: &Schema, c: &Column) -> Option<Vec<String>> {
 }
 
 /// The `@label` of each member that has one, under its name and under its stored text (a row cell shows the stored text).
-/// A key that two members would give with different labels (`a @map("b")` next to a member `b`) has no title: it shows as it is.
+/// A key that two members would give with different labels, or with a label and none (`a @map("b") @label("X")` next to a member `b`), has no title: it shows as it is.
 fn enum_titles(schema: &Schema, c: &Column) -> Option<BTreeMap<String, String>> {
     let e = c.ty.enum_idx.and_then(|i| schema.enums.get(i as usize))?;
-    let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut seen: BTreeMap<String, Option<&str>> = BTreeMap::new();
     for v in &e.values {
-        let Some(label) = &v.label else { continue };
         for key in std::iter::once(v.name.as_str()).chain(v.value.as_str()) {
-            let slot = out.entry(key.to_owned()).or_insert_with(|| Some(label.clone()));
-            if slot.as_ref().is_some_and(|seen| seen != label) {
+            let label = v.label.as_deref();
+            let slot = seen.entry(key.to_owned()).or_insert(label);
+            if *slot != label {
                 *slot = None;
             }
         }
     }
-    let out: BTreeMap<String, String> = out.into_iter().filter_map(|(k, v)| v.map(|v| (k, v))).collect();
+    let out: BTreeMap<String, String> = seen.into_iter().filter_map(|(k, v)| Some((k, v?.to_owned()))).collect();
     (!out.is_empty()).then_some(out)
 }
 
@@ -310,11 +315,13 @@ fn list_header(schema: &Schema, r: &Resource, c: &Column) -> wire::ColumnMeta {
 
 /// One filter of the filter bar: the name in the URL, the kind of value, and the operators that it takes.
 fn filter(schema: &Schema, r: &Resource, f: &Filter) -> wire::FilterMeta {
+    // A relation filter takes the `@label` of its one foreign key field, as the key column header does.
     let schema_label = match &f.kind {
-        FilterKind::Field(c) => c.schema_label.clone(),
+        FilterKind::Field(c) => c.schema_label.as_deref(),
+        FilterKind::Relation { from, .. } if from.len() == 1 => from[0].schema_label.as_deref(),
         FilterKind::Relation { .. } => None,
     };
-    let title = r.labels.get(&f.name).cloned().or(schema_label).unwrap_or_else(|| humanize(&f.name));
+    let title = title_of(r, &f.name, schema_label);
     match &f.kind {
         FilterKind::Field(c) => {
             let kind = if c.ty.enum_idx.is_some() {

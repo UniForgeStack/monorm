@@ -401,18 +401,7 @@ mod tests {
     }
 
     fn field() -> Column {
-        Column {
-            label: "domain".into(),
-            field: "domain".into(),
-            path: Vec::new(),
-            ty: monorm_core::ir::ValueType::scalar(ColType::String),
-            nullable: true,
-            source: crate::site::Source::Field,
-            view: None,
-            schema_label: None,
-            help: None,
-            sort: None,
-        }
+        Column::bare("domain".into(), "domain".into(), monorm_core::ir::ValueType::scalar(ColType::String), true, crate::site::Source::Field)
     }
 
     #[test]

@@ -295,6 +295,11 @@ pub struct Column {
 }
 
 impl Column {
+    /// A column of the model itself with no schema label, help or sort: a computed, aggregate or view column.
+    pub fn bare(label: String, field: String, ty: ValueType, nullable: bool, source: Source) -> Column {
+        Column { label, path: Vec::new(), field, ty, nullable, source, view: None, schema_label: None, help: None, sort: None }
+    }
+
     /// The column that a sort by this column orders and pages by.
     pub fn order_by(&self) -> &Column {
         self.sort.as_deref().unwrap_or(self)
@@ -1461,13 +1466,15 @@ fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Stra
         return invalid_in(&name, "views needs \u{1}host_behavior\u{2}: the host converts a view field and writes it".to_string());
     }
     let text_views = apply_views(&name, model, &config.views, &mut [&mut columns, &mut detail])?;
-    let title = match &config.title {
-        Some(t) if t.trim().is_empty() || t.chars().count() > 80 => return invalid_in(&name, "title has 1 to 80 characters".to_string()),
-        Some(t) => t.clone(),
-        None if model.ir.label.is_some() => model.ir.label.clone().unwrap_or_default(),
+    // A `@@label` that two models share names neither: the title falls back to the identity, as a shared model name does.
+    let own_label = model.ir.label.as_deref().filter(|l| schema.models.iter().filter(|m| m.ir.label.as_deref() == Some(*l)).count() == 1);
+    let title = match (&config.title, own_label) {
+        (Some(t), _) if t.trim().is_empty() || t.chars().count() > 80 => return invalid_in(&name, "title has 1 to 80 characters".to_string()),
+        (Some(t), _) => t.clone(),
+        (None, Some(label)) => label.to_owned(),
         // The plain model name, and the identity only when two apps hold a model of that name.
-        None if schema.models.iter().filter(|m| m.ir.name == model.ir.name).count() > 1 => meta::humanize(&name),
-        None => meta::humanize(&model.ir.name),
+        (None, None) if model.ir.label.is_some() || schema.models.iter().filter(|m| m.ir.name == model.ir.name).count() > 1 => meta::humanize(&name),
+        (None, None) => meta::humanize(&model.ir.name),
     };
     if config.group.as_ref().is_some_and(|g| g.trim().is_empty()) {
         return invalid_in(&name, "group is empty".to_string());
@@ -2159,7 +2166,7 @@ fn extra_columns(schema: &Schema, idx: usize, name: &str, list: &ListConfig) -> 
             }
             sortable.push(c.name.clone());
         }
-        columns.push(Column { label: c.name.clone(), path: Vec::new(), field: c.name.clone(), ty: ValueType::scalar(declared), nullable, source, view: None, schema_label: None, help: None, sort });
+        columns.push(Column { sort, ..Column::bare(c.name.clone(), c.name.clone(), ValueType::scalar(declared), nullable, source) });
     }
     for a in &list.aggregates {
         taken(&columns, &a.name)?;
@@ -2182,7 +2189,7 @@ fn extra_columns(schema: &Schema, idx: usize, name: &str, list: &ListConfig) -> 
             (other, _) => return invalid_in(name, format!("aggregate {:?}: function {other:?} is not count, sum, min, max or avg", a.name)),
         };
         let found = probe_type(schema, &model.ir.identity(), &expr).map_err(|e| invalid_fault(format!("{name}: aggregate {:?}: {e}", a.name)))?;
-        columns.push(Column { label: a.name.clone(), path: Vec::new(), field: a.name.clone(), ty: found, nullable: a.function != "count", source: Source::Expr(expr), view: None, schema_label: None, help: None, sort: None });
+        columns.push(Column::bare(a.name.clone(), a.name.clone(), found, a.function != "count", Source::Expr(expr)));
     }
     for (c, label) in list.computed.iter().map(|c| (&c.name, &c.label)).chain(list.aggregates.iter().map(|a| (&a.name, &a.label))) {
         if label.as_ref().is_some_and(|l| l.trim().is_empty() || l.chars().count() > 80) {
@@ -2237,7 +2244,7 @@ fn order_by_column(schema: &Schema, idx: usize, name: &str, computed: &str, by: 
             if !orderable(found) {
                 return invalid(format!("{who}: an expression of this type cannot order a list"));
             }
-            Ok(Column { label: format!("{computed}.sort"), path: Vec::new(), field: computed.to_owned(), ty: found, nullable: false, source: Source::Expr(by.clone()), view: None, schema_label: None, help: None, sort: None })
+            Ok(Column::bare(format!("{computed}.sort"), computed.to_owned(), found, false, Source::Expr(by.clone())))
         }
         _ => invalid(format!("{who} takes a field path or an expression")),
     }

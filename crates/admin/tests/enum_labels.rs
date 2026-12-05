@@ -106,3 +106,15 @@ async fn a_key_that_two_members_give_with_different_labels_has_no_title() {
     let resource = m["resources"].as_array().unwrap().iter().find(|r| r["name"] == "Item").unwrap();
     assert_eq!(column(resource, "swap")["choice_titles"], json!({"a": "A", "c": "B", "d": "D"}), "the key b is the stored text of a and the name of b: no title");
 }
+
+#[tokio::test]
+async fn a_key_that_one_labelled_and_one_unlabelled_member_give_has_no_title() {
+    let source = "enum Swap {\n  a @map(\"b\") @label(\"X\")\n  b @map(\"c\")\n  @@storage(text)\n}\nmodel Item {\n  id Int @id\n  swap Swap\n}\n";
+    let schema = Arc::new(dsl::check(common::compile(&format!("{source}\n{}", common::ADMIN), common::SQLITE).unwrap()).unwrap().1);
+    let conn = empty(&schema).await;
+    let config = json!({"resources": [{"model": "Item", "list": {"columns": ["swap"], "order": ["id"]}}]});
+    let site = Arc::new(Site::build(schema, &config.to_string()).unwrap());
+    let m = get(&site, &conn, "/admin/api/resources").await;
+    let resource = m["resources"].as_array().unwrap().iter().find(|r| r["name"] == "Item").unwrap();
+    assert_eq!(column(resource, "swap")["choice_titles"], json!({"a": "X"}), "the key b is the stored text of a and the name of the unlabelled b: the select option b must not read X");
+}
