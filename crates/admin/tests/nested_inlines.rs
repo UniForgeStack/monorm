@@ -515,6 +515,23 @@ async fn the_structural_refusals_are_400() {
     assert!(w.audit().await.is_empty());
 }
 
+#[tokio::test]
+async fn new_rewards_under_a_tier_that_the_same_save_deletes_are_a_400_and_write_nothing() {
+    let w = world(offer_tree()).await;
+    let create = json!({"rewards": {"create": [{"set": {"label": "n"}}]}});
+    let cases = [
+        ("a delete entry that carries new rewards", json!({"tiers": {"delete": [{"key": "2", "inlines": create}]}})),
+        ("the same tier updated with new rewards and deleted", json!({"tiers": {"update": [{"key": "2", "inlines": create}], "delete": ["2"]}})),
+    ];
+    for (what, inlines) in cases {
+        let (status, out) = w.send("PATCH", "/resources/Offer/1", offer(inlines)).await;
+        assert_eq!(status, 400, "{what}: {out}");
+    }
+    assert_eq!(w.rows("SELECT count(*) FROM \"Tier\"").await, ["3"]);
+    assert_eq!(w.rows(REWARDS).await, SEED_REWARDS);
+    assert!(w.audit().await.is_empty());
+}
+
 fn locked_tiers() -> Value {
     let rule = json!({"change": {"t": "cmp", "op": "ne", "l": {"t": "col", "path": [], "name": "name"}, "r": {"t": "text", "value": "Bronze"}}});
     let clauses = inline("Clause", json!({"inlines": [{"model": "Condition"}]}));

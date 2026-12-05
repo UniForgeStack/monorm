@@ -8,7 +8,8 @@ import { cell, choiceTitle, fromInput, toInput, widgetFor, type Input, type Zone
 import { Link, blockNavigation, detailUrl, editUrl, listBack, navigate, newUrl, useSearch } from "./router";
 import { Chips, FileField, Picker } from "./relations";
 import { ValueControl } from "./controls";
-import { InlineSections, ProblemLink, inlineProblems, planInlines, startInlines, type InlineState } from "./Inlines";
+import { InlineSections, ProblemLink } from "./Inlines";
+import { inlineProblems, planInlines, startInlines, type InlineState } from "./inlinePlan";
 import { InputFields, inputBody, startInputs, type InputValues } from "./Inputs";
 import { actionDisabled, ActionDialog, needsDialog, request, toast, useFinish } from "./Actions";
 import { Breadcrumbs, StickyFooter } from "./Bars";
