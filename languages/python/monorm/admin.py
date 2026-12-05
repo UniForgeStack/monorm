@@ -86,7 +86,7 @@ def _admin_call(fn: Callable[..., Any], *args: Any) -> Any:
 class InlineDef:
     """A to-many relation that the detail page of the parent edits in place; see :func:`inline`."""
 
-    def __init__(self, model: type[Model], via: str | None, save: str, permission: str | None, style: str, max: int, label: str | None, collapsed: bool, delete: bool, page: Mapping[str, Any] | None) -> None:
+    def __init__(self, model: type[Model], via: str | None, save: str, permission: str | None, style: str, max: int | None, label: str | None, collapsed: bool, delete: bool, page: Mapping[str, Any] | None) -> None:
         self.model = model
         self.via = via
         self.save = save
@@ -106,7 +106,7 @@ def inline(
     save: Literal["with_parent", "row"] = "with_parent",
     permission: str | None = None,
     style: Literal["table", "stacked"] = "table",
-    max: int = 20,
+    max: int | None = None,
     label: str | None = None,
     collapsed: bool = False,
     delete: bool = True,
@@ -116,7 +116,7 @@ def inline(
 
     ``via`` names the relation of the parent when more than one leads to ``model``. ``save="with_parent"`` sends the rows with the parent
     in one change set and one transaction; ``"row"`` saves each row alone through the page of the child. ``permission`` is a name
-    (``"edit_lines"`` becomes ``<label>.edit_lines``) that replaces the write permission of the parent. ``max`` is the row cap (1 to 200). ``page`` overrides page keys of the child:
+    (``"edit_lines"`` becomes ``<label>.edit_lines``) that replaces the write permission of the parent. ``max`` is the row cap (1 to 200; 20 by default, 10 for an inline of an inline). ``page`` overrides page keys of the child:
     ``queryset``, ``can``, ``list``, ``form``, ``readonly``, ``widgets``, ``relations``, ``inputs`` and ``check_messages``.
     """
     _admin_call(_native.AdminConfigBuilder.check_inline, model._meta.label, save, style)
@@ -668,6 +668,15 @@ def _inline_defs(name: str, items: Any) -> list[InlineDef]:
     return out
 
 
+def _inline_tree(name: str, config: Mapping[str, Any]) -> list[InlineDef]:
+    """Every inline under a page, at any depth, depth first."""
+    out: list[InlineDef] = []
+    for d in _inline_defs(name, config.get("inlines", ())):
+        out.append(d)
+        out.extend(_inline_tree(d.model._meta.label, d.page))
+    return out
+
+
 def _actions_json(name: str, model: type[Model], items: Any, fn_entry: Callable[[ActionDef], dict[str, Any]]) -> list[dict[str, Any]]:
     """The action entries of a resource: a name declares a permission, a marked function is a button."""
     if isinstance(items, str):
@@ -894,8 +903,8 @@ class Admin:
 
     def _inline_json(self, parent: str, d: InlineDef, fns: _Fns) -> dict[str, Any]:
         child = d.model._meta.label
-        out: dict[str, Any] = {"model": child, "save": d.save, "style": d.style, "max": d.max, "collapsed": d.collapsed, "delete": d.delete}
-        for key in ("via", "permission", "label"):
+        out: dict[str, Any] = {"model": child, "save": d.save, "style": d.style, "collapsed": d.collapsed, "delete": d.delete}
+        for key in ("via", "permission", "label", "max"):
             if (value := getattr(d, key)) is not None:
                 out[key] = value
         page = self._resource_json(child, d.model, d.page, fns, top=False)
@@ -906,7 +915,7 @@ class Admin:
         return out
 
     def _inline_models(self) -> dict[str, type[Model]]:
-        return {d.model._meta.label: d.model for parent, (_, config) in self._resources.items() for d in _inline_defs(parent, config.get("inlines", ()))}
+        return {d.model._meta.label: d.model for parent, (_, config) in self._resources.items() for d in _inline_tree(parent, config)}
 
     def _config_json(self, registry: Registry | None = None) -> str:
         self._fns = fns = _Fns()

@@ -72,17 +72,24 @@ pub(crate) fn lower(config: &mut Value, schema: &Schema) -> Result<Handles, Faul
     for resource in resources {
         let Some(model) = resource.get("model").and_then(Value::as_str).map(str::to_owned) else { continue };
         lower_page(resource, &model, "", schema, &mut handles).map_err(|f| f.under(PathPart::Model(model.clone())))?;
-        let Some(inlines) = resource.get_mut("inlines").and_then(Value::as_array_mut) else { continue };
-        for inline in inlines {
-            let Some(child) = inline.get("model").and_then(Value::as_str).map(str::to_owned) else { continue };
-            let via = inline.get("via").and_then(Value::as_str).map(|v| format!(".{v}")).unwrap_or_default();
-            let tag = format!("@{model}.{child}{via}");
-            if let Some(overrides) = inline.get_mut("page").filter(|p| p.is_object()) {
-                lower_page(overrides, &child, &tag, schema, &mut handles).map_err(|f| f.under(PathPart::Model(child.clone())))?;
-            }
-        }
+        lower_inlines(resource, &format!("@{model}"), schema, &mut handles)?;
     }
     Ok(handles)
+}
+
+/// Lowers the pages of the inlines of `page`, and the pages of their inlines. The tag of a nested inline continues the tag of its parent.
+fn lower_inlines(page: &mut Value, parent_tag: &str, schema: &Schema, handles: &mut Handles) -> Result<(), Fault> {
+    let Some(inlines) = page.get_mut("inlines").and_then(Value::as_array_mut) else { return Ok(()) };
+    for inline in inlines {
+        let Some(child) = inline.get("model").and_then(Value::as_str).map(str::to_owned) else { continue };
+        let via = inline.get("via").and_then(Value::as_str).map(|v| format!(".{v}")).unwrap_or_default();
+        let tag = format!("{parent_tag}.{child}{via}");
+        if let Some(overrides) = inline.get_mut("page").filter(|p| p.is_object()) {
+            lower_page(overrides, &child, &tag, schema, handles).map_err(|f| f.under(PathPart::Model(child.clone())))?;
+            lower_inlines(overrides, &tag, schema, handles).map_err(|f| f.under(PathPart::Model(child.clone())))?;
+        }
+    }
+    Ok(())
 }
 
 /// The tag of a value: `Some((tag, body))` for an object with a key that starts with `$`. The other keys are siblings.

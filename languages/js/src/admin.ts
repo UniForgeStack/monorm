@@ -705,7 +705,7 @@ export type InlineOptions = {
   /** A name (`"edit_lines"` becomes `<label>.edit_lines`) that replaces the write permission of the parent. */
   readonly permission?: string;
   readonly style?: "table" | "stacked";
-  /** The row cap, 1 to 200 (20 by default). */
+  /** The row cap, 1 to 200 (20 by default, 10 for an inline of an inline). */
   readonly max?: number;
   readonly label?: string;
   readonly collapsed?: boolean;
@@ -720,7 +720,7 @@ export class InlineDef {
   readonly save: "with_parent" | "row";
   readonly permission: string | undefined;
   readonly style: "table" | "stacked";
-  readonly max: number;
+  readonly max: number | undefined;
   readonly label: string | undefined;
   readonly collapsed: boolean;
   readonly delete: boolean;
@@ -736,7 +736,7 @@ export class InlineDef {
     adminCall(() => native().AdminConfigBuilder.checkInline(name, this.save, this.style));
     this.via = options.via;
     this.permission = options.permission;
-    this.max = options.max ?? 20;
+    this.max = options.max;
     this.label = options.label;
     this.collapsed = options.collapsed ?? false;
     this.delete = options.delete ?? true;
@@ -759,6 +759,11 @@ function inlineDefs(name: string, items: unknown): InlineDef[] {
     if (typeof item === "function" && (item as any)._meta !== undefined) return new InlineDef(item as AnyModel);
     throw new AdminConfigError(`${name}: inlines is a list of inline(...) wrappers or models`);
   });
+}
+
+/** Every inline under a page, at any depth, depth first. */
+function inlineTree(name: string, config: ResourceConfig): InlineDef[] {
+  return inlineDefs(name, config.inlines ?? []).flatMap((d) => [d, ...inlineTree(d.model._meta.label, d.page)]);
 }
 
 /** The resources of one registry. */
@@ -903,10 +908,11 @@ export class Admin {
 
   #inlineJson(parent: string, d: InlineDef, registry: Registry, fns: Fns): Record<string, unknown> {
     const child = d.model._meta.label;
-    const out: Record<string, unknown> = { model: child, save: d.save, style: d.style, max: d.max, collapsed: d.collapsed, delete: d.delete };
+    const out: Record<string, unknown> = { model: child, save: d.save, style: d.style, collapsed: d.collapsed, delete: d.delete };
     if (d.via !== undefined) out["via"] = d.via;
     if (d.permission !== undefined) out["permission"] = d.permission;
     if (d.label !== undefined) out["label"] = d.label;
+    if (d.max !== undefined) out["max"] = d.max;
     const page = this.#resourceJson(child, d.model, d.page, registry, fns, false);
     // A page key that did not lower reaches Rust as null, so that Rust refuses it by name.
     for (const key of Object.keys(d.page)) page[key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)] ??= null;
@@ -917,7 +923,7 @@ export class Admin {
   #inlineModels(): Map<string, AnyModel> {
     const out = new Map<string, AnyModel>();
     for (const [parent, { config }] of this.#resources) {
-      for (const d of inlineDefs(parent, config.inlines ?? [])) out.set(d.model._meta.label, d.model);
+      for (const d of inlineTree(parent, config)) out.set(d.model._meta.label, d.model);
     }
     return out;
   }

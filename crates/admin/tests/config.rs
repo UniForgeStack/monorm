@@ -527,7 +527,6 @@ fn an_inline_page_takes_no_refused_key() {
     let inline = |page: Value| json!({"model": "Author", "inlines": [{"model": "Book", "page": page}]});
     for (key, reason) in [
         ("create", "a service writes one record"),
-        ("inlines", "an inline is never nested"),
         ("files", "a file field needs a multipart body"),
         ("perms", "use permission of the inline"),
         ("see", "field permissions belong to the registered page of the child"),

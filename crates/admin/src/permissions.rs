@@ -172,7 +172,7 @@ impl Site {
             for d in &r.bypass {
                 push(bypass_name(r, d));
             }
-            for i in &r.inlines {
+            for i in crate::site::inline_nodes(&r.inlines) {
                 match (&i.permission, self.strategy) {
                     (_, Strategy::Access) => {}
                     (Some(own), _) => push(own.clone()),
@@ -198,7 +198,7 @@ impl Site {
             if !out.contains(&r.label) {
                 out.push(r.label.clone());
             }
-            for i in r.inlines.iter().filter(|i| self.strategy == Strategy::Model && i.permission.is_none()) {
+            for i in crate::site::inline_nodes(&r.inlines).into_iter().filter(|i| self.strategy == Strategy::Model && i.permission.is_none()) {
                 if !out.contains(&i.resource.label) {
                     out.push(i.resource.label.clone());
                 }
@@ -223,29 +223,34 @@ impl Site {
         names.iter().map(|n| format!("{l}.{n}_{k}")).collect()
     }
 
-    /// The names of which one is enough for `op` on the rows of `inline`. Empty in the `access` strategy.
-    /// An inline with its own permission reads with the parent and writes with its own name.
-    /// Otherwise the `page` strategy follows the parent, and the `model` strategy asks for the names of the child model.
-    pub fn inline_requires(&self, parent: &Resource, inline: &Inline, op: Op) -> Vec<String> {
+    /// The names of which one is enough for `op` on the rows of the node `path` below `page`. Empty in the `access` strategy.
+    /// A node with its own permission reads with its parent node and writes with its own name.
+    /// Otherwise the `page` strategy follows the parent node, and the `model` strategy asks for the names of the child model.
+    pub fn inline_requires(&self, page: &Resource, path: &[&Inline], op: Op) -> Vec<String> {
+        let Some((inline, above)) = path.split_last() else { return self.requires(page, op) };
         match (self.strategy, &inline.permission) {
             (Strategy::Access, _) => Vec::new(),
-            (_, Some(_)) if op == Op::Read => self.requires(parent, Op::Read),
+            (_, Some(_)) if op == Op::Read => self.inline_requires(page, above, Op::Read),
             (_, Some(own)) => vec![own.clone()],
             (Strategy::Model, None) => self.requires(&inline.resource, op),
-            (Strategy::Page, None) => self.requires(parent, if op == Op::Create { Op::Update } else { op }),
+            (Strategy::Page, None) => self.inline_requires(page, above, if op == Op::Create && above.is_empty() { Op::Update } else { op }),
         }
     }
 
-    /// `allow=` of the inline page, then the delete switch, the gate, the read of the parent, and the names of the inline.
-    /// A write of a row also needs the parent to take an update: its `allow=` and its model must not be read-only.
-    pub fn inline_allows(&self, grants: &Grants, parent: &Resource, inline: &Inline, op: Op) -> bool {
-        if !inline.resource.allow.contains(&op) || (op == Op::Delete && !inline.delete) || !self.allows(grants, parent, Op::Read) {
+    /// `allow=` of the node page, then the delete switch, the gate, the read of every node above, and the names of the node.
+    /// A write of a row also needs the page to take an update: its `allow=` and its model must not be read-only.
+    pub fn inline_allows(&self, grants: &Grants, page: &Resource, path: &[&Inline], op: Op) -> bool {
+        let Some((inline, above)) = path.split_last() else { return self.allows(grants, page, op) };
+        if !inline.resource.allow.contains(&op) || (op == Op::Delete && !inline.delete) || !self.allows(grants, page, Op::Read) {
             return false;
         }
-        if op != Op::Read && (!parent.allow.contains(&Op::Update) || crate::write::write_reason(&self.schema, parent, Op::Update).is_some()) {
+        if !above.is_empty() && !self.inline_allows(grants, page, above, Op::Read) {
             return false;
         }
-        let needed = self.inline_requires(parent, inline, op);
+        if op != Op::Read && (!page.allow.contains(&Op::Update) || crate::write::write_reason(&self.schema, page, Op::Update).is_some()) {
+            return false;
+        }
+        let needed = self.inline_requires(page, path, op);
         self.gate(grants) && (needed.is_empty() || grants.has_any(&needed))
     }
 
@@ -285,26 +290,32 @@ impl Site {
                     bypass: self.bypassable(grants, r),
                     field_permissions: r.field_permissions.iter().filter(|f| self.allowed_extra(grants, r, &format!("{}.{f}", r.label))).cloned().collect(),
                 });
-                meta.inlines = r
-                    .inlines
-                    .iter()
-                    .zip(&r.meta.inlines)
-                    .filter(|(i, _)| self.inline_allows(grants, r, i, Op::Read))
-                    .map(|(i, m)| {
-                        let mut m = m.clone();
-                        let ops = [Op::Create, Op::Update, Op::Delete].iter().filter(|o| self.inline_allows(grants, r, i, **o) && crate::write::write_reason(&self.schema, &i.resource, **o).is_none()).map(|o| o.name()).collect();
-                        m.user = Some(crate::wire::InlineUserKeys { ops });
-                        if m.link.as_deref().and_then(|l| self.resource(l)).is_none_or(|l| !self.allows(grants, l, Op::Read)) {
-                            m.link = None;
-                        }
-                        m
-                    })
-                    .collect();
+                meta.inlines = self.user_inlines(grants, r, &mut Vec::new(), &r.inlines, &r.meta.inlines);
                 meta
             })
             .collect();
         let permissions: Vec<String> = if self.gate(grants) { self.permission_names().into_iter().filter(|n| grants.has(n)).collect() } else { Vec::new() };
         crate::wire::UserMetadata { resources, permissions }
+    }
+
+    /// The metadata of the inline nodes that the user may read: `ops` and `link` per node, children filtered the same way.
+    fn user_inlines<'a>(&self, grants: &Grants, page: &Resource, path: &mut Vec<&'a Inline>, inlines: &'a [Inline], metas: &[crate::wire::InlineInfo]) -> Vec<crate::wire::InlineInfo> {
+        let mut out = Vec::new();
+        for (i, m) in inlines.iter().zip(metas) {
+            path.push(i);
+            if self.inline_allows(grants, page, path, Op::Read) {
+                let mut m = m.clone();
+                let ops = [Op::Create, Op::Update, Op::Delete].iter().filter(|o| self.inline_allows(grants, page, path, **o) && crate::write::write_reason(&self.schema, &i.resource, **o).is_none()).map(|o| o.name()).collect();
+                m.user = Some(crate::wire::InlineUserKeys { ops });
+                if m.link.as_deref().and_then(|l| self.resource(l)).is_none_or(|l| !self.allows(grants, l, Op::Read)) {
+                    m.link = None;
+                }
+                m.inlines = self.user_inlines(grants, page, path, &i.resource.inlines, &m.inlines);
+                out.push(m);
+            }
+            path.pop();
+        }
+        out
     }
 
     /// The user may run the action: the permission of the action, or `manage` when it has none. Bulk delete is not an action: it needs `delete`.

@@ -188,7 +188,7 @@ pub(crate) fn parse_fault(value: &Value, e: serde_path_to_error::Error<serde_jso
         if let Some(model) = resource_model(value, &steps) {
             let keys: Vec<&str> = steps[2..].iter().filter_map(|s| if let Step::Key(k) = s { Some(k.as_str()) } else { None }).collect();
             // The page of an inline takes the same options as a registered page.
-            let page = if keys.first() == Some(&"inlines") { keys.iter().position(|k| *k == "page").map_or(&keys[..], |p| &keys[p + 1..]) } else { &keys[..] };
+            let page = if keys.first() == Some(&"inlines") { keys.iter().rposition(|k| *k == "page").map_or(&keys[..], |p| &keys[p + 1..]) } else { &keys[..] };
             if let Some(rule) = page.first().and_then(|k| shape_rule(k)) {
                 return Fault::new(code, format!("{model}: {} {rule}", opt(page[0])));
             }
@@ -201,7 +201,23 @@ pub(crate) fn parse_fault(value: &Value, e: serde_path_to_error::Error<serde_jso
 }
 
 pub const DEFAULT_INLINE_MAX: usize = 20;
+/// The default `max` of an inline below level 1: the product along a path stays inside `MAX_TREE_ROWS`.
+pub const DEFAULT_NESTED_INLINE_MAX: usize = 10;
 pub const MAX_INLINE_MAX: usize = 200;
+/// The deepest inline level below a page.
+pub const MAX_INLINE_DEPTH: usize = 3;
+/// The most rows that one path of inlines can hold: the product of the `max` of its nodes.
+pub const MAX_TREE_ROWS: usize = 2000;
+
+/// Every inline of a tree, depth first: each node, then the nodes below it.
+pub fn inline_nodes(inlines: &[Inline]) -> Vec<&Inline> {
+    let mut out = Vec::new();
+    for i in inlines {
+        out.push(i);
+        out.extend(inline_nodes(&i.resource.inlines));
+    }
+    out
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InlineSave {
@@ -802,7 +818,8 @@ impl Site {
             resources[r].relations = built;
         }
         for (i, c) in configs.iter().enumerate() {
-            let built = inlines_of(&schema, &resources, i, c, strategy, &global, &mut warnings)?;
+            let tree = Tree { at: String::new(), depth: 0, models: vec![resources[i].model], maxes: Vec::new(), page: &resources[i], writer: &resources[i] };
+            let built = inlines_of(&schema, &resources, &resources[i], c, strategy, &global, &mut warnings, &tree)?;
             resources[i].inlines = built;
         }
         for r in &resources {
@@ -940,7 +957,6 @@ const INLINE_PAGE_REFUSED: &[(&str, &str)] = &[
     ("create", INLINE_SAVE_REASON),
     ("update", INLINE_SAVE_REASON),
     ("delete", INLINE_SAVE_REASON),
-    ("inlines", "an inline is never nested"),
     ("files", "a file field needs a multipart body, which a change set does not carry"),
     ("title", "an inline is not in the navigation"),
     ("group", "an inline is not in the navigation"),
@@ -976,45 +992,55 @@ fn refused_page_key(page: &Map<String, Value>, at: &str) -> Option<Fault> {
 }
 
 /// Gives each inline the page of its child model: the registered page without its own inlines, with the keys of the wrapper's `page` laid over it, top level key by key.
+/// The `inlines` of a wrapper's `page` are the nested inlines: they get the same merge.
 fn merge_inline_pages(config: &mut Value) -> Result<(), Fault> {
     let Some(resources) = config.get("resources").and_then(Value::as_array).cloned() else { return Ok(()) };
     let mut merged = resources.clone();
     for (r, parent) in resources.iter().enumerate() {
         let Some(inlines) = parent.get("inlines").and_then(Value::as_array) else { continue };
         let at = parent.get("model").and_then(Value::as_str).unwrap_or("?");
-        let mut built = Vec::new();
-        for inline in inlines {
-            let Some(model) = inline.get("model").and_then(Value::as_str) else {
-                built.push(inline.clone());
-                continue;
-            };
-            let mut page = resources.iter().find(|p| p.get("model").and_then(Value::as_str) == Some(model)).cloned().unwrap_or_else(|| json!({"model": model}));
-            if let Some(page) = page.as_object_mut() {
-                // A wrapped page does not bring its inlines: an inline is never nested.
-                page.remove("inlines");
-            }
-            let overrides = match inline.get("page") {
-                None | Some(Value::Null) => Map::new(),
-                Some(Value::Object(m)) => m.clone(),
-                Some(_) => return invalid(format!("{at}: inline {model}: page is an object")),
-            };
-            if let Some(fault) = refused_page_key(&overrides, &format!("{at}: inline {model}: ")) {
-                return Err(fault);
-            }
-            if overrides.get("model").is_some_and(|m| m.as_str() != Some(model)) {
-                return invalid(format!("{at}: inline {model}: page.model is the model of the inline"));
-            }
-            if let Some(page) = page.as_object_mut() {
-                page.extend(overrides);
-            }
-            let mut inline = inline.clone();
-            inline["page"] = page;
-            built.push(inline);
-        }
-        merged[r]["inlines"] = Value::Array(built);
+        merged[r]["inlines"] = Value::Array(merge_inlines(inlines, &resources, at, false)?);
     }
     config["resources"] = Value::Array(merged);
     Ok(())
+}
+
+/// `merge_inline_pages` for the wrappers of one parent. `at` names the parent: the model of a page, or the path of an inline (`Offer: inline Tier`) when `nested`.
+fn merge_inlines(inlines: &[Value], resources: &[Value], at: &str, nested: bool) -> Result<Vec<Value>, Fault> {
+    let mut built = Vec::new();
+    for inline in inlines {
+        let Some(model) = inline.get("model").and_then(Value::as_str) else {
+            built.push(inline.clone());
+            continue;
+        };
+        let head = if nested { format!("{at} > inline {model}") } else { format!("{at}: inline {model}") };
+        let mut page = resources.iter().find(|p| p.get("model").and_then(Value::as_str) == Some(model)).cloned().unwrap_or_else(|| json!({"model": model}));
+        if let Some(page) = page.as_object_mut() {
+            // A wrapped page does not bring its inlines: nesting is opt-in in the wrapper.
+            page.remove("inlines");
+        }
+        let overrides = match inline.get("page") {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(m)) => m.clone(),
+            Some(_) => return invalid(format!("{head}: page is an object")),
+        };
+        if let Some(fault) = refused_page_key(&overrides, &format!("{head}: ")) {
+            return Err(fault);
+        }
+        if overrides.get("model").is_some_and(|m| m.as_str() != Some(model)) {
+            return invalid(format!("{head}: page.model is the model of the inline"));
+        }
+        if let Some(page) = page.as_object_mut() {
+            page.extend(overrides);
+            if let Some(nested) = page.get("inlines").and_then(Value::as_array).cloned() {
+                page.insert("inlines".into(), Value::Array(merge_inlines(&nested, resources, &head, true)?));
+            }
+        }
+        let mut inline = inline.clone();
+        inline["page"] = page;
+        built.push(inline);
+    }
+    Ok(built)
 }
 
 /// The to-many relation of `parent` that an inline named: `via`, or the only one that leads to the child model.
@@ -1044,16 +1070,38 @@ fn inline_relation<'a>(schema: &'a Schema, parent: &Resource, child: usize, via:
     }
 }
 
-/// The inlines of resource `i`: the page of each child with its wrapper, checked.
+/// Where `inlines_of` stands in the inline tree.
+struct Tree<'a> {
+    /// The path of the parent for an error: empty at a page.
+    at: String,
+    /// The inline levels above the nodes that `inlines_of` builds: 0 at a page.
+    depth: usize,
+    /// The models on the path: the page, then each inline.
+    models: Vec<usize>,
+    /// The `max` of each inline on the path.
+    maxes: Vec<usize>,
+    /// The registered page at the top of the tree: its label prefixes the permission of each node.
+    page: &'a Resource,
+    /// The page that writes the rows of these nodes: the page, or the page of the `row` inline above.
+    writer: &'a Resource,
+}
+
+/// The inlines of the page `parent`: the page of each child with its wrapper, checked. Each inline builds its own inlines from the `inlines` of its page.
 #[allow(clippy::too_many_arguments)]
-fn inlines_of(schema: &Schema, resources: &[Resource], i: usize, config: &ResourceConfig, strategy: Strategy, global: &crate::form::Global, warnings: &mut Vec<String>) -> Result<Vec<Inline>, Fault> {
-    let parent = &resources[i];
+fn inlines_of(schema: &Schema, resources: &[Resource], parent: &Resource, config: &ResourceConfig, strategy: Strategy, global: &crate::form::Global, warnings: &mut Vec<String>, tree: &Tree) -> Result<Vec<Inline>, Fault> {
     let mut out: Vec<Inline> = Vec::new();
+    let level = tree.depth + 1;
     for c in &config.inlines {
-        let at = format!("{}: inline {}", parent.name, c.model);
+        let at = if tree.depth == 0 { format!("{}: inline {}", parent.name, c.model) } else { format!("{} > inline {}", tree.at, c.model) };
         let child = schema.model_idx(&c.model).map_err(|_| Fault::new(code::UNKNOWN_MODEL, format!("{at}: unknown model")))?;
         if !concrete(schema.model(child)) {
             return invalid(format!("{at}: not a concrete model"));
+        }
+        if level > MAX_INLINE_DEPTH {
+            return invalid(format!("{at}: nests {level} levels; at most {MAX_INLINE_DEPTH}"));
+        }
+        if tree.depth > 0 && tree.models.contains(&child) {
+            return invalid(format!("{at}: {} is already on this path", c.model));
         }
         let rel = inline_relation(schema, parent, child, c.via.as_deref(), &at)?;
         if out.iter().any(|o| o.name == rel.name) {
@@ -1074,8 +1122,12 @@ fn inlines_of(schema: &Schema, resources: &[Resource], i: usize, config: &Resour
         let (Some(parent_from), Some(child_to)) = (field_columns(schema, parent.model, &rel.from), field_columns(schema, child, &rel.to)) else {
             return invalid(format!("{at}: the relation {:?} needs fields on both sides", rel.name));
         };
+        if let Some(from) = parent_from.iter().find(|f| !parent.detail.iter().any(|d| d.field == f.field && d.path.is_empty())) {
+            return invalid(format!("{at}: the page of {} shows no field {} for inline {}", parent.name, from.field, c.model));
+        }
         let save = match c.save.as_deref() {
             None | Some("with_parent") => InlineSave::WithParent,
+            Some("row") if tree.depth > 0 => return invalid(format!("{at}: save \"row\" is for an inline of the page; a nested inline saves with its row")),
             Some("row") => InlineSave::Row,
             Some(other) => return invalid(format!("{at}: save is {other:?}, not with_parent or row")),
         };
@@ -1084,33 +1136,51 @@ fn inlines_of(schema: &Schema, resources: &[Resource], i: usize, config: &Resour
             Some("stacked") => "stacked",
             Some(other) => return invalid(format!("{at}: style is {other:?}, not table or stacked")),
         };
-        let max = c.max.unwrap_or(DEFAULT_INLINE_MAX);
+        let max = c.max.unwrap_or(if tree.depth == 0 { DEFAULT_INLINE_MAX } else { DEFAULT_NESTED_INLINE_MAX });
         if max == 0 || max > MAX_INLINE_MAX {
             return invalid(format!("{at}: max is {max}, between 1 and {MAX_INLINE_MAX}"));
+        }
+        let maxes: Vec<usize> = tree.maxes.iter().copied().chain([max]).collect();
+        let rows: usize = maxes.iter().product();
+        if rows > MAX_TREE_ROWS {
+            let sum = maxes.iter().map(usize::to_string).collect::<Vec<_>>().join(" \u{d7} ");
+            return invalid(format!("{at}: can hold {sum} = {rows} rows; at most {MAX_TREE_ROWS}: lower max"));
         }
         let permission = match &c.permission {
             None => None,
             Some(_) if strategy == Strategy::Access => return invalid(format!("{at}: permission needs the page or model strategy")),
             Some(name) => {
                 check_name(&format!("{at}: permission"), name)?;
-                Some(format!("{}.{name}", parent.label))
+                Some(format!("{}.{name}", tree.page.label))
             }
         };
         if c.label.as_ref().is_some_and(|l| l.trim().is_empty() || l.chars().count() > 80) {
             return invalid(format!("{at}: label has 1 to 80 characters"));
         }
         if save == InlineSave::WithParent {
+            let writer = tree.writer;
             let child_host = [Op::Create, Op::Update, Op::Delete].iter().any(|&op| crate::hostwrite::route(schema, &inline_resource, op).is_some());
             for op in [Op::Create, Op::Update] {
-                match crate::hostwrite::route(schema, parent, op) {
-                    None if child_host => return invalid(format!("{at}: the page of {} has a service or host behavior, so its rows cannot save in one change set with a parent that writes the plain way: use save \"row\", or a service on {}", c.model, parent.name)),
-                    Some(f) if !f.starts_with("service.") => return invalid(format!("{at}: {} has host behavior and no service for {}: use save \"row\", or a service", parent.name, crate::hostwrite::op_name(op))),
+                match crate::hostwrite::route(schema, writer, op) {
+                    None if child_host => return invalid(format!("{at}: the page of {} has a service or host behavior, so its rows cannot save in one change set with a parent that writes the plain way: use save \"row\", or a service on {}", c.model, writer.name)),
+                    Some(f) if !f.starts_with("service.") => return invalid(format!("{at}: {} has host behavior and no service for {}: use save \"row\", or a service", writer.name, crate::hostwrite::op_name(op))),
                     _ => {}
                 }
             }
         }
         inline_resource.links = links_of(schema, resources, &inline_resource);
         inline_resource.relations = crate::relations::build(schema, resources, &inline_resource, &page.relations)?;
+        let nested = if page.inlines.is_empty() {
+            Vec::new()
+        } else {
+            let below = Tree { at: at.clone(), depth: level, models: tree.models.iter().copied().chain([child]).collect(), maxes, page: tree.page, writer: if save == InlineSave::Row { &inline_resource } else { tree.writer } };
+            let nested = inlines_of(schema, resources, &inline_resource, page, strategy, global, warnings, &below)?;
+            if style == "table" {
+                return invalid(format!("{at}: has nested inlines, so its style is \"stacked\""));
+            }
+            nested
+        };
+        inline_resource.inlines = nested;
         out.push(Inline {
             name: rel.name.clone(),
             label: c.label.clone().unwrap_or_else(|| meta::humanize(&rel.name)),

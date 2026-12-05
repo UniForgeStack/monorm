@@ -358,7 +358,6 @@ fn each_wrong_wrapper_is_a_build_error() {
     let mut access = inline(json!({"permission": "x"}));
     access["permissions"] = json!("access");
     refused(access, "page or model");
-    refused(inline(json!({"page": {"inlines": [{"model": "Note"}]}})), "never nested");
     refused(inline(json!({"page": {"model": "Note"}})), "model of the inline");
     refused(json!({"resources": [{"model": "Order", "inlines": [{"model": "Order"}]}]}), "no to-many relation");
     refused(json!({"resources": [{"model": "Order", "inlines": [{"model": "OrderLine"}, {"model": "OrderLine"}]}]}), "already an inline");

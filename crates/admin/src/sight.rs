@@ -22,8 +22,8 @@ pub enum Sight<'a> {
     /// The page as built: the user holds every name that binds a field, or no name binds one.
     Page(&'a Resource),
     View(Arc<Resource>),
-    /// An inline of a view: the child page that the view already restricted.
-    Inline(Arc<Resource>, usize),
+    /// A node of the inline tree of a view: the child page that the view already restricted. The path holds the index of the node in each `inlines` list from the page down.
+    Inline(Arc<Resource>, Vec<usize>),
 }
 
 impl Deref for Sight<'_> {
@@ -33,7 +33,7 @@ impl Deref for Sight<'_> {
         match self {
             Sight::Page(r) => r,
             Sight::View(r) => r,
-            Sight::Inline(parent, at) => &parent.inlines[*at].resource,
+            Sight::Inline(page, path) => path.iter().fold(&**page, |r, &at| &r.inlines[at].resource),
         }
     }
 }
@@ -41,7 +41,7 @@ impl Deref for Sight<'_> {
 /// The full names of the field permissions of `r` and its inlines that bind a field, sorted: the key of a view.
 pub fn bound_names(r: &Resource) -> Vec<String> {
     let mut out = BTreeSet::new();
-    for page in std::iter::once(r).chain(r.inlines.iter().map(|i| &i.resource)) {
+    for page in std::iter::once(r).chain(crate::site::inline_nodes(&r.inlines).into_iter().map(|i| &i.resource)) {
         for p in page.see.values().chain(page.change.values()) {
             out.insert(format!("{}.{p}", page.label));
         }
@@ -59,7 +59,7 @@ pub(crate) fn bind_log(resources: &mut [Resource]) {
 
 /// The fields of `page` and of its inlines that `grants` do not let the user see, by resource name.
 fn hidden_by_resource(page: &Resource, grants: &Grants, out: &mut BTreeMap<String, BTreeSet<String>>) {
-    for p in std::iter::once(page).chain(page.inlines.iter().map(|i| &i.resource)) {
+    for p in std::iter::once(page).chain(crate::site::inline_nodes(&page.inlines).into_iter().map(|i| &i.resource)) {
         let hidden = p.see.iter().filter(|(_, perm)| !grants.has(&format!("{}.{perm}", p.label))).map(|(f, _)| f.clone());
         out.entry(p.name.clone()).or_default().extend(hidden);
     }

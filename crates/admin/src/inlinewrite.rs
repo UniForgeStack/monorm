@@ -132,6 +132,9 @@ pub(crate) async fn check(s: &State_, c: &Call<'_>, parent_op: Op, parent: Optio
             return Err(bad(format!("{name:?}: unknown key {k:?}")));
         }
         let (create, update, delete) = (items(spec, "create")?, items(spec, "update")?, items(spec, "delete")?);
+        if create.iter().chain(update.iter()).chain(delete.iter()).any(|item| item.get("inlines").is_some()) {
+            return Err(bad(format!("{name:?}: a row cannot carry \"inlines\" yet: nested rows do not save")));
+        }
         if parent_op == Op::Create && (!update.is_empty() || !delete.is_empty()) {
             return Err(bad(format!("{name:?}: a new record has only new rows")));
         }
@@ -146,8 +149,8 @@ pub(crate) async fn check(s: &State_, c: &Call<'_>, parent_op: Op, parent: Optio
             if !child.allow.contains(&op) {
                 return Err(Fail::Deny { resource: child.name.clone(), changes: json!({"reason": "allow"}) });
             }
-            if !site.inline_allows(&c.grants, &c.resource, inline, op) {
-                return Err(Fail::Deny { resource: child.name.clone(), changes: json!({"needs": site.inline_requires(&c.resource, inline, op)}) });
+            if !site.inline_allows(&c.grants, &c.resource, &[inline], op) {
+                return Err(Fail::Deny { resource: child.name.clone(), changes: json!({"needs": site.inline_requires(&c.resource, &[inline], op)}) });
             }
         }
         for (op, present) in [(Op::Create, !create.is_empty()), (Op::Update, !update.is_empty()), (Op::Delete, !delete.is_empty())] {
@@ -359,7 +362,7 @@ async fn open_inline<'a>(s: &'a State_, user: Option<Extension<User>>, parent: &
     let child = &inline.resource;
     let at = parent.inlines.iter().position(|i| i.name == inline.name).expect("the inline was found in this page");
     let child_sight = match &sight {
-        Some(crate::sight::Sight::View(view)) => crate::sight::Sight::Inline(view.clone(), at),
+        Some(crate::sight::Sight::View(view)) => crate::sight::Sight::Inline(view.clone(), vec![at]),
         _ => crate::sight::Sight::Page(&s.site.resource(&parent.name).expect("the page of the view").inlines[at].resource),
     };
     if op == Op::Delete && !inline.delete {
@@ -377,8 +380,8 @@ async fn open_inline<'a>(s: &'a State_, user: Option<Extension<User>>, parent: &
         scope.rollback().await;
         return Err(Box::new(reject(StatusCode::FORBIDDEN, "ReadOnly", &reason)));
     }
-    if !s.site.inline_allows(&grants, parent, inline, op) {
-        return Err(Box::new(deny(&s.site, scope, &user, &child.name, json!({"needs": s.site.inline_requires(parent, inline, op)})).await));
+    if !s.site.inline_allows(&grants, parent, &[inline], op) {
+        return Err(Box::new(deny(&s.site, scope, &user, &child.name, json!({"needs": s.site.inline_requires(parent, &[inline], op)})).await));
     }
     if s.bridge.is_none() && crate::hostwrite::route(&s.site.schema, child, op).is_some() {
         scope.rollback().await;
