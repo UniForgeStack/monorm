@@ -216,7 +216,7 @@ try {
     await shot(page, scheme, "14-package-widget-stars-form");
 
     await page.goto(`${base}/admin/main/book/1/edit`);
-    await page.getByRole("heading", { name: "Change Book" }).waitFor();
+    await page.getByTestId("page-title").filter({ hasText: "Change Book" }).waitFor();
     await shot(page, scheme, "15-form-edit-book");
     await page.goto(`${base}/admin/main/author/-/new`);
     await page.getByRole("button", { name: "Save", exact: true }).click();
@@ -226,7 +226,7 @@ try {
     await page.getByRole("heading", { name: "Details" }).waitFor();
     await shot(page, scheme, "16b-detail-card-event");
     await page.goto(`${base}/admin/main/event/1/edit`);
-    await page.getByRole("heading", { name: "Change Event" }).waitFor();
+    await page.getByTestId("page-title").filter({ hasText: "Change Event" }).waitFor();
     await shot(page, scheme, "16c-form-event-pickers");
     await page.getByLabel("Extra").fill('{"a":');
     await page.getByRole("button", { name: "Save", exact: true }).click();
@@ -236,10 +236,10 @@ try {
     await page.getByRole("heading", { name: "Details" }).waitFor();
     await shot(page, scheme, "16e-detail-inline-view");
     await page.goto(`${base}/admin/main/album/1/edit`);
-    await page.getByRole("heading", { name: "Change Album" }).waitFor();
+    await page.getByTestId("page-title").filter({ hasText: "Change Album" }).waitFor();
     await shot(page, scheme, "16f-form-inline-table");
     await page.goto(`${base}/admin/main/paper/-/new`);
-    await page.getByRole("heading", { name: "Add Paper" }).waitFor();
+    await page.getByTestId("page-title").filter({ hasText: "Add Paper" }).waitFor();
     await page.getByLabel("Title").fill("A paper");
     await page.getByRole("combobox", { name: "Reviewer id" }).click();
     await page.getByRole("listbox").getByRole("option").nth(3).waitFor();

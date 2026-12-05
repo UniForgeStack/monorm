@@ -55,15 +55,21 @@ test("sign in, open a list and a detail page", async () => {
 
   await page.getByRole("link", { name: "1", exact: true }).click();
   await page.waitForURL(`${base}/admin/main/book/1`);
-  await page.getByRole("heading", { name: /Book/ }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Book" }).waitFor();
   await page.getByText("First").first().waitFor();
+  // The title shows in the top bar only: it is the one h1, it names the main landmark, and the tab shows it.
+  assert.equal(await page.getByRole("heading", { level: 1 }).count(), 1);
+  assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), "Book 1");
+  assert.equal(await page.getByRole("main", { name: "Book 1" }).count(), 1);
+  assert.match(await page.title(), /^Book 1 – /);
   await page.getByRole("link", { name: "Author 1" }).click();
   await page.waitForURL(`${base}/admin/main/author/1`);
   // A reload aborts a request still in flight, which the failed-request check would report.
-  await page.getByRole("heading", { name: /Author/ }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Author" }).waitFor();
+  await page.getByText("Ada").first().waitFor();
 
   await page.reload();
-  await page.getByRole("heading", { name: /Author/ }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Author" }).waitFor();
   assert.deepEqual(problems, []);
   await context.close();
 });
@@ -384,7 +390,7 @@ test("sort a column and search a list", async () => {
   await rowsAre(["Second"]);
   await page.getByText("1 record", { exact: true }).waitFor();
   // The count has arrived, so closing the context aborts no request that is still in flight.
-  await page.getByRole("heading", { name: /Book/ }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Book" }).waitFor();
   assert.deepEqual(problems, []);
   await context.close();
 });
@@ -464,7 +470,7 @@ test("filter a list, keep the view in the URL, and open a tab", async () => {
   // The detail page links back to the list as the user left it, and the back button does too.
   await page.getByRole("link", { name: "2", exact: true }).click();
   await page.waitForURL(`${base}/admin/main/book/2`);
-  await page.getByRole("heading", { name: /Book/ }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Book" }).waitFor();
   await page.getByText("Second").first().waitFor();
   await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Book", exact: true }).click();
   await page.waitForURL(`${base}/admin/main/book?f.author%3Aempty=1`);
@@ -474,12 +480,115 @@ test("filter a list, keep the view in the URL, and open a tab", async () => {
   // One tab: the books of the author. A full load aborts a request still in flight, so the list settles first.
   await idle();
   await page.goto(`${base}/admin/main/author/1`);
-  await page.getByRole("heading", { name: /Author/ }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Author" }).waitFor();
   await page.getByRole("tab", { name: "Books" }).click();
   await page.waitForURL(`${base}/admin/main/author/1?tab=books`);
   await rowsAre(["First"]);
   await page.getByText("1 record", { exact: true }).waitFor();
   assert.deepEqual(problems, []);
+  await context.close();
+});
+
+test("the back button, a breadcrumb and a nav link ask before they drop list edits", async () => {
+  const { context, page, problems, idle } = await signedIn();
+  await page.goto(`${base}/admin/main/shelf`);
+  await page.getByLabel("Title of 1").waitFor();
+  assert.equal(await page.getByRole("heading", { level: 1 }).count(), 1, "a list page holds the title of the top bar as its one h1");
+  // Two entries of our own in the history: Home, then the list.
+  const nav = page.getByRole("navigation", { name: "Resources" });
+  await nav.getByRole("link", { name: "Home" }).click();
+  await page.waitForURL(`${base}/admin`);
+  await nav.getByRole("link", { name: "Shelf" }).click();
+  await page.waitForURL(`${base}/admin/main/shelf`);
+  await page.getByLabel("Title of 1").fill("Birch");
+  await page.getByRole("status").filter({ hasText: "1 row changed" }).waitFor();
+  const asked = [];
+  let accept = false;
+  page.on("dialog", (d) => (asked.push(d.message()), accept ? d.accept() : d.dismiss()));
+  const kept = async () => {
+    await idle();
+    assert.equal(page.url(), `${base}/admin/main/shelf`);
+    assert.equal(await page.getByLabel("Title of 1").inputValue(), "Birch");
+  };
+  await page.goBack();
+  await kept();
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /^You have unsaved changes/);
+  // A dismissed Back keeps the stack: the next Back asks again, and a click on the breadcrumb asks too.
+  await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Home" }).click();
+  await kept();
+  assert.equal(asked.length, 2);
+  await nav.getByRole("link", { name: "Home" }).click();
+  await kept();
+  assert.equal(asked.length, 3);
+  await page.goBack();
+  await kept();
+  assert.equal(asked.length, 4);
+  // An accepted Back drops the changes and goes to the page before.
+  accept = true;
+  await page.goBack();
+  await page.waitForURL(`${base}/admin`);
+  // The browser shows the new URL before the page runs its popstate handler, which asks.
+  for (let n = 0; n < 100 && asked.length < 5; n++) await page.waitForTimeout(50);
+  assert.equal(asked.length, 5);
+  await page.goForward();
+  await page.waitForURL(`${base}/admin/main/shelf`);
+  assert.equal(await page.getByLabel("Title of 1").inputValue(), "Oak");
+  assert.equal(asked.length, 5, "no changes, no question");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+test("a list whose guard field is no column saves with the loaded guard values", async () => {
+  const { context, page, problems } = await signedIn();
+  await page.goto(`${base}/admin/main/crate`);
+  await page.getByLabel("Title of 1").waitFor();
+  assert.equal(await page.getByRole("columnheader", { name: /version/i }).count(), 0, "the guard field is not shown");
+  const sent = [];
+  page.on("request", (r) => r.method() === "PATCH" && sent.push(r.postDataJSON()));
+  const saved = page.waitForResponse((r) => r.request().method() === "PATCH");
+  await page.getByLabel("Title of 1").fill("Birch");
+  await page.getByRole("status").filter({ hasText: "1 row changed" }).waitFor();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  assert.equal((await saved).status(), 200);
+  assert.equal(sent[0].rows[0].loaded.version, 0, "the guard field rides in loaded");
+  assert.equal(sent[0].rows[0].loaded.title, "Pine");
+  assert.equal(await page.getByLabel("Title of 1").inputValue(), "Birch");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+test("a conflict on a guard field that is no column holds the save until the list reloads", async () => {
+  const { context, page, problems } = await signedIn();
+  const second = await signedIn();
+  const other = second.page;
+  await page.goto(`${base}/admin/main/crate`);
+  await other.goto(`${base}/admin/main/crate`);
+  await page.getByLabel("Title of 1").waitFor();
+  await other.getByLabel("Title of 1").waitFor();
+  const save = (p) => p.getByRole("button", { name: "Save", exact: true });
+  await other.getByLabel("Title of 1").fill("Cedar");
+  const done = other.waitForResponse((r) => r.request().method() === "PATCH");
+  await save(other).click();
+  assert.equal((await done).status(), 200);
+  // The guard moved on after the other save: this save is refused, and the retry would send the same stale value.
+  await page.getByLabel("Title of 1").fill("Elm");
+  const refused = page.waitForResponse((r) => r.request().method() === "PATCH");
+  await save(page).click();
+  assert.equal((await refused).status(), 409);
+  await page.locator("[data-hidden-conflict]").getByText("Row 1 changed after this list loaded").waitFor();
+  assert.equal(await save(page).isDisabled(), true, "no retry that loops");
+  assert.equal(await page.getByLabel("Title of 1").inputValue(), "Elm", "the edit stays in view");
+  // Discard loads the list again, and the next save passes.
+  await page.getByRole("button", { name: "Discard" }).click();
+  await page.waitForFunction(() => document.querySelector('[aria-label="Title of 1"]')?.value === "Cedar");
+  await page.getByLabel("Title of 1").fill("Elm");
+  const again = page.waitForResponse((r) => r.request().method() === "PATCH");
+  await save(page).click();
+  assert.equal((await again).status(), 200);
+  assert.deepEqual(problems.filter((m) => !m.includes("409")), []);
+  assert.deepEqual(second.problems, []);
+  await second.context.close();
   await context.close();
 });
 
@@ -656,7 +765,7 @@ test("add a book from the Books tab of an author, then change it, then delete it
   await page.getByRole("link", { name: "Add", exact: true }).click();
   // The author comes from the tab: the form opens with it filled in.
   await page.waitForURL(`${base}/admin/main/book/-/new?author_id=1`);
-  await page.getByRole("heading", { name: "Add Book" }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Add Book" }).waitFor();
   assert.equal(await page.getByLabel("Author id").inputValue(), "1");
   await page.getByLabel("Title").fill("Third");
   await page.getByLabel("Created at").fill("2026-02-03T10:00:00");
@@ -666,7 +775,7 @@ test("add a book from the Books tab of an author, then change it, then delete it
 
   await page.getByRole("link", { name: "Edit" }).click();
   await page.waitForURL(`${base}/admin/main/book/3/edit`);
-  await page.getByRole("heading", { name: "Change Book" }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Change Book" }).waitFor();
   assert.equal(await page.getByLabel("Title").inputValue(), "Third");
   await page.getByLabel("Title").fill("Third, revised");
   await page.getByRole("button", { name: "Save", exact: true }).click();
@@ -685,7 +794,7 @@ test("add a book from the Books tab of an author, then change it, then delete it
 test("a form shows the field error of the server, and the edit of an author is saved", async () => {
   const { context, page, problems, idle } = await signedIn();
   await page.goto(`${base}/admin/main/author/-/new`);
-  await page.getByRole("heading", { name: "Add Author" }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Add Author" }).waitFor();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByText("This field is required.").waitFor();
   await page.getByLabel("Name").fill("Zed");
@@ -739,7 +848,7 @@ test("a protobuf message shows as JSON, a bad JSON is a field error, and the edi
 test("pickers, a switch, a select and a JSON editor load, change, validate and save, in the browser time zone", async () => {
   const { context, page, problems, idle } = await signedIn();
   await page.goto(`${base}/admin/main/event/1/edit`);
-  await page.getByRole("heading", { name: "Change Event" }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Change Event" }).waitFor();
   // 03:04:05Z is 06:34:05 in Asia/Tehran (the browser drops zero seconds from a value: 08:00:00 reads 08:00); a date and a time of day have no zone and stay as stored.
   assert.equal(await page.getByLabel("Starts").inputValue(), "2026-01-02T06:34:05");
   assert.equal(await page.getByLabel("Day").inputValue(), "2026-03-04");
@@ -787,7 +896,7 @@ test("pickers, a switch, a select and a JSON editor load, change, validate and s
 test("a date keeps its day and a date with a time keeps its moment in a zone west of UTC", async () => {
   const { context, page, problems, idle } = await signedIn("America/Los_Angeles");
   await page.goto(`${base}/admin/main/event/1/edit`);
-  await page.getByRole("heading", { name: "Change Event" }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Change Event" }).waitFor();
   // 08:00 in Tehran is 04:30Z, which is the evening before in Los Angeles; the date column does not move.
   assert.equal(await page.getByLabel("Starts").inputValue(), "2026-01-01T20:30");
   assert.equal(await page.getByLabel("Day").inputValue(), "2026-12-31");
@@ -811,7 +920,7 @@ test("an error summary links to the field, a sticky bar stays in view, and unsav
     return accept ? d.accept() : d.dismiss();
   });
   await page.goto(`${base}/admin/main/event/1/edit`);
-  await page.getByRole("heading", { name: "Change Event" }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Change Event" }).waitFor();
   // A form nobody changed lets the user leave at once.
   await page.getByRole("link", { name: "Cancel" }).click();
   await page.waitForURL(`${base}/admin/main/event/1`);
@@ -893,7 +1002,7 @@ test("an error summary links to the field, a sticky bar stays in view, and unsav
   accept = true;
   await page.evaluate(() => history.back());
   // The browser changes the URL before popstate runs, so wait for the question itself.
-  await page.waitForFunction(() => document.querySelector("h1")?.textContent?.includes("Event") && location.pathname.endsWith("/event/1"));
+  await page.waitForFunction(() => document.querySelector('[data-testid="page-title"]')?.textContent?.includes("Event") && location.pathname.endsWith("/event/1"));
   for (let i = 0; i < 50 && asked.length < 4; i++) await page.waitForTimeout(50);
   assert.equal(asked.length, 4);
   assert.equal(new URL(page.url()).pathname, "/admin/main/event/1");
@@ -1013,7 +1122,7 @@ test("a new record saved with Save and continue opens its edit page, and the for
   await page.getByRole("radiogroup", { name: "Tier" }).getByLabel("pro").check();
   await page.getByRole("button", { name: "Save and continue" }).click();
   await page.waitForURL(/\/admin\/main\/gadget\/\d+\/edit$/);
-  await page.getByRole("heading", { name: "Change Gadget" }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Change Gadget" }).waitFor();
   assert.equal(await page.getByLabel("Name").inputValue(), "Continued");
   assert.equal(asked.length, 0, "the save leaves with no question");
   await idle();
@@ -1038,11 +1147,11 @@ test("closing the tab asks while the form has unsaved changes, and not after a s
   const kinds = [];
   page.on("dialog", (d) => (kinds.push(d.type()), d.dismiss()));
   await page.goto(`${base}/admin/main/event/1/edit`);
-  await page.getByRole("heading", { name: "Change Event" }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Change Event" }).waitFor();
   // A clean form closes with no question.
   const other = await context.newPage();
   await other.goto(`${base}/admin/main/event/1/edit`);
-  await other.getByRole("heading", { name: "Change Event" }).waitFor();
+  await other.getByTestId("page-title").filter({ hasText: "Change Event" }).waitFor();
   await other.close({ runBeforeUnload: true });
   assert.deepEqual(kinds, []);
   // A user gesture is needed before the browser shows the question.
@@ -1059,7 +1168,7 @@ test("closing the tab asks while the form has unsaved changes, and not after a s
 test("a section layout with a collapsed section, and a custom form", async () => {
   const { context, page, problems, idle } = await signedIn();
   await page.goto(`${base}/admin/main/book/-/new`);
-  await page.getByRole("heading", { name: "Add Book" }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Add Book" }).waitFor();
   await page.getByText("Basics", { exact: true }).waitFor();
   const more = page.getByRole("button", { name: "More", exact: true });
   assert.equal(await more.getAttribute("aria-expanded"), "false", "the collapsed section starts closed");
@@ -1096,7 +1205,7 @@ test("a section layout with a collapsed section, and a custom form", async () =>
 test("pick a record with the autocomplete, create one in a modal, and upload a file", async () => {
   const { context, page, problems, idle } = await signedIn();
   await page.goto(`${base}/admin/main/paper/-/new`);
-  await page.getByRole("heading", { name: "Add Paper" }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Add Paper" }).waitFor();
   await page.getByLabel("Title").fill("Pick");
   const reviewer = page.getByRole("combobox", { name: "Reviewer id" });
   await reviewer.click();
@@ -1173,7 +1282,7 @@ test("pick a record with the autocomplete, create one in a modal, and upload a f
   // One upload through the multipart route, then the download as an attachment.
   await idle();
   await page.goto(`${base}/admin/main/paper/2/edit`);
-  await page.getByRole("heading", { name: "Change Paper" }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Change Paper" }).waitFor();
   await page.getByLabel("Cover").setInputFiles({ name: "cover.txt", mimeType: "text/plain", buffer: Buffer.from("cover bytes") });
   const link = page.getByRole("link", { name: "cover.txt" });
   await link.waitFor();
@@ -1190,7 +1299,7 @@ test("pick a record with the autocomplete, create one in a modal, and upload a f
 test("change an inline row and add another with the album, in one save", async () => {
   const { context, page, problems, idle } = await signedIn();
   await page.goto(`${base}/admin/main/album/1/edit`);
-  await page.getByRole("heading", { name: "Change Album" }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Change Album" }).waitFor();
   const tracks = page.locator(".inline");
   await tracks.getByText("Tracks", { exact: true }).waitFor();
   const titles = tracks.getByLabel("Title");
@@ -1216,7 +1325,7 @@ test("change an inline row and add another with the album, in one save", async (
 test("a picker inside an inline table opens its whole list, not a clipped one", async () => {
   const { context, page, problems, idle } = await signedIn();
   await page.goto(`${base}/admin/main/album/1/edit`);
-  await page.getByRole("heading", { name: "Change Album" }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Change Album" }).waitFor();
   const tracks = page.locator(".inline");
   await tracks.getByText("Tracks", { exact: true }).waitFor();
   await tracks.getByRole("combobox").first().click();
@@ -1379,7 +1488,7 @@ test("record banners show under the tabs and above the sections, and a list read
   assert.ok(above, "the banners come before the first section");
   await idle();
   await page.goto(`${base}/admin/main/book`);
-  await page.getByRole("heading", { name: /Book/ }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Book" }).waitFor();
   assert.equal(await page.getByTestId("banners").count(), 0);
 });
 
@@ -1387,7 +1496,7 @@ test("detail v2: breadcrumbs, the header bar, a folding section and the sticky f
   const { context, page, problems, idle } = await signedIn();
   await page.evaluate(() => localStorage.clear());
   await page.goto(`${base}/admin/main/book/1`);
-  await page.getByRole("heading", { name: /Book/ }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Book" }).waitFor();
   const crumbs = page.getByRole("navigation", { name: "Breadcrumb" });
   await crumbs.getByRole("link", { name: "Home" }).waitFor();
   assert.equal(await crumbs.getByRole("link", { name: "Book", exact: true }).count(), 1);
@@ -1448,7 +1557,7 @@ test("detail v2: breadcrumbs, the header bar, a folding section and the sticky f
 test("a package widget and a package detail tab load under the page policy and call a custom route", async () => {
   const { context, page, problems, idle } = await signedIn();
   await page.goto(`${base}/admin/main/movie/1/edit`);
-  await page.getByRole("heading", { name: "Change Movie" }).waitFor();
+  await page.getByTestId("page-title").filter({ hasText: "Change Movie" }).waitFor();
   // The widget comes from the package file, with the page's own React through the import map.
   const stars = page.getByRole("group", { name: "Stars" });
   await stars.waitFor();
@@ -1509,7 +1618,7 @@ test("a site at a non-default base path signs in, opens a list, a deep link and 
     // A deep link and a reload load the assets from the base path. A request still in flight would end as a failed one.
     await idle();
     await page.goto(`${url}/bundler/admin/main/book/1`);
-    await page.getByRole("heading", { name: /Book/ }).waitFor();
+    await page.getByTestId("page-title").filter({ hasText: "Book" }).waitFor();
     await idle();
     await page.reload();
     await page.getByText("First").first().waitFor();

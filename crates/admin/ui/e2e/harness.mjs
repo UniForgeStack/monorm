@@ -73,6 +73,13 @@ model Shelf {
   @@map("shelves")
 }
 
+model Crate {
+  id    BigInt @id @default(autoincrement())
+  title String @db.VarChar(8)
+  @@locking.version
+  @@map("crates")
+}
+
 model Album {
   id     BigInt  @id @default(autoincrement())
   title  String
@@ -222,6 +229,7 @@ async def main():
     await models.Ticket.objects.insert_many([{"title": f"Ticket {n}"} for n in range(1, 4)])
     await models.Movie.objects.insert_many([{"title": "Alpha", "stars": 4}, {"title": "Beta", "stars": 2}])
     await models.Shelf.objects.insert_many([{"title": "Oak", "qty": 1}, {"title": "Pine", "qty": 2}, {"title": "Elm", "qty": 3}])
+    await models.Crate.objects.insert_many([{"title": "Pine"}, {"title": "Fir"}])
     await models.Event.objects.insert_many([{"title": "Launch", "day": datetime.date(2026, 3, 4), "at": datetime.time(9, 30, 15), "starts": at, "live": True, "mood": "tense", "extra": {"a": 1}}])
     await models.Event.objects.insert_many([{"title": "Whole minutes", "day": datetime.date(2026, 5, 6), "at": datetime.time(10, 0, 0), "starts": datetime.datetime(2026, 1, 2, 4, 0, 0, tzinfo=datetime.timezone.utc), "mood": "calm"}])
     await models.Gadget.objects.insert_many([{"name": "Widget", "tier": "free"}])
@@ -279,6 +287,7 @@ export async function startProject({ frame = false, embed = false } = {}) {
   assert.ok(module.includes("admin.register(Event)") && module.includes("admin.register(Gadget)"), "the generated admin.py registers Event and Gadget");
   assert.ok(module.includes("admin.register(Movie)"), "the generated admin.py registers Movie");
   assert.ok(module.includes("admin.register(Shelf)"), "the generated admin.py registers Shelf");
+  assert.ok(module.includes("admin.register(Crate)"), "the generated admin.py registers Crate");
   assert.ok(module.includes("admin.register(Parcel)"), "the generated admin.py registers Parcel");
   // Movie: the example extension package (a stars widget, a Summary tab, a route and an action).
   cpSync(join(ROOT, "examples", "admin-package"), join(dir, "package"), { recursive: true });
@@ -300,6 +309,8 @@ export async function startProject({ frame = false, embed = false } = {}) {
     // Shelf: its cells edit in the list.
     .replace("admin.register(Shelf)", 'admin.register(Shelf, {"list": {"columns": ["title", "qty"], "editable": ["title", "qty"], "order": [Shelf.id]}})')
     // Parcel: a bool icon, badges (a value outside the map shows grey) and a date hierarchy.
+    // Crate: its guard field (the locking version) is no list column, and the rows carry it.
+    .replace("admin.register(Crate)", 'admin.register(Crate, {"list": {"columns": ["title"], "editable": ["title"], "order": [Crate.id]}})')
     .replace("admin.register(Parcel)", 'admin.register(Parcel, {"list": {"columns": ["code", "placed", "paid", "state"], "order": [Parcel.id], "date_hierarchy": Parcel.placed, "badges": {Parcel.state: {"new": "blue", "shipped": "green", "lost": "red"}}}})')
     .replace("admin.register(Reviewer)", 'admin.register(Reviewer, {"list": {"search": [Reviewer.name]}})')
     .replace("admin.register(Track)", 'admin.register(Track, {"relations": {"reviewer": {}}})')
