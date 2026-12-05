@@ -226,6 +226,9 @@
 # languages/python/tests/test_proto_field.py
 "proto_field::the_generated_stub_types_the_field_as_the_message_class" = "one-language: reads the generated Python stub; the TypeScript types are checked by `npm run typecheck`"
 "proto_field::a_class_without_a_codec_names_proto_codec" = "one-language: the TypeScript twin asserts the same error inside `a registered codec serves a class without a protobuf api`"
+# languages/python/tests/test_command_table.py
+"command_table::no_package_provides_the_permission_tables" = "one-language: the `monorm` package names the auth store in its own `package.json`, so Node always has a provider; Python reads entry points, which the test replaces"
+"command_table::the_admin_permission_calls_reach_the_registered_store_and_import_no_auth" = "one-language: Python swaps the store through a patched entry point in a child process; the Node provider is the file in the `monorm` package, and two providers are an error"
 
 [typescript-only.files]
 "languages/js/test/sync-require.test.ts" = "TypeScript-only: a synchronous require() of the ESM package"
