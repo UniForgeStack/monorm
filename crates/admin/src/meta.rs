@@ -317,7 +317,8 @@ fn list_header(schema: &Schema, r: &Resource, c: &Column) -> wire::ColumnMeta {
 fn filter(schema: &Schema, r: &Resource, f: &Filter) -> wire::FilterMeta {
     // A relation filter takes the `@label` of its one foreign key field, as the key column header does.
     let schema_label = match &f.kind {
-        FilterKind::Field(c) => c.schema_label.as_deref(),
+        // An enum field with no `@label` takes the `@@label` of its enum, as a filter title only.
+        FilterKind::Field(c) => c.schema_label.as_deref().or_else(|| c.ty.enum_idx.and_then(|i| schema.enums.get(i as usize)).and_then(|e| e.label.as_deref())),
         FilterKind::Relation { from, .. } if from.len() == 1 => from[0].schema_label.as_deref(),
         FilterKind::Relation { .. } => None,
     };

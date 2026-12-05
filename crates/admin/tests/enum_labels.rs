@@ -12,7 +12,7 @@ enum Judgement {
   fair   @map("f") @label("Fair play")
   foul   @map("x")
   @@storage(text)
-  @@label("Verdict")
+  @@label("Ruling")
 }
 
 enum Rank {
@@ -83,6 +83,20 @@ async fn a_member_label_reaches_the_column_and_the_filter_by_name_and_by_stored_
     assert_eq!(verdict["choices"], json!(["fair", "foul"]), "the values sent back stay the member names");
     let field = column(&Value::Object([("columns".into(), resource["fields"].clone())].into_iter().collect()), "verdict").clone();
     assert_eq!(field["choice_titles"], verdict["choice_titles"], "the detail and the form read the same metadata");
+}
+
+#[tokio::test]
+async fn an_enum_label_titles_a_filter_with_no_field_label_and_nothing_else() {
+    let schema = schema();
+    let conn = database(&schema).await;
+    let config = json!({"resources": [{"model": "Match", "list": {"columns": ["verdict", "rank"], "order": ["id"], "filters": ["verdict", "rank"], "labels": {"rank": "Position"}}}]});
+    let site = Arc::new(Site::build(schema, &config.to_string()).unwrap());
+    let m = get(&site, &conn, "/admin/api/resources").await;
+    let resource = m["resources"].as_array().unwrap().iter().find(|r| r["name"] == "Match").unwrap();
+    let filters = resource["filters"].as_array().unwrap();
+    assert_eq!(filters[0]["title"], "Ruling", "the enum has `@@label`");
+    assert_eq!(filters[1]["title"], "Position", "a config label wins; Rank has no `@@label`");
+    assert_eq!(column(resource, "verdict")["title"], "Verdict", "the column keeps its own title");
 }
 
 #[tokio::test]

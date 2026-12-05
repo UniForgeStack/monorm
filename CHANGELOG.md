@@ -4,6 +4,8 @@ All notable changes are listed here, in the [Keep a Changelog](https://keepachan
 
 ## [Unreleased]
 
+- Admin: a list filter on an enum field with no `@label` takes the `@@label` of the enum as its title. Nothing else shows the enum label. Breaking: none.
+
 ## [0.1.7] - 2026-12-05
 
 - Nested types and relation fields accept display labels in the schema. The admin uses them for nested columns and form fields, foreign keys and inlines. App settings accept `title` for sidebar groups. Generated history models and the fields that extensions add supply default titles; a field that you declare keeps its own name. Generated Python and TypeScript types carry the applicable labels as documentation. Display labels leave the database and migration state unchanged.
