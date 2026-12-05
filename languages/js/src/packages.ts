@@ -18,7 +18,7 @@ const DEPENDENCY_KEYS = ["dependencies", "devDependencies", "optionalDependencie
 
 interface InstalledPackage { manifest: string; name: string; root: string }
 
-type PackageJson = { monorm?: { extension?: unknown } } & Partial<Record<(typeof DEPENDENCY_KEYS)[number], Record<string, string>>>;
+type PackageJson = { monorm?: { extension?: unknown; commands?: unknown; adminPermissions?: unknown } } & Partial<Record<(typeof DEPENDENCY_KEYS)[number], Record<string, string>>>;
 
 function readJson(file: string): PackageJson {
   try {
@@ -102,4 +102,43 @@ export function importRuntime(id: string, schema?: string): Readonly<Record<stri
   const conditions = new Set(["node", "import", ...("Bun" in globalThis ? ["bun"] : ["module-sync"])]);
   const target = moduleResolve(pkg.name, pathToFileURL(parent), conditions);
   return createRequire(parent)(fileURLToPath(target)) as Readonly<Record<string, unknown>>;
+}
+
+/** The `"monorm"` key of the `package.json` of this package, then of each direct dependency of the working directory's project, each with its root. */
+function declarations(): { root: string; monorm: NonNullable<PackageJson["monorm"]>; name: string }[] {
+  const found = [{ root: packageRoot, monorm: readJson(join(packageRoot, "package.json")).monorm ?? {}, name: "monorm" }];
+  const root = projectRoot(process.cwd());
+  if (root === undefined) return found;
+  const project = readJson(join(root, "package.json"));
+  for (const name of [...new Set(DEPENDENCY_KEYS.flatMap((key) => Object.keys(project[key] ?? {})))].sort()) {
+    const dir = installedRoot(name, root);
+    if (dir === undefined || dir === packageRoot) continue;
+    const monorm = readJson(join(dir, "package.json")).monorm;
+    if (monorm !== undefined) found.push({ root: dir, monorm, name });
+  }
+  return found;
+}
+
+/** The commands that packages register in `"monorm": {"commands": {"<name>": "<file in the package>"}}`, by name, as the absolute file. */
+export function registeredCommands(): Record<string, string> {
+  const found: Record<string, { file: string; name: string }> = {};
+  for (const { root, monorm, name } of declarations()) {
+    if (monorm.commands === undefined) continue;
+    if (typeof monorm.commands !== "object" || monorm.commands === null || Object.values(monorm.commands).some((v) => typeof v !== "string")) {
+      throw new SchemaError(`${join(root, "package.json")}: "monorm": {"commands"} maps a command name to a file of the package`);
+    }
+    for (const [command, file] of Object.entries(monorm.commands as Record<string, string>)) {
+      if (command in found && found[command]?.name !== name) throw new SchemaError(`command \`${command}\` is registered by the packages \`${found[command]?.name}\` and \`${name}\`; uninstall one of them`);
+      found[command] = { file: join(root, file), name };
+    }
+  }
+  return Object.fromEntries(Object.entries(found).map(([command, { file }]) => [command, file]));
+}
+
+/** The file that a package names in `"monorm": {"adminPermissions": "<file in the package>"}`: the provider of the admin permission store. Two providers are an error. */
+export function adminPermissionsProvider(): string | undefined {
+  const found = declarations().filter(({ monorm }) => typeof monorm.adminPermissions === "string");
+  if (found.length > 1) throw new SchemaError(`the packages ${found.map((f) => `\`${f.name}\``).join(" and ")} both provide the permission tables; uninstall one`);
+  const [only] = found;
+  return only === undefined ? undefined : join(only.root, only.monorm.adminPermissions as string);
 }

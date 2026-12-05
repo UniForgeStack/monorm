@@ -22,6 +22,7 @@ The schema file and migrations directory come from ``--schema`` / ``--dir`` or f
 
 from __future__ import annotations
 
+import importlib.metadata
 import sys
 
 from . import _native
@@ -41,10 +42,15 @@ def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else list(argv)
     if args[:1] == ["init"]:  # no schema, apps or extensions exist before init
         return _native.cli(args)
-    if args in (["admin"], ["admin", "sync-permissions"]):  # the admin module and the setup hook are Python
-        from ._admin_cli import run
-
-        return run(args[1] if len(args) > 1 else "serve")
+    # A `monorm.commands` entry runs `<function>(args after the name)`; it gives the exit code, or None to leave the command to the core.
+    entries = [e for e in importlib.metadata.entry_points(group="monorm.commands") if args[:1] == [e.name]]
+    if len({e.value for e in entries}) > 1:
+        print(f"error: command `{args[0]}` is registered twice ({', '.join(sorted(e.value for e in entries))}); uninstall one of the packages", file=sys.stderr)
+        return 1
+    if entries:
+        code = entries[0].load()(args[1:])
+        if code is not None:
+            return int(code)
     try:
         apps = resolve_apps(_native.cli_app_packages(args))
         extensions = resolve_extensions()

@@ -2023,12 +2023,21 @@ pub fn compile_schema_staged(env: &Env, source: String, path: Option<String>, ex
     Ok(JsStaged { project: Arc::new(stage), ir: compiled(env, project)? })
 }
 
+/// The commands that the packages of this build register with the command line.
+#[cfg(feature = "cli")]
+fn cli_commands() -> Vec<monorm_cli::Command> {
+    #[cfg(feature = "admin")]
+    return vec![monorm_cli::Command { name: monorm_admin::COMMAND_NAME, help: monorm_admin::COMMAND_HELP }];
+    #[cfg(not(feature = "admin"))]
+    return vec![];
+}
+
 /// `npx monorm`: the `monorm` command line (`monorm_cli`). Resolves to the exit code; output
 /// goes to the process's stdout / stderr.
 #[cfg(feature = "cli")]
 #[napi]
 pub fn cli<'env>(env: &'env Env, argv: Vec<String>) -> napi::Result<PromiseRaw<'env, i32>> {
-    env.spawn_future(async move { Ok(monorm_cli::run(&argv, monorm_cli::Host::Node).await) })
+    env.spawn_future(async move { Ok(monorm_cli::run_with(&argv, monorm_cli::Host::Node, &cli_commands()).await) })
 }
 
 /// The schema file of a command line, as the CLI resolves it.

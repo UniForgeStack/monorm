@@ -1795,12 +1795,21 @@ fn generate_python(
     Ok((g.module, g.stub))
 }
 
+/// The commands that the packages of this build register with the command line.
+#[cfg(feature = "cli")]
+fn cli_commands() -> Vec<monorm_cli::Command> {
+    #[cfg(feature = "admin")]
+    return vec![monorm_cli::Command { name: monorm_admin::COMMAND_NAME, help: monorm_admin::COMMAND_HELP }];
+    #[cfg(not(feature = "admin"))]
+    return vec![];
+}
+
 /// `python -m monorm`: the `monorm` command line (`monorm_cli`), on its own runtime with the GIL
 /// released. Gives the exit code; output goes to the process's stdout / stderr.
 #[cfg(feature = "cli")]
 #[pyfunction]
 fn cli(py: Python<'_>, argv: Vec<String>) -> i32 {
-    py.detach(|| monorm_cli::run_blocking(&argv, monorm_cli::Host::Python))
+    py.detach(|| monorm_cli::run_blocking_with(&argv, monorm_cli::Host::Python, &cli_commands()))
 }
 
 /// The schema file of a command line, as the CLI resolves it.

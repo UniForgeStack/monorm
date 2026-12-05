@@ -45,6 +45,27 @@ It installs next to `monorm`:
 An outside package that declares the id of a built-in extension stops the load with the error "installed twice".
 The error names the package to uninstall.
 
+## Commands from a package
+
+A package adds a command to `python -m monorm` and `npx monorm`.
+The command line names no package: it runs the registered file or function before the core command line sees the arguments.
+The built-in `admin` command (`monorm admin`, `monorm admin sync-permissions`) uses the same table.
+
+- Python: an entry point in the group `monorm.commands`. The name is the command and the value is `<module>:<function>`, for example `admin = "monorm._admin_cli:run"`.
+  The function takes the arguments after the name (`list[str]`) and gives the exit code.
+  It gives `None` for arguments that the core command line owns (`admin init`), and the core command line then runs them.
+- Node: `"monorm": {"commands": {"<name>": "<file in the package>"}}` in the `package.json` of a package that is a direct dependency of the project.
+  The file exports `run(args: string[])`, which gives the exit code or `null`, as in Python.
+- Two packages that register the same name are an error that names both. A malformed `"commands"` value stops every command with an error that names the file.
+- `--help` lists the commands that the native library registers (today `admin`), not a command that a package registers through the entry point or `package.json`.
+
+The admin gets the permission tables from a package too.
+The admin defines `PermissionStore` (`sync` and `seed`), and the package that owns the tables provides it:
+
+- Python: an entry point in the group `monorm.admin_permissions` whose value is `<module>:<attribute>`. The attribute is the store. The auth app registers `monorm_auth.admin_permissions:store`.
+- Node: `"monorm": {"adminPermissions": "<file in the package>"}`. The file exports `store`. The auth app registers `dist/src/auth/admin-permissions.js` in the `monorm` package.
+- Two packages that provide a store are an error that names both. Without a provider, `sync-permissions` fails with the message "no package provides the permission tables".
+
 ## Upgrade from the old packages
 
 Before `v0.1.0` the project had a thin `monorm` package, a native package for each profile and one package for each extension.

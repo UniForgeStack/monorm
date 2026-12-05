@@ -111,11 +111,13 @@ async def _serve(config: dict[str, Any]) -> int:
     return 0
 
 
-def run(command: str = "serve") -> int:
-    """Gives the exit code: 0 after a clean stop, 2 for wrong settings, 1 for any other failure.
-
-    ``command`` is ``serve`` (bare ``monorm admin``) or ``sync-permissions``.
-    """
+def run(args: list[str]) -> int | None:
+    """The `monorm.commands` entry of `admin`: exit code (0 after a clean stop, 2 for wrong settings or arguments, 1 otherwise), or None for `admin init`, which the core owns."""
+    if args[:1] == ["init"]:
+        return None
+    if args not in ([], ["sync-permissions"]):
+        print(f"error: unknown admin command {' '.join(args)}\n(see `python -m monorm --help`)", file=sys.stderr)
+        return 2
     try:
         config = json.loads(_native.admin_settings(os.getcwd()))
     except ValueError as e:
@@ -124,7 +126,7 @@ def run(command: str = "serve") -> int:
     if os.getcwd() not in sys.path:
         sys.path.insert(0, os.getcwd())
     try:
-        return asyncio.run(_sync(config) if command == "sync-permissions" else _serve(config))
+        return asyncio.run(_sync(config) if args else _serve(config))
     except _SettingsError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

@@ -87,8 +87,13 @@ async function serve(settingsJson: string, settings: Settings): Promise<number> 
   return 0;
 }
 
-/** Gives the exit code: 0 after a clean stop, 2 for wrong settings, 1 for any other failure. `command` is `serve` or `sync-permissions`. */
-export async function run(command: "serve" | "sync-permissions" = "serve"): Promise<number> {
+/** The `admin` command of `"monorm": {"commands"}`: the exit code (0 after a clean stop, 2 for wrong settings or arguments, 1 otherwise), or `null` for `admin init`, which the core owns. */
+export async function run(args: readonly string[] = []): Promise<number | null> {
+  if (args[0] === "init") return null;
+  if (args.length > 1 || (args.length === 1 && args[0] !== "sync-permissions")) {
+    process.stderr.write(`error: unknown admin command ${args.join(" ")}\n(see \`npx monorm --help\`)\n`);
+    return 2;
+  }
   let settingsJson: string;
   try {
     settingsJson = native().adminSettings(process.cwd());
@@ -98,7 +103,7 @@ export async function run(command: "serve" | "sync-permissions" = "serve"): Prom
   }
   try {
     const settings = JSON.parse(settingsJson) as Settings;
-    return command === "sync-permissions" ? await sync(settings) : await serve(settingsJson, settings);
+    return args.length === 1 ? await sync(settings) : await serve(settingsJson, settings);
   } catch (e) {
     process.stderr.write(`error: ${e instanceof Error ? e.message : String(e)}\n`);
     return e instanceof AdminSettingsError ? 2 : 1;

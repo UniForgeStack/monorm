@@ -1,11 +1,14 @@
 /**
- * The permission names of an admin site in the auth tables: sync, stale names and seeded roles.
- * Both steps use the auth app through its API, so no SQL text lives here.
+ * The permission names of an admin site in the permission tables: sync, stale names and seeded roles.
+ * The admin defines the interface (`PermissionStore`) and the reports. A package provides the store through
+ * `"monorm": {"adminPermissions": "<file>"}` in its `package.json`, whose `store` export implements it, so the admin names no app.
  */
 
-import { activeModel as activeAuthModel, splitPerm, syncPermissions } from "./auth/permissions.js";
+import { pathToFileURL } from "node:url";
+
 import type { Database } from "./db.js";
 import type { Registry } from "./model.js";
+import { adminPermissionsProvider } from "./packages.js";
 import { native } from "./native.js";
 
 /** What `Admin.syncPermissions` did. */
@@ -24,24 +27,25 @@ export interface RoleSeedReport {
   readonly grants: number;
 }
 
-function activeModel(name: string, registry: Registry): ReturnType<typeof activeAuthModel> {
-  try {
-    return activeAuthModel(name, registry);
-  } catch {
-    throw new Error(`the schema has no auth model ${name}: import the auth app in schema.prisma`);
-  }
+/** What the admin needs from the package that owns the permission tables. A failure that the user can fix is an `Error`. */
+export interface PermissionStore {
+  /** Creates the names that the tables lack and reports the stale ones under `labels`. It deletes nothing. */
+  sync(names: readonly string[], labels: readonly string[], database: Database, registry: Registry): Promise<SyncReport>;
+  /** Creates each role of `grants` (role name to permission names) that is absent and adds the pairs that are absent. It never deletes. */
+  seed(grants: ReadonlyMap<string, readonly string[]>, database: Database, registry: Registry): Promise<RoleSeedReport>;
+}
+
+async function store(): Promise<PermissionStore> {
+  const file = adminPermissionsProvider();
+  if (file === undefined) throw new Error('no package provides the permission tables: install one that names an "adminPermissions" file in the "monorm" key of its package.json (the auth app does)');
+  return ((await import(pathToFileURL(file).href)) as { store: PermissionStore }).store;
 }
 
 export async function sync(names: readonly string[], labels: readonly string[], database: Database, registry: Registry): Promise<SyncReport> {
-  const Permission = activeModel("Permission", registry);
-  const created = await syncPermissions(names, { using: database, registry });
-  const rows = (await Permission.objects.using(database).filter(Permission.label.in([...labels]))) as { label: string; codename: string }[];
-  const known = new Set(names);
-  const stale = rows.map((r) => `${r.label}.${r.codename}`).filter((n) => !known.has(n)).sort();
-  return { created, stale };
+  return (await store()).sync(names, labels, database, registry);
 }
 
-/** Creates each role that is absent and adds the pairs that are absent. It changes nothing on a second run and never deletes. */
+/** Expands the patterns of each role against `names`, then lets the store write them. A second run changes nothing. */
 export async function seed(
   roles: Readonly<Record<string, readonly string[]>>,
   names: readonly string[],
@@ -51,28 +55,5 @@ export async function seed(
   const roleNames = Object.keys(roles);
   if (roleNames.length === 0) return { rolesCreated: [], grants: 0 };
   const wanted = new Map(roleNames.map((role) => [role, native().adminRoleGrants([...roles[role]!], [...names], role)]));
-  const Role = activeModel("Role", registry);
-  const Permission = activeModel("Permission", registry);
-  const Through = activeModel("RolePermission", registry);
-  const fetchRoles = async () =>
-    new Map(((await Role.objects.using(database).filter(Role.name.in(roleNames))) as { id: unknown; name: string }[]).map((r) => [r.name, r]));
-  let existing = await fetchRoles();
-  const missing = roleNames.filter((n) => !existing.has(n));
-  if (missing.length > 0) {
-    await Role.objects.using(database).insertMany(missing.map((name) => ({ name }))).onConflict([Role.name], { update: false });
-    existing = await fetchRoles();
-  }
-  const codes = new Set([...wanted.values()].flat());
-  const labels = [...new Set([...codes].map((n) => splitPerm(n)[0]))].sort();
-  const found = new Map(
-    ((await Permission.objects.using(database).filter(Permission.label.in(labels))) as { id: unknown; label: string; codename: string }[]).map((p) => [`${p.label}.${p.codename}`, p]),
-  );
-  const absent = [...codes].filter((n) => !found.has(n)).sort();
-  if (absent.length > 0) throw new Error(`the permissions [${absent.map((n) => `'${n}'`).join(", ")}] are not in the auth tables: run sync-permissions first`);
-  const pairs = [...wanted].flatMap(([role, grants]) => grants.map((n) => ({ roleId: existing.get(role)!.id, permissionId: found.get(n)!.id })));
-  let inserted = 0;
-  if (pairs.length > 0) {
-    inserted = (await Through.objects.using(database).insertMany(pairs).onConflict([Through.roleId, Through.permissionId], { update: false })) as number;
-  }
-  return { rolesCreated: missing, grants: inserted };
+  return (await store()).seed(wanted, database, registry);
 }

@@ -12,7 +12,7 @@ import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 import { resolveApps } from "./apps.js";
-import { resolveExtensions, runtimeModules } from "./packages.js";
+import { registeredCommands, resolveExtensions, runtimeModules } from "./packages.js";
 import "./index.js"; // loads the modules in their order
 import { hasCode, migrateCommand } from "./migrations.js";
 import { native } from "./native.js";
@@ -23,8 +23,17 @@ export async function main(rawArgv: readonly string[]): Promise<number> {
   if (typeof addon.cli !== "function") throw new Error("CLI unavailable; the native library does not include the command line (rebuild it with the tooling feature)");
   const argv = [...rawArgv];
   if (argv[0] === "init") return addon.cli(argv); // no schema, apps or extensions exist before init
-  if (argv[0] === "admin" && (argv.length === 1 || (argv.length === 2 && argv[1] === "sync-permissions"))) {
-    return (await import("./admin-cli.js")).run(argv[1] === "sync-permissions" ? "sync-permissions" : "serve"); // the admin module and the setup hook are TypeScript
+  // A `"monorm": {"commands"}` file exports `run(args after the name)`: the exit code, or `null` to leave the command to the core.
+  let command: string | undefined;
+  try {
+    command = argv[0] === undefined ? undefined : registeredCommands()[argv[0]];
+  } catch (e) {
+    process.stderr.write(`error: ${e instanceof Error ? e.message : String(e)}\n`);
+    return 1;
+  }
+  if (command !== undefined) {
+    const code = await ((await import(pathToFileURL(command).href)) as { run(args: string[]): Promise<number | null> }).run(argv.slice(1));
+    if (code !== null) return code;
   }
   try {
     const schema = addon.cliSchema(argv);

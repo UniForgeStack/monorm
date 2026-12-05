@@ -34,7 +34,7 @@ fn installed() -> dsl::Installed {
 /// The command line exactly as given.
 fn plain(args: &[&str]) -> Result<i32> {
     let argv: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-    tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(crate::command(&argv, Host::Binary))
+    tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(crate::command(&argv, Host::Binary, &[]))
 }
 
 /// The command line that the host builds: the installed built-in extensions as `--extension` options.

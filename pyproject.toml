@@ -54,6 +54,12 @@ dev = ["pytest>=8", "pytest-xdist", "pytest-asyncio>=1.1", "pydantic>=2", "mypy>
 [project.scripts]
 monorm = "monorm.__main__:main"
 
+[project.entry-points."monorm.commands"]
+admin = "monorm._admin_cli:run"
+
+[project.entry-points."monorm.admin_permissions"]
+auth = "monorm_auth.admin_permissions:store"
+
 [project.entry-points."monorm.apps"]
 monorm-auth = "monorm_auth:schema.prisma"
 monorm-admin = "monorm_admin:schema.prisma"

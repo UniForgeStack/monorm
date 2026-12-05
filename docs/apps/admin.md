@@ -1316,7 +1316,8 @@ Its list always filters on `resource` and `record_key` (they join any `filters` 
 ### `admin.permissions` and `sync-permissions`
 
 `admin.permissions` lists the names of the chosen strategy.
-`monorm admin sync-permissions` (and `npx monorm admin sync-permissions`) passes them to the auth `sync_permissions`, then seeds the roles.
+`monorm admin sync-permissions` (and `npx monorm admin sync-permissions`) passes them to the permission store that the auth app provides, then seeds the roles.
+The admin names no auth code: it calls a `PermissionStore` that a package registers (see [Commands from a package](../contracts/optional-packaging.md#commands-from-a-package)).
 It prints how many names it created and which names are stale.
 A stale name is in the tables but not in the strategy.
 The command never deletes it.

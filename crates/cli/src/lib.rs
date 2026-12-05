@@ -81,7 +81,7 @@ impl Host {
     }
 }
 
-const COMMANDS: &str = "  init [dir] [--lang python|typescript] [--tool uv|pip|npm|pnpm|yarn|bun] [--db sqlite|postgresql] [--url URL] [--ext a,b|all] [--yes]\n                                           write a starter project; it asks for what no flag answers\n  admin init [--lang python|typescript] [--models MODULE]\n                                           write the admin settings, an admin module that registers every model, and the admin app in [apps]\n  admin                                    serve the admin (through python -m monorm or npx monorm)\n  admin sync-permissions                   create the permission names of the admin strategy and seed the pattern-grant roles (through python -m monorm or npx monorm)\n  identities [--rename Old=New] [--restore Model]\n                                           explicitly update frozen ContentType IDs\n  check [-o FILE]                          compile the schema and check the package lock
+const COMMANDS: &str = "  init [dir] [--lang python|typescript] [--tool uv|pip|npm|pnpm|yarn|bun] [--db sqlite|postgresql] [--url URL] [--ext a,b|all] [--yes]\n                                           write a starter project; it asks for what no flag answers\n  admin init [--lang python|typescript] [--models MODULE]\n                                           write the admin settings, an admin module that registers every model, and the admin app in [apps]\n  identities [--rename Old=New] [--restore Model]\n                                           explicitly update frozen ContentType IDs\n  check [-o FILE]                          compile the schema and check the package lock
   fmt --native                            convert supported SQL expressions offline
   compile [-o ir.json]                     print or write the compiled schema (JSON IR)
   generate [python|typescript|rust] [-o FILE] [--import MODULE] [--query-set Model=TARGET]... [--model-methods Model=TARGET]...
@@ -111,15 +111,32 @@ const COMMANDS: &str = "  init [dir] [--lang python|typescript] [--tool uv|pip|n
                                            outdated, missing or unknown (PostgreSQL); exit 1 if the
                                            security differs or a trigger is disabled, outdated or
                                            missing; warn when the role skips it
+";
 
-The schema and migrations directory come from --schema / --dir, else from the first settings
+const FOOTER: &str = "The schema and migrations directory come from --schema / --dir, else from the first settings
 file: monorm.toml, [tool.monorm] in pyproject.toml, or \"monorm\" in package.json (the files
 are not merged), else schema.prisma and migrations/.
 The database URL comes from --url, else from the environment variable that [database] url_env names
 (MONORM_DATABASE_URL when there is none).";
 
-fn usage(host: Host) -> String {
-    format!("usage: {} [--schema FILE] [--dir DIR] [--url URL] [--app NAME=PATH]... <command>\n{COMMANDS}", host.prog())
+/// A command that a package registers: the host (Python or Node) runs it, and the core CLI only lists it and names the host when it gets the command itself.
+/// `help` is the usage lines of the command, in the format of the built-in ones.
+#[derive(Clone, Copy, Debug)]
+pub struct Command {
+    pub name: &'static str,
+    pub help: &'static str,
+}
+
+/// The failure for a registered command that reached the CLI. The host runs a registered command before the CLI sees it,
+/// so the CLI gets it only from a host that did not run it.
+fn registered(commands: &[Command], name: &str, host: Host) -> Option<Failure> {
+    let c = commands.iter().find(|c| c.name == name)?;
+    Some(Failure::Setup(format!("`{} {}` runs through the host that registered it: start it from the host entry point", host.prog(), c.name)))
+}
+
+fn usage(host: Host, commands: &[Command]) -> String {
+    let registered: String = commands.iter().map(|c| format!("{}\n", c.help.trim_end_matches('\n'))).collect();
+    format!("usage: {} [--schema FILE] [--dir DIR] [--url URL] [--app NAME=PATH]... <command>\n{COMMANDS}{registered}\n{FOOTER}", host.prog())
 }
 
 #[derive(Debug)]
@@ -400,7 +417,12 @@ pub fn app_packages(argv: &[String], host: Host) -> Vec<String> {
 
 /// Runs the command line `argv` (without the program name) and gives the exit code.
 pub async fn run(argv: &[String], host: Host) -> i32 {
-    match command(argv, host).await {
+    run_with(argv, host, &[]).await
+}
+
+/// [`run`] with the commands that the packages of the build register.
+pub async fn run_with(argv: &[String], host: Host, commands: &[Command]) -> i32 {
+    match command(argv, host, commands).await {
         Ok(code) => code,
         Err(Failure::Usage(m)) => {
             eprintln!("error: {m}\n(see `{} --help`)", host.prog());
@@ -431,8 +453,13 @@ fn app_hint(mut m: String) -> String {
 
 /// [`run`] on a runtime of its own, for callers that aren't async.
 pub fn run_blocking(argv: &[String], host: Host) -> i32 {
+    run_blocking_with(argv, host, &[])
+}
+
+/// [`run_blocking`] with the commands that the packages of the build register.
+pub fn run_blocking_with(argv: &[String], host: Host, commands: &[Command]) -> i32 {
     match tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build() {
-        Ok(rt) => rt.block_on(run(argv, host)),
+        Ok(rt) => rt.block_on(run_with(argv, host, commands)),
         Err(e) => {
             eprintln!("error: {e}");
             1
@@ -440,17 +467,17 @@ pub fn run_blocking(argv: &[String], host: Host) -> i32 {
     }
 }
 
-async fn command(argv: &[String], host: Host) -> Result<i32> {
+async fn command(argv: &[String], host: Host, commands: &[Command]) -> Result<i32> {
     let args = Args::parse(argv)?;
     let Some(command) = args.positional.first().map(String::as_str) else {
         if args.flag("-h") || args.flag("--help") {
-            println!("{}", usage(host));
+            println!("{}", usage(host, commands));
             return Ok(0);
         }
         return Err(Failure::Usage("no command".into()));
     };
     if args.flag("-h") || args.flag("--help") || command == "help" {
-        println!("{}", usage(host));
+        println!("{}", usage(host, commands));
         return Ok(0);
     }
     if command == "init" {
@@ -466,7 +493,7 @@ async fn command(argv: &[String], host: Host) -> Result<i32> {
     if command == "admin" {
         args.allow(command, &["--lang", "--models"], 1)?;
         if args.arg(0) != Some("init") {
-            return Err(admin::other(args.arg(0), host));
+            return Err(registered(commands, command, host).unwrap_or_else(|| admin::other(args.arg(0), host)));
         }
         let migrations = migrations_dir(&args, &settings)?;
         let request = admin::Request { lang: args.opt(&["--lang"]), models: args.opt(&["--models"]), schema: &schema, migrations: &migrations };
@@ -641,7 +668,7 @@ async fn command(argv: &[String], host: Host) -> Result<i32> {
             }
             return database(command, &args, &settings, &schema).await;
         }
-        other => return Err(Failure::Usage(format!("unknown command {other}"))),
+        other => return Err(registered(commands, other, host).unwrap_or_else(|| Failure::Usage(format!("unknown command {other}")))),
     }
     Ok(0)
 }
@@ -1233,4 +1260,31 @@ async fn database(command: &str, args: &Args, settings: &Settings, schema: &Path
     .await;
     driver.close().await;
     result
+}
+
+#[cfg(test)]
+mod command_table_tests {
+    use super::*;
+
+    const SAMPLE: Command = Command { name: "sample", help: "  sample [--flag]                          run the sample\n  sample other                             run the other" };
+
+    #[test]
+    fn help_names_no_admin_and_lists_what_is_registered() {
+        let bare = usage(Host::Python, &[]);
+        assert!(!bare.contains("admin serve") && !bare.contains("admin sync-permissions") && !bare.contains("sample"), "{bare}");
+        let with = usage(Host::Python, &[SAMPLE]);
+        assert!(with.contains("  sample [--flag]") && with.contains("  sample other"), "{with}");
+        assert!(with.find("  sample other").unwrap() < with.find("The schema and migrations directory").unwrap(), "{with}");
+    }
+
+    #[test]
+    fn a_registered_command_that_reaches_the_cli_names_its_host() {
+        let argv = vec!["sample".to_owned()];
+        let run = |commands: &[Command]| tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(command(&argv, Host::Node, commands));
+        match run(&[SAMPLE]) {
+            Err(Failure::Setup(m)) => assert!(m.contains("npx monorm sample") && m.contains("host"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(run(&[]), Err(Failure::Usage(m)) if m.contains("unknown command sample")));
+    }
 }

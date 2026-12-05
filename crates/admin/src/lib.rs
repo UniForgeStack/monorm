@@ -50,6 +50,12 @@ pub mod view;
 pub mod wire;
 pub mod write;
 
+/// The name of the admin command; the host binding registers it, and the command line names no admin.
+pub const COMMAND_NAME: &str = "admin";
+/// The usage lines of the admin command.
+pub const COMMAND_HELP: &str =
+    "  admin                                    serve the admin (through python -m monorm or npx monorm)\n  admin sync-permissions                   create the permission names of the admin strategy and seed the pattern-grant roles (through python -m monorm or npx monorm)";
+
 pub use auth::AuthConfig;
 pub use builder::AdminConfigBuilder;
 pub use bridge::{BoxFuture, BridgeError, CallContext, HostBridge};
