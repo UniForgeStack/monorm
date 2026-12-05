@@ -69,3 +69,36 @@ def test_generated_declarations_carry_label_and_comment_as_docstrings(tmp_path):
         if isinstance(node, ast.AnnAssign) and isinstance(nxt, ast.Expr) and isinstance(nxt.value, ast.Constant):
             docs[node.target.id] = inspect.cleandoc(nxt.value.value)
     assert docs == {"title": 'Headline\n\nThe "public" title', "note": 'Ends a block */ and a \\ docstring """'}
+
+
+def test_generated_enums_carry_label_and_comment_as_docstrings(tmp_path):
+    schema = tmp_path / "schema.prisma"
+    schema.write_text(
+        "enum Grade {\n"
+        '  fair @label("Fair play")\n'
+        "  foul\n"
+        "  @@storage(text)\n"
+        '  @@label("Verdict")\n'
+        '  @@comment("How the match went.")\n'
+        "}\n"
+        "enum Rank {\n"
+        '  low  @value(1) @label("Low */ rank")\n'
+        "  high @value(300)\n"
+        "  @@storage(int)\n"
+        "}\n"
+        "model Match {\n  id Int @id\n  grade Grade\n  rank Rank\n}\n"
+    )
+    _, stub = _native.generate_python(str(schema))
+    classes = {n.name: n for n in ast.parse(stub).body if isinstance(n, ast.ClassDef)}
+    assert ast.get_docstring(classes["Grade"]) == "Verdict\n\nHow the match went."
+    assert ast.get_docstring(classes["Rank"]) is None
+
+    def member_docs(cls):
+        docs = {}
+        for node, nxt in zip(cls.body, cls.body[1:]):
+            if isinstance(node, ast.Assign) and isinstance(nxt, ast.Expr) and isinstance(nxt.value, ast.Constant) and isinstance(nxt.value.value, str):
+                docs[node.targets[0].id] = nxt.value.value
+        return docs
+
+    assert member_docs(classes["Grade"]) == {"fair": "Fair play"}
+    assert member_docs(classes["Rank"]) == {"low": "Low */ rank"}

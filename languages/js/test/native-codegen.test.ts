@@ -68,3 +68,35 @@ test("generated declarations carry label and comment as docstrings", (t) => {
   assert.ok(generated.includes("  readonly plain: string;"));
   assert.ok(!generated.includes("*/\n  readonly plain"));
 });
+
+test("generated enums carry label and comment as docstrings", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "monorm-native-codegen-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const schema = join(dir, "schema.prisma");
+  writeFileSync(
+    schema,
+    [
+      "enum Grade {",
+      '  fair @label("Fair play")',
+      "  foul",
+      "  @@storage(text)",
+      '  @@label("Verdict")',
+      '  @@comment("How the match went.")',
+      "}",
+      "enum Rank {",
+      '  low  @value(1) @label("Low */ rank")',
+      "  high @value(300)",
+      "  @@storage(int)",
+      "}",
+      "model Match {",
+      "  id Int @id",
+      "  grade Grade",
+      "  rank Rank",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const generated = native().generateTypescript(schema);
+  assert.ok(generated.includes('/**\n * Verdict\n *\n * How the match went.\n */\nexport const Grade = {\n  /**\n   * Fair play\n   */\n  fair: "fair",\n  foul: "foul",\n} as const;'));
+  assert.ok(generated.includes("export const Rank = {\n  /**\n   * Low *\\/ rank\n   */\n  low: 1,\n  high: 300,\n} as const;"));
+});

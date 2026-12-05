@@ -40,3 +40,49 @@ fn typescript_declarations_carry_jsdoc() {
     assert!(ts.contains("  readonly plain: string;"), "{ts}");
     assert!(!ts.contains("*/\n  readonly plain"), "{ts}");
 }
+
+const ENUMS: &str = r#"
+enum Grade {
+  fair @label("Fair play")
+  foul
+  @@storage(text)
+  @@label("Verdict")
+  @@comment("How the match went.")
+}
+
+enum Rank {
+  low  @value(1) @label("Low */ rank")
+  high @value(300)
+  @@storage(int)
+}
+
+model Match {
+  id    Int   @id
+  grade Grade
+  rank  Rank
+}
+"#;
+
+fn compile_enums() -> (monorm_core::ir::SchemaIr, Schema) {
+    let ir = dsl::compile(ENUMS, None).unwrap();
+    let schema = Schema::from_ir(serde_json::from_value(serde_json::to_value(&ir).unwrap()).unwrap()).unwrap();
+    (ir, schema)
+}
+
+#[test]
+fn python_enums_carry_the_labels_as_docstrings() {
+    let (ir, schema) = compile_enums();
+    let stub = python::generate(&ir, &schema, "schema.prisma").unwrap().stub;
+    let grade = stub.split("class Grade(StrEnum):").nth(1).unwrap().split("class ").next().unwrap();
+    assert!(grade.starts_with("\n    \"\"\"Verdict\n\n    How the match went.\"\"\"\n    fair = \"fair\"\n    \"\"\"Fair play\"\"\"\n    foul = \"foul\"\n"), "{grade}");
+    let rank = stub.split("class Rank(IntEnum):").nth(1).unwrap().split("class ").next().unwrap();
+    assert!(rank.starts_with("\n    low = 1\n    \"\"\"Low */ rank\"\"\"\n    high = 300\n"), "{rank}");
+}
+
+#[test]
+fn typescript_enums_carry_the_labels_as_jsdoc() {
+    let (ir, schema) = compile_enums();
+    let ts = typescript::generate(&ir, &schema, "schema.prisma", "@ufstack/monorm").unwrap();
+    assert!(ts.contains("/**\n * Verdict\n *\n * How the match went.\n */\nexport const Grade = {\n  /**\n   * Fair play\n   */\n  fair: \"fair\",\n  foul: \"foul\",\n} as const;"), "{ts}");
+    assert!(ts.contains("export const Rank = {\n  /**\n   * Low *\\/ rank\n   */\n  low: 1,\n  high: 300,\n} as const;"), "{ts}");
+}

@@ -423,8 +423,14 @@ pub(super) fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, optio
         let base = if e.storage == EnumStorage::Int { "IntEnum" } else { "StrEnum" };
         used.insert(if e.storage == EnumStorage::Int { "IntEnum" } else { "StrEnum" });
         writeln!(body, "class {}({base}):", e.name).unwrap();
+        if let Some(doc) = py_doc(e.label.as_deref(), e.comment.as_deref(), "    ") {
+            writeln!(body, "{doc}").unwrap();
+        }
         for v in &e.values {
             writeln!(body, "    {} = {}", v.name, v.value).unwrap();
+            if let Some(doc) = py_doc(v.label.as_deref(), None, "    ") {
+                writeln!(body, "{doc}").unwrap();
+            }
         }
         body.push('\n');
     }

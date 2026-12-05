@@ -1721,7 +1721,7 @@ mod tests {
         assert!(out.contains("@@index([status], name: \"blog_post_status_other\")"), "{out}");
         assert!(out.contains("@@check(raw(\"(length(kind) < 9)\"))"), "{out}");
         assert!(out.contains("@@check(((title != kind)))"), "{out}");
-        for gone in ["map:", "deferrable", "blog_post_status_check", "_uniq", "name: \"blog_post_kind", "blog_post_pkey"] {
+        for gone in ["map:", "deferrable", "blog_post_status_check", "_uniq", "name: \"blog_post_kind", "blog_post_pkey", "@label", "@@label"] {
             assert!(!out.contains(gone), "{gone}\n{out}");
         }
         assert!(crate::dsl::compile_installed_with_overrides(&out, None, &Default::default(), &Default::default()).is_ok(), "{out}");

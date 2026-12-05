@@ -398,8 +398,14 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
 
     for e in schema.enums.iter().filter(|e| app.is_none_or(|a| a.enums.contains(&e.name))) {
         writeln!(body, "{}\n", section(&e.name)).unwrap();
+        if let Some(doc) = js_doc(e.label.as_deref(), e.comment.as_deref(), "") {
+            writeln!(body, "{doc}").unwrap();
+        }
         writeln!(body, "export const {} = {{", e.name).unwrap();
         for v in &e.values {
+            if let Some(doc) = js_doc(v.label.as_deref(), None, "  ") {
+                writeln!(body, "{doc}").unwrap();
+            }
             let value = match e.storage {
                 EnumStorage::Int => v.value.to_string(),
                 _ => quote(v.value.as_str().unwrap_or(&v.name)),
