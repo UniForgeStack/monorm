@@ -467,11 +467,14 @@ await Post.objects.of(posts).filter(Post.views.gte(10)); // a read of the rows, 
 await post.qs().lock();                                 // reload and lock, in a transaction
 await post.qs().using("primary").load(Post.views);      // read the primary
 await post.qs().update({ title: "New" });               // UPDATE ... RETURNING, fills `post`
+await of(posts).updateMany([{ id: 1, views: 3 }, { id: 2, views: 5 }]); // one value per row, fills each post
 await post.qs().delete();
 ```
 
-* A bound set keeps the rule "at most one row per bound object": `filter()`, `exclude()`, `load()`, `lock()`, `using()`, `withoutDefaults()`, `withoutRelated()`, `update()`, `delete()`, `count()`, `exists()`, `sql()` and `inspect()` are allowed, and so are the extension members `hardDelete()` and `undelete()`.
+* A bound set keeps the rule "at most one row per bound object": `filter()`, `exclude()`, `load()`, `lock()`, `using()`, `withoutDefaults()`, `withoutRelated()`, `update()`, `updateMany()`, `delete()`, `count()`, `exists()`, `sql()`, `inspect()` and `explain()` are allowed, and so are the extension members `hardDelete()` and `undelete()`.
   Ordering, slices, `first()`, `get()` and other shape-changing methods do not exist on it.
+* `updateMany(rows)` takes a row for each object to change: its primary key and the fields to set, as `QuerySet.updateMany()`.
+  A row whose key is not the key of a bound object throws `TypeError`.
 * A bound set applies no query default of the model to its own rows, for every read and write: `of(objs)` and `post.qs()` see a soft-deleted post, and `update()` and `delete()` write it.
   `filter()` still narrows.
   A relation query set inside a bound `load()` keeps the defaults of its target model, also in an aggregate.

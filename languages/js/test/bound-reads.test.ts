@@ -81,6 +81,7 @@ for (const provider of ["sqlite", "postgresql"]) {
       const before = count();
       await Entry.objects.of(held);
       assert.equal(count() - before, 1);
+      assert.match(await Entry.objects.of(held).explain(), /bq_entry/);
     } finally {
       await db.close();
     }

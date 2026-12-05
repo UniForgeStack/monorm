@@ -53,6 +53,7 @@ async def test_a_bound_read_runs_one_statement_for_many_objects(clean, db, obser
         await Post.objects.of(held)
     assert len(events) == 1
     assert Post.objects.of(held).inspect().statement_count == 1
+    assert "posts" in await Post.objects.of(held).explain()
 
 
 async def test_an_unmatched_object_stays_unchanged_and_is_left_out(clean):

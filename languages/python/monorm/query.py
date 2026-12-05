@@ -47,6 +47,7 @@ from .write import (
     Returning,
     Update,
     UpdateMany,
+    _UpdateManyReturning,
     assignments,
     lookup_values,
     insert_batch,
@@ -2039,7 +2040,9 @@ class BoundQuerySet(Generic[M]):
         names = None if query._model_fields is None else list(query._model_fields)
         query = query._clone(_loads=(), _model_fields=None)._derived()
         statement = build(query)
-        if names is not None and statement._ir is not None:
+        if names is not None and isinstance(statement, _UpdateManyReturning):
+            statement._stmt._names = names
+        elif names is not None and statement._ir is not None:
             statement._ir = {**statement._ir, "model_fields": names}
         returned = {row.pk: row for row in await statement}
         if len(self._objs) == 1 and len(returned) == 1:
@@ -2058,6 +2061,32 @@ class BoundQuerySet(Generic[M]):
         if len(self._keys()) > 1 and key_names & values.keys():
             raise TypeError("a bound update of 2 or more objects cannot assign a key field: the rows cannot be matched to the objects afterwards")
         return await self._write(lambda qs: qs.update(**values).returning())
+
+    async def update_many(
+        self,
+        rows: Iterable[Mapping[str, Any]],
+        *,
+        batch_size: int | None = None,
+        update_values: Mapping[str, Any] | None = None,
+    ) -> list[M]:
+        """``UPDATE`` each object's row to its own values, as :meth:`QuerySet.update_many`, and fill
+        the objects from the updated rows. ``rows`` are dicts with the primary key and the fields to
+        set; each key must be the key of a bound object. Gives the objects whose rows changed, in
+        input order."""
+        rows = list(rows)
+        meta = self._qs._model._meta
+        held = set(self._keys())
+        names = [f.name for f in meta.key]
+        for row in rows:
+            key = tuple(row.get(n) for n in names) if len(names) > 1 else row.get(names[0])
+            if key not in held:
+                raise TypeError(f"update_many() row {key!r} is not the key of a bound {self._qs._model.__name__} object")
+        if not rows:
+            return []
+        # the write seam takes either RETURNING statement; extensions type it as Returning
+        return await self._write(
+            lambda qs: cast("Returning[M]", qs.update_many(rows, batch_size=batch_size, update_values=update_values).returning())
+        )
 
     async def delete(self) -> list[M]:
         """``DELETE`` the rows of the objects, in one statement (a model with a delete rewrite
@@ -2086,6 +2115,10 @@ class BoundQuerySet(Generic[M]):
 
     def inspect(self) -> QueryInspection:
         return self._read_queries()[0].inspect()
+
+    async def explain(self, analyze: bool = False) -> str:
+        """The database's plan for the first statement of a read, as :meth:`QuerySet.explain`."""
+        return await self._read_queries()[0].explain(analyze)
 
     def __repr__(self) -> str:
         return f"<BoundQuerySet {self._qs._model.__name__} of {len(self._objs)} objects>"

@@ -29,4 +29,4 @@ Each kind leaves out the methods that do not fit its result.
 | `BoundQuerySet` | `order_by()`, slices, `[n]`, `first()`, `get()`, `paginate()`, `select()`, `group_by()`, `distinct()`, `cte()`, `from_()`, `union()` | Its result is the bound objects, at most one row per object, matched by primary key, in input order. |
 
 The rule for a `BoundQuerySet`: a method is allowed when the query still gives at most one row per bound object.
-`filter()`, `exclude()`, `load()` (fields, relations, labeled expressions), `join(cte)` (a primary key that comes back twice raises `QueryError` when the objects are read), `lock()`, `using()`, `without_defaults()`, `update()`, `delete()`, `count()` and `exists()` keep that rule.
+`filter()`, `exclude()`, `load()` (fields, relations, labeled expressions), `join(cte)` (a primary key that comes back twice raises `QueryError` when the objects are read), `lock()`, `using()`, `without_defaults()`, `update()`, `update_many()`, `delete()`, `count()`, `exists()` and `explain()` keep that rule.

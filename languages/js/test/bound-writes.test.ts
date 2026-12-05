@@ -100,6 +100,42 @@ for (const dialect of ["sqlite", "postgres"]) {
     } finally { await db.dropTables(); await db.close(); }
   });
 
+  // case: bound_writes::a_bound_update_many_sets_each_row_and_fills_the_objects
+  test(`a bound update many sets each row and fills the objects (${dialect})`, async () => {
+    const [db, { Note }] = await open(dialect, plain);
+    try {
+      const held = await Note.objects.using(db).insertMany([0, 1, 2, 3].map((i: number) => ({ id: i + 1, title: `p${i}`, views: i }))).returning();
+      const wanted = [held[2], held[0]];
+      const events = observe(db);
+      const result = await of(wanted).updateMany([{ id: 1, title: "a", views: 10 }, { id: 3, title: "c", views: 30 }]);
+      assert.equal(events.length, 1);
+      assert.ok(result.length === 2 && result.every((n: any, i: number) => n === wanted[i]));
+      const now = [["a", 10], ["p1", 1], ["c", 30], ["p3", 3]];
+      assert.deepEqual(held.map((n: any) => [n.title, n.views]), now);
+      assert.deepEqual((await Note.objects.using(db).orderBy(Note.id)).map((n: any) => [n.title, n.views]), now);
+      const filtered = await bound(of(held)).filter(Note.views.gte(30)).updateMany([{ id: 1, title: "x" }, { id: 3, title: "y" }]);
+      assert.ok(filtered.length === 1 && filtered[0] === held[2]);
+      assert.deepEqual([held[0].title, held[2].title], ["a", "y"]);
+      assert.deepEqual(await held[1].qs().updateMany([{ id: 2, views: Note.views.add(5) }]), [held[1]]);
+      assert.equal(held[1].views, 6);
+      assert.deepEqual(await held[1].qs().updateMany([]), []);
+      const partial = await Note.objects.using(db).load(Note.id, Note.title).filter(Note.id.eq(4)).get();
+      assert.deepEqual(await of(partial).updateMany([{ id: 4, title: "d" }]), [partial]);
+      assert.equal(partial.title, "d");
+      assert.throws(() => partial.views, /not loaded/i);
+    } finally { await db.dropTables(); await db.close(); }
+  });
+
+  // case: bound_writes::a_bound_update_many_refuses_a_row_of_an_object_it_does_not_hold
+  test(`a bound update many refuses a row of an object it does not hold (${dialect})`, async () => {
+    const [db, { Note }] = await open(dialect, plain);
+    try {
+      const held = await Note.objects.using(db).insertMany([0, 1, 2].map((i: number) => ({ id: i + 1, title: `p${i}` }))).returning();
+      await assert.rejects(of(held.slice(0, 2)).updateMany([{ id: 1, title: "a" }, { id: 3, title: "c" }]), { name: "TypeError", message: /not the key of a bound Note/ });
+      assert.deepEqual((await Note.objects.using(db).orderBy(Note.id)).map((n: any) => n.title), ["p0", "p1", "p2"]);
+    } finally { await db.dropTables(); await db.close(); }
+  });
+
   // case: bound_writes::a_bound_delete_gives_the_deleted_objects_and_leaves_the_others
   test(`a bound delete gives the deleted objects and leaves the others (${dialect})`, async () => {
     const [db, { Note }] = await open(dialect, plain);

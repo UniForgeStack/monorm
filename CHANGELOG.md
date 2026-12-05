@@ -4,6 +4,8 @@ All notable changes are listed here, in the [Keep a Changelog](https://keepachan
 
 ## [Unreleased]
 
+- A bound set takes `update_many(rows)` (TypeScript `updateMany(rows)`): one value per row, as on a query set, in one statement, and it fills the same objects in place. A row whose key is not the key of a bound object raises `TypeError`. With `@@locking.version`, it checks the loaded versions, as `update()` does. Breaking: none.
+- A bound set takes `explain()`: the plan of its read, as on a query set. Breaking: none.
 - Admin: a list filter on an enum field with no `@label` takes the `@@label` of the enum as its title. Nothing else shows the enum label. Breaking: none.
 - Breaking (alpha): `AdminFieldView`, the optional admin hooks of a field adapter, moved to the admin module. Python: `from monorm.admin import AdminFieldView` (was `monorm.adapters`). TypeScript: `type AdminFieldView` from `monorm/admin`; the optional `adminMode`, `adminToView` and `adminFromView` left the `FieldAdapter` type. The hooks work as before.
 

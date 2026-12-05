@@ -333,7 +333,7 @@ model Doc {
   When the row is gone, `update()` raises `DoesNotExist`.
 * The instance must have the version field loaded.
 * The version enters writes only: a read or `lock()` through `post.qs()` refreshes a stale object.
-  Bound writes (`post.qs().update()`, `monorm.of(posts).delete()`, `undelete()`, `hard_delete()`) match the pairs `(pk, version)` of the loaded objects and raise `VersionConflict` when a row has another version.
+  Bound writes (`post.qs().update()`, `monorm.of(posts).update_many()`, `monorm.of(posts).delete()`, `undelete()`, `hard_delete()`) match the pairs `(pk, version)` of the loaded objects and raise `VersionConflict` when a row has another version.
   A write of one object needs no transaction.
   A write of several objects runs in a transaction (a savepoint inside one transaction).
   A conflict rolls the transaction back, changes no row and restores the objects.

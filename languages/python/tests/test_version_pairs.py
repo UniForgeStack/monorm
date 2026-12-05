@@ -95,6 +95,18 @@ async def test_a_bound_update_of_fresh_objects_writes_one_statement_and_bumps_th
 
 
 @requires("monorm.locking")
+async def test_a_bound_update_many_checks_the_loaded_versions(session):
+    Doc = session.models["Doc"]
+    a, b, c = await seed(session)
+    assert await Doc.objects.of([c, a]).update_many([{"id": 1, "title": "x1"}, {"id": 3, "title": "x3"}]) == [c, a]
+    assert [(o.title, o.version) for o in (a, c)] == [("x1", 1), ("x3", 1)]
+    await (await Doc.objects.using(session.db).get(Doc.id == 2)).update(title="newer")
+    with pytest.raises(monorm.VersionConflict):
+        await Doc.objects.of([a, b]).update_many([{"id": 1, "title": "y1"}, {"id": 2, "title": "y2"}])
+    assert await titles(session) == {1: ("x1", 1), 2: ("newer", 1), 3: ("x3", 1)}
+
+
+@requires("monorm.locking")
 async def test_a_bound_delete_with_a_stale_object_is_a_conflict_and_deletes_no_row(session):
     Doc = session.models["Doc"]
     a, b, c = await seed(session)

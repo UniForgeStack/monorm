@@ -115,6 +115,20 @@ for (const dialect of ["sqlite", "postgres"]) {
     } finally { await db.dropTables(); await db.close(); }
   });
 
+  test(`a bound update many checks the loaded versions (${dialect})`, locking, async () => {
+    const [db, models] = await open(dialect);
+    const { Doc } = models;
+    try {
+      const [a, b, c] = await seed(models, db, "Doc");
+      const done = await of([c, a]).updateMany([{ id: 1, title: "x1" }, { id: 3, title: "x3" }]);
+      assert.ok(done.length === 2 && done[0] === c && done[1] === a);
+      assert.deepEqual([a, c].map((o: any) => [o.title, o.version]), [["x1", 1], ["x3", 1]]);
+      await (await Doc.objects.using(db).get(Doc.id.eq(2))).update({ title: "newer" });
+      await assert.rejects(of([a, b]).updateMany([{ id: 1, title: "y1" }, { id: 2, title: "y2" }]), VersionConflict);
+      assert.deepEqual(await titles(models, db), { 1: ["x1", 1], 2: ["newer", 1], 3: ["x3", 1] });
+    } finally { await db.dropTables(); await db.close(); }
+  });
+
   test(`a bound update of fresh objects writes one statement and bumps the versions (${dialect})`, locking, async () => {
     const [db, models, statements] = await open(dialect);
     try {

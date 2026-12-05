@@ -508,11 +508,14 @@ async with db.transaction():
     await post.qs().lock()                              # reload and lock
     await post.qs().using("primary").load(Post.views, reload=True)
 await post.qs().update(title="New")                     # UPDATE ... RETURNING, fills `post`
+await monorm.of(posts).update_many([{"id": 1, "views": 3}, {"id": 2, "views": 5}])  # one value per row, fills each post
 await post.qs().delete()
 ```
 
-* A bound set keeps the rule "at most one row per bound object": `filter()`, `exclude()`, `load()`, `lock()`, `using()`, `without_defaults()`, `without_related()`, `update()`, `delete()`, `count()`, `exists()`, `sql()` and `inspect()` are allowed, and so are the extension members `hard_delete()` and `undelete()`.
+* A bound set keeps the rule "at most one row per bound object": `filter()`, `exclude()`, `load()`, `lock()`, `using()`, `without_defaults()`, `without_related()`, `update()`, `update_many()`, `delete()`, `count()`, `exists()`, `sql()`, `inspect()` and `explain()` are allowed, and so are the extension members `hard_delete()` and `undelete()`.
   Ordering, slices, `first()`, `get()` and other shape-changing methods do not exist on it.
+* `update_many(rows)` takes a row for each object to change: its primary key and the fields to set, as `QuerySet.update_many()`.
+  A row whose key is not the key of a bound object raises `TypeError`.
 * A bound set applies no query default of the model to its own rows, for every read and write: `of(objs)` and `post.qs()` see a soft-deleted post, and `update()` and `delete()` write it.
   `filter()` still narrows.
   A relation query set inside a bound `load()` keeps the defaults of its target model, also in an aggregate.

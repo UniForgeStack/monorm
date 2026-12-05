@@ -182,3 +182,34 @@ async def test_bound_update_and_delete_of_a_model_without_locking_the_last_write
     finally:
         await other.drop_tables()
         await other.close()
+
+
+async def test_a_bound_update_many_sets_each_row_and_fills_the_objects(clean, db, observe_queries):
+    held = await seed()
+    wanted = [held[2], held[0]]
+    rows = [{"id": held[0].id, "title": "a", "views": 10}, {"id": held[2].id, "title": "c", "views": 30}]
+    with observe_queries(db) as events:
+        result = await Post.objects.of(wanted).update_many(rows)
+    assert len(events) == 1
+    assert result == wanted and all(a is b for a, b in zip(result, wanted))
+    assert [(p.title, p.views) for p in held] == [("a", 10), ("p1", 1), ("c", 30), ("p3", 3)]
+    assert [(r.title, r.views) for r in await Post.objects.order_by(Post.id)] == [("a", 10), ("p1", 1), ("c", 30), ("p3", 3)]
+    assert await Post.objects.of(held).filter(Post.views >= 30).update_many(
+        [{"id": held[0].id, "title": "x"}, {"id": held[2].id, "title": "y"}]
+    ) == [held[2]]
+    assert (held[0].title, held[2].title) == ("a", "y")
+    assert await held[1].qs().update_many([{"id": held[1].id, "views": Post.views + 5}]) == [held[1]]
+    assert held[1].views == 6
+    assert await held[1].qs().update_many([]) == []
+    partial = await Post.objects.load(Post.title).get(Post.id == held[3].id)
+    assert await partial.qs().update_many([{"id": held[3].id, "title": "d"}]) == [partial]
+    assert partial.title == "d"
+    with pytest.raises(monorm.NotLoaded):
+        partial.views
+
+
+async def test_a_bound_update_many_refuses_a_row_of_an_object_it_does_not_hold(clean):
+    held = await seed(3)
+    with pytest.raises(TypeError, match="not the key of a bound Post"):
+        await Post.objects.of(held[:2]).update_many([{"id": held[0].id, "title": "a"}, {"id": held[2].id, "title": "c"}])
+    assert [p.title for p in await Post.objects.order_by(Post.id)] == ["p0", "p1", "p2"]

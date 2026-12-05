@@ -5,7 +5,7 @@ import { QueryError } from "./errors.js";
 import { merge } from "./loading.js";
 import { DB, INTERNAL, fieldValue, invalidateReference, registerBoundHost, type Instance, type ModelMeta, type Row } from "./model.js";
 import type { Cte } from "./cte.js";
-import { prefetch, registerBound, QuerySet, type WriteStatement, type Allowed, type LoadAll, type LoadItem, type LockOptions, type Narrow, type RootNames } from "./query.js";
+import { prefetch, registerBound, QuerySet, type WriteStatement, type Allowed, type LoadAll, type LoadItem, type LockOptions, type Narrow, type RootNames, type UpdateManyOptions, type UpdateManyRow } from "./query.js";
 import type { QueryInspection } from "./inspection.js";
 import { key } from "./value-key.js";
 import { slot, type DeleteArgs, type ModelSpec } from "./meta.js";
@@ -128,6 +128,11 @@ export class BoundQuerySet<M extends ModelSpec, R = Instance<M>, S extends strin
     return this.readQueries()[0]!.inspect();
   }
 
+  /** The database's plan for the first statement of the root read, as {@link QuerySet.explain}. */
+  explain(options: { readonly analyze?: boolean } = {}): Promise<string> {
+    return this.readQueries()[0]!.explain(options);
+  }
+
   then<A = R[], B = never>(onfulfilled?: ((rows: R[]) => A | PromiseLike<A>) | null, onrejected?: ((reason: unknown) => B | PromiseLike<B>) | null): Promise<A | B> {
     return this.run().then(onfulfilled, onrejected);
   }
@@ -143,6 +148,23 @@ export class BoundQuerySet<M extends ModelSpec, R = Instance<M>, S extends strin
       throw new TypeError("a bound update of 2 or more objects cannot assign a key field: the rows cannot be matched to the objects afterwards");
     }
     return this._write((qs) => qs.update(values as never));
+  }
+
+  /**
+   * `UPDATE` each object's row to its own values, as {@link QuerySet.updateMany}, fill the objects
+   * from the updated rows and give the updated objects in input order. Each row holds the primary
+   * key of a bound object and the fields to set.
+   */
+  async updateMany(rows: readonly UpdateManyRow<M>[], options: UpdateManyOptions<M> = {}): Promise<R[]> {
+    const held = new Set(this.objs.map((o) => rowKey(this.meta, o)));
+    for (const row of rows) {
+      if (!held.has(rowKey(this.meta, row as Row))) {
+        const value = this.meta.key.map((f) => (row as Row)[f.name]);
+        throw new TypeError(`updateMany() row ${JSON.stringify(value.length === 1 ? value[0] : value, (_, v) => typeof v === "bigint" ? String(v) : v)} is not the key of a bound ${this.meta.name} object`);
+      }
+    }
+    if (!rows.length) return [];
+    return this._write((qs) => qs.updateMany(rows as never, options as never));
   }
 
   /**
