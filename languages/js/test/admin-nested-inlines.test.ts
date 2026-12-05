@@ -1,12 +1,15 @@
 // Admin nested inlines: the page of an inline holds inlines, so a record shows a tree of rows. Build refusals, metadata, detail read, permissions and the nested write, on PostgreSQL and SQLite.
 import { writeSettings } from "./project.js";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
-import { Admin, AdminConfigError, inline, type InlineDef } from "../src/admin.js";
+import { Admin, AdminConfigError, inline, type InlineDef, type ResourceConfig } from "../src/admin.js";
+import type { InlineChanges } from "../src/admin-write.js";
+import { ValidationError } from "../src/errors.js";
 import { connect, load, Registry, type Database } from "../src/index.js";
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
@@ -201,6 +204,78 @@ const capped = (w: World, max: number): Admin => {
   return offerWith(w, tier);
 };
 const create = (set: Loose, inlines?: Loose) => (inlines === undefined ? { set } : { set, inlines });
+
+/** Offer with a service, over the tree of `treeSite`: the admin applies no row, the service does. */
+function serviceSite(w: World, update: NonNullable<ResourceConfig["update"]>): Admin {
+  const site = new Admin(w.registry);
+  const clauses = inline(w.models["NClause"], { style: "stacked", page: { inlines: [inline(w.models["NCondition"])] } });
+  const tiers = inline(w.models["NTier"], { style: "stacked", page: { inlines: [inline(w.models["NReward"]), clauses] } });
+  site.register(w.models["NOffer"], { update, inlines: [tiers] });
+  for (const name of ["NTier", "NReward", "NClause", "NCondition", "NRemark", "NCategory", "NNote"]) site.register(w.models[name]);
+  return site;
+}
+
+const treeBody = () => {
+  const gold = { set: { name: "Gold" }, inlines: { rewards: { create: [{ set: { label: "a" } }] }, clauses: { create: [{ set: { name: "k" }, inlines: { conditions: { create: [{ set: { text: "t" } }] } } }] } } };
+  const stored = { key: "1", inlines: { clauses: { update: [{ key: "1", inlines: { conditions: { update: [{ key: "2", set: { text: "new" }, loaded: { text: "x2" } }] } } }] } } };
+  return offer({ tiers: { create: [gold], update: [stored], delete: ["2"] } });
+};
+
+const WALKED = [
+  ["create", "tiers[+0]"],
+  ["create", "tiers[+0].clauses[+0]"],
+  ["create", "tiers[+0].clauses[+0].conditions[+0]"],
+  ["create", "tiers[+0].rewards[+0]"],
+  ["delete", "tiers[2]"],
+  ["delete", "tiers[2].clauses[2]"],
+  ["delete", "tiers[2].clauses[2].conditions[3]"],
+  ["delete", "tiers[2].rewards[4]"],
+  ["update", "tiers[1]"],
+  ["update", "tiers[1].clauses[1]"],
+  ["update", "tiers[1].clauses[1].conditions[2]"],
+];
+
+const KINDS = ["create", "update", "delete"] as const;
+/** Every row of the tree as `[kind, path]`, sorted. */
+const walked = (inlines: Readonly<Record<string, InlineChanges>>): string[][] =>
+  Object.values(inlines)
+    .flatMap((spec) => KINDS.flatMap((kind) => spec[kind].flatMap((row) => [[kind, row.path], ...walked(row.inlines)])))
+    .sort((a, b) => (a.join() < b.join() ? -1 : 1));
+/** The pin values of every node below a created row. */
+const pinsBelowCreated = (inlines: Readonly<Record<string, InlineChanges>>, created = false): unknown[] =>
+  Object.values(inlines).flatMap((spec) => [
+    ...(created ? spec.pin.map((p) => p.value) : []),
+    ...KINDS.flatMap((kind) => spec[kind].flatMap((row) => pinsBelowCreated(row.inlines, created || kind === "create"))),
+  ]);
+
+const attribute = (field: string): string => field.replace(/_([a-z])/g, (_m, c: string) => c.toUpperCase());
+
+/** What a service does with the tree: a node pins its rows to the parent row, and a created row hands its id to its children. */
+async function writeRows(db: Database, inlines: Readonly<Record<string, InlineChanges>>, parent: Record<string, unknown>): Promise<void> {
+  for (const spec of Object.values(inlines)) {
+    const model = spec.model as Loose;
+    const pin = Object.fromEntries(spec.pin.map((p) => [attribute(p.child), p.value === null ? parent[p.parent] : p.value]));
+    for (const row of spec.delete) {
+      await writeRows(db, row.inlines, row.key);
+      await model.objects.using(db).filter(model.id.eq(row.key["id"])).delete();
+    }
+    for (const row of spec.update) {
+      if (Object.keys(row.set).length > 0) await model.objects.using(db).filter(model.id.eq(row.key["id"])).update(row.set);
+      await writeRows(db, row.inlines, row.key);
+    }
+    for (const row of spec.create) {
+      const made = await model.objects.using(db).insert({ ...row.set, ...pin });
+      await writeRows(db, row.inlines, { id: made.id });
+    }
+  }
+}
+
+const update: ResourceConfig["update"] = async (ctx, qs, changes) => {
+  await ctx.database!.transaction(async () => {
+    await qs.update(changes);
+    await writeRows(ctx.database!, ctx.inlines, ctx.key!);
+  });
+};
 
 for (const provider of PROVIDERS) {
   // -- the build --------------------------------------------------------------------------------------------------
@@ -554,4 +629,93 @@ for (const provider of PROVIDERS) {
     assert.equal((await client.patch(`${OFFER}/1`, { json: body })).status, 403);
     assert.deepEqual(await rewards(w), REWARDS);
   }));
+
+  // -- the bridge: a page with a service gets the nested change set -------------------------------------------------
+
+  test(`a page service gets the nested change set with paths and null pins and writes the tree (${provider})`, () => world(provider, async (w) => {
+    const seen: Record<string, Readonly<Record<string, InlineChanges>>> = {};
+    const client = serviceSite(w, async (ctx) => {
+      seen["inlines"] = ctx.inlines;
+      await ctx.database!.transaction(async () => {
+        await writeRows(ctx.database!, ctx.inlines, { id: ctx.key!["id"] });
+      });
+    }).testClient(w.db, { user: SU });
+    const r = await client.patch(`${OFFER}/1`, { json: treeBody() });
+    assert.equal(r.status, 200, r.text);
+    const inlines = seen["inlines"]!;
+    assert.deepEqual(walked(inlines), WALKED);
+    assert.deepEqual(pinsBelowCreated(inlines), [null, null, null]);
+    assert.deepEqual(inlines["tiers"]!.pin, [{ child: "offer_id", parent: "id", value: 1 }]);
+    const level3 = inlines["tiers"]!.update[0]!.inlines["clauses"]!.update[0]!.inlines["conditions"]!.update[0]!;
+    assert.deepEqual([level3.key, level3.set, level3.before["text"]], [{ id: 2 }, { text: "new" }, "x2"]);
+    assert.deepEqual(await table(w, "NTier", "id", "offerId", "name"), [[1, 1, "Bronze"], [3, 2, "Gold"], [4, 1, "Gold"]]);
+    assert.deepEqual(await rewards(w), [[1, 1, "r1"], [2, 1, "r2"], [3, 1, "r3"], [5, 3, "r5"], [6, 4, "a"]]);
+    assert.deepEqual(await table(w, "NCondition", "id", "clauseId", "text"), [[1, 1, "x1"], [2, 1, "new"], [4, 3, "t"]]);
+    const entry = w.models["AdminLogEntry"];
+    const rows = await entry.objects.using(w.db).orderBy(entry.id);
+    assert.deepEqual(rows.map((e: Loose) => e.action), ["update"]);
+    assert.ok("tiers" in rows[0].changes.inlines, JSON.stringify(rows[0].changes));
+  }));
+
+  test(`the service of the docs updates the record and writes the tree (${provider})`, () => world(provider, async (w) => {
+    const body = { ...treeBody(), set: { name: "Summer" }, loaded: { name: "Spring" } };
+    const r = await serviceSite(w, update).testClient(w.db, { user: SU }).patch(`${OFFER}/1`, { json: body });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual((await table(w, "NOffer", "id", "name"))[0], [1, "Summer"]);
+    assert.deepEqual(await table(w, "NTier", "id", "offerId", "name"), [[1, 1, "Bronze"], [3, 2, "Gold"], [4, 1, "Gold"]]);
+    assert.deepEqual(await rewards(w), [[1, 1, "r1"], [2, 1, "r2"], [3, 1, "r3"], [5, 3, "r5"], [6, 4, "a"]]);
+  }));
+
+  test(`the page service of a row inline gets the nested change set (${provider})`, () => world(provider, async (w) => {
+    const seen: Record<string, unknown> = {};
+    const site = new Admin(w.registry);
+    const tier = inline(w.models["NTier"], { save: "row", style: "stacked", page: { inlines: [inline(w.models["NReward"])] } });
+    site.register(w.models["NOffer"], { inlines: [tier] });
+    site.register(w.models["NTier"], {
+      update: async (ctx) => {
+        seen["walked"] = walked(ctx.inlines);
+        seen["pins"] = ctx.inlines["rewards"]?.pin.map((p) => p.value);
+      },
+    });
+    for (const name of ["NReward", "NClause", "NCondition", "NRemark", "NCategory", "NNote"]) site.register(w.models[name]);
+    const body = { set: { name: "B2" }, loaded: { name: "Bronze" }, inlines: { rewards: { create: [create({ label: "n" })], delete: ["1"] } } };
+    const r = await site.testClient(w.db, { user: SU }).patch(`${OFFER}/1/inlines/tiers/1`, { json: body });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(seen["walked"], [["create", "rewards[+0]"], ["delete", "rewards[1]"]]);
+    assert.deepEqual(seen["pins"], [1]);
+    assert.deepEqual(await rewards(w), REWARDS);
+  }));
+
+  test(`a service validation error at a level three path shows at that key (${provider})`, () => world(provider, async (w) => {
+    const level3 = "tiers[1].clauses[1].conditions[2].text";
+    const created = "tiers[+0].rewards[+0].label";
+    const client = serviceSite(w, async () => {
+      throw new ValidationError({ [level3]: "Too old.", [created]: ["Taken."], "tiers[+7].name": "Nobody.", "tiers[1": "Broken." });
+    }).testClient(w.db, { user: SU });
+    const r = await client.patch(`${OFFER}/1`, { json: treeBody() });
+    assert.equal(r.status, 422, r.text);
+    const body = r.json();
+    assert.deepEqual(body.fields, { [level3]: ["Too old."], [created]: ["Taken."] });
+    assert.deepEqual([...body.form].sort(), ["tiers[+7].name: Nobody.", "tiers[1: Broken."]);
+    assert.deepEqual(await rewards(w), REWARDS);
+  }));
+
+  test(`a service validation error that names a whole row shows at the row (${provider})`, () => world(provider, async (w) => {
+    const client = serviceSite(w, async () => {
+      throw new ValidationError({ "tiers[1].clauses[1]": "Closed." });
+    }).testClient(w.db, { user: SU });
+    const body = offer({ tiers: { update: [{ key: "1", inlines: { clauses: { update: [{ key: "1", set: { name: "c9" }, loaded: { name: "c1" } }] } } }] } });
+    const r = await client.patch(`${OFFER}/1`, { json: body });
+    assert.equal(r.status, 422, r.text);
+    assert.deepEqual(r.json().rows, { "tiers[1].clauses[1]": ["Closed."] });
+    assert.ok(r.json().form.some((m: string) => m.includes("Closed.")));
+  }));
 }
+
+test("the docs example is the walker that the tests run", () => {
+  const source = readFileSync(fileURLToPath(new URL("../../test/admin-nested-inlines.test.ts", import.meta.url)), "utf8");
+  const start = source.indexOf("const attribute = ");
+  const end = source.indexOf("\n};\n", source.indexOf("const update: ResourceConfig")) + 4;
+  const docs = readFileSync(fileURLToPath(new URL("../../../../docs/apps/admin.md", import.meta.url)), "utf8");
+  assert.ok(start > 0 && docs.includes(source.slice(start, end).trimEnd()));
+});

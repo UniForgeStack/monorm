@@ -87,15 +87,26 @@ export interface ContextOptions {
 }
 
 /**
- * The checked change set of one inline: `create` is a list of value objects, `update` a list of `{ key, set, loaded, before }`,
- * `delete` a list of `{ key, before }`. `pin` pairs each child field with the parent field it holds. The values are by field name.
+ * The checked change set of one inline: `create` is a list of `{ path, set, inlines }`, `update` a list of
+ * `{ path, key, set, loaded, before, inlines }`, `delete` a list of `{ path, key, before, inlines }`. `pin` pairs each child field
+ * with the parent field it holds; its value is `null` below a created parent row. `path` is the bracket path of the row
+ * (`tiers[+0].rewards[3]`: `[+i]` is the i-th created row, `[key]` a stored row). `inlines` of a row hold the change set of its
+ * child nodes in the same shape, to any depth; a deleted row lists the stored rows below it. The values are by field name.
+ * To refuse a row, throw a `ValidationError` with the key `<path>.<field>`: the form shows the message at that row.
  */
 export interface InlineChanges {
   readonly model: AnyModel;
   readonly pin: readonly { readonly child: string; readonly parent: string; readonly value: unknown }[];
-  readonly create: readonly Record<string, unknown>[];
-  readonly update: readonly { readonly key: Record<string, unknown>; readonly set: Record<string, unknown>; readonly loaded: Record<string, unknown>; readonly before: Record<string, unknown> }[];
-  readonly delete: readonly { readonly key: Record<string, unknown>; readonly before: Record<string, unknown> }[];
+  readonly create: readonly { readonly path: string; readonly set: Record<string, unknown>; readonly inlines: Readonly<Record<string, InlineChanges>> }[];
+  readonly update: readonly {
+    readonly path: string;
+    readonly key: Record<string, unknown>;
+    readonly set: Record<string, unknown>;
+    readonly loaded: Record<string, unknown>;
+    readonly before: Record<string, unknown>;
+    readonly inlines: Readonly<Record<string, InlineChanges>>;
+  }[];
+  readonly delete: readonly { readonly path: string; readonly key: Record<string, unknown>; readonly before: Record<string, unknown>; readonly inlines: Readonly<Record<string, InlineChanges>> }[];
 }
 
 export interface AuditEntry {
@@ -403,9 +414,16 @@ function decodeInlines(raw: Loose | null | undefined, models: ReadonlyMap<string
     out[name] = {
       model: child,
       pin: spec.pin,
-      create: spec.create.map((r: Loose) => decodeValues(meta, r.set)),
-      update: spec.update.map((r: Loose) => ({ key: r.key, set: decodeValues(meta, r.set), loaded: decodeValues(meta, r.loaded), before: decodeValues(meta, r.before) })),
-      delete: spec.delete.map((r: Loose) => ({ key: r.key, before: decodeValues(meta, r.before) })),
+      create: spec.create.map((r: Loose) => ({ path: r.path, set: decodeValues(meta, r.set), inlines: decodeInlines(r.inlines, models) })),
+      update: spec.update.map((r: Loose) => ({
+        path: r.path,
+        key: r.key,
+        set: decodeValues(meta, r.set),
+        loaded: decodeValues(meta, r.loaded),
+        before: decodeValues(meta, r.before),
+        inlines: decodeInlines(r.inlines, models),
+      })),
+      delete: spec.delete.map((r: Loose) => ({ path: r.path, key: r.key, before: decodeValues(meta, r.before), inlines: decodeInlines(r.inlines, models) })),
     };
   }
   return out;

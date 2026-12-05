@@ -1,6 +1,8 @@
 """Admin nested inlines: the page of an inline holds inlines, so a record shows a tree of rows. Build refusals, metadata, detail read, permissions and the nested write, on PostgreSQL and SQLite."""
 
+import inspect
 import os
+from pathlib import Path
 
 import pytest
 
@@ -584,3 +586,197 @@ async def test_a_node_that_cannot_update_or_create_closes_the_ops_of_its_subtree
     body = offer({"tiers": {"update": [{"key": "1", "inlines": {"rewards": {"create": [{"set": {"label": "n"}}]}}}]}})
     assert (await client.patch(f"{OFFER}/1", json=body)).status == 403
     assert await rewards(db, models) == REWARDS
+
+
+# -- the bridge: a page with a service gets the nested change set -----------------------------------------------------------
+
+
+def service_site(registry, models, update):
+    """Offer with a service, over the tree of ``tree_site``: the admin applies no row, the service does."""
+    site = admin.Admin(registry)
+    clauses = admin.inline(models["NClause"], style="stacked", page={"inlines": [models["NCondition"]]})
+    tiers = admin.inline(models["NTier"], style="stacked", page={"inlines": [models["NReward"], clauses]})
+    site.register(models["NOffer"], {"update": update, "inlines": [tiers]})
+    for name in ("NTier", "NReward", "NClause", "NCondition", "NRemark", "NCategory", "NNote"):
+        site.register(models[name])
+    return site
+
+
+def tree_body():
+    gold = {"set": {"name": "Gold"}, "inlines": {"rewards": {"create": [{"set": {"label": "a"}}]}, "clauses": {"create": [{"set": {"name": "k"}, "inlines": {"conditions": {"create": [{"set": {"text": "t"}}]}}}]}}}
+    stored = {"key": "1", "inlines": {"clauses": {"update": [{"key": "1", "inlines": {"conditions": {"update": [{"key": "2", "set": {"text": "new"}, "loaded": {"text": "x2"}}]}}}]}}}
+    return offer({"tiers": {"create": [gold], "update": [stored], "delete": ["2"]}})
+
+
+WALKED = [
+    ("create", "tiers[+0]"),
+    ("create", "tiers[+0].clauses[+0]"),
+    ("create", "tiers[+0].clauses[+0].conditions[+0]"),
+    ("create", "tiers[+0].rewards[+0]"),
+    ("delete", "tiers[2]"),
+    ("delete", "tiers[2].clauses[2]"),
+    ("delete", "tiers[2].clauses[2].conditions[3]"),
+    ("delete", "tiers[2].rewards[4]"),
+    ("update", "tiers[1]"),
+    ("update", "tiers[1].clauses[1]"),
+    ("update", "tiers[1].clauses[1].conditions[2]"),
+]
+
+
+def walked(inlines):
+    """Every row of the tree as ``(kind, path)``, sorted."""
+    out = [(kind, row["path"]) for spec in inlines.values() for kind in ("create", "update", "delete") for row in spec[kind]]
+    out += [p for spec in inlines.values() for kind in ("create", "update", "delete") for row in spec[kind] for p in walked(row["inlines"])]
+    return sorted(out)
+
+
+def pins_below_created(inlines, created=False):
+    """The pin values of every node below a created row."""
+    out = []
+    for spec in inlines.values():
+        if created:
+            out += [p["value"] for p in spec["pin"]]
+        for kind in ("create", "update", "delete"):
+            for row in spec[kind]:
+                out += pins_below_created(row["inlines"], created or kind == "create")
+    return out
+
+
+async def write_rows(db, inlines, parent):
+    """What a service does with the tree: a node pins its rows to the parent row, and a created row hands its id to its children."""
+    for spec in inlines.values():
+        model = spec["model"]
+        pin = {p["child"]: parent[p["parent"]] if p["value"] is None else p["value"] for p in spec["pin"]}
+        for row in spec["delete"]:
+            await write_rows(db, row["inlines"], row["key"])
+            await model.objects.using(db).filter(model.id == row["key"]["id"]).delete()
+        for row in spec["update"]:
+            if row["set"]:
+                await model.objects.using(db).filter(model.id == row["key"]["id"]).update(**row["set"])
+            await write_rows(db, row["inlines"], row["key"])
+        for row in spec["create"]:
+            made = await model.objects.using(db).insert(**row["set"], **pin)
+            await write_rows(db, row["inlines"], {"id": made.id})
+
+
+async def update(ctx, qs, changes):
+    async with ctx.database.transaction():
+        await qs.update(**changes)
+        await write_rows(ctx.database, ctx.inlines, ctx.key)
+
+
+async def test_a_page_service_gets_the_nested_change_set_with_paths_and_null_pins_and_writes_the_tree(world):
+    registry, db, models = world
+    seen = {}
+
+    async def update(ctx, qs, changes):
+        seen["inlines"] = ctx.inlines
+        async with ctx.database.transaction():
+            await write_rows(ctx.database, ctx.inlines, {"id": ctx.key["id"]})
+
+    client = service_site(registry, models, update).test_client(db, user=SU)
+    r = await client.patch(f"{OFFER}/1", json=tree_body())
+    assert r.status == 200, r.text
+    assert walked(seen["inlines"]) == WALKED
+    assert pins_below_created(seen["inlines"]) == [None] * 3
+    assert seen["inlines"]["tiers"]["pin"] == [{"child": "offer_id", "parent": "id", "value": 1}]
+    level3 = seen["inlines"]["tiers"]["update"][0]["inlines"]["clauses"]["update"][0]["inlines"]["conditions"]["update"][0]
+    assert (level3["key"], level3["set"], level3["before"]["text"]) == ({"id": 2}, {"text": "new"}, "x2")
+    assert (await table(db, models, "NTier", "id", "offer_id", "name")) == [(1, 1, "Bronze"), (3, 2, "Gold"), (4, 1, "Gold")]
+    assert (await rewards(db, models)) == [(1, 1, "r1"), (2, 1, "r2"), (3, 1, "r3"), (5, 3, "r5"), (6, 4, "a")]
+    assert (await table(db, models, "NCondition", "id", "clause_id", "text")) == [(1, 1, "x1"), (2, 1, "new"), (4, 3, "t")]
+    entry = models["admin.AdminLogEntry"]
+    rows = await entry.objects.using(db).order_by(entry.id)
+    assert [r.action for r in rows] == ["update"], "the admin writes one audit row for the record, no row for the inline rows"
+    assert "tiers" in rows[0].changes["inlines"], rows[0].changes
+
+
+async def test_the_service_of_the_docs_updates_the_record_and_writes_the_tree(world):
+    registry, db, models = world
+    body = tree_body()
+    body["set"], body["loaded"] = {"name": "Summer"}, {"name": "Spring"}
+    client = service_site(registry, models, update).test_client(db, user=SU)
+    r = await client.patch(f"{OFFER}/1", json=body)
+    assert r.status == 200, r.text
+    assert (await table(db, models, "NOffer", "id", "name"))[0] == (1, "Summer")
+    assert (await table(db, models, "NTier", "id", "offer_id", "name")) == [(1, 1, "Bronze"), (3, 2, "Gold"), (4, 1, "Gold")]
+    assert (await rewards(db, models)) == [(1, 1, "r1"), (2, 1, "r2"), (3, 1, "r3"), (5, 3, "r5"), (6, 4, "a")]
+
+
+async def test_the_page_service_of_a_row_inline_gets_the_nested_change_set(world):
+    registry, db, models = world
+    seen = {}
+
+    async def row_update(ctx, qs, changes):
+        seen["walked"] = walked(ctx.inlines)
+        seen["pins"] = [p["value"] for p in ctx.inlines["rewards"]["pin"]]
+
+    site = admin.Admin(registry)
+    tier = admin.inline(models["NTier"], save="row", style="stacked", page={"inlines": [admin.inline(models["NReward"])]})
+    site.register(models["NOffer"], {"inlines": [tier]})
+    site.register(models["NTier"], {"update": row_update})
+    for name in ("NReward", "NClause", "NCondition", "NRemark", "NCategory", "NNote"):
+        site.register(models[name])
+    body = {"set": {"name": "B2"}, "loaded": {"name": "Bronze"}, "inlines": {"rewards": {"create": [{"set": {"label": "n"}}], "delete": ["1"]}}}
+    r = await site.test_client(db, user=SU).patch(f"{OFFER}/1/inlines/tiers/1", json=body)
+    assert r.status == 200, r.text
+    assert seen["walked"] == [("create", "rewards[+0]"), ("delete", "rewards[1]")]
+    assert seen["pins"] == [1], "the node sits under the stored tier, so its pin holds the key"
+    assert (await rewards(db, models)) == REWARDS, "the admin applies no row of a service tree"
+
+
+async def test_a_threaded_sync_service_gets_the_nested_change_set(world):
+    registry, db, models = world
+    seen = {}
+
+    @admin.threaded
+    def update(ctx, qs, changes):
+        seen["walked"] = walked(ctx.inlines)
+        seen["pins"] = pins_below_created(ctx.inlines)
+        seen["model"] = ctx.inlines["tiers"]["model"].__name__
+        ctx.run(models["NNote"].objects.using(ctx.database).insert(offer_id=1, body="sync"))
+
+    client = service_site(registry, models, update).test_client(db, user=SU)
+    r = await client.patch(f"{OFFER}/1", json=tree_body())
+    assert r.status == 200, r.text
+    assert (seen["walked"], seen["pins"], seen["model"]) == (WALKED, [None] * 3, "NTier")
+    assert len(await table(db, models, "NTier", "id")) == 3, "the admin applies no row of a service tree"
+    assert (await rewards(db, models)) == REWARDS
+    assert (await table(db, models, "NNote", "body"))[-1] == ("sync",)
+
+
+async def test_a_service_validation_error_at_a_level_three_path_shows_at_that_key(world):
+    registry, db, models = world
+    level3 = "tiers[1].clauses[1].conditions[2].text"
+    created = "tiers[+0].rewards[+0].label"
+
+    async def update(ctx, qs, changes):
+        raise monorm.ValidationError({level3: "Too old.", created: ["Taken."], "tiers[+7].name": "Nobody.", "tiers[1": "Broken."})
+
+    client = service_site(registry, models, update).test_client(db, user=SU)
+    r = await client.patch(f"{OFFER}/1", json=tree_body())
+    assert r.status == 422, r.text
+    body = r.json()
+    assert body["fields"] == {level3: ["Too old."], created: ["Taken."]}
+    assert sorted(body["form"]) == ["tiers[+7].name: Nobody.", "tiers[1: Broken."]
+    assert await rewards(db, models) == REWARDS
+
+
+async def test_a_service_validation_error_that_names_a_whole_row_shows_at_the_row(world):
+    registry, db, models = world
+
+    async def update(ctx, qs, changes):
+        raise monorm.ValidationError({"tiers[1].clauses[1]": "Closed."})
+
+    client = service_site(registry, models, update).test_client(db, user=SU)
+    body = offer({"tiers": {"update": [{"key": "1", "inlines": {"clauses": {"update": [{"key": "1", "set": {"name": "c9"}, "loaded": {"name": "c1"}}]}}}]}})
+    r = await client.patch(f"{OFFER}/1", json=body)
+    assert r.status == 422, r.text
+    assert r.json()["rows"] == {"tiers[1].clauses[1]": ["Closed."]}
+    assert any("Closed." in m for m in r.json()["form"])
+
+
+def test_the_docs_example_is_the_walker_that_the_tests_run():
+    docs = (Path(__file__).resolve().parents[3] / "docs" / "apps" / "admin.md").read_text()
+    assert inspect.getsource(write_rows).rstrip() in docs
+    assert inspect.getsource(update).rstrip() in docs

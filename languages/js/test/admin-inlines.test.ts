@@ -329,10 +329,10 @@ for (const provider of PROVIDERS) {
     const config: ResourceConfig = {
       async update(ctx, _qs, changes) {
         const rows = ctx.inlines["lines"]!;
-        seen["lines"] = { model: rows.model._meta.name, create: rows.create, update: rows.update.map((u) => [u.key, u.set]), delete: rows.delete.map((d) => d.key) };
-        if (rows.create.some((c) => c["sku"] === "bad")) throw new ValidationError({ status: "No." });
+        seen["lines"] = { model: rows.model._meta.name, create: rows.create.map((c) => [c.path, c.set]), update: rows.update.map((u) => [u.path, u.key, u.set]), delete: rows.delete.map((d) => [d.path, d.key]) };
+        if (rows.create.some((c) => c.set["sku"] === "bad")) throw new ValidationError({ status: "No." });
         await ctx.database!.transaction(async () => {
-          for (const created of rows.create) await Line.objects.using(ctx.database!).insert({ orderId: 1, ...created });
+          for (const created of rows.create) await Line.objects.using(ctx.database!).insert({ orderId: 1, ...created.set });
           await ctx.audit(undefined, { changes: { rows: rows.create.length, set: Object.keys(changes).length } });
         });
       },
@@ -342,7 +342,7 @@ for (const provider of PROVIDERS) {
     const body = { set: {}, inlines: { lines: { create: [{ set: { sku: "N" } }], update: [{ key: "1", set: { qty: 4 }, loaded: { qty: 1 } }], delete: ["2"] } } };
     const r = await client.patch(`${ORDER}/1`, { json: body });
     assert.equal(r.status, 200, r.text);
-    assert.deepEqual(seen["lines"], { model: "IOrderLine", create: [{ sku: "N" }], update: [[{ id: 1 }, { qty: 4 }]], delete: [{ id: 2 }] });
+    assert.deepEqual(seen["lines"], { model: "IOrderLine", create: [["lines[+0]", { sku: "N" }]], update: [["lines[1]", { id: 1 }, { qty: 4 }]], delete: [["lines[2]", { id: 2 }]] });
     assert.deepEqual((await lines(w)).map((row) => row[2]), ["S1", "S2", "X", "N"]);
     assert.deepEqual((await audit(w)).map((e) => [e.action, e.resource]), [["update", "main.IOrder"]]);
   }));

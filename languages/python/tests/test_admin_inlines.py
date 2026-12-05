@@ -357,18 +357,18 @@ async def test_a_service_of_the_parent_reads_the_checked_rows_from_ctx_inlines(w
     seen = {}
 
     async def update(ctx, qs, changes):
-        seen["inlines"] = {name: {"model": rows["model"].__name__, "create": rows["create"], "update": [(u["key"], u["set"]) for u in rows["update"]], "delete": [d["key"] for d in rows["delete"]]} for name, rows in ctx.inlines.items()}
-        if any(c.get("sku") == "bad" for c in ctx.inlines["lines"]["create"]):
+        seen["inlines"] = {name: {"model": rows["model"].__name__, "create": [(c["path"], c["set"]) for c in rows["create"]], "update": [(u["path"], u["key"], u["set"]) for u in rows["update"]], "delete": [(d["path"], d["key"]) for d in rows["delete"]]} for name, rows in ctx.inlines.items()}
+        if any(c["set"].get("sku") == "bad" for c in ctx.inlines["lines"]["create"]):
             raise ValidationError({"status": "No."})
         async with ctx.database.transaction():
             for created in ctx.inlines["lines"]["create"]:
-                await models["IOrderLine"].objects.using(ctx.database).insert(order_id=1, **created)
+                await models["IOrderLine"].objects.using(ctx.database).insert(order_id=1, **created["set"])
             await ctx.audit(changes={"rows": len(ctx.inlines["lines"]["create"])})
 
     client = site_of(registry, models, {"update": update, "inlines": [admin.inline(models["IOrderLine"])]}).test_client(db, user=SU)
     body = {"set": {}, "inlines": {"lines": {"create": [{"set": {"sku": "N"}}], "update": [{"key": "1", "set": {"qty": 4}, "loaded": {"qty": 1}}], "delete": ["2"]}}}
     r = await client.patch(f"{ORDER}/1", json=body)
     assert r.status == 200, r.text
-    assert seen["inlines"]["lines"] == {"model": "IOrderLine", "create": [{"sku": "N"}], "update": [({"id": 1}, {"qty": 4})], "delete": [{"id": 2}]}
+    assert seen["inlines"]["lines"] == {"model": "IOrderLine", "create": [("lines[+0]", {"sku": "N"})], "update": [("lines[1]", {"id": 1}, {"qty": 4})], "delete": [("lines[2]", {"id": 2})]}
     assert [row[2] for row in await lines(db, models)] == ["S1", "S2", "X", "N"]
     assert [(r.action, r.resource) for r in await audit(db, models)] == [("update", "main.IOrder")]

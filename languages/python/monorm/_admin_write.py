@@ -103,10 +103,15 @@ class Context:
     inline rows that the form sent with the record (see below). ``database`` is the database
     of the request. A unit test builds a ``Context`` by hand and calls the service function: no admin is needed.
 
-    ``inlines`` maps an inline name to ``{"model", "pin", "create", "update", "delete"}``: ``create`` is a list of value dicts,
-    ``update`` a list of ``{"key", "set", "loaded", "before"}``, ``delete`` a list of ``{"key", "before"}``. ``pin`` pairs each
-    child field with the parent field it holds. The admin has checked every row; the service writes them in its own transaction,
-    deletes first, then updates, then creates. A service that ignores ``ctx.inlines`` drops the inline rows.
+    ``inlines`` maps an inline name to ``{"model", "pin", "create", "update", "delete"}``: ``create`` is a list of
+    ``{"path", "set", "inlines"}``, ``update`` a list of ``{"path", "key", "set", "loaded", "before", "inlines"}``, ``delete`` a list of
+    ``{"path", "key", "before", "inlines"}``. ``pin`` pairs each child field with the parent field it holds; its value is ``None``
+    below a created parent row. ``path`` is the bracket path of the row (``"tiers[+0].rewards[3]"``: ``[+i]`` is the i-th created row,
+    ``[key]`` a stored row). The ``inlines`` of a row hold the change set of its child nodes in the same shape, to any depth;
+    a deleted row lists the stored rows below it, which the service must delete too. The admin has checked every row;
+    the service writes them in its own transaction, deletes first, then updates, then creates, and walks the tree.
+    A service that ignores ``ctx.inlines`` drops the inline rows. To refuse a row, raise ``ValidationError`` with the key
+    ``"<path>.<field>"``: the form shows the message at that row.
 
     An action also reads ``count`` (the rows of its query set, at most 10,001), ``capped`` (``True`` when the count hit the cap) and
     ``selection`` (``"keys"`` for the rows that staff picked, ``"all"`` for every row that matches, ``"filter"`` for a list action).
@@ -387,16 +392,28 @@ def _view_invalid(e: ViewError) -> dict[str, Any]:
 
 
 def _decode_inlines(raw: Mapping[str, Any] | None, models: Mapping[str, Any]) -> dict[str, Any]:
-    """The change set of the inlines with the values of each row decoded to the types of the child model."""
+    """The change set of the inlines with the values of each row decoded to the types of the child model.
+
+    Each row carries its ``path`` and the change set of its own child nodes in ``inlines``, decoded the same way."""
     out: dict[str, Any] = {}
     for name, spec in (raw or {}).items():
         child = models[spec["model"]]
         out[name] = {
             "model": child,
             "pin": spec["pin"],
-            "create": [decode_values(child, r["set"]) for r in spec["create"]],
-            "update": [{"key": r["key"], "set": decode_values(child, r["set"]), "loaded": decode_values(child, r["loaded"]), "before": decode_values(child, r["before"])} for r in spec["update"]],
-            "delete": [{"key": r["key"], "before": decode_values(child, r["before"])} for r in spec["delete"]],
+            "create": [{"path": r["path"], "set": decode_values(child, r["set"]), "inlines": _decode_inlines(r.get("inlines"), models)} for r in spec["create"]],
+            "update": [
+                {
+                    "path": r["path"],
+                    "key": r["key"],
+                    "set": decode_values(child, r["set"]),
+                    "loaded": decode_values(child, r["loaded"]),
+                    "before": decode_values(child, r["before"]),
+                    "inlines": _decode_inlines(r.get("inlines"), models),
+                }
+                for r in spec["update"]
+            ],
+            "delete": [{"path": r["path"], "key": r["key"], "before": decode_values(child, r["before"]), "inlines": _decode_inlines(r.get("inlines"), models)} for r in spec["delete"]],
         }
     return out
 
