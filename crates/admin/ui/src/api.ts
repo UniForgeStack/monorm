@@ -35,6 +35,7 @@ export const may = (r: Resource | undefined, op: "create" | "update" | "delete")
 
 export interface Nav {
   group: string | null;
+  title?: string;
   icon?: string | null;
   resources: string[];
 }

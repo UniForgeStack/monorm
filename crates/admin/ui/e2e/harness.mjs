@@ -13,7 +13,11 @@ export const SECRET = "smoke-secret-of-at-least-32-bytes!";
 // 2026-01-02T03:04:05Z in this zone is 6:34:05 AM (UTC+03:30, no daylight saving time since 2022).
 export const ZONE = "Asia/Tehran";
 
-export const SCHEMA = `model Author {
+export const SCHEMA = `app settings {
+  title = "Publishing"
+}
+
+model Author {
   id    BigInt @id @default(autoincrement())
   name  String
   books Book[]

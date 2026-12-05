@@ -12,7 +12,7 @@ id = "monorm.scope.prepare"
 phase = "behavior"
 effects = ["models.row_security", "storage.row_security"]
 # Lists that other extensions add to as well.
-additive = ["behavior.published_scope_keys", "behavior.read_defaults", "behavior.scoped_fields"]
+additive = ["models.field_labels", "storage.field_labels", "behavior.published_scope_keys", "behavior.read_defaults", "behavior.scoped_fields"]
 
 # `@@scope.by(shop: shop_id, mode: livemode)`: each name is a scope key, each value the field that holds it.
 [[attributes]]

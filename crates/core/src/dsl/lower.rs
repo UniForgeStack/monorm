@@ -1359,6 +1359,19 @@ fn rel_args(a: &Attr) -> RelArgs {
     RelArgs { name, fields: names("fields"), references: names("references") }
 }
 
+/// Reads the optional display label on a member handled outside scalar lowering.
+fn member_label(member: &Member, what: &str) -> Result<Option<String>> {
+    let mut attrs = member.attrs.iter().filter(|a| a.name == "label");
+    let Some(a) = attrs.next() else { return Ok(None) };
+    if let Some(duplicate) = attrs.next() {
+        return err(duplicate.pos, format!("{what}: @label is given twice"));
+    }
+    match a.args.positional.as_slice() {
+        [(_, Value::Str(text))] if a.args.named.is_empty() => label_text(text.clone(), a.pos, what, "@label").map(Some),
+        _ => err(a.pos, format!("{what}: @label takes one string")),
+    }
+}
+
 fn relation(
     m: &ModelDecl,
     member: &Member,
@@ -1374,9 +1387,10 @@ fn relation(
     if let Some(a) = member.attrs.iter().find(|a| a.name == "deprecated") {
         return err(a.pos, format!("{what}: @deprecated goes on a scalar, enum or nested field, not on a relation"));
     }
-    if let Some(a) = member.attrs.iter().find(|a| a.name != "relation") {
-        return err(a.pos, format!("{what}: relations take only @relation(...)"));
+    if let Some(a) = member.attrs.iter().find(|a| !matches!(a.name.as_str(), "relation" | "label")) {
+        return err(a.pos, format!("{what}: relations take only @relation(...) and @label"));
     }
+    let title = member_label(member, &what)?;
     let empty = Attr { pos: member.pos, name: "relation".into(), args: Args { pos: member.pos, ..Default::default() } };
     let rel = member.attrs.iter().find(|a| a.name == "relation").unwrap_or(&empty);
     let mut n = Named::new(what.clone(), &rel.args);
@@ -1439,6 +1453,7 @@ fn relation(
             through: None,
             label: None,
             join_label: None,
+            title,
             owns: false,
             path: hops,
             constraint: true,
@@ -1481,6 +1496,7 @@ fn relation(
                 through: None,
                 label: Some(name.unwrap_or_default()),
                 join_label: Some(join),
+                title,
                 owns: false,
                 path: vec![],
                 constraint: true,
@@ -1488,7 +1504,9 @@ fn relation(
                 members: vec![],
             });
         }
-        return many_to_many(m, member, &what, tp, &join, &through_fields, models);
+        let mut relation = many_to_many(m, member, &what, tp, &join, &through_fields, models)?;
+        relation.title = title;
+        return Ok(relation);
     }
     let from = field_list(&mut n, "fields")?;
     let to = field_list(&mut n, "references")?;
@@ -1537,6 +1555,7 @@ fn relation(
                     through: None,
                     label: Some(name.unwrap_or_default()),
                     join_label: None,
+                    title,
                     owns: false,
                     path: vec![],
                     constraint: true,
@@ -1606,6 +1625,7 @@ fn relation(
             through: None,
             label: None,
             join_label: None,
+            title,
             owns: false,
             path: vec![],
             constraint: true,
@@ -1687,6 +1707,7 @@ fn relation(
         through: None,
         label: None,
         join_label: None,
+        title,
         owns,
         path: vec![],
         constraint,
@@ -1788,6 +1809,7 @@ fn many_to_many(
         through: Some(ThroughIr { model: join.to_owned(), source: src.clone(), target: dst.clone() }),
         label: None,
         join_label: None,
+        title: None,
         owns: false,
         path: vec![],
         constraint: true,

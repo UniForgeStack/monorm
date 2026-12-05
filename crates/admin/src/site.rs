@@ -798,9 +798,10 @@ impl Site {
             groups.push(builtin::GROUP.to_owned());
         }
         for r in &resources {
-            match (&r.group, groups.is_empty()) {
-                (Some(g), false) if !groups.contains(g) => return invalid_in(&r.name, format!("group {g:?} is not in groups")),
-                (Some(g), true) if !seen_group(&resources, g, &r.name) => groups.push(g.clone()),
+            match (&r.group, config.groups.is_empty()) {
+                (Some(g), _) if groups.contains(g) => {},
+                (Some(g), explicit_is_empty) if explicit_is_empty || schema.app_titles.contains_key(g) => groups.push(g.clone()),
+                (Some(g), _) => return invalid_in(&r.name, format!("group {g:?} is not in groups")),
                 _ => {}
             }
             let path = r.path();
@@ -917,6 +918,7 @@ impl Site {
             let names = pick(Some(g));
             if !names.is_empty() {
                 let mut entry = serde_json::json!({"group": g, "resources": names});
+                if let Some(title) = self.schema.app_titles.get(g) { entry["title"] = serde_json::json!(title); }
                 if let Some(icon) = self.group_icons.get(g) {
                     entry["icon"] = serde_json::json!(icon);
                 }
@@ -1217,7 +1219,7 @@ fn inlines_of(ctx: &mut Ctx, parent: &Resource, config: &ResourceConfig, tree: &
         inline_resource.inlines = nested;
         out.push(Inline {
             name: rel.name.clone(),
-            label: c.label.clone().unwrap_or_else(|| meta::humanize(&rel.name)),
+            label: parent.labels.get(&rel.name).cloned().or_else(|| c.label.clone()).or_else(|| rel.title.clone()).unwrap_or_else(|| meta::humanize(&rel.name)),
             style: style.to_owned(),
             max,
             collapsed: c.collapsed,
@@ -1482,6 +1484,7 @@ fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Stra
         sortable.push(Sortable { column: c.clone(), indexed });
     }
     for key in list.labels.keys().chain(list.empty_fields.keys()) {
+        if list.labels.contains_key(key) && !list.empty_fields.contains_key(key) && model.ir.relations.iter().any(|r| r.name == *key && r.kind == RelKind::Many) { continue; }
         if !columns.iter().any(|c| c.label == *key) && !detail.iter().any(|c| c.label == *key) {
             return err_code_in(&name, code::UNKNOWN_FIELD, format!("labels and \u{1}empty_fields\u{2} name {key:?}, which is not a column"));
         }
@@ -1536,7 +1539,7 @@ fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Stra
         count: config.count,
         title,
         description: model.ir.comment.clone(),
-        group: config.group.clone(),
+        group: config.group.clone().or_else(|| schema.app_titles.contains_key(&model.ir.app).then(|| model.ir.app.clone())),
         icon: config.icon.clone(),
         key_columns,
         key_positions,
@@ -1659,10 +1662,6 @@ fn files_of(schema: &Schema, idx: usize, name: &str, files: &[String]) -> Result
         return invalid_in(name, "files needs a resource with a single-column key".to_string());
     }
     Ok(out)
-}
-
-fn seen_group(resources: &[Resource], group: &str, until: &str) -> bool {
-    resources.iter().take_while(|r| r.name != until).any(|r| r.group.as_deref() == Some(group))
 }
 
 /// The to-one relations of resource `i` whose `to` columns are exactly the key of another resource.
@@ -1791,8 +1790,33 @@ pub(crate) fn column(schema: &Schema, root: usize, spec: &str) -> Result<Column,
     let mut ty = ValueType::scalar(field.ty);
     ty.array = field.array;
     ty.enum_idx = field.enum_idx;
-    let schema_label = if path.is_empty() { field.label.clone() } else { None };
+    let schema_label = if path.is_empty() {
+        m.ir.relations.iter()
+            .filter(|r| r.foreign_key && r.kind == RelKind::One && r.from.len() == 1)
+            .find_map(|r| (r.from[0] == field.name || r.from[0] == field.column).then_some(r.title.as_ref()).flatten())
+            .cloned()
+            .or_else(|| match &field.nested {
+                Some(n) if !n.path.is_empty() => nested_title(schema, n),
+                _ => field.label.clone(),
+            })
+    } else { None };
     Ok(Column { label: spec.to_owned(), path, field: field.name.clone(), ty, nullable: field.nullable, source: Source::Field, view: None, schema_label, help: field.comment.clone(), sort: None })
+}
+
+fn nested_title(schema: &Schema, nested: &monorm_core::ir::NestedIr) -> Option<String> {
+    let mut labels = vec![nested.label.as_deref()?];
+    let mut name = nested.ty.as_str();
+    for (i, part) in nested.path.iter().enumerate() {
+        let ty = schema.types.iter().find(|t| t.identity() == name)?;
+        let field = ty.fields.iter().find(|f| &f.name == part)?;
+        if i + 1 == nested.path.len() {
+            labels.push(field.display_label()?);
+        } else {
+            if let Some(label) = field.display_label() { labels.push(label); }
+            name = field.type_name.as_deref()?;
+        }
+    }
+    Some(labels.join(" › "))
 }
 
 fn order_column(schema: &Schema, root: usize, field: &str, desc: bool, name: &str) -> Result<OrderColumn, Fault> {

@@ -34,6 +34,7 @@ pub fn split_by_app(ir: &SchemaIr) -> Result<Vec<(String, SchemaIr)>, String> {
             native_expression_slots: ir.native_expression_slots.clone(),
             identities: ir.identities.clone(),
             app_prefixes: ir.app_prefixes.clone(),
+            app_titles: ir.app_titles.get(label).map(|title| (label.clone(), title.clone())).into_iter().collect(),
             dialect: ir.dialect,
             models: ir.models.iter().filter(|m| &m.app == label).cloned().collect(),
             partitions: ir.partitions.clone(),

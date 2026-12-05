@@ -99,7 +99,7 @@ Fields are `name Type @attr...` with no colon. `Type?` is nullable, as before.
 | `@column("db_name")` | `@map("db_name")` | native |
 | `@check("views >= 0")` | `@check("views >= 0")` | ours |
 | `@comment("...")` | `@comment("...")` | ours |
-| `@label("Name")` | `@label("Name")` | ours: a short human name for the admin; one string, not empty, once per field; no database effect |
+| `@label("Name")` | `@label("Name")` | ours: a short human name for a field, including to-one and to-many relations. It takes one nonblank string and has no database effect. |
 | `@renamed_from("old")` | `@renamed_from("old")` | ours |
 | (none: the column is dropped with the field) | `@deprecated` | ours |
 
@@ -129,7 +129,8 @@ model Shop {
 * `@@storage(columns | json)` on a type (ours) sets the default storage of every field of that type.
   `@storage(columns | json)` (ours) on a field overrides it.
   The default is `columns`: one column per leaf, named `<field>_<subfield>`.
-* A subfield takes `@map`, `@default`, `@db.*`, `@check` and `@renamed_from`.
+* A subfield takes `@map`, `@default`, `@db.*`, `@check`, `@renamed_from` and `@label("Name")`.
+  `@@label("Name")` on the type supplies its display name. A model field of that type can override it with `@label("Name")`.
   `@renamed_from` on a model field of a nested type names the old field: the old columns had the default joined names under it.
   The hint of each level (field, nested subfield, leaf) builds the old column name, so one rename of a parent renames every column below it.
   On a model field with `@storage(json)`, it renames the one column.

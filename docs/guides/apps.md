@@ -84,11 +84,14 @@ An entry file can hold one app block. The `[apps]` entry wins over it.
 
 ```prisma
 app settings {
+  title = "Orders and returns"   // the admin sidebar title
   prefix = "ord_"                 // a table prefix: ord_order
   managed = false                 // every model of the app is unmanaged
   migrations = "../../db/sales"   // a shared history folder
 }
 ```
+
+`title` is an optional, nonblank human name for the admin sidebar. The app label still determines model identities and permissions.
 
 A project app has no table prefix by default.
 A prefix sets table names only; models keep their names.

@@ -105,5 +105,7 @@ test("a link has no picker and the meta names it", { skip: !generic }, () => wor
   const tag = meta.resources.find((r: Loose) => r.name === "main.GTag");
   assert.deepEqual(tag.linked, [{ name: "target", title: "Target", many: false }]);
   const column = tag.fields.find((c: Loose) => c.label === "target_id");
+  assert.equal(column.title, "Related record ID");
+  assert.equal(tag.fields.find((c: Loose) => c.label === "target_type").title, "Related model type");
   assert.deepEqual(column.ref_by, { column: "target_type", targets: { main_GPost: "main.GPost", main_GPhoto: "main.GPhoto" } });
 }));

@@ -120,6 +120,7 @@ pub struct SchemaUnit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppUnit {
     pub label: String,
+    pub title: Option<String>,
     /// The package of an installed app (`app:<package>`); `None` for an app of the project.
     pub package: Option<String>,
     pub entry: PathBuf,
@@ -160,6 +161,7 @@ enum Role {
 #[derive(Default)]
 struct AppBlock {
     label: Option<String>,
+    title: Option<String>,
     prefix: Option<String>,
     managed: Option<bool>,
     migrations: Option<String>,
@@ -168,6 +170,7 @@ struct AppBlock {
 /// The app that the loader reads: its `[apps]` entry, its settings after the precedence rules, and its files.
 struct AppState {
     entry: settings::AppEntry,
+    title: Option<String>,
     options: syntax::ImportOptions,
     migrations: Option<PathBuf>,
     files: Vec<PathBuf>,
@@ -233,12 +236,16 @@ impl Loader<'_> {
                         settings::check_label(label).map_err(|m| fail(*key_pos, format!("app settings: label {m}")))?;
                         block.label = Some(label.clone());
                     }
+                    ("title", syntax::Value::Str(title)) => {
+                        if title.trim().is_empty() { return Err(fail(*key_pos, "app settings: title must not be blank".into())); }
+                        if block.title.replace(title.clone()).is_some() { return Err(fail(*key_pos, "app settings: title is given twice".into())); }
+                    }
                     ("prefix", syntax::Value::Str(prefix)) => block.prefix = Some(prefix.clone()),
                     ("managed", syntax::Value::Bool(managed)) => block.managed = Some(*managed),
                     ("migrations", syntax::Value::Str(dir)) => block.migrations = Some(dir.clone()),
-                    ("label" | "prefix" | "migrations", _) => return Err(fail(*key_pos, format!("app settings: {key} is a string, e.g. {key} = \"x\""))),
+                    ("label" | "title" | "prefix" | "migrations", _) => return Err(fail(*key_pos, format!("app settings: {key} is a string, e.g. {key} = \"x\""))),
                     ("managed", _) => return Err(fail(*key_pos, "app settings: managed is true or false".into())),
-                    _ => return Err(fail(*key_pos, format!("app settings: {key} is not a key of the app block; the keys are label, prefix, managed and migrations"))),
+                    _ => return Err(fail(*key_pos, format!("app settings: {key} is not a key of the app block; the keys are label, title, prefix, managed and migrations"))),
                 }
             }
             found = Some(block);
@@ -269,6 +276,7 @@ impl Loader<'_> {
         if installed && entry.prefix.is_some() {
             return Err(format!("{name}: the [apps] entry sets `prefix`; the tables of an installed app take the prefix `{}_`, and no prefix can change it", entry.label));
         }
+        app.title = block.title;
         app.options = syntax::ImportOptions {
             prefix: if installed { format!("{}_", entry.label) } else { entry.prefix.clone().or(block.prefix).unwrap_or_default() },
             managed: entry.managed.or(block.managed),
@@ -489,11 +497,11 @@ fn expand_apps(loader: &mut Loader<'_>, installed: &Installed) -> Result<(Vec<sy
         let canonical = file.canonicalize().unwrap_or_else(|_| file.clone());
         let text = loader.overrides.get(&canonical).cloned().map(Ok).unwrap_or_else(|| std::fs::read_to_string(&file))
             .map_err(|e| format!("[apps]: app `{}`: {}: {e}", entry.label, file.display()))?;
-        loader.app = Some(AppState { entry: entry.clone(), options: syntax::ImportOptions::default(), migrations: None, files: vec![] });
+        loader.app = Some(AppState { entry: entry.clone(), title: None, options: syntax::ImportOptions::default(), migrations: None, files: vec![] });
         let via = format!("the entry file of app `{}`", entry.label);
         items.extend(loader.expand(&text, &file, &via, &Default::default(), Role::Root, package.as_deref())?);
         let state = loader.app.take().expect("the app that was read");
-        apps.push(AppUnit { label: entry.label.clone(), package, entry: file, files: state.files, prefix: state.options.prefix, managed: state.options.managed, migrations: state.migrations });
+        apps.push(AppUnit { label: entry.label.clone(), title: state.title, package, entry: file, files: state.files, prefix: state.options.prefix, managed: state.options.managed, migrations: state.migrations });
     }
     Ok((items, apps))
 }
@@ -541,7 +549,7 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
         let label = loader.root_block.as_ref().and_then(|b| b.label.clone()).unwrap_or_else(|| if installed.root_label.is_empty() { stem_label(origin, loader.sourceless) } else { installed.root_label.clone() });
         let files = loader.units.iter().filter(|u| u.app.is_none()).map(|u| u.path.clone()).collect();
         let block = loader.root_block.as_ref();
-        app_units.push(AppUnit { label, package: None, entry: origin.to_path_buf(), files,
+        app_units.push(AppUnit { label, title: block.and_then(|b| b.title.clone()), package: None, entry: origin.to_path_buf(), files,
             prefix: block.and_then(|b| b.prefix.clone()).unwrap_or_default(), managed: block.and_then(|b| b.managed),
             migrations: block.and_then(|b| b.migrations.as_ref()).map(|dir| origin.parent().unwrap_or(Path::new("")).join(dir)) });
     }
@@ -631,6 +639,11 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
     ir.identities = identities;
     let mut logical: Option<SchemaIr> = None;
     ir.app_prefixes = app_units.iter().filter(|a| !a.prefix.is_empty()).map(|a| (a.label.clone(), a.prefix.clone())).collect();
+    ir.app_titles = app_units.iter().filter_map(|a| {
+        // A standalone file can have an output module name and still use unqualified model identities.
+        let app = if apps { &a.label } else { &loader.units[0].label };
+        Some((app.clone(), a.title.clone()?))
+    }).collect();
     if !declarations.is_empty() {
         ir.behavior.schema_contract = crate::behavior::SCHEMA_CONTRACT;
         ir.behavior.declarations = declarations;

@@ -23,7 +23,7 @@ struct SoftDelete {
 
 /// Runs before the logical passes, so a proxy of the model copies the field too.
 pub fn add_fields(ir: &mut SchemaIr) -> Result<(), String> {
-    TRACKED.add_fields_besides(ir, FieldIr::plain(TRACKED.field, ColType::DateTime), &[KEEP_ROWS])
+    TRACKED.add_fields_besides(ir, FieldIr { label: Some("Deleted at".into()), ..FieldIr::plain(TRACKED.field, ColType::DateTime) }, &[KEEP_ROWS])
 }
 
 /// The field a delete-time assignment of this model increments, if any: the version bump of a soft delete.

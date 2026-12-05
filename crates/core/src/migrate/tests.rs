@@ -2858,3 +2858,32 @@ fn an_enum_label_is_no_difference_between_two_states() {
     assert!(logical::diff(&b.state, &c.state, &logical::Hints::default()).is_empty());
     assert_eq!(a.state, b.state);
 }
+
+#[test]
+fn nested_relation_and_app_titles_change_no_migration_state() {
+    use crate::dialect::Dialect::Postgres;
+    let source = r#"
+type Address {
+  city String @label("City")
+  @@label("Address")
+}
+model Author {
+  id Int @id
+  home Address @label("Home")
+  books Book[] @label("Books")
+}
+model Book {
+  id Int @id
+  author_id Int
+  author Author @relation(fields: [author_id], references: [id]) @label("Writer")
+}
+"#;
+    let plain = source.lines().filter(|line| !line.contains("@@label")).map(|line| line.split(" @label").next().unwrap()).collect::<Vec<_>>().join("\n");
+    let titled = format!("app settings {{\n title = \"Publishing\"\n}}\n{source}");
+    let (plain, a) = compile_for(&plain, Postgres).unwrap();
+    let (titled, b) = compile_for(&titled, Postgres).unwrap();
+    assert!(logical::diff(&a.state, &b.state, &logical::Hints::default()).is_empty());
+    assert_eq!(a.state, b.state);
+    let snapshot = |ir| super::snapshot(&crate::dsl::check(ir).unwrap().1).unwrap();
+    assert_eq!(snapshot(plain.ir), snapshot(titled.ir));
+}

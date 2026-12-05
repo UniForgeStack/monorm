@@ -7,7 +7,7 @@ const TRACKED: Tracked = Tracked { attribute: "locking.version", field: "version
 
 /// Runs before the logical passes, so a proxy of the model copies the field too.
 pub fn add_fields(ir: &mut SchemaIr) -> Result<(), String> {
-    TRACKED.add_fields(ir, FieldIr { nullable: false, default: Some(serde_json::json!(0)), ..FieldIr::plain(TRACKED.field, ColType::Int) })
+    TRACKED.add_fields(ir, FieldIr { label: Some("Version".into()), nullable: false, default: Some(serde_json::json!(0)), ..FieldIr::plain(TRACKED.field, ColType::Int) })
 }
 
 pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {

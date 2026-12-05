@@ -100,3 +100,31 @@ test("generated enums carry label and comment as docstrings", (t) => {
   assert.ok(generated.includes('/**\n * Verdict\n *\n * How the match went.\n */\nexport const Grade = {\n  /**\n   * Fair play\n   */\n  fair: "fair",\n  foul: "foul",\n} as const;'));
   assert.ok(generated.includes("export const Rank = {\n  /**\n   * Low *\\/ rank\n   */\n  low: 1,\n  high: 300,\n} as const;"));
 });
+
+test("generated nested types and relations carry labels", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "monorm-native-codegen-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const schema = join(dir, "schema.prisma");
+  writeFileSync(schema, `
+type Address {
+  city String @label("City name")
+  @@label("Postal address")
+}
+model Author {
+  id Int @id
+  home Address @label("Home address")
+  books Book[] @label("Published books")
+}
+model Book {
+  id Int @id
+  author_id Int
+  author Author @relation(fields: [author_id], references: [id]) @label("Written by")
+}
+`);
+  const ts = native().generateTypescript(schema);
+  assert.ok(ts.includes("Postal address\n */\nexport interface Address"));
+  assert.ok(ts.includes("City name\n   */\n  readonly city: string"));
+  assert.ok(ts.includes("Home address\n   */\n  readonly home: Address"));
+  assert.ok(ts.includes("Published books\n   */\n  readonly books: RelatedSet"));
+  assert.ok(ts.includes("Written by\n   */\n  readonly author: AuthorPath"));
+});

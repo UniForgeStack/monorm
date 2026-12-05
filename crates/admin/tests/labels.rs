@@ -104,3 +104,55 @@ async fn the_export_header_uses_the_label_and_the_config_labels() {
     assert_eq!(status, 200);
     assert_eq!(String::from_utf8(body).unwrap().lines().next(), Some("Text,Order,Id"));
 }
+
+#[tokio::test]
+async fn nested_relation_and_app_labels_reach_the_admin() {
+    let source = r#"
+app settings {
+  title = "Publishing"
+}
+type Address {
+  city String @label("City")
+  zip String
+  @@label("Address")
+}
+model Author {
+  id Int @id
+  home Address @label("Home")
+  work Address
+  books Book[] @label("Published books")
+}
+model Book {
+  id Int @id
+  author_id Int
+  author Author @relation(fields: [author_id], references: [id]) @label("Written by")
+}
+"#;
+    let schema = Arc::new(dsl::check(common::compile(source, common::PG).unwrap()).unwrap().1);
+    let conn = database().await;
+    for use_overrides in [false, true] {
+        let mut config = json!({"resources": [
+            {"model": "Author", "inlines": [{"model": "Book"}]},
+            {"model": "Book"},
+        ]});
+        if use_overrides {
+            config["resources"][0]["list"] = json!({"labels": {"books": "Works", "home_city": "Hometown"}});
+            config["resources"][1]["list"] = json!({"labels": {"author_id": "Writer"}});
+        }
+        let site = Arc::new(Site::build(schema.clone(), &config.to_string()).unwrap());
+        let m = meta(&site, &conn).await;
+        let titles = |r: &Value, key: &str, field: &str| {
+            r[key].as_array().unwrap().iter().find(|c| c["label"] == field).unwrap()["title"].clone()
+        };
+        let author = resource(&m, "Author");
+        let book = resource(&m, "Book");
+        assert_eq!(m["nav"][0]["title"], "Publishing");
+        let expected = if use_overrides { "Hometown" } else { "Home › City" };
+        assert_eq!(titles(author, "columns", "home_city"), expected);
+        assert_eq!(titles(author, "fields", "home_city"), expected);
+        assert_eq!(titles(author, "fields", "work_city"), "Address › City");
+        assert_eq!(titles(author, "fields", "home_zip"), "Home zip");
+        assert_eq!(titles(book, "columns", "author_id"), if use_overrides { "Writer" } else { "Written by" });
+        assert_eq!(author["inlines"][0]["label"], if use_overrides { "Works" } else { "Published books" });
+    }
+}

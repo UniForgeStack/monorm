@@ -89,6 +89,13 @@ pub fn lower(ir: &mut SchemaIr) -> Result<(), String> {
             null_only: false,
         });
     }
+    for adapter in &contributions {
+        for model in ir.models_named_mut(&adapter.model) {
+            if let Some(field) = model.fields.iter_mut().find(|f| f.name == adapter.field) {
+                field.label.get_or_insert_with(|| "File".into());
+            }
+        }
+    }
     ir.behavior.field_adapters.extend(contributions);
     copy_adapters_to_views(ir)?;
     validate_field_adapters(ir)
@@ -107,7 +114,7 @@ mod tests {
     #[test]
     fn lowering_changes_only_its_declared_effects_once() {
         let effects = monorm::extension::pass_effects(&schema("json"), lower).unwrap();
-        assert_eq!(effects.into_iter().collect::<Vec<_>>(), ["behavior.field_adapters"]);
+        assert_eq!(effects.into_iter().collect::<Vec<_>>(), ["behavior.field_adapters", "behavior.storage", "models"]);
     }
     #[test]
     fn json_metadata_without_provider_configuration() {

@@ -95,4 +95,6 @@ async def test_a_link_has_no_picker_and_the_meta_names_it(world):
     tag = next(r for r in meta["resources"] if r["name"] == "main.GTag")
     assert tag["linked"] == [{"name": "target", "title": "Target", "many": False}]
     column = next(c for c in tag["fields"] if c["label"] == "target_id")
+    assert column["title"] == "Related record ID"
+    assert next(c["title"] for c in tag["fields"] if c["label"] == "target_type") == "Related model type"
     assert column["ref_by"] == {"column": "target_type", "targets": {"main_GPost": "main.GPost", "main_GPhoto": "main.GPhoto"}}

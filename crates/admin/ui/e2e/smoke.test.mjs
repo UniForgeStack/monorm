@@ -149,6 +149,7 @@ test("the shell: home, sidebar filter, theme toggle, keyboard focus, kit import 
   // The home page: a card for each group, and the card of the last audit rows (it can be empty here: the next tests make rows).
   await page.getByRole("heading", { name: "Admin", exact: true }).waitFor();
   await page.getByRole("heading", { name: "Users and access" }).waitFor();
+  await page.getByRole("heading", { name: "Publishing" }).waitFor();
   await page.getByRole("heading", { name: "Recent activity" }).waitFor();
   const countCard = page.getByTestId("count-cards").getByRole("link", { name: /^Book/ });
   assert.match(await countCard.innerText(), /^Book\s+\d+$/, "the count card of Book shows its exact SQLite row count with no mark");
@@ -158,6 +159,7 @@ test("the shell: home, sidebar filter, theme toggle, keyboard focus, kit import 
 
   // The sidebar: a group collapses, and the filter finds a resource and opens its group.
   const nav = page.getByRole("navigation", { name: "Resources" });
+  await nav.getByRole("button", { name: "Publishing" }).waitFor();
   const group = nav.getByRole("button", { name: /Users and access/ });
   assert.equal(await group.getAttribute("aria-expanded"), "true");
   await nav.getByRole("link", { name: "Role", exact: true }).waitFor();

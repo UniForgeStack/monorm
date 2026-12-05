@@ -48,6 +48,46 @@ fn guard_unmanaged_models(before: &SchemaIr, after: &mut SchemaIr, extension: &s
     Ok(())
 }
 
+/// Older extension libraries round-trip the IR without the display metadata added to newer contracts.
+fn preserve_display_labels(before: &SchemaIr, after: &mut SchemaIr) {
+    fn preserve(label: &mut Option<String>, previous: &Option<String>) {
+        if label.is_none() { label.clone_from(previous); }
+    }
+    for (key, title) in &before.app_titles {
+        after.app_titles.entry(key.clone()).or_insert_with(|| title.clone());
+    }
+    for previous in before.types.iter().filter(|t| t.label.is_some() || t.fields.iter().any(|f| f.display_label().is_some())) {
+        let Some(ty) = after.types.iter_mut().find(|t| t.name == previous.name && t.app == previous.app) else { continue };
+        preserve(&mut ty.label, &previous.label);
+        for prior in previous.fields.iter().filter(|f| f.display_label().is_some()) {
+            let Some(field) = ty.fields.iter_mut().find(|f| f.name == prior.name) else { continue };
+            preserve(&mut field.label, &prior.label);
+            if let (Some(leaf), Some(prior)) = (&mut field.leaf, &prior.leaf) {
+                preserve(&mut leaf.label, &prior.label);
+            }
+        }
+    }
+    fn has_label(field: &monorm::ir::FieldIr) -> bool {
+        field.label.is_some() || field.nested.as_ref().is_some_and(|n| n.label.is_some())
+    }
+    for previous in before.models.iter().filter(|m| m.label.is_some() || m.fields.iter().any(has_label) || m.relations.iter().any(|r| r.title.is_some())) {
+        let Some(model) = after.models.iter_mut().find(|m| m.name == previous.name && m.app == previous.app) else { continue };
+        preserve(&mut model.label, &previous.label);
+        for prior in previous.fields.iter().filter(|f| has_label(f)) {
+            let Some(field) = model.fields.iter_mut().find(|f| f.name == prior.name) else { continue };
+            preserve(&mut field.label, &prior.label);
+            if let (Some(nested), Some(prior)) = (&mut field.nested, &prior.nested) {
+                preserve(&mut nested.label, &prior.label);
+            }
+        }
+        for prior in previous.relations.iter().filter(|r| r.title.is_some()) {
+            if let Some(relation) = model.relations.iter_mut().find(|r| r.name == prior.name) {
+                preserve(&mut relation.title, &prior.title);
+            }
+        }
+    }
+}
+
 /// The file that describes an extension package, beside its library.
 pub const MANIFEST_FILE: &str = "monorm-extension.toml";
 
@@ -308,6 +348,7 @@ impl Plan {
                     let relations = conditioned_relations(ir);
                     let mut lowered = run.natives[owner].call(owner, &pass.id, ir)?;
                     guard_unmanaged_models(ir, &mut lowered, owner)?;
+                    preserve_display_labels(ir, &mut lowered);
                     *ir = lowered;
                     // A library built before contract 5.1 parses and writes its own `FieldIr`, which has no `generated`.
                     let kept = generated_fields(ir);
@@ -645,6 +686,37 @@ impl Drop for State {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_old_extension_round_trip_keeps_display_labels() {
+        let source = r#"
+app settings {
+  title = "Publishing"
+}
+type Address {
+  city String @label("City")
+  @@label("Postal address")
+}
+model Author {
+  id Int @id
+  address Address @label("Home")
+  books Book[] @label("Published books")
+}
+model Book {
+  id Int @id
+  author_id Int
+  author Author @relation(fields: [author_id], references: [id]) @label("Written by")
+}
+"#;
+        let plain = source.lines()
+            .filter(|line| !line.contains("@@label") && !line.contains("title ="))
+            .map(|line| line.split(" @label").next().unwrap())
+            .collect::<Vec<_>>().join("\n");
+        let before = crate::dsl::compile(source, None).unwrap();
+        let mut after = crate::dsl::compile(&plain, None).unwrap();
+        super::preserve_display_labels(&before, &mut after);
+        assert_eq!(serde_json::to_value(before).unwrap(), serde_json::to_value(after).unwrap());
+    }
+
     use super::*;
     use monorm::abi::TAG_INT;
     use std::sync::atomic::{AtomicUsize, Ordering};

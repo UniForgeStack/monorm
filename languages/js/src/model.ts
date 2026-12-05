@@ -863,6 +863,7 @@ export class Registry {
   private readonly enumValues = new Map<string, Readonly<Record<string, string | number>>>();
   private dialect: string | undefined;
   private readonly extra: Record<string, unknown[]> = {};
+  private appTitles: Record<string, string> | undefined;
   private behavior: Record<string, unknown> = {};
   private identities: unknown;
   private nativeSchema: NativeSchema | undefined;
@@ -1023,6 +1024,7 @@ export class Registry {
       throw new TypeError("schemas in one registry must target the same database");
     }
     this.dialect = dialect;
+    this.appTitles = detached(ir.app_titles as Record<string, string> | undefined);
     for (const key of ["extensions", "functions", "catalog", "partitions", "native_expression_slots"]) {
       const items = (ir[key] as unknown[] | undefined) ?? [];
       const known = (this.extra[key] ??= []);
@@ -1102,6 +1104,9 @@ export class Registry {
     if (this.types.size) {
       out.types = [...this.types.values()];
     }
+    if (this.appTitles !== undefined) {
+      out.app_titles = this.appTitles;
+    }
     return JSON.parse(JSON.stringify({ ...out, ...(this.dialect === undefined ? {} : { dialect: this.dialect }), ...this.extra, ...(this.identities === undefined ? {} : { identities: this.identities }), ...(Object.keys(this.behavior).length ? { behavior: this.behavior } : {}) })) as SchemaIR;
   }
 
@@ -1119,6 +1124,7 @@ export class Registry {
     for (const [k, v] of this.types) next.types.set(k, v);
     next.built = this.built;
     next.dialect = this.dialect;
+    next.appTitles = detached(this.appTitles);
     next.behavior = detached(this.behavior);
     next.packageDirs = this.packageDirs;
     next.staged = this.staged;
@@ -1139,6 +1145,7 @@ export class Registry {
     for (const [k, v] of next.types) this.types.set(k, v);
     this.built = next.built;
     this.dialect = next.dialect;
+    this.appTitles = detached(next.appTitles);
     this.behavior = detached(next.behavior);
     this.packageDirs = next.packageDirs;
     this.identities = detached(next.identities);

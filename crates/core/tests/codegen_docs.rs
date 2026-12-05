@@ -86,3 +86,36 @@ fn typescript_enums_carry_the_labels_as_jsdoc() {
     assert!(ts.contains("/**\n * Verdict\n *\n * How the match went.\n */\nexport const Grade = {\n  /**\n   * Fair play\n   */\n  fair: \"fair\",\n  foul: \"foul\",\n} as const;"), "{ts}");
     assert!(ts.contains("export const Rank = {\n  /**\n   * Low *\\/ rank\n   */\n  low: 1,\n  high: 300,\n} as const;"), "{ts}");
 }
+
+#[test]
+fn nested_types_and_relations_carry_display_labels() {
+    let ir = dsl::compile(r#"
+type Address {
+  city String @label("City name")
+  @@label("Postal address")
+}
+model Author {
+  id Int @id
+  address Address @label("Home address")
+  books Book[] @label("Published books")
+}
+model Book {
+  id Int @id
+  author_id Int
+  author Author @relation(fields: [author_id], references: [id]) @label("Written by")
+}
+"#, None).unwrap();
+    let schema = Schema::from_ir(ir.clone()).unwrap();
+    let stub = python::generate(&ir, &schema, "schema.prisma").unwrap().stub;
+    let ts = typescript::generate(&ir, &schema, "schema.prisma", "@ufstack/monorm").unwrap();
+    assert!(stub.contains("class Address(NestedValue):\n    \"\"\"Postal address\"\"\""));
+    assert!(stub.contains("def city(self) -> str:\n        \"\"\"City name\"\"\""));
+    assert!(stub.contains("address: f.Nested[Address, _AddressRef]\n    \"\"\"Home address\"\"\""));
+    assert!(stub.contains("books: f.HasMany[Book, _BookPath]\n    \"\"\"Published books\"\"\""));
+    assert!(stub.contains("author: f.BelongsTo[Author, _AuthorPath]\n    \"\"\"Written by\"\"\""));
+    assert!(ts.contains("Postal address\n */\nexport interface Address"));
+    assert!(ts.contains("City name\n   */\n  readonly city: string"));
+    assert!(ts.contains("Home address\n   */\n  readonly address: Address"));
+    assert!(ts.contains("Published books\n   */\n  readonly books: RelatedSet"));
+    assert!(ts.contains("Written by\n   */\n  readonly author: AuthorPath"));
+}

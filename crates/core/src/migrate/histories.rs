@@ -745,7 +745,7 @@ mod tests {
     }
 
     fn app(label: &str, entry: &str, package: Option<&str>, migrations: Option<&str>) -> AppUnit {
-        AppUnit { label: label.into(), package: package.map(str::to_owned), entry: PathBuf::from(entry), files: vec![], prefix: String::new(), managed: None, migrations: migrations.map(PathBuf::from) }
+        AppUnit { label: label.into(), title: None, package: package.map(str::to_owned), entry: PathBuf::from(entry), files: vec![], prefix: String::new(), managed: None, migrations: migrations.map(PathBuf::from) }
     }
 
     fn write(dir: &Path, name: &str, deps: &[&str]) {

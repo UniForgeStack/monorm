@@ -161,6 +161,8 @@ pub struct TypeIr {
     pub storage: NestedStorage,
     pub fields: Vec<TypeFieldIr>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub comment: Option<String>,
 }
 
@@ -181,6 +183,14 @@ pub struct TypeFieldIr {
     /// The old name of a nested-type subfield (`@renamed_from`); a scalar subfield keeps it in `leaf`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub renamed_from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub label: Option<String>,
+}
+
+impl TypeFieldIr {
+    pub fn display_label(&self) -> Option<&str> {
+        self.label.as_deref().or_else(|| self.leaf.as_ref()?.label.as_deref())
+    }
 }
 
 /// Where a lowered field sits in a nested value.
@@ -192,6 +202,9 @@ pub struct NestedIr {
     pub storage: NestedStorage,
     /// The model field the value belongs to.
     pub field: String,
+    /// The display label of the model field.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub label: Option<String>,
     /// Subfield names from the model field to this column; empty for a JSON field.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub path: Vec<String>,
@@ -223,6 +236,9 @@ pub struct SchemaIr {
     /// The table prefix of each app that has one (label to prefix). A pass reads it for a table that it names itself.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub app_prefixes: std::collections::BTreeMap<String, String>,
+    /// Human titles keyed by app identity.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub app_titles: std::collections::BTreeMap<String, String>,
     /// Database targeted by compilation. Older artifacts imply PostgreSQL.
     #[serde(default, skip_serializing_if = "crate::dialect::Dialect::is_postgres")]
     pub dialect: crate::dialect::Dialect,
@@ -948,6 +964,9 @@ pub struct RelationIr {
     /// join model yet, set together with `label`. A pass consumes it.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub join_label: Option<String>,
+    /// The human name supplied by the relation field's @label.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub title: Option<String>,
     /// The owner holds the key of a row that lives only while an owner points at it (schema contract 5.6).
     /// Only a to-one side with key fields sets it; the database deletes the target with its last owner.
     #[serde(skip_serializing_if = "crate::ir::is_false", default)]
@@ -996,7 +1015,7 @@ impl RelationIr {
     pub fn one(name: &str, target: &str, from: &str, to: &str) -> RelationIr {
         RelationIr {
             name: name.to_owned(), kind: RelKind::One, target: target.to_owned(), from: vec![from.to_owned()], to: vec![to.to_owned()],
-            foreign_key: false, on_delete: None, on_update: None, deferrable: None, fk_name: None, through: None, label: None, join_label: None, owns: false,
+            foreign_key: false, on_delete: None, on_update: None, deferrable: None, fk_name: None, through: None, label: None, join_label: None, title: None, owns: false,
             path: vec![], constraint: true, conditions: vec![], members: vec![],
         }
     }

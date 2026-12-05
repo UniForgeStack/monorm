@@ -1148,6 +1148,10 @@ pub fn merge_definition(mut context: SchemaIr, mut incoming: SchemaIr) -> Result
         if context.app_prefixes.get(&label).is_some_and(|known| known != &prefix) { return Err(format!("the app {label} has two table prefixes")); }
         context.app_prefixes.insert(label, prefix);
     }
+    for (app, title) in std::mem::take(&mut incoming.app_titles) {
+        if context.app_titles.get(&app).is_some_and(|known| known != &title) { return Err(format!("the app {app} has two titles")); }
+        context.app_titles.insert(app, title);
+    }
     append(&mut context.extensions, std::mem::take(&mut incoming.extensions))?;
     append(&mut context.functions, std::mem::take(&mut incoming.functions))?;
     append(&mut context.catalog, std::mem::take(&mut incoming.catalog))?;

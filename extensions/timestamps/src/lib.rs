@@ -7,7 +7,7 @@ const TRACKED: Tracked = Tracked { attribute: "timestamps.updated_at", field: "u
 
 /// Runs before the logical passes, so a proxy of the model copies the field too.
 pub fn add_fields(ir: &mut SchemaIr) -> Result<(), String> {
-    TRACKED.add_fields(ir, FieldIr { nullable: false, default_now: true, ..FieldIr::plain(TRACKED.field, ColType::DateTime) })
+    TRACKED.add_fields(ir, FieldIr { label: Some("Updated at".into()), nullable: false, default_now: true, ..FieldIr::plain(TRACKED.field, ColType::DateTime) })
 }
 
 const SQLITE_NOW: &str = "strftime('%Y-%m-%d %H:%M:%f','now')";

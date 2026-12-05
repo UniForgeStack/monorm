@@ -372,7 +372,11 @@ The same lines can carry `@comment("...")` and `@@comment("...")`.
 | Model name in the menu and the page title | `@@label`, then the model name made readable | The `@@comment` of the model shows under the title of the list page |
 
 `labels` of `admin.register(...)` still wins for one page.
-A foreign key column keeps its own `@label` over the name of its relation.
+A foreign-key column uses the relation's `@label` when supplied. Otherwise the column keeps its own `@label` over the relation name. A to-many relation label also supplies its inline title. To override it for a page, use the relation name as a key in `labels`.
+
+A nested field such as `address.city` displays as “Address › City” when both labels are set. The nested field's label comes from the model field's `@label` or its type's `@@label` by default. A subfield with a missing label keeps its usual title.
+
+`title` in an entry file's `app settings` gives the app a sidebar group for resources that have no explicit group. The group key is the app label. A generated history model uses the tracked model's label followed by “ history”. Extension fields may supply default titles, which a resource can override with `labels`.
 A column of a related model (`author.name`) has the readable path as its title; it shows the help text of its field.
 SQLite refuses `@comment`; `@label` works on every database.
 

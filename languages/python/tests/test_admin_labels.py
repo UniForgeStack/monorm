@@ -128,3 +128,69 @@ async def test_a_member_label_reaches_the_column_and_the_filter_by_name_and_by_s
     assert filters[0]["choice_titles"] == {"fair": "Fair play", "f": "Fair play"}
     assert filters[1]["choice_titles"] == {"low": "Low rank"}
     assert "choice_titles" not in filters[2]
+
+
+MORE_SOURCE = """
+app settings {
+  title = "Publishing"
+}
+type LbAddress {
+  city String @label("City")
+  zip String
+  @@label("Postal address")
+}
+model LbWriter {
+  id Int @id
+  home LbAddress @label("Home")
+  books LbBook[] @label("Published books")
+  @@label("Writer")
+  @@history.track
+  @@soft_delete.deleted_at
+  @@timestamps.updated_at
+  @@locking.version
+}
+model LbBook {
+  id Int @id
+  author_id Int
+  author LbWriter @relation(fields: [author_id], references: [id]) @label("Written by")
+  tenant_id Int
+  cover Json? @storage.file(storage: "covers")
+  @@scope.by(tenant: tenant_id)
+}
+"""
+
+
+async def test_nested_relation_app_and_extension_labels_reach_the_admin():
+    registry = monorm.Registry()
+    models = monorm.loads(MORE_SOURCE, database={"provider": "sqlite"}, registry=registry)
+    assert registry.ir()["app_titles"] == {"main": "Publishing"}
+    db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
+    try:
+        for override in (False, True):
+            site = admin.Admin(registry)
+            site.register(models["LbWriter"], {
+                "inlines": [admin.inline(models["LbBook"])],
+                "list": {"labels": {"books": "Works", "deleted_at": "Archived at"} if override else {}},
+            })
+            site.register(models["LbBook"], {"list": {"labels": {"author_id": "Writer"} if override else {}}})
+            site.register(models["LbWriterEvent"], {})
+            client = site.test_client(db, user={"key": 1, "is_superuser": True})
+            body = (await client.get("/admin/api/resources")).json()
+            assert body["nav"][0]["title"] == "Publishing"
+            r = {item["name"].split(".")[-1]: item for item in body["resources"]}
+            writer, book = r["LbWriter"], r["LbBook"]
+            columns = {c["label"]: c["title"] for c in writer["columns"]}
+            fields = {c["label"]: c["title"] for c in writer["fields"]}
+            assert columns["home_city"] == fields["home_city"] == "Home › City"
+            assert fields["home_zip"] == "Home zip"
+            assert columns["deleted_at"] == ("Archived at" if override else "Deleted at")
+            assert columns["updated_at"] == "Updated at"
+            assert columns["version"] == "Version"
+            assert writer["inlines"][0]["label"] == ("Works" if override else "Published books")
+            book_fields = {c["label"]: c["title"] for c in book["fields"]}
+            assert book_fields["author_id"] == ("Writer" if override else "Written by")
+            assert book_fields["tenant_id"] == "Scope (tenant)"
+            assert book_fields["cover"] == "File"
+            assert r["LbWriterEvent"]["title"] == "Writer history"
+    finally:
+        await db.close()

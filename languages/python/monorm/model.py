@@ -227,7 +227,7 @@ class ModelMeta:
         return f"<ModelMeta {self.name} table={self.table!r}>"
 
 
-_SETTING_KEYS = ("exempt_roles", "bypass_roles", "scope_settings", "hard_delete_setting")
+_SETTING_KEYS = ("exempt_roles", "bypass_roles", "scope_settings", "hard_delete_setting", "app_titles")
 
 # Identities of the models that an app module defined: `scope()` needs the config that such a module embeds.
 _loaded: list[str] = []

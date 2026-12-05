@@ -154,8 +154,16 @@ fn sub_optional(ir: &SchemaIr, sf: &TypeFieldIr) -> bool {
 fn write_type(body: &mut String, ir: &SchemaIr, t: &TypeIr) {
     let name = &t.name;
     writeln!(body, "{}\n", section(name)).unwrap();
-    writeln!(body, "/** Immutable `{name}` value, compared with `equals()`. */\nexport interface {name} {{").unwrap();
+    let summary = format!("Immutable `{name}` value, compared with `equals()`.");
+    if let Some(doc) = js_doc(t.label.as_deref(), t.comment.as_deref(), "") {
+        let doc = doc.replacen("/**\n", &format!("/**\n * {summary}\n *\n"), 1);
+        writeln!(body, "{doc}").unwrap();
+    } else {
+        writeln!(body, "/** {summary} */").unwrap();
+    }
+    writeln!(body, "export interface {name} {{").unwrap();
     for sf in &t.fields {
+        if let Some(doc) = js_doc(sf.display_label(), None, "  ") { writeln!(body, "{doc}").unwrap(); }
         writeln!(body, "  readonly {}: {};", sf.name, sub_value(sf)).unwrap();
     }
     writeln!(body, "  equals(other: unknown): boolean;\n  toJSON(): Record<string, unknown>;\n}}\n").unwrap();
@@ -471,6 +479,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
             writeln!(body, "  readonly {}{}: {};", camel(&f.name), if optional { "?" } else { "" }, field_type(m, f)).unwrap();
         }
         for g in &groups {
+            if let Some(doc) = js_doc(g.label, None, "  ") { writeln!(body, "{doc}").unwrap(); }
             writeln!(body, "  readonly {}: {};", camel(g.name), or_null(g.ty.to_owned(), g.nullable)).unwrap();
         }
         writeln!(body, "}}\n").unwrap();
@@ -495,7 +504,8 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
                 writeln!(body, "  {}", monorm::extension::expand_adapter_template(member, "typescript", &m.fields()[a.position].name)).unwrap();
             }
         }
-        for r in m.ir.relations.iter().filter(|r| r.path.is_empty()) {
+        for r in m.ir.relations.iter().filter(|r| r.path.is_empty() && (r.kind == RelKind::Many || !r.members.is_empty())) {
+            if let Some(doc) = js_doc(r.title.as_deref(), None, "  ") { writeln!(body, "{doc}").unwrap(); }
             if !r.members.is_empty() {
                 let targets = r.members.iter().map(|member| member.target.as_str()).collect::<Vec<_>>().join(" | ");
                 let prop = camel(&r.name);
@@ -674,6 +684,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
             writeln!(body, "  readonly {}: {}Ref<S, H, O, {}, {x}>;", camel(g.name), g.ty, quote(&camel(g.name))).unwrap();
         }
         for r in &m.ir.relations {
+            if let Some(doc) = js_doc(r.title.as_deref(), None, "  ") { writeln!(body, "{doc}").unwrap(); }
             if !r.members.is_empty() {
                 let specs = r.members.iter().map(|member| format!("{}Spec", member.target)).collect::<Vec<_>>().join(" | ");
                 let relation = quote(&camel(&r.name));

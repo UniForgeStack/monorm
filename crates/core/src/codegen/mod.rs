@@ -20,6 +20,7 @@ pub(super) struct Group<'a> {
     pub(super) name: &'a str,
     pub(super) ty: &'a str,
     pub(super) nullable: bool,
+    pub(super) label: Option<&'a str>,
 }
 
 #[cfg(any(feature = "generate-python", feature = "generate-typescript"))]
@@ -32,7 +33,7 @@ pub(super) fn groups<'a>(m: &'a Model) -> Vec<Group<'a>> {
             continue;
         }
         let nullable = if n.storage == NestedStorage::Json { f.nullable } else { !n.root_required };
-        out.push(Group { name: &n.field, ty: &n.ty, nullable });
+        out.push(Group { name: &n.field, ty: &n.ty, nullable, label: n.label.as_deref() });
     }
     out
 }

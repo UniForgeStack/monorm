@@ -55,7 +55,7 @@ pub(super) fn declare(items: &[Item], models: &HashMap<&str, &ModelDecl>, ctx: &
     let mut out: Vec<TypeIr> = vec![];
     for t in &decls {
         let what = format!("type {}", t.name);
-        let (mut storage, mut comment) = (NestedStorage::Columns, None);
+        let (mut storage, mut comment, mut label) = (NestedStorage::Columns, None, None);
         for a in &t.blocks {
             let one = match a.args.positional.as_slice() {
                 [(p, v)] if a.args.named.is_empty() => Some((*p, v)),
@@ -66,7 +66,12 @@ pub(super) fn declare(items: &[Item], models: &HashMap<&str, &ModelDecl>, ctx: &
                 ("storage", None) => return err(a.pos, format!("{what}: @@storage takes columns or json")),
                 ("comment", Some((_, Value::Str(s)))) => comment = Some(s.clone()),
                 ("comment", _) => return err(a.pos, format!("{what}: @@comment(\"...\") takes one string")),
-                (o, _) => return err(a.pos, format!("{what}: unknown attribute @@{o}; a type takes @@storage and @@comment")),
+                ("label", Some((_, Value::Str(s)))) => {
+                    if label.is_some() { return err(a.pos, format!("{what}: @@label is given twice")); }
+                    label = Some(super::label_text(s.clone(), a.pos, &what, "@@label")?);
+                }
+                ("label", _) => return err(a.pos, format!("{what}: @@label takes one string")),
+                (o, _) => return err(a.pos, format!("{what}: unknown attribute @@{o}; a type takes @@storage, @@comment and @@label")),
             }
         }
         let mut seen = HashSet::new();
@@ -81,18 +86,20 @@ pub(super) fn declare(items: &[Item], models: &HashMap<&str, &ModelDecl>, ctx: &
                 if !args.positional.is_empty() || !args.named.is_empty() {
                     return err(args.pos, format!("{what}: {name} takes no arguments"));
                 }
+                let label = super::member_label(member, &what)?;
                 let (mut map, mut renamed_from) = (None, None);
                 for a in &member.attrs {
                     match (a.name.as_str(), a.args.positional.as_slice()) {
+                        ("label", _) => {}
                         ("map", [(_, Value::Str(s))]) if a.args.named.is_empty() => map = Some(s.clone()),
                         ("map", _) => return err(a.pos, format!("{what}: @map(\"...\") takes one string")),
                         ("renamed_from", [(_, Value::Str(s))]) if a.args.named.is_empty() => renamed_from = Some(s.clone()),
                         ("renamed_from", _) => return err(a.pos, format!("{what}: @renamed_from(\"...\") takes one string")),
-                        _ => return err(a.pos, format!("{what}: a nested type takes only @map and @renamed_from; put @@storage on {name}")),
+                        _ => return err(a.pos, format!("{what}: a nested type takes only @map, @renamed_from and @label; put @@storage on {name}")),
                     }
                 }
                 ctx.members.insert((t.identity(), member.name.clone()), TypeMember { pos: member.pos, map, renamed_from: renamed_from.clone() });
-                fields.push(TypeFieldIr { name: member.name.clone(), nullable: *optional, list: *list, type_name: Some(name.clone()), leaf: None, renamed_from });
+                fields.push(TypeFieldIr { name: member.name.clone(), nullable: *optional, list: *list, type_name: Some(name.clone()), leaf: None, renamed_from, label });
                 continue;
             }
             ctx.members.insert((t.identity(), member.name.clone()), TypeMember { pos: member.pos, map: None, renamed_from: None });
@@ -112,9 +119,9 @@ pub(super) fn declare(items: &[Item], models: &HashMap<&str, &ModelDecl>, ctx: &
             if leaf.auto_increment {
                 return err(member.pos, format!("{what}: a type holds no @default(autoincrement())"));
             }
-            fields.push(TypeFieldIr { name: member.name.clone(), nullable: *optional, list: *list, type_name: None, leaf: Some(leaf), renamed_from: None });
+            fields.push(TypeFieldIr { name: member.name.clone(), nullable: *optional, list: *list, type_name: None, leaf: Some(leaf), renamed_from: None, label: None });
         }
-        out.push(TypeIr { name: t.name.clone(), app: t.app.clone(), storage, fields, comment });
+        out.push(TypeIr { name: t.name.clone(), app: t.app.clone(), storage, fields, comment, label });
     }
     let out_identities: Vec<String> = out.iter().map(|t| t.identity()).collect();
     for (t, identity) in out.iter().zip(&out_identities) {
@@ -183,6 +190,7 @@ pub(super) fn expand(m: &ModelDecl, member: &Member, items: &[Item], ctx: &Ctx<'
     if !member.ty.args.positional.is_empty() || !member.ty.args.named.is_empty() {
         return err(member.ty.args.pos, format!("{what}: {} takes no arguments", ty.name));
     }
+    let label = super::member_label(member, &what)?.or_else(|| ty.label.clone());
     let mut storage = ty.storage;
     let mut prefix = None;
     let mut renamed_from = None;
@@ -194,9 +202,9 @@ pub(super) fn expand(m: &ModelDecl, member: &Member, items: &[Item], ctx: &Ctx<'
             };
             continue;
         }
-        if a.name == "deprecated" { continue; } // checked by `model_fields`
+        if matches!(a.name.as_str(), "label" | "deprecated") { continue; }
         if a.name != "storage" {
-            return err(a.pos, format!("{what}: a field of a nested type takes @storage(columns | json), @renamed_from and @deprecated, not @{}", a.name));
+            return err(a.pos, format!("{what}: a field of a nested type takes @storage(columns | json), @renamed_from, @deprecated and @label, not @{}", a.name));
         }
         let mut n = Named::new(format!("{what}: @storage"), &a.args);
         storage = match a.args.positional.as_slice() {
@@ -217,13 +225,14 @@ pub(super) fn expand(m: &ModelDecl, member: &Member, items: &[Item], ctx: &Ctx<'
         let mut f = FieldIr::plain(&member.name, ColType::Json);
         f.nullable = optional;
         f.renamed_from = renamed_from;
-        f.nested = Some(NestedIr { ty: ty.identity(), storage, field: member.name.clone(), path: vec![], list: member.ty.list, under_null: false, root_required: false, present_with: vec![] });
+        f.label = label.clone();
+        f.nested = Some(NestedIr { ty: ty.identity(), storage, field: member.name.clone(), label, path: vec![], list: member.ty.list, under_null: false, root_required: false, present_with: vec![] });
         return Ok(Expansion { fields: vec![f], checks: vec![], paths });
     }
     if member.ty.list {
         return err(member.pos, format!("{what}: a list of {} needs @storage(json); columns storage holds no list of a type", ty.name));
     }
-    let mut cx = Columns { ctx, items, what: &what, pos: member.pos, field: &member.name, ty: &identity, prefix, old_field: renamed_from, old: vec![], root_required: !optional, out: Expansion { fields: vec![], checks: vec![], paths }, claimed: vec![] };
+    let mut cx = Columns { ctx, items, what: &what, pos: member.pos, field: &member.name, ty: &identity, label, prefix, old_field: renamed_from, old: vec![], root_required: !optional, out: Expansion { fields: vec![], checks: vec![], paths }, claimed: vec![] };
     cx.level(ty, &mut vec![], &mut vec![], false, optional, member.pos)?;
     Ok(cx.out)
 }
@@ -276,6 +285,7 @@ struct Columns<'a> {
     pos: Pos,
     field: &'a str,
     ty: &'a str,
+    label: Option<String>,
     prefix: Option<String>,
     /// The old model field name (`@renamed_from`): its columns had the default joined names.
     old_field: Option<String>,
@@ -360,7 +370,7 @@ impl Columns<'_> {
                         }
                         l.check = Some(c.replace("{}", &ident(&l.column)));
                     }
-                    l.nested = Some(NestedIr { ty: self.ty.to_owned(), storage: NestedStorage::Columns, field: self.field.to_owned(), path: names.clone(), list: false, under_null, root_required: self.root_required, present_with: vec![] });
+                    l.nested = Some(NestedIr { ty: self.ty.to_owned(), storage: NestedStorage::Columns, field: self.field.to_owned(), label: self.label.clone(), path: names.clone(), list: false, under_null, root_required: self.root_required, present_with: vec![] });
                     self.out.paths.insert(dotted, PathTarget::Column(l.name.clone()));
                     self.out.fields.push(l);
                 }

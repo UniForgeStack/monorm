@@ -200,6 +200,13 @@ pub fn prepare(ir: &mut SchemaIr) -> Result<(), String> {
             scoped.push(ScopedField { source: SOURCE.into(), model: d.model.clone(), field, key });
         }
     }
+    for scoped in &scoped {
+        for model in ir.models_named_mut(&scoped.model) {
+            if let Some(field) = model.fields.iter_mut().find(|f| f.name == scoped.field) {
+                field.label.get_or_insert_with(|| format!("Scope ({})", scoped.key));
+            }
+        }
+    }
     ir.behavior.read_defaults.extend(read_defaults);
     ir.behavior.scoped_fields.extend(scoped);
     if ir.dialect != Dialect::Postgres { return Ok(()); }

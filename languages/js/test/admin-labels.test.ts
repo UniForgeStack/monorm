@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Admin } from "../src/admin.js";
+import { Admin, inline } from "../src/admin.js";
 import { connect, loads, Registry } from "../src/index.js";
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
@@ -134,3 +134,71 @@ test("a member label reaches the column and the filter by name and by stored val
   assert.deepEqual(match.filters[1].choice_titles, { low: "Low rank" });
   assert.equal("choice_titles" in match.filters[2], false);
 }, t));
+
+const MORE_SOURCE = `
+app settings {
+  title = "Publishing"
+}
+type LbAddress {
+  city String @label("City")
+  zip String
+  @@label("Postal address")
+}
+model LbWriter {
+  id Int @id
+  home LbAddress @label("Home")
+  books LbBook[] @label("Published books")
+  @@label("Writer")
+  @@history.track
+  @@soft_delete.deleted_at
+  @@timestamps.updated_at
+  @@locking.version
+}
+model LbBook {
+  id Int @id
+  author_id Int
+  author LbWriter @relation(fields: [author_id], references: [id]) @label("Written by")
+  tenant_id Int
+  cover Json? @storage.file(storage: "covers")
+  @@scope.by(tenant: tenant_id)
+}
+`;
+
+test("nested, relation, app and extension labels reach the admin", async () => {
+  const registry = new Registry();
+  const models = loads(MORE_SOURCE, { database: { provider: "sqlite" }, registry }) as Record<string, Loose>;
+  assert.deepEqual(registry.ir().app_titles, { "": "Publishing" });
+  const db = await connect("sqlite://:memory:", { registry, default: false });
+  try {
+    for (const override of [false, true]) {
+      const site = new Admin(registry);
+      site.register(models["LbWriter"], {
+        inlines: [inline(models["LbBook"])],
+        list: { labels: override ? { books: "Works", deleted_at: "Archived at" } : {} },
+      } as any);
+      site.register(models["LbBook"], { list: { labels: override ? { author_id: "Writer" } : {} } } as any);
+      site.register(models["LbWriterEvent"], {});
+      const client = site.testClient(db, { user: { key: 1, is_superuser: true } });
+      const body = (await client.get("/admin/api/resources")).json();
+      assert.equal(body.nav[0].title, "Publishing");
+      const r = Object.fromEntries(body.resources.map((item: any) => [item.name.split(".").pop(), item]));
+      const writer = r["LbWriter"], book = r["LbBook"];
+      const titles = (fields: any[]) => Object.fromEntries(fields.map((c) => [c.label, c.title]));
+      const columns = titles(writer.columns), fields = titles(writer.fields);
+      assert.equal(columns["home_city"], "Home › City");
+      assert.equal(fields["home_city"], "Home › City");
+      assert.equal(fields["home_zip"], "Home zip");
+      assert.equal(columns["deleted_at"], override ? "Archived at" : "Deleted at");
+      assert.equal(columns["updated_at"], "Updated at");
+      assert.equal(columns["version"], "Version");
+      assert.equal(writer.inlines[0].label, override ? "Works" : "Published books");
+      const bookFields = titles(book.fields);
+      assert.equal(bookFields["author_id"], override ? "Writer" : "Written by");
+      assert.equal(bookFields["tenant_id"], "Scope (tenant)");
+      assert.equal(bookFields["cover"], "File");
+      assert.equal(r["LbWriterEvent"].title, "Writer history");
+    }
+  } finally {
+    await db.close();
+  }
+});

@@ -21,11 +21,11 @@ export function Home({ site, zone }: { site: api.Site | undefined; zone: Zone })
       <CountCards site={site} />
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         {site.nav.map((g) => (
-          <Card key={g.group ?? ""}>
+          <Card key={g.group === null ? "ungrouped" : `group:${g.group}`}>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <FolderOpen className="size-4 text-muted-foreground" aria-hidden />
-                {g.group ?? "Resources"}
+                {g.title ?? g.group ?? "Resources"}
               </CardTitle>
               <CardDescription>{g.resources.length === 1 ? "1 resource" : `${g.resources.length} resources`}</CardDescription>
             </CardHeader>

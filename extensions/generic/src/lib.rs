@@ -128,6 +128,7 @@ fn field_form(ir: &mut SchemaIr, d: &Declaration, targets: &[String]) -> Result<
                 FieldIr::key_like(field, &keys[0])
             };
             f.nullable = nullable;
+            f.label = Some(if *argument == "type" { "Related model type" } else { "Related record ID" }.into());
             fields.push(f);
         }
         model.fields.splice(at..at, fields);

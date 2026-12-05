@@ -188,7 +188,9 @@ END;
 A model's table is the model name in lower case, or `@@map("name")`.
 `@@comment("...")` and `@@renamed_from("old_table")` set its comment and previous name.
 `@@label("Name")` sets a short human name for the admin (the model name in the menu and the page title); it changes no table.
-`generate` writes `@@label` and `@@comment` as the docstring of the class in `models.pyi` and as the JSDoc of the interface in TypeScript; `@label` and `@comment` do the same for each field.
+`generate` writes `@@label` and `@@comment` as the docstring of the class in `models.pyi` and as the JSDoc of the interface in TypeScript. Field labels and comments also appear in the generated documentation.
+
+Nested `type` blocks accept `@@label` and their fields accept `@label`. A model field that uses the type takes the type label by default and can set its own `@label`. For a stored subfield with both labels, the admin joins them as “Address › City”. Relation fields accept `@label` for the foreign-key title or the inline title. These labels become generated documentation and have no effect on SQL or migrations.
 
 ### Unmanaged models
 

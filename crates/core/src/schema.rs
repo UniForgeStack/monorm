@@ -180,6 +180,7 @@ pub struct Schema {
     pub enums: Vec<EnumIr>,
     /// Nested types (`type` blocks), for the shape of a `json` field.
     pub types: Vec<crate::ir::TypeIr>,
+    pub app_titles: std::collections::BTreeMap<String, String>,
     pub identities: Option<crate::identity::IdentityManifest>,
     pub extensions: Vec<ExtensionIr>,
     pub functions: Vec<FunctionIr>,
@@ -589,6 +590,7 @@ impl Schema {
             models,
             enums,
             types,
+            app_titles: ir.app_titles,
             identities: ir.identities,
             extensions: ir.extensions,
             functions: ir.functions,

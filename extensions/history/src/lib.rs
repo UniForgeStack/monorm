@@ -368,7 +368,8 @@ fn parse(ir: &SchemaIr, d: &monorm::extension::Declaration) -> Result<(Tracker, 
     let mut tracker = Tracker { event_model: model_name, event_table, root_model: root.identity(), root_table: root.table.clone(), kinds, row, label, when, full, key, fields: tracked, scope, trigger_suffix, event_sql: String::new(), backfill_sql: String::new(), restore_sql: restore_sql(ir.dialect) };
     tracker.event_sql = manual_sql(ir.dialect, &ir.scope_settings, &tracker);
     tracker.backfill_sql = backfill_sql(ir.dialect, &ir.scope_settings, &tracker);
-    let model = event_model(&tracker, root).map_err(|e| fail(d, e))?;
+    let mut model = event_model(&tracker, root).map_err(|e| fail(d, e))?;
+    model.label = declared.label.as_ref().map(|label| format!("{label} history"));
     Ok((tracker, model))
 }
 

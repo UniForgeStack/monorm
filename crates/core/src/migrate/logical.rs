@@ -124,13 +124,17 @@ fn storage_residue(ir: &SchemaIr) -> Result<Option<Value>, String> {
     }
     let sorted = |models: &[crate::ir::ModelIr]| -> Result<Vec<Value>, String> {
         let mut list = models.iter().map(|m| serde_json::to_value(m).map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>()?;
+        for model in list.iter_mut().filter_map(Value::as_object_mut) { drop_model_display(model); }
         sort_by_name(&mut list);
         Ok(list)
     };
     if sorted(&plain)? == sorted(&storage.models)? { return Ok(None); }
     let mut value = serde_json::to_value(storage).map_err(|e| e.to_string())?;
     for model in value.get_mut("models").and_then(Value::as_array_mut).into_iter().flatten() {
-        if let Some(m) = model.as_object_mut() { for key in MODEL_DROPPED { m.remove(key); } }
+        if let Some(m) = model.as_object_mut() {
+            drop_model_display(m);
+            for key in MODEL_DROPPED { m.remove(key); }
+        }
     }
     Ok(Some(value))
 }
@@ -176,6 +180,39 @@ fn restore_hidden(ir: &SchemaIr) -> Option<SchemaIr> {
     out
 }
 
+/// Display labels are absent from migration state, including copies of model fields in storage and types.
+fn drop_field_display(field: &mut Map<String, Value>) {
+    field.remove("label");
+    if let Some(nested) = field.get_mut("nested").and_then(Value::as_object_mut) { nested.remove("label"); }
+}
+
+fn drop_relation_display(relation: &mut Map<String, Value>) {
+    relation.remove("title");
+    for member in relation.get_mut("members").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        drop_relation_display(member);
+    }
+}
+
+fn drop_model_display(model: &mut Map<String, Value>) {
+    model.remove("label");
+    for field in model.get_mut("fields").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        drop_field_display(field);
+    }
+    for relation in model.get_mut("relations").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        drop_relation_display(relation);
+    }
+}
+
+fn drop_type_display(types: &mut Value) {
+    for ty in types.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+        ty.remove("label");
+        for field in ty.get_mut("fields").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+            field.remove("label");
+            if let Some(leaf) = field.get_mut("leaf").and_then(Value::as_object_mut) { drop_field_display(leaf); }
+        }
+    }
+}
+
 /// The state of a logical IR.
 pub fn normalize(ir: &SchemaIr) -> Result<State, String> {
     let restored = restore_hidden(ir);
@@ -185,6 +222,7 @@ pub fn normalize(ir: &SchemaIr) -> Result<State, String> {
     let mut models = take_list(&mut top, "models");
     for model in &mut models {
         let Some(m) = model.as_object_mut() else { continue };
+        drop_model_display(m);
         for key in MODEL_DROPPED { m.remove(key); }
         // The state names a model by its identity, and the app is part of it. The table has no prefix: the lowering adds it.
         let app = m.remove("app").and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
@@ -202,7 +240,7 @@ pub fn normalize(ir: &SchemaIr) -> Result<State, String> {
             for item in m.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
                 if let Some(o) = item.as_object_mut() {
                     o.remove("renamed_from");
-                    o.remove("label");
+                    if key == "relations" { o.remove("label"); }
                 }
             }
         }
@@ -225,9 +263,17 @@ pub fn normalize(ir: &SchemaIr) -> Result<State, String> {
     let identities = top.remove("identities").filter(|v| !v.is_null());
     let mut residue = BTreeMap::new();
     for key in ["types", "catalog"] {
-        if let Some(v) = top.remove(key) { if !empty(&v) { residue.insert(key.to_owned(), v); } }
+        if let Some(mut v) = top.remove(key).filter(|v| !empty(v)) {
+            if key == "types" { drop_type_display(&mut v); }
+            residue.insert(key.to_owned(), v);
+        }
     }
-    if let Some(Value::Array(list)) = top.remove(PARTITIONS) { residue.extend(split_partitions(&list)); }
+    if let Some(Value::Array(mut list)) = top.remove(PARTITIONS) {
+        for partition in &mut list {
+            if let Some(model) = partition.get_mut("objects").and_then(Value::as_object_mut) { drop_model_display(model); }
+        }
+        residue.extend(split_partitions(&list));
+    }
     let mut attributes = vec![];
     if let Some(Value::Object(mut behavior)) = top.remove("behavior") {
         if let Some(Value::Array(list)) = behavior.remove("declarations") {
@@ -678,7 +724,12 @@ pub fn apply(state: &mut State, op: &LOp) {
             if let Some(Value::Array(list)) = value { state.residue.extend(split_partitions(list)); }
         }
         LOp::SetExtensionState { key, value } => match value {
-            Some(v) => { state.residue.insert(key.clone(), v.clone()); }
+            Some(v) => {
+                let mut v = v.clone();
+                // Older migrations may have retained a display label on a nested leaf.
+                if key == "types" { drop_type_display(&mut v); }
+                state.residue.insert(key.clone(), v);
+            }
             None => { state.residue.remove(key); }
         },
     }

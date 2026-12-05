@@ -102,3 +102,31 @@ def test_generated_enums_carry_label_and_comment_as_docstrings(tmp_path):
 
     assert member_docs(classes["Grade"]) == {"fair": "Fair play"}
     assert member_docs(classes["Rank"]) == {"low": "Low */ rank"}
+
+
+def test_generated_nested_types_and_relations_carry_labels(tmp_path):
+    schema = tmp_path / "schema.prisma"
+    schema.write_text("""
+type Address {
+  city String @label("City name")
+  @@label("Postal address")
+}
+model Author {
+  id Int @id
+  home Address @label("Home address")
+  books Book[] @label("Published books")
+}
+model Book {
+  id Int @id
+  author_id Int
+  author Author @relation(fields: [author_id], references: [id]) @label("Written by")
+}
+""")
+    _, stub = _native.generate_python(str(schema))
+    classes = {n.name: n for n in ast.parse(stub).body if isinstance(n, ast.ClassDef)}
+    address = classes["Address"]
+    assert ast.get_docstring(address) == "Postal address"
+    assert ast.get_docstring(next(n for n in address.body if isinstance(n, ast.FunctionDef) and n.name == "city")) == "City name"
+    assert 'home: f.Nested[Address, _AddressRef]\n    """Home address"""' in stub
+    assert 'books: f.HasMany[Book, _BookPath]\n    """Published books"""' in stub
+    assert 'author: f.BelongsTo[Author, _AuthorPath]\n    """Written by"""' in stub

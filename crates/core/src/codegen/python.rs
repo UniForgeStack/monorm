@@ -164,8 +164,15 @@ fn write_type(body: &mut String, ir: &SchemaIr, t: &TypeIr) {
     let name = &t.name;
     writeln!(body, "{}\n", section(name)).unwrap();
     writeln!(body, "class {name}(NestedValue):").unwrap();
+    if let Some(doc) = py_doc(t.label.as_deref(), t.comment.as_deref(), "    ") {
+        writeln!(body, "{doc}").unwrap();
+    }
     for sf in &t.fields {
-        writeln!(body, "    @property\n    def {}(self) -> {}: ...", sf.name, sub_value(sf)).unwrap();
+        let doc = py_doc(sf.display_label(), None, "        ");
+        writeln!(body, "    @property\n    def {}(self) -> {}:{}", sf.name, sub_value(sf), if doc.is_some() { "" } else { " ..." }).unwrap();
+        if let Some(doc) = doc {
+            writeln!(body, "{doc}\n        ...").unwrap();
+        }
     }
     let mut params: Vec<String> = vec![];
     for sf in &t.fields {
@@ -479,6 +486,7 @@ pub(super) fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, optio
         }
         for g in &groups {
             writeln!(body, "    {}: f.Nested[{}, _{}Ref]", g.name, or_none(g.ty.to_owned(), g.nullable), g.ty).unwrap();
+            if let Some(doc) = py_doc(g.label, None, "    ") { writeln!(body, "{doc}").unwrap(); }
         }
         if !m.ir.relations.is_empty() {
             body.push('\n');
@@ -487,6 +495,7 @@ pub(super) fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, optio
             if !r.members.is_empty() {
                 let targets = r.members.iter().map(|member| member.target.as_str()).collect::<Vec<_>>().join(" | ");
                 writeln!(body, "    {}: f.UnionRelation[{targets}, _{name}_{}_Path]", r.name, r.name).unwrap();
+                if let Some(doc) = py_doc(r.title.as_deref(), None, "    ") { writeln!(body, "{doc}").unwrap(); }
                 continue;
             }
             match r.kind {
@@ -510,6 +519,7 @@ pub(super) fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, optio
                     writeln!(body, "    {}: f.BelongsTo[{t}, _{}Path]", r.name, r.target).unwrap();
                 }
             }
+            if let Some(doc) = py_doc(r.title.as_deref(), None, "    ") { writeln!(body, "{doc}").unwrap(); }
         }
         let objects = if !exts.is_empty() || query_sets.contains_key(name.as_str()) { format!("_{name}Objects") } else { format!("{name}QuerySet") };
         writeln!(body, "\n    objects: ClassVar[{objects}]").unwrap();

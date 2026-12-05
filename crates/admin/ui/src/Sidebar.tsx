@@ -16,12 +16,13 @@ export function Sidebar({ site, open, current, home, onNavigate, header, footer 
   const title = (n: string) => byName.get(n)?.title ?? n;
   const needle = filter.trim().toLowerCase();
   const groups = site.nav
-    .map((g) => ({ group: g.group, icon: g.icon, names: g.resources.filter((n) => !needle || title(n).toLowerCase().includes(needle) || n.toLowerCase().includes(needle)) }))
+    .map((g) => ({ group: g.group, title: g.title, icon: g.icon, names: g.resources.filter((n) => !needle || title(n).toLowerCase().includes(needle) || n.toLowerCase().includes(needle)) }))
     .filter((g) => g.names.length > 0);
   // The group of the page that opens is shown once; after that the user's choice holds. The sidebar stays mounted when it is hidden, so the filter and this state stay.
   useEffect(() => {
     const own = current === null ? undefined : site.nav.find((g) => g.resources.includes(current));
-    if (own) setShut((s) => (s.has(own.group ?? "") ? new Set([...s].filter((k) => k !== (own.group ?? ""))) : s));
+    const group = own?.group;
+    if (group != null) setShut((s) => (s.has(group) ? new Set([...s].filter((k) => k !== group)) : s));
   }, [current, site]);
   const flip = (key: string) => setShut((s) => (s.has(key) ? new Set([...s].filter((k) => k !== key)) : new Set([...s, key])));
   return (
@@ -42,15 +43,15 @@ export function Sidebar({ site, open, current, home, onNavigate, header, footer 
           </Link>
           {groups.map((g) => {
             const key = g.group ?? "";
-            const expanded = !!needle || !shut.has(key);
+            const expanded = g.group === null || !!needle || !shut.has(key);
             const Icon = expanded ? ChevronDown : ChevronRight;
             return (
-              <div key={key} className="mb-2">
-                {g.group && (
+              <div key={g.group === null ? "ungrouped" : `group:${key}`} className="mb-2">
+                {g.group !== null && (
                   <button type="button" onClick={() => flip(key)} aria-expanded={expanded} className="flex w-full items-center gap-1 rounded-md px-2 py-1.5 text-left text-xs font-semibold tracking-wide text-muted-foreground uppercase hover:text-foreground">
                     <Icon className="size-3.5" aria-hidden />
                     {(g.icon || g.group === USERS_AND_ACCESS) && <NavIcon name={g.icon} fallback={Users} className="size-3.5" />}
-                    {g.group}
+                    {g.title ?? g.group}
                   </button>
                 )}
                 {expanded && (

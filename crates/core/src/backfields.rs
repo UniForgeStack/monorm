@@ -61,6 +61,7 @@ pub fn add(ir: &mut SchemaIr) -> Result<(), String> {
                 through: None,
                 label: None,
                 join_label: None,
+                title: None,
                 owns: false,
                 path: vec![],
                 constraint: true,
