@@ -204,8 +204,8 @@ export function useListEdit({ resource, meta, page, zone, enabled }: { resource:
         if ("error" in out) bad[key] = { ...bad[key], [label]: [out.error] };
         else set[label] = out.value;
       }
-      // Every list column goes along: the server compares the fields of `set` and the guard fields.
-      const loaded: api.Values = Object.fromEntries(page.columns.map((c, n) => [c.label, key in stale && c.label in (stale[key] ?? {}) ? stale[key]?.[c.label] : page.rows[i]?.[n]]));
+      // Every list column goes along, and the guard fields that the list does not show: the server compares the fields of `set` and the guard fields.
+      const loaded: api.Values = { ...page.guards?.[i], ...Object.fromEntries(page.columns.map((c, n) => [c.label, key in stale && c.label in (stale[key] ?? {}) ? stale[key]?.[c.label] : page.rows[i]?.[n]])) };
       rows.push({ key, set, loaded });
     }
     setLocal(bad);
@@ -238,18 +238,31 @@ export function useListEdit({ resource, meta, page, zone, enabled }: { resource:
     }
   };
 
-  const conflicted = Object.keys(problems?.conflicts ?? {}).length > 0;
+  // A conflict on a guard field that the list does not show has no cell to carry the stored value, so a retry would send the old value again: the save waits until the list reloads.
+  const hidden = new Set<string>();
+  let conflicted = false;
+  for (const [at, fields] of Object.entries(problems?.conflicts ?? {})) {
+    for (const label of Object.keys(fields)) {
+      if (columnOf(label)) conflicted = true;
+      else hidden.add(decodeURIComponent(sent[Number(at)] ?? at));
+    }
+  }
+  const discard = () => {
+    if (hidden.size > 0) void client.invalidateQueries({ queryKey: ["list", resource] });
+    reset();
+  };
 
   const bar =
     count === 0 ? null : (
       <div className="sticky bottom-3 z-10 mt-3 grid gap-2 rounded-lg border border-border bg-accent px-3 py-2 text-sm shadow-xs" role="group" aria-label="Unsaved changes">
         <div className="flex flex-wrap items-center gap-2">
           <span role="status" className="mr-2 font-medium">{count} {count === 1 ? "row" : "rows"} changed</span>
-          <Button size="sm" disabled={busy} onClick={() => void save()}>Save</Button>
-          <Button variant="plain" size="sm" disabled={busy} onClick={reset}>Discard</Button>
+          <Button size="sm" disabled={busy || hidden.size > 0} onClick={() => void save()}>Save</Button>
+          <Button variant="plain" size="sm" disabled={busy} onClick={discard}>Discard</Button>
         </div>
         {formError && <Alert>{formError}</Alert>}
         {conflicted && <p className="m-0 text-destructive">Another user changed some rows after this list loaded. The cells show the stored value. Save again to keep yours.</p>}
+        {hidden.size > 0 && <p className="m-0 text-destructive" data-hidden-conflict="">{[...hidden].map((k) => `Row ${k}`).join(", ")} changed after this list loaded, in a field that the list does not show. Discard your changes to load the list again.</p>}
         {Object.keys(problems?.rows ?? {}).length > 0 && <p className="m-0 text-destructive">Nothing was saved. Fix the marked cells and save again.</p>}
       </div>
     );

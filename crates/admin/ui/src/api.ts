@@ -72,6 +72,8 @@ export interface Page {
   flags?: Flags[];
   /** For each row, the label of the related row of each foreign-key column (by column label). A missing entry shows the raw value. */
   labels?: Record<string, unknown>[];
+  /** The loaded value of each guard field that is no column of the list, for each row: a save sends them back in `loaded`. */
+  guards?: Record<string, unknown>[];
   /** Present when a custom search ran: the count of that one call, always exact. */
   count?: number;
   capped?: boolean;

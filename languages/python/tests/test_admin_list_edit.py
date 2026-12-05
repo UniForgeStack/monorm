@@ -6,6 +6,7 @@ import pytest
 
 import monorm
 from _settings import load_project
+from artifact_caps import has_extension
 from monorm import admin
 from monorm.adapters import register_field_adapter
 from monorm.errors import ValidationError
@@ -173,3 +174,48 @@ async def test_a_model_with_host_behavior_saves_through_the_default_writer_in_on
     assert r.json()["conflicts"] == {"1": {"title": {"loaded": "Old", "current": "Zwei"}}}
     assert await titles(db, models) == ["One", "Zwei", "Three"]
     assert len(await entry.objects.using(db).all()) == 2
+
+
+GUARDED = """
+model LGuard {
+  id    Int    @id @default(autoincrement())
+  title String @db.VarChar(20)
+  note  String @default("")
+  @@locking.version
+  @@map("l_guards")
+}
+"""
+
+
+@pytest.mark.skipif(not has_extension("monorm.locking"), reason="requires locking")
+@pytest.mark.parametrize("provider", ["sqlite", "postgres"])
+async def test_a_guard_field_outside_the_list_columns_rides_with_each_row_and_a_save_sends_it(provider, tmp_path):
+    registry = monorm.Registry()
+    models = load_project(tmp_path, provider, GUARDED, apps=("admin",), registry=registry)
+    try:
+        db = await monorm.connect("sqlite://:memory:" if provider == "sqlite" else PG_URL, registry=registry, default=False)
+    except monorm.DatabaseError as e:
+        pytest.skip(f"not reachable: {e}")
+    await db.drop_tables()
+    await db.create_tables()
+    try:
+        guard = models["LGuard"]
+        await guard.objects.using(db).insert_many([{"title": "One"}, {"title": "Two"}])
+        site = admin.Admin(registry)
+        site.register(guard, {"list": {"columns": ["title", "note"], "editable": ["title"], "order": [guard.id]}})
+        client = site.test_client(db, user=SU)
+        url = "/admin/api/resources/main.LGuard"
+        page = (await client.get(url)).json()
+        assert "version" not in [c["label"] for c in page["columns"]]
+        assert page["guards"] == [{"version": 0}, {"version": 0}]
+        row = lambda key, title, old, version: {"key": key, "set": {"title": title}, "loaded": {"title": old, "note": "", **version}}
+        r = await client.patch(url, json={"rows": [row("1", "Uno", "One", page["guards"][0])]})
+        assert r.status == 200, r.text
+        r = await client.patch(url, json={"rows": [row("2", "Dos", "Two", {"version": 5})]})
+        assert r.status == 409 and r.json()["conflicts"]["0"]["version"] == {"loaded": 5, "current": 0}, r.text
+        r = await client.patch(url, json={"rows": [row("2", "Dos", "Two", {})]})
+        assert r.status == 400 and 'needs the guard field "version"' in r.json()["error"]["message"], r.text
+        assert [x.title for x in await guard.objects.using(db).order_by(guard.id)] == ["Uno", "Two"]
+    finally:
+        await db.drop_tables()
+        await db.close()

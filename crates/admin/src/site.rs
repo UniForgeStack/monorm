@@ -1595,9 +1595,9 @@ fn editable_of(name: &str, list: &ListConfig, columns: &[Column], key_columns: &
     if config.service.update.is_some() && config.inputs.iter().any(|i| i.required) {
         return invalid_in(name, "\u{1}list.editable\u{2} cannot save through an update service that asks a required input: the list has no input to give".to_string());
     }
-    // The page carries the list columns only, and a save sends them as `loaded`: the guard fields must be among them.
-    if let Some(g) = crate::write::guard_labels(model, detail).into_iter().find(|g| !columns.iter().any(|c| c.label == *g)) {
-        return invalid_in(name, format!("\u{1}list.editable\u{2} needs the guard field {g:?} among the list columns: a save sends the loaded value of each column"));
+    // A guard field that is no list column rides with each row, unshown: the list reads it as a stored value, so no host view may change it.
+    if let Some(d) = crate::write::guard_labels(model, detail).into_iter().filter(|g| !columns.iter().any(|c| c.label == *g)).find_map(|g| detail.iter().find(|d| d.label == g && d.view.is_some())) {
+        return invalid_in(name, format!("\u{1}list.editable\u{2} needs the guard field {:?} among the list columns: the host shows it as another value", d.label));
     }
     Ok(out)
 }

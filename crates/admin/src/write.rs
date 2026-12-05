@@ -166,6 +166,12 @@ pub(crate) fn guard_labels(model: &monorm_core::schema::Model, detail: &[Column]
     model.guards.iter().filter_map(|&p| model.fields().get(p)).filter_map(|f| detail.iter().find(|d| d.field == f.name && writable(d)).map(|d| d.label.clone())).collect()
 }
 
+/// The detail columns of the guard fields that are no list column: a list with editable cells reads them next to its rows.
+pub(crate) fn guard_extras<'a>(schema: &monorm_core::schema::Schema, resource: &'a crate::site::Resource) -> Vec<&'a Column> {
+    let model = schema.model(resource.model);
+    guard_labels(model, &resource.detail).iter().filter(|g| !resource.columns.iter().any(|c| c.label == **g)).filter_map(|g| resource.detail.iter().find(|d| d.label == *g)).collect()
+}
+
 /// Messages for fields, and messages for the form.
 #[derive(Default)]
 pub(crate) struct Problems {

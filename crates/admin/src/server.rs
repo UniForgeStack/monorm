@@ -558,7 +558,7 @@ async fn run_rows(s: &State_, resource: &Resource, scope: Scoped, reach: Reach, 
         }
     };
     let change = reach.change;
-    let mut request = ListRequest { limit: q.limit, sort: q.sort, q: q.q, filters, named, pins, scope: reach.rows, labels: reach.labels, ..ListRequest::new(position) };
+    let mut request = ListRequest { limit: q.limit, sort: q.sort, q: q.q, filters, named, pins, scope: reach.rows, labels: reach.labels, guards: !resource.editable.is_empty(), ..ListRequest::new(position) };
     let out = async {
         list::check_request(&s.site, resource, &request)?;
         request.found = found_keys(s, resource, &scope, request.q.as_deref()).await?;
@@ -582,7 +582,7 @@ async fn run_rows(s: &State_, resource: &Resource, scope: Scoped, reach: Reach, 
     }
     .await;
     finish(scope, out, |(page, total)| {
-        let mut body = json!({"ok": true, "resource": resource.name, "columns": resource.meta.columns, "rows": page.rows, "flags": page.flags, "labels": page.labels, "keys": page.keys, "next": page.next, "prev": page.prev});
+        let mut body = json!({"ok": true, "resource": resource.name, "columns": resource.meta.columns, "rows": page.rows, "flags": page.flags, "labels": page.labels, "guards": page.guards, "keys": page.keys, "next": page.next, "prev": page.prev});
         if let Some(total) = total {
             body["count"] = json!(total.count);
             body["capped"] = json!(total.capped);

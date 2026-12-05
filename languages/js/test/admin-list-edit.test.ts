@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { Admin, AdminConfigError, type ResourceConfig } from "../src/admin.js";
 import { connect, load, registerFieldAdapter, Registry, type Database } from "../src/index.js";
 import { ValidationError } from "../src/errors.js";
+import { hasExtension } from "./artifact-caps.js";
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 const PROVIDERS = ["sqlite", "postgres"] as const;
@@ -19,6 +20,16 @@ model LNote {
   title String @db.VarChar(20)
   slug  String @default("")
   @@map("l_notes")
+}
+`;
+
+const GUARDED = `
+model LGuard {
+  id    Int    @id @default(autoincrement())
+  title String @db.VarChar(20)
+  note  String @default("")
+  @@locking.version
+  @@map("l_guards")
 }
 `;
 
@@ -160,4 +171,47 @@ for (const provider of PROVIDERS) {
     assert.deepEqual(await titles(w), ["One", "Zwei", "Three"]);
     assert.equal((await entries()).length, 2);
   }));
+
+  test(`a guard field outside the list columns rides with each row and a save sends it (${provider})`, { skip: !hasExtension("monorm.locking") }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "monorm-admin-list-guard-"));
+    writeFileSync(join(dir, "package.json"), "{}");
+    writeFileSync(join(dir, "schema.prisma"), GUARDED);
+    const registry = new Registry();
+    const models = load(writeSettings(dir, ["admin"]), { database: { provider: provider }, registry }) as unknown as Record<string, Loose>;
+    let db: Database;
+    try {
+      db = await connect(provider === "sqlite" ? "sqlite://:memory:" : PG_URL, { registry, default: false });
+    } catch (error) {
+      rmSync(dir, { recursive: true, force: true });
+      if (process.env["ORM_TEST_DATABASE_URL"] !== undefined) throw error;
+      return;
+    }
+    try {
+      await db.dropTables();
+      await db.createTables();
+      const Guard = models["LGuard"];
+      await Guard.objects.using(db).insertMany([{ title: "One" }, { title: "Two" }]);
+      const site = new Admin(registry);
+      site.register(Guard, { list: { columns: ["title", "note"], editable: [Guard.title], order: [Guard.id] } } as ResourceConfig);
+      const client = site.testClient(db, { user: SU });
+      const url = "/admin/api/resources/main.LGuard";
+      const page = (await client.get(url)).json();
+      assert.ok(!page.columns.some((c: Loose) => c.label === "version"));
+      assert.deepEqual(page.guards, [{ version: 0 }, { version: 0 }]);
+      const row = (key: string, title: string, old: string, version: Record<string, number>) => ({ key, set: { title }, loaded: { title: old, note: "", ...version } });
+      let r = await client.patch(url, { json: { rows: [row("1", "Uno", "One", page.guards[0])] } });
+      assert.equal(r.status, 200, r.text);
+      r = await client.patch(url, { json: { rows: [row("2", "Dos", "Two", { version: 5 })] } });
+      assert.equal(r.status, 409, r.text);
+      assert.deepEqual(r.json().conflicts["0"].version, { loaded: 5, current: 0 });
+      r = await client.patch(url, { json: { rows: [row("2", "Dos", "Two", {})] } });
+      assert.equal(r.status, 400, r.text);
+      assert.match(r.json().error.message, /needs the guard field "version"/);
+      assert.deepEqual((await Guard.objects.using(db).orderBy(Guard.id)).map((x: Loose) => x.title), ["Uno", "Two"]);
+    } finally {
+      await db.dropTables();
+      await db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 }

@@ -44,6 +44,8 @@ pub struct Page {
     pub flags: Vec<Value>,
     /// The labels of the related records of each row, as an object: `{"author_id": "Ada"}`.
     pub labels: Vec<Value>,
+    /// The loaded value of each guard field that is no list column, as an object by form label, for each row. Empty unless the request asks (`ListRequest::guards`).
+    pub guards: Vec<Value>,
 }
 
 /// What limits the rows of one request beyond the list itself: the `queryset` filter, bound to the
@@ -148,6 +150,8 @@ pub struct ListRequest {
     pub max_limit: Option<usize>,
     /// The positions in `Resource::refs` whose labels this request reads: the user may read their targets.
     pub labels: Vec<usize>,
+    /// Read the guard fields that are no list column too: a list with editable cells sends their loaded values with a save.
+    pub guards: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,7 +190,7 @@ pub struct FilterClause {
 
 impl ListRequest {
     pub fn new(position: Position) -> ListRequest {
-        ListRequest { position, limit: None, sort: None, q: None, found: None, filters: Vec::new(), named: Vec::new(), pins: Vec::new(), scope: RowScope::default(), max_limit: None, labels: Vec::new() }
+        ListRequest { position, limit: None, sort: None, q: None, found: None, filters: Vec::new(), named: Vec::new(), pins: Vec::new(), scope: RowScope::default(), max_limit: None, labels: Vec::new(), guards: false }
     }
 }
 
@@ -840,7 +844,7 @@ pub async fn list(site: &Site, resource: &Resource, conn: &dyn Executor, target:
     }
     let batch: Vec<usize> = resource.columns.iter().enumerate().filter(|(_, c)| matches!(c.source, Source::Batch(_))).map(|(i, _)| i).collect();
     let Some(search) = where_filters(site, resource, request, &mut binds)? else {
-        return Ok(Page { rows: vec![], keys: vec![], next: None, prev: None, batch, flags: vec![], labels: vec![] });
+        return Ok(Page { rows: vec![], keys: vec![], next: None, prev: None, batch, flags: vec![], labels: vec![], guards: vec![] });
     };
     filters.extend(search);
     let model = &site.schema.model(resource.model).ir.identity();
@@ -848,6 +852,8 @@ pub async fn list(site: &Site, resource: &Resource, conn: &dyn Executor, target:
     let mut columns: Vec<Value> = selected.iter().map(|&i| json!({"t": "expr", "expr": col(&resource.columns[i])})).collect();
     columns.extend(request.scope.flag_columns(resource, &mut binds)?);
     columns.extend(request.labels.iter().map(|&i| json!({"t": "expr", "expr": resource.refs[i].expr})));
+    let extras: Vec<&Column> = if request.guards { crate::write::guard_extras(&site.schema, resource) } else { Vec::new() };
+    columns.extend(extras.iter().map(|c| json!({"t": "expr", "expr": col(c)})));
     columns.extend(hidden.iter().map(|o| json!({"t": "expr", "expr": col(&o.column)})));
     let mut op = json!({
         "op": "select",
@@ -868,18 +874,24 @@ pub async fn list(site: &Site, resource: &Resource, conn: &dyn Executor, target:
     let mut rows = Vec::with_capacity(total.min(limit));
     let mut flags = Vec::with_capacity(total.min(limit));
     let mut labels = Vec::with_capacity(total.min(limit));
+    let mut guards = Vec::new();
     let after_can = selected.len() + resource.can.len();
     let after_labels = after_can + request.labels.len();
+    let after_guards = after_labels + extras.len();
     for r in 0..total.min(limit) {
         let mut row = vec![Value::Null; resource.columns.len() + hidden.len()];
         let mut rules = serde_json::Map::new();
         let mut names = serde_json::Map::new();
+        let mut held = serde_json::Map::new();
         for (c, ty) in types.iter().enumerate() {
             let cell = fetched.rows.cell(r, c, *ty).map_err(|e| ListError::Engine(e.to_string()))?;
             let value = json::cell(&site.schema, *ty, cell);
             match selected.get(c) {
                 Some(&at) => row[at] = value,
-                None if c >= after_labels => row[resource.columns.len() + c - after_labels] = value,
+                None if c >= after_guards => row[resource.columns.len() + c - after_guards] = value,
+                None if c >= after_labels => {
+                    held.insert(extras[c - after_labels].label.clone(), value);
+                }
                 None if c >= after_can => {
                     if !value.is_null() {
                         names.insert(resource.refs[request.labels[c - after_can]].column.clone(), value);
@@ -893,11 +905,15 @@ pub async fn list(site: &Site, resource: &Resource, conn: &dyn Executor, target:
         rows.push(Value::Array(row));
         flags.push(Value::Object(rules));
         labels.push(Value::Object(names));
+        if !extras.is_empty() {
+            guards.push(Value::Object(held));
+        }
     }
     if flip {
         rows.reverse();
         flags.reverse();
         labels.reverse();
+        guards.reverse();
     }
     let cursor_of = |row: Option<&Value>| {
         let row = row.and_then(Value::as_array)?;
@@ -920,7 +936,7 @@ pub async fn list(site: &Site, resource: &Resource, conn: &dyn Executor, target:
     // After the cursors and keys: a cursor and a sort compare the stored bytes.
     let mut cells: Vec<&mut Vec<Value>> = rows.iter_mut().filter_map(Value::as_array_mut).collect();
     crate::view::convert_rows(viewer, &site.schema.model_label(resource.model), &resource.columns, &mut cells).await?;
-    Ok(Page { rows, keys, next, prev, batch, flags, labels })
+    Ok(Page { rows, keys, next, prev, batch, flags, labels, guards })
 }
 
 /// The values of the columns that a to-many relation joins on, in the record with this key, or none when no row has the key.

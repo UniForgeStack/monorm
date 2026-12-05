@@ -34,7 +34,11 @@ fn schema() -> Arc<Schema> {
 
 /// The schema with `Book.pages` as an instance guard, as an extension (a version counter) would add it.
 fn guarded() -> Arc<Schema> {
-    let mut ir = serde_json::to_value(common::compile(&format!("{MODELS}\n{ADMIN}"), common::SQLITE).unwrap()).unwrap();
+    guarded_on(ADMIN)
+}
+
+fn guarded_on(admin: &str) -> Arc<Schema> {
+    let mut ir = serde_json::to_value(common::compile(&format!("{MODELS}\n{admin}"), common::SQLITE).unwrap()).unwrap();
     ir["behavior"]["schema_contract"] = json!(SCHEMA_CONTRACT);
     ir["behavior"]["instance_guards"] = json!([{"source": "test-ext", "model": "Book", "field": "pages"}]);
     Arc::new(Schema::from_ir(serde_json::from_value(ir).unwrap()).unwrap())
@@ -86,7 +90,10 @@ fn book(extra: Value) -> Value {
 }
 
 async fn world(resource: Value) -> World {
-    let schema = schema();
+    world_on(schema(), resource).await
+}
+
+async fn world_on(schema: Arc<Schema>, resource: Value) -> World {
     let conn = db::connect("sqlite://:memory:", 1).await.unwrap();
     for step in migrate::plan(&schema, &Default::default()).unwrap().up {
         conn.batch(step.sql).await.unwrap();
@@ -106,8 +113,12 @@ fn build_error(resource: Value) -> String {
 
 impl World {
     async fn send(&self, method: &str, uri: &str, body: Value) -> (u16, Value) {
+        self.send_as(json!({"key": 7, "is_superuser": true}), method, uri, body).await
+    }
+
+    async fn send_as(&self, user: Value, method: &str, uri: &str, body: Value) -> (u16, Value) {
         let auth = AuthConfig { security: Security::new(&[7u8; 32], SecurityOptions::default()).unwrap(), bridge: self.host.clone() };
-        let (status, _, out) = call_full(self.site.clone(), self.conn.clone(), method, &format!("/admin/api{uri}"), Some(json!({"key": 7, "is_superuser": true})), Some(auth), Some(("application/json", body.to_string().into_bytes()))).await;
+        let (status, _, out) = call_full(self.site.clone(), self.conn.clone(), method, &format!("/admin/api{uri}"), Some(user), Some(auth), Some(("application/json", body.to_string().into_bytes()))).await;
         (status, serde_json::from_slice(&out).unwrap_or(Value::Null))
     }
 
@@ -146,12 +157,68 @@ fn a_wrong_editable_list_is_a_build_error() {
     assert_eq!(build_error(book(json!({}))), "built");
 }
 
-#[test]
-fn a_guard_field_outside_the_list_columns_is_a_build_error() {
-    let build = |columns: Value| Site::build(guarded(), &json!({"resources": [{"model": "Author"}, book(json!({"list": {"columns": columns, "editable": ["title"]}}))]}).to_string()).map(|_| ()).map_err(|e| e.to_string());
-    let found = build(json!(["title", "note"])).unwrap_err();
-    assert!(found.contains("needs the guard field \"pages\" among the list columns"), "{found}");
-    build(json!(["title", "pages"])).unwrap();
+/// A list that shows `title` and `note` and edits `title`, on the schema where `pages` is a guard: the guard is no list column.
+fn guard_off_list() -> Value {
+    book(json!({"list": {"columns": ["title", "note"], "editable": ["title"], "order": ["id"]}}))
+}
+
+#[tokio::test]
+async fn a_guard_field_outside_the_list_columns_rides_with_each_row_and_a_save_sends_it() {
+    let w = world_on(guarded(), guard_off_list()).await;
+    let (status, out) = w.send("GET", "/resources/Book", json!({})).await;
+    assert_eq!(status, 200, "{out}");
+    assert_eq!(out["columns"].as_array().unwrap().iter().filter(|c| c["label"] == "pages").count(), 0, "the guard is not a shown column");
+    assert_eq!(out["rows"][0].as_array().unwrap().len(), out["columns"].as_array().unwrap().len());
+    assert_eq!(out["guards"], json!([{"pages": 1}, {"pages": 2}, {"pages": 3}, {"pages": 4}]));
+    let (status, out) = w.save(json!([row("1", json!({"title": "Uno"}), json!({"title": "One", "note": "a", "pages": 1}))])).await;
+    assert_eq!(status, 200, "{out}");
+    assert_eq!(w.titles().await, ["Uno:1", "Two:2", "Three:3", "Four:4"]);
+    // The guard changed after the list loaded: the save is a conflict, as with a guard that is a list column.
+    w.conn.batch("UPDATE \"Book\" SET pages = 9 WHERE id = 2".into()).await.unwrap();
+    let (status, out) = w.save(json!([row("2", json!({"title": "Zwei"}), json!({"title": "Two", "note": "b", "pages": 2}))])).await;
+    assert_eq!(status, 409, "{out}");
+    assert_eq!(out["conflicts"]["0"]["pages"], json!({"loaded": 2, "current": 9}));
+    // A raw save without the guard field is still a 400.
+    let (status, out) = w.save(json!([row("3", json!({"title": "Drei"}), json!({"title": "Three"}))])).await;
+    assert_eq!(status, 400, "{out}");
+    assert!(out["error"]["message"].as_str().unwrap().contains("needs the guard field \"pages\""), "{out}");
+    assert_eq!(w.titles().await, ["Uno:1", "Two:9", "Three:3", "Four:4"]);
+}
+
+/// A guard field that `see` hides from the user is not sent, not required and not compared. The fields that the user edits stay compared.
+#[tokio::test]
+async fn a_guard_field_that_see_hides_is_not_required_and_the_edited_fields_stay_compared() {
+    let w = world_on(guarded_on(common::ADMIN_AUTH), book(json!({"see": {"pages": "see_pages"}, "list": {"columns": ["title", "note"], "editable": ["title"], "order": ["id"]}}))).await;
+    w.conn.batch("INSERT INTO \"auth_user\" (id, username, is_superuser) VALUES (1, 'ann', 0), (2, 'cy', 0); INSERT INTO \"auth_permission\" (id, label, codename, name) VALUES (1, 'admin', 'access', 'a'), (2, 'admin', 'manage_book', 'b'), (3, 'admin', 'see_pages', 'c'); INSERT INTO \"auth_userpermission\" (user_id, permission_id) VALUES (1, 1), (1, 2), (2, 1), (2, 2), (2, 3)".into()).await.unwrap();
+    let ann = json!({"key": 1});
+    let save = |user: &Value, rows: Value| w.send_as(user.clone(), "PATCH", "/resources/Book", json!({"rows": rows}));
+    let (status, out) = w.send_as(ann.clone(), "GET", "/resources/Book", json!({})).await;
+    assert_eq!(status, 200, "{out}");
+    assert_eq!(out["guards"], json!([]), "a hidden guard field is not sent");
+    // ann saves without the guard field, even after it changed: nothing names it.
+    w.conn.batch("UPDATE \"Book\" SET pages = 9 WHERE id = 1".into()).await.unwrap();
+    let (status, out) = save(&ann, json!([row("1", json!({"title": "Uno"}), json!({"title": "One", "note": "a"}))])).await;
+    assert_eq!(status, 200, "{out}");
+    // The field that ann edits is still compared.
+    w.conn.batch("UPDATE \"Book\" SET title = 'Zwei' WHERE id = 2".into()).await.unwrap();
+    let (status, out) = save(&ann, json!([row("2", json!({"title": "Dos"}), json!({"title": "Two", "note": "b"}))])).await;
+    assert_eq!(status, 409, "{out}");
+    assert_eq!(out["conflicts"]["0"]["title"], json!({"loaded": "Two", "current": "Zwei"}));
+    // cy may see the guard field: it is sent, required and compared.
+    let cy = json!({"key": 2});
+    let (_, out) = w.send_as(cy.clone(), "GET", "/resources/Book", json!({})).await;
+    assert_eq!(out["guards"][2], json!({"pages": 3}), "{out}");
+    let (status, out) = save(&cy, json!([row("3", json!({"title": "Drei"}), json!({"title": "Three", "note": "c"}))])).await;
+    assert_eq!(status, 400, "{out}");
+    assert_eq!(w.titles().await, ["Uno:9", "Zwei:2", "Three:3", "Four:4"]);
+}
+
+#[tokio::test]
+async fn a_list_without_a_guard_outside_its_columns_carries_no_guard_values() {
+    let w = world(book(json!({}))).await;
+    let (status, out) = w.send("GET", "/resources/Book", json!({})).await;
+    assert_eq!(status, 200, "{out}");
+    assert_eq!(out["guards"], json!([]));
 }
 
 #[tokio::test]

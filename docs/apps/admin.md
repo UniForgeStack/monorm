@@ -1063,6 +1063,8 @@ After an error every change stays; after `200` the list reloads its current stat
 A page change, sort, filter, search, link to another page, breadcrumb, the browser back button or a bulk action asks before it drops the changes, and closing the tab warns.
 Tab and Shift+Tab move between the cells; the row selection and the link to the detail page stay.
 A guard field that is not a column of the list needs no column: each row of the list page carries the loaded value of the guard fields (`guards`, not shown), and the UI sends them in `loaded`. A raw save without them still gets a `400`. The build refuses the list only when the host shows such a guard field as another value (a `view`).
+If another user changes such a guard field after the list loaded, the save is a `409` with no cell to show the stored value: the bar names the rows, the Save button waits, and Discard loads the list again.
+A guard field that `see` hides from the user is not sent, not required and not compared on that user's save (the same as in the form). A field that the user edits is still compared, so a change to it by another user is still a `409`. A rule across fields that depends on the hidden guard field has no row-level check for that user.
 
 ## Permissions
 
