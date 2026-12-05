@@ -341,6 +341,17 @@ Where the mapping above leaves something open:
   `@@storage(text)` / `@@storage(int)` (ours) store them in a text or integer column
   with a `CHECK` instead; integer values are given with `@value(n)` (ours), labels with
   Prisma's `@map("...")`.
+* A `@@storage(text)` enum field may carry `@db.VarChar(n)`, `@db.Char(n)` or `@db.Text`,
+  and a `@@storage(int)` enum field `@db.SmallInt`, `@db.Integer` or `@db.BigInt`, so a
+  column that exists already (a Django `choices` column) keeps its type.
+  A type of the other family, and a `@db.*` type on a native enum, fail at build.
+  The build also checks that every value fits: the `VarChar(n)` length and the `SmallInt`
+  and `Integer` range. A `Char(n)` column pads a shorter value, so with `@db.Char(n)`
+  (`@db.Char` alone means 1) every value must have exactly `n` characters.
+  The DDL, `drift` and the read use that type. SQLite accepts the names and ignores them.
+  A `@db.BigInt` field reads as a `bigint` in TypeScript.
+  In `@check`, an int enum compares with an int literal and a text enum with a text
+  literal, through the stored value (`level == 10`, `tier == "free"`).
 * `Type[]` on a scalar type is an array column (Prisma's scalar lists), `text[]` for
   `String[]`. Unlike Prisma, `Type[]?` (a nullable array) is allowed.
 * A one-to-one back relation is `Profile?` without `fields:`, as in Prisma; the key on
