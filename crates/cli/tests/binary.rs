@@ -786,14 +786,65 @@ fn admin_sync_permissions_in_the_binary_says_to_use_python_or_node() {
     assert!(text(&out.stderr).contains("python -m monorm admin"), "{}", text(&out.stderr));
 }
 
+const AUTH_APP: &str = "app settings {\n  label = \"auth\"\n}\n\nmodel User {\n  id       BigInt @id @default(autoincrement())\n  password String\n\n  @@map(\"auth_user\")\n}\n\nmodel Role {\n  id   BigInt @id @default(autoincrement())\n  name String\n\n  @@map(\"auth_role\")\n}\n";
+const ADMIN_APP: &str = "app settings {\n  label = \"admin\"\n}\n\nmodel Preference {\n  id BigInt @id @default(autoincrement())\n\n  @@map(\"admin_preference\")\n}\n";
+
 #[test]
-fn admin_init_needs_apps_in_the_settings() {
-    let dir = project("admin-init-py", &[("schema.prisma", SCHEMA)]);
+fn admin_init_without_apps_writes_the_table_and_registers_the_installed_apps() {
+    let dir = project("admin-init-py", &[("schema.prisma", SCHEMA), ("auth.prisma", AUTH_APP), ("admin.prisma", ADMIN_APP)]);
     assert_eq!(monorm(&dir, &["admin", "init"]).status.code(), Some(2), "the binary needs --lang");
+    let apps = ["--app", "monorm-auth=auth.prisma", "--app", "monorm-admin=admin.prisma"];
+    let out = monorm(&dir, &[&["admin", "init", "--lang", "python"], &apps[..]].concat());
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("monorm.toml")).unwrap(),
+        "[apps]\nmain = \"schema.prisma\"\nauth = \"app:monorm-auth\"\nadmin = \"app:monorm-admin\"\n\n[admin]\napp = \"admin:admin\"\n"
+    );
+    let module = std::fs::read_to_string(dir.join("admin.py")).unwrap();
+    assert!(module.contains("from schema import Book\n") && module.contains("from monorm_apps.auth import User\n"), "{module}");
+    assert!(module.contains("admin.register(User, {\"set_password\": True})") && module.contains("admin.register(Book)\n"), "{module}");
+    // Role is built in, and the admin app's own tables are no page.
+    assert!(!module.contains("Role") && !module.contains("Preference"), "{module}");
+    assert_eq!(std::fs::read_to_string(dir.join("schema.prisma")).unwrap(), SCHEMA);
+
+    // package.json with no apps: the `apps` member and the `admin` member are added.
+    let package = project("admin-init-no-apps-package", &[("schema.prisma", SCHEMA), ("auth.prisma", AUTH_APP), ("admin.prisma", ADMIN_APP), ("package.json", "{\n  \"monorm\": {\n    \"url_env\": \"X\"\n  }\n}\n")]);
+    let apps = ["--app", "auth=auth.prisma", "--app", "admin=admin.prisma"];
+    let out = monorm(&package, &[&["admin", "init", "--lang", "typescript"], &apps[..]].concat());
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(package.join("package.json")).unwrap()).unwrap();
+    assert_eq!(value["monorm"]["apps"], serde_json::json!({"main": "schema.prisma", "auth": "app:auth", "admin": "app:admin"}));
+    let module = std::fs::read_to_string(package.join("admin.ts")).unwrap();
+    assert!(module.contains("admin.register(models.Book);") && module.contains("admin.register(models[\"auth.User\"], { setPassword: true });"), "{module}");
+}
+
+#[test]
+fn admin_init_without_apps_names_the_package_it_cannot_find() {
+    let dir = project("admin-init-missing", &[("schema.prisma", SCHEMA)]);
     let out = monorm(&dir, &["admin", "init", "--lang", "python"]);
-    assert_eq!(out.status.code(), Some(2));
-    assert!(text(&out.stderr).contains("installs the admin app in `[apps]`"), "{}", text(&out.stderr));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("monorm-auth"), "{}", text(&out.stderr));
     assert!(!dir.join("admin.py").exists() && !dir.join("monorm.toml").exists());
+}
+
+#[test]
+fn admin_init_without_apps_refuses_a_project_with_a_history() {
+    for (name, files, extra) in [
+        ("migrations", vec![("migrations/0001_init/migration.json", "{}")], vec![]),
+        ("models", vec![("models.py", "")], vec!["--lang", "python"]),
+        ("named", vec![("books.py", "")], vec!["--lang", "python", "--models", "books"]),
+    ] {
+        let dir = project(&format!("admin-init-history-{name}"), &[&[("schema.prisma", SCHEMA)][..], &files[..]].concat());
+        let out = monorm(&dir, &[&["admin", "init", "--lang", "python"][..], &extra[..]].concat());
+        assert_eq!(out.status.code(), Some(2), "{name}: {}", text(&out.stderr));
+        assert!(text(&out.stderr).contains("Upgrade from 0.1.x") && text(&out.stderr).contains("docs/guides/apps.md"), "{name}: {}", text(&out.stderr));
+        assert!(!dir.join("admin.py").exists() && !dir.join("monorm.toml").exists(), "{name}");
+    }
+    // An empty migrations folder is no history.
+    let empty = project("admin-init-history-empty", &[("schema.prisma", SCHEMA), ("auth.prisma", AUTH_APP), ("admin.prisma", ADMIN_APP)]);
+    std::fs::create_dir_all(empty.join("migrations")).unwrap();
+    let apps = ["--app", "monorm-auth=auth.prisma", "--app", "monorm-admin=admin.prisma"];
+    assert!(monorm(&empty, &[&["admin", "init", "--lang", "python"], &apps[..]].concat()).status.success());
 }
 
 #[test]

@@ -81,7 +81,7 @@ impl Host {
     }
 }
 
-const COMMANDS: &str = "  init [dir] [--lang python|typescript] [--tool uv|pip|npm|pnpm|yarn|bun] [--db sqlite|postgresql] [--url URL] [--ext a,b|all] [--yes]\n                                           write a starter project; it asks for what no flag answers\n  admin init [--lang python|typescript] [--models MODULE]\n                                           write the admin settings, an admin module that registers every model, and the schema import\n  admin                                    serve the admin (through python -m monorm or npx monorm)\n  admin sync-permissions                   create the permission names of the admin strategy and seed the pattern-grant roles (through python -m monorm or npx monorm)\n  identities [--rename Old=New] [--restore Model]\n                                           explicitly update frozen ContentType IDs\n  check [-o FILE]                          compile the schema and check the package lock
+const COMMANDS: &str = "  init [dir] [--lang python|typescript] [--tool uv|pip|npm|pnpm|yarn|bun] [--db sqlite|postgresql] [--url URL] [--ext a,b|all] [--yes]\n                                           write a starter project; it asks for what no flag answers\n  admin init [--lang python|typescript] [--models MODULE]\n                                           write the admin settings, an admin module that registers every model, and the admin app in [apps]\n  admin                                    serve the admin (through python -m monorm or npx monorm)\n  admin sync-permissions                   create the permission names of the admin strategy and seed the pattern-grant roles (through python -m monorm or npx monorm)\n  identities [--rename Old=New] [--restore Model]\n                                           explicitly update frozen ContentType IDs\n  check [-o FILE]                          compile the schema and check the package lock
   fmt --native                            convert supported SQL expressions offline
   compile [-o ir.json]                     print or write the compiled schema (JSON IR)
   generate [python|typescript|rust] [-o FILE] [--import MODULE] [--query-set Model=TARGET]... [--model-methods Model=TARGET]...
@@ -302,7 +302,11 @@ fn configured_targets(settings: &Settings, language: &str, what: &str, py_key: &
 }
 
 fn load(path: &Path, args: &Args) -> Result<(monorm_core::ir::SchemaIr, monorm_core::schema::Schema)> {
-    let project = dsl::compile_project_file_with(path, &args.installed()?).map_err(Failure::Failed)?;
+    load_with(path, &args.installed()?)
+}
+
+fn load_with(path: &Path, installed: &dsl::Installed) -> Result<(monorm_core::ir::SchemaIr, monorm_core::schema::Schema)> {
+    let project = dsl::compile_project_file_with(path, installed).map_err(Failure::Failed)?;
     print_warnings(&project);
     dsl::check(project.ir).map_err(Failure::Failed)
 }
@@ -383,10 +387,14 @@ pub fn schema_path(argv: &[String]) -> PathBuf {
 
 /// The installed packages that `[apps]` names (`app:<package>`) for a command line, in label order.
 /// The Python and Node hosts find their schema files, as they do for any installed app; a wrong `[apps]` gives none, and the command reports it.
-pub fn app_packages(argv: &[String]) -> Vec<String> {
+pub fn app_packages(argv: &[String], host: Host) -> Vec<String> {
     let Ok(args) = Args::parse(argv) else { return vec![] };
-    if args.opt(&["--schema"]).is_some() { return vec![] }
     let apps = settings().ok().and_then(|s| s.apps().ok()).unwrap_or_default();
+    // `admin init` in a project with no `[apps]` installs `auth` and `admin`: the host finds their schema files too.
+    if apps.is_empty() && args.positional.first().map(String::as_str) == Some("admin") && args.arg(0) == Some("init") {
+        return admin::default_packages(args.opt(&["--lang"]), host);
+    }
+    if args.opt(&["--schema"]).is_some() { return vec![] }
     apps.into_iter().filter_map(|a| match a.source { monorm_core::settings::AppSource::Installed(package) => Some(package), _ => None }).collect()
 }
 
@@ -460,8 +468,16 @@ async fn command(argv: &[String], host: Host) -> Result<i32> {
         if args.arg(0) != Some("init") {
             return Err(admin::other(args.arg(0), host));
         }
-        let request = admin::Request { lang: args.opt(&["--lang"]), models: args.opt(&["--models"]), schema: &schema };
-        return admin::init(&request, host, || load(&schema, &args).map(|(_, compiled)| compiled));
+        let migrations = migrations_dir(&args, &settings)?;
+        let request = admin::Request { lang: args.opt(&["--lang"]), models: args.opt(&["--models"]), schema: &schema, migrations: &migrations };
+        return admin::init(&request, host, |added| {
+            let mut installed = args.installed()?;
+            if let Some(apps) = added {
+                installed.project = apps.to_vec();
+                installed.settings_dir = Some(PathBuf::from("."));
+            }
+            load_with(&schema, &installed).map(|(_, compiled)| compiled)
+        });
     }
     match command {
         "identities" => {

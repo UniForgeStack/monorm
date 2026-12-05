@@ -2053,7 +2053,7 @@ pub fn cli_schema(argv: Vec<String>) -> String {
 #[cfg(feature = "cli")]
 #[napi]
 pub fn cli_app_packages(argv: Vec<String>) -> Vec<String> {
-    monorm_cli::app_packages(&argv)
+    monorm_cli::app_packages(&argv, monorm_cli::Host::Node)
 }
 
 /// For `npx monorm migrate`: `[schema, dir, url, target, allowDestructive]` as the CLI resolves

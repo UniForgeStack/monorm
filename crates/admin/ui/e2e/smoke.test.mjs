@@ -1534,8 +1534,10 @@ test("single sign-on: a user signs in at the provider, gets the roles of the cla
   const copy = `${dir}-sso`;
   cpSync(dir, copy, { recursive: true });
   const module = readFileSync(join(copy, "admin.py"), "utf8");
-  // `admin init` registers the models of the schema app only: the installed auth app adds its User here.
-  writeFileSync(join(copy, "admin.py"), `${module}\nfrom monorm_apps.auth import User\n\nadmin.register(User, {"set_password": True, "list": {"columns": [User.username]}})\n`);
+  // `admin init` registers the auth User with set_password; this copy gives it a list of one column.
+  const plain = 'admin.register(User, {"set_password": True})';
+  assert.ok(module.includes(plain), "the generated admin.py registers the auth User");
+  writeFileSync(join(copy, "admin.py"), module.replace(plain, 'admin.register(User, {"set_password": True, "list": {"columns": [User.username]}})'));
   const toml = readFileSync(join(copy, "monorm.toml"), "utf8");
   writeFileSync(join(copy, "monorm.toml"), `${toml.trimEnd()}\n\n[admin.oidc]\nissuer = "${idp.issuer}"\nclient_id = "${CLIENT_ID}"\nhd = "example.com"\n`);
   const env = { ...process.env, PYTHONPATH: ROOT, MONORM_DATABASE_URL: `sqlite://${copy}/app.db`, MONORM_ADMIN_SECRET: SECRET, MONORM_ADMIN_PORT: "0", MONORM_ADMIN_OIDC_CLIENT_SECRET: CLIENT_SECRET };

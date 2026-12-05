@@ -28,8 +28,9 @@ See [Start the admin](#start-the-admin) for every setting.
    ```
 
 2. Add the admin scaffold.
-   `admin init` writes `admin.py` (Python) or `admin.ts` (TypeScript), the `[admin]` settings, and the admin import in `schema.prisma`.
-   Add the auth import to `schema.prisma` first, so that a user can sign in with a password (see [the auth app](auth.md#install-and-import)).
+   `admin init` writes `admin.py` (Python) or `admin.ts` (TypeScript), the `[admin]` settings, and the admin app in `[apps]`.
+   When the settings have no `[apps]`, it writes the table too: the schema app, `auth` and `admin` (see [apps](../guides/apps.md#installed-apps-packages)).
+   The auth app must be installed, so that a user can sign in with a password (see [the auth app](auth.md#install-and-import)).
 
    ```sh
    python -m monorm admin init      # TypeScript: npx monorm admin init
@@ -67,7 +68,9 @@ See [Start the admin](#start-the-admin) for every setting.
    python -m monorm admin           # TypeScript: npx monorm admin
    ```
 
-`admin init` registers every concrete model without a config, and each resource allows all four operations (`read`, `create`, `update` and `delete`).
+`admin init` registers every concrete model of the schema app and of the installed apps, and each resource allows all four operations (`read`, `create`, `update` and `delete`).
+The one config is `User` of the auth app: it has `set_password` on, and it has no create, because `create_user` makes users.
+The user page never shows, lists, searches or accepts the password hash; a new password goes through the `set_password` action.
 Add `allow: ["read"]` to a `register` config to make a resource read-only.
 The server needs the variable `MONORM_ADMIN_SECRET` to sign sessions (see [`MONORM_ADMIN_SECRET`](#monorm_admin_secret)).
 A login needs an active user with a valid password: the login creates the session.
@@ -1517,6 +1520,7 @@ The cookie holds an HMAC of the hash, never the hash.
 Without `set_password`, a change shows at the next renewal.
 A site that registers a resource with `set_password: true` checks the user and the password hash on every authenticated request, so a changed password ends a session at its next request.
 This costs one short transaction and one `auth.user` host call for each request, for every user of the site.
+`admin init` registers `User` with `set_password` on, so a site that `admin init` made pays this cost.
 
 So a change shows at the next renewal, not at once.
 The delay is at most `idle_timeout / 4` (at most 60 seconds).
@@ -1584,7 +1588,8 @@ admin.register(User, { setPassword: true, actions: [setPassword] });
 
 The function never runs.
 The `can` rule adds to the `change` rule of the resource, and `replace_change=True` is an error.
-A service that does not want this feature leaves `set_password` off.
+A service that does not want this feature removes `{"set_password": True}` (TypeScript: `{ setPassword: true }`) from the `User` line that `admin init` wrote.
+That line turns on the per-request check (see [`MONORM_ADMIN_SECRET`](#monorm_admin_secret)).
 
 A user that signs in with [single sign-on](#single-sign-on-oidc) has a random password that nobody knows.
 A password that an admin sets gives this user a second way in, beside the single sign-on.
@@ -2180,8 +2185,11 @@ Give the probes of the pod the root paths `/healthz` and `/readyz`, not the base
 
 `monorm admin init` writes three things: the `[admin]` settings, an admin module, and the admin app in `[apps]` of the settings file.
 The module has `admin = Admin()` and registers every concrete model that is not a view, with no config.
+It registers the models of the installed apps too, but not the tables of the admin app.
+`User` of the auth app has `set_password` on, and the roles, the permissions and the audit log are built in.
+When two apps name a model alike, the module registers the installed one as `<label>_<Model>`.
 The command refuses to run when the settings already have an `admin` section or when the admin module exists.
-It needs `[apps]` in the settings file, because it adds the admin app there; without `[apps]` it stops with a message.
+When the settings have no `[apps]`, the command writes the table with the schema app, `auth` and `admin`; the packages must be installed, and the command names the one it cannot find.
 It leaves the schema files unchanged.
 
 ```
@@ -2195,7 +2203,7 @@ Under Python or Node, the host sets the default.
 
 The Python module is `admin.py`, with `app = "admin:admin"`, and it imports the models from the generated module of the schema file (`db.schema` for `db/schema.prisma` under `[apps]`), so run `monorm generate` first, or pass `--models`.
 The TypeScript module is `admin.ts`, with `app = "./admin.ts:admin"`, and it loads the schema itself unless you pass `--models`.
-The `[apps]` entry is `admin = "app:monorm-admin"` in Python and `admin = "app:admin"` in TypeScript.
+The `[apps]` entries are `auth = "app:monorm-auth"` and `admin = "app:monorm-admin"` in Python, and `auth = "app:auth"` and `admin = "app:admin"` in TypeScript.
 It adds the tables `admin_adminlogentry`, `admin_userpreference` and `admin_adminsessionrevocation`.
 The admin tables hold the user as a text key, so the admin works with any user model.
 
