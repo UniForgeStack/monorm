@@ -387,7 +387,7 @@ pub struct Resource {
     /// The sections, read-only fields, widgets and module of the forms.
     pub form: crate::form::FormSpec,
     /// The metadata that does not depend on the user, built once by `Site::build`.
-    pub meta: serde_json::Value,
+    pub meta: crate::wire::ResourceMeta,
     pub search: Vec<SearchField>,
     pub search_with: Option<String>,
     /// The labels of the list columns that a user edits in the list: every user view cuts it to the fields that user may change.
@@ -1437,7 +1437,7 @@ fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Stra
         links: Vec::new(),
         refs: Vec::new(),
         form,
-        meta: serde_json::Value::Null,
+        meta: crate::wire::ResourceMeta::default(),
         search,
         search_with: list.search_with.clone(),
         editable,

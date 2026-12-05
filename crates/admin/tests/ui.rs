@@ -317,7 +317,7 @@ fn the_environment_level_the_resource_icon_and_the_group_icons_are_checked() {
     assert_eq!(site(json!({"resources": [{"model": "Author"}]})).brand["environment_level"], Value::Null);
     let built = site(json!({"groups": ["People"], "group_icons": {"People": "users"}, "resources": r}));
     assert_eq!(built.nav(&["Author"]), json!([{"group": "People", "icon": "users", "resources": ["Author"]}]));
-    assert_eq!(built.resource("Author").unwrap().meta["icon"], "users");
+    assert_eq!(built.resource("Author").unwrap().meta.icon.as_deref(), Some("users"));
     assert!(build_error(json!({"groups": ["People"], "group_icons": {"Sales": "users"}, "resources": r})).contains("group_icons"));
     assert!(build_error(json!({"groups": ["People"], "group_icons": {"People": "Users!"}, "resources": r})).contains("group_icons"));
     assert!(build_error(json!({"groups": ["People"], "resources": [{"model": "Author", "group": "People", "icon": "Users!"}]})).contains("icon"));

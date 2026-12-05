@@ -50,7 +50,7 @@ fn input_kind(_: &mut SchemaGenerator) -> Schema {
 }
 
 /// One column or field: the key in a row, the title, the type and the widget.
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ColumnMeta {
     pub label: String,
     pub title: String,
@@ -79,19 +79,19 @@ pub struct ColumnMeta {
     pub badge: Option<BTreeMap<String, String>>,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ColumnRef {
     pub resource: String,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ColumnRefBy {
     pub column: String,
     pub targets: BTreeMap<String, String>,
 }
 
 /// One filter of the filter bar. A field filter has a `type`; a relation filter has a `target`.
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct FilterMeta {
     pub name: String,
     pub title: String,
@@ -109,13 +109,13 @@ pub struct FilterMeta {
     pub target: Option<String>,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct NamedChoiceMeta {
     pub name: String,
     pub title: String,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct NamedFilterMeta {
     pub name: String,
     pub title: String,
@@ -124,13 +124,13 @@ pub struct NamedFilterMeta {
 }
 
 /// "Add" on a tab: the field of the new record, and the field of the open record that gives its value.
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct PrefillMeta {
     pub parent: String,
     pub child: String,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct TabMeta {
     pub name: String,
     pub title: String,
@@ -139,7 +139,7 @@ pub struct TabMeta {
 }
 
 /// A relation field of a form: a picker (one record) or chips (many records) over the resource `target`.
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct RelationInfo {
     pub name: String,
     pub target: String,
@@ -152,7 +152,7 @@ pub struct RelationInfo {
 }
 
 /// What a form needs to know of one writable field.
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct FormFieldMeta {
     pub name: String,
     /// Set when a picker fills the field.
@@ -170,7 +170,7 @@ pub struct FormFieldMeta {
 }
 
 /// A block of fields in a form. `title` is null for the block without a heading.
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct SectionMeta {
     pub title: Option<String>,
     pub fields: Vec<String>,
@@ -179,14 +179,14 @@ pub struct SectionMeta {
     pub other: bool,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
 pub struct SectionsMeta {
     pub create: Vec<SectionMeta>,
     pub edit: Vec<SectionMeta>,
 }
 
 /// A control that only the service of the resource, or an action, reads.
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct InputInfo {
     pub name: String,
     #[serde(rename = "type")]
@@ -199,7 +199,7 @@ pub struct InputInfo {
 }
 
 /// The form of a resource or of an inline: whether it is writable, and what each field needs.
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
 pub struct FormMeta {
     /// False when the admin does not write to the model: `read_only_reason` says why.
     pub writable: bool,
@@ -219,33 +219,33 @@ pub struct FormMeta {
     pub host_write: bool,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct OrderMeta {
     pub column: String,
     pub desc: bool,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct SortableMeta {
     pub column: String,
     pub indexed: bool,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
 pub struct SearchMeta {
     pub fields: Vec<String>,
     pub custom: bool,
 }
 
 /// A to-many relation that the detail page shows read-only (a fixed condition or union members): the page lists its rows as links.
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct LinkedMeta {
     pub name: String,
     pub title: String,
     pub many: bool,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct LinkMeta {
     pub name: String,
     pub title: String,
@@ -253,7 +253,7 @@ pub struct LinkMeta {
 }
 
 /// The date field of the drill-down bar. `counts: false` skips the counts of the periods.
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct DateHierarchyMeta {
     pub field: String,
     pub counts: bool,
@@ -261,7 +261,7 @@ pub struct DateHierarchyMeta {
     pub kind: &'static str,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct FieldsetMeta {
     pub name: String,
     pub title: String,
@@ -269,7 +269,7 @@ pub struct FieldsetMeta {
 }
 
 /// A package detail tab: the name `<package>.<tab>`, the title and the module path.
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct PackageTabMeta {
     pub name: String,
     pub title: String,
@@ -277,7 +277,7 @@ pub struct PackageTabMeta {
 }
 
 /// An inline: the rows of a to-many relation on the page of the parent. `form`, `sections` and `inputs` are those of the inline page.
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct InlineInfo {
     pub name: String,
     pub label: String,
@@ -306,14 +306,14 @@ pub struct InlineInfo {
 }
 
 /// The key of an inline that depends on the user.
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct InlineUserKeys {
     /// The writes that this user may do. Set for each user.
     pub ops: Vec<&'static str>,
 }
 
 /// One action of a resource. `applies`: a row carries the flag `applies:<name>` that says whether the action runs on it.
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ActionInfo {
     pub name: String,
     pub label: String,
@@ -332,7 +332,7 @@ pub struct ActionInfo {
 }
 
 /// The metadata of one resource. The keys of the last group depend on the user.
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
 pub struct ResourceMeta {
     pub name: String,
     pub title: String,
@@ -375,7 +375,7 @@ pub struct ResourceMeta {
 }
 
 /// The keys of a resource that depend on the user.
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct UserKeys {
     /// The actions that this user may run, by placement. Set for each user.
     pub actions: Vec<ActionInfo>,
@@ -390,10 +390,10 @@ pub struct UserKeys {
 }
 
 /// The answer of `/meta` for one user: the resources that the user may read, and the permission names that the user holds.
-/// A resource is the JSON of `ResourceMeta` with its `UserKeys` set.
+/// A resource is the `ResourceMeta` with its `UserKeys` set.
 #[derive(Serialize)]
 pub struct UserMetadata {
-    pub resources: Vec<serde_json::Value>,
+    pub resources: Vec<ResourceMeta>,
     pub permissions: Vec<String>,
 }
 

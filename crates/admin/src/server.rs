@@ -323,19 +323,19 @@ async fn resources(State(s): Shared, user: Option<Extension<User>>) -> Response 
     if let Err(e) = scope.commit().await {
         return database_error(&e.message);
     }
-    let mut meta = s.site.metadata(&grants);
+    let mut meta = s.site.user_metadata(&grants);
     if s.bridge.is_none() {
-        close_host_forms(&mut meta);
+        close_host_forms(&mut meta.resources);
     }
-    let visible: Vec<&str> = meta["resources"].as_array().map(|a| a.iter().filter_map(|r| r["name"].as_str()).collect()).unwrap_or_default();
-    Json(json!({"ok": true, "brand": s.site.brand, "nav": s.site.nav(&visible), "resources": meta["resources"], "permissions": meta["permissions"], "admin_major": crate::packages::ADMIN_MAJOR, "packages": s.site.packages.meta(), "frame_cards": s.site.frame_cards})).into_response()
+    let visible: Vec<&str> = meta.resources.iter().map(|r| r.name.as_str()).collect();
+    Json(json!({"ok": true, "brand": s.site.brand, "nav": s.site.nav(&visible), "resources": meta.resources, "permissions": meta.permissions, "admin_major": crate::packages::ADMIN_MAJOR, "packages": s.site.packages.meta(), "frame_cards": s.site.frame_cards})).into_response()
 }
 
 /// With no host, a resource whose write needs host code cannot save: say so in its form metadata.
-fn close_host_forms(meta: &mut Value) {
-    for r in meta["resources"].as_array_mut().into_iter().flatten().filter(|r| r["host_write"] == true && r["writable"] == true) {
-        r["writable"] = json!(false);
-        r["read_only_reason"] = json!("this write needs host code, and this admin has no host");
+fn close_host_forms(resources: &mut [crate::wire::ResourceMeta]) {
+    for r in resources.iter_mut().filter(|r| r.form.host_write && r.form.writable) {
+        r.form.writable = false;
+        r.form.read_only_reason = Some("this write needs host code, and this admin has no host".to_owned());
     }
 }
 
@@ -582,7 +582,7 @@ async fn run_rows(s: &State_, resource: &Resource, scope: Scoped, reach: Reach, 
     }
     .await;
     finish(scope, out, |(page, total)| {
-        let mut body = json!({"ok": true, "resource": resource.name, "columns": resource.meta["columns"], "rows": page.rows, "flags": page.flags, "labels": page.labels, "keys": page.keys, "next": page.next, "prev": page.prev});
+        let mut body = json!({"ok": true, "resource": resource.name, "columns": resource.meta.columns, "rows": page.rows, "flags": page.flags, "labels": page.labels, "keys": page.keys, "next": page.next, "prev": page.prev});
         if let Some(total) = total {
             body["count"] = json!(total.count);
             body["capped"] = json!(total.capped);
@@ -915,11 +915,11 @@ async fn detail(State(s): Shared, user: Option<Extension<User>>, Path((name, _))
                     if parts.iter().any(Value::is_null) {
                         return None;
                     }
-                    let title = resource.meta["links"].as_array()?.iter().find(|m| m["name"] == l.name.as_str())?["title"].clone();
+                    let title = &resource.meta.links.iter().find(|m| m.name == l.name)?.title;
                     Some(json!({"name": l.name, "title": title, "resource": target.name, "key": key::encode(&parts)}))
                 })
                 .collect();
-            let mut body = json!({"ok": true, "resource": resource.name, "key": raw, "fields": resource.meta["fields"], "values": values, "flags": record.flags, "links": links, "inlines": inlines, "frames": frames, "banners": banners});
+            let mut body = json!({"ok": true, "resource": resource.name, "key": raw, "fields": resource.meta.fields, "values": values, "flags": record.flags, "links": links, "inlines": inlines, "frames": frames, "banners": banners});
             if let Some(target) = password_target {
                 body["password_target"] = target;
             }
@@ -991,7 +991,7 @@ async fn embed(State(s): Shared, user: Option<Extension<User>>, Path(name): Path
         let key = key::encode(&record.cells[..key_len]);
         let mut values = record.cells[key_len..].to_vec();
         crate::sight::redact_row(&resource, &fields, &mut values);
-        let metadata: Vec<_> = fields.iter().filter_map(|c| resource.meta["fields"].as_array()?.iter().find(|f| f["label"] == c.label).cloned()).collect();
+        let metadata: Vec<_> = fields.iter().filter_map(|c| resource.meta.fields.iter().find(|f| f.label == c.label)).collect();
         let mut tab = json!({"fields": metadata, "values": values});
         if let EmbedTab::Package { name, .. } = &embed.tab {
             tab["package"] = s.site.packages.tab_package(name);

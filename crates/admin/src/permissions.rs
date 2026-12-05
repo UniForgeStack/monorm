@@ -265,7 +265,11 @@ impl Site {
 
     /// The metadata of one user: only the resources, actions and names that the user can use.
     pub fn metadata(&self, grants: &Grants) -> Json {
-        let resources: Vec<Json> = self
+        serde_json::to_value(self.user_metadata(grants)).expect("the user metadata is JSON")
+    }
+
+    pub(crate) fn user_metadata(&self, grants: &Grants) -> crate::wire::UserMetadata {
+        let resources: Vec<crate::wire::ResourceMeta> = self
             .resources
             .iter()
             .filter(|r| self.allows(grants, r, Op::Read))
@@ -274,35 +278,33 @@ impl Site {
                 let sight = self.sight_of(page, grants);
                 let r: &Resource = &sight;
                 let mut meta = r.meta.clone();
-                let user = crate::wire::UserKeys {
+                meta.user = Some(crate::wire::UserKeys {
                     actions: r.actions.iter().filter_map(|a| self.action_allowed(grants, r, a).then_some(action_meta(a, a.placement?))).collect(),
                     ops: [Op::Create, Op::Update, Op::Delete].iter().filter(|o| r.allow.contains(o) && self.allows(grants, r, **o) && crate::write::write_reason(&self.schema, r, **o).is_none()).map(|o| o.name()).collect(),
                     bulk_delete: r.bulk_delete && r.allow.contains(&Op::Delete) && self.allows(grants, r, Op::Delete) && crate::write::write_reason(&self.schema, r, Op::Delete).is_none(),
                     bypass: self.bypassable(grants, r),
                     field_permissions: r.field_permissions.iter().filter(|f| self.allowed_extra(grants, r, &format!("{}.{f}", r.label))).cloned().collect(),
-                };
-                merge(&mut meta, &user);
-                let shown: Vec<Json> = r
+                });
+                meta.inlines = r
                     .inlines
                     .iter()
-                    .zip(r.meta["inlines"].as_array().into_iter().flatten())
+                    .zip(&r.meta.inlines)
                     .filter(|(i, _)| self.inline_allows(grants, r, i, Op::Read))
                     .map(|(i, m)| {
                         let mut m = m.clone();
                         let ops = [Op::Create, Op::Update, Op::Delete].iter().filter(|o| self.inline_allows(grants, r, i, **o) && crate::write::write_reason(&self.schema, &i.resource, **o).is_none()).map(|o| o.name()).collect();
-                        merge(&mut m, &crate::wire::InlineUserKeys { ops });
-                        if m["link"].as_str().and_then(|l| self.resource(l)).is_none_or(|l| !self.allows(grants, l, Op::Read)) {
-                            m["link"] = Json::Null;
+                        m.user = Some(crate::wire::InlineUserKeys { ops });
+                        if m.link.as_deref().and_then(|l| self.resource(l)).is_none_or(|l| !self.allows(grants, l, Op::Read)) {
+                            m.link = None;
                         }
                         m
                     })
                     .collect();
-                meta["inlines"] = Json::Array(shown);
                 meta
             })
             .collect();
         let permissions: Vec<String> = if self.gate(grants) { self.permission_names().into_iter().filter(|n| grants.has(n)).collect() } else { Vec::new() };
-        serde_json::to_value(crate::wire::UserMetadata { resources, permissions }).expect("the user metadata is JSON")
+        crate::wire::UserMetadata { resources, permissions }
     }
 
     /// The user may run the action: the permission of the action, or `manage` when it has none. Bulk delete is not an action: it needs `delete`.
@@ -457,12 +459,6 @@ fn plan(site: &Site) -> Result<Option<Plan>, String> {
 }
 
 /// What the SPA needs to show one action.
-/// Sets the keys of `keys` on the JSON object `meta`.
-fn merge(meta: &mut Json, keys: &impl serde::Serialize) {
-    let Json::Object(keys) = serde_json::to_value(keys).expect("the user keys are JSON") else { unreachable!("the user keys are an object") };
-    meta.as_object_mut().expect("the resource metadata is an object").extend(keys);
-}
-
 fn action_meta(a: &crate::site::Action, placement: crate::site::Placement) -> crate::wire::ActionInfo {
     crate::wire::ActionInfo {
         name: a.name.clone(),

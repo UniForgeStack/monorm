@@ -358,7 +358,7 @@ fn inline(schema: &Schema, inline: &crate::site::Inline) -> wire::InlineInfo {
 }
 
 /// The metadata of one resource that does not depend on the user.
-pub fn resource(schema: &Schema, r: &Resource, builds: &AtomicUsize) -> Value {
+pub fn resource(schema: &Schema, r: &Resource, builds: &AtomicUsize) -> wire::ResourceMeta {
     builds.fetch_add(1, Ordering::SeqCst);
     let meta = wire::ResourceMeta {
         name: r.name.clone(),
@@ -396,5 +396,5 @@ pub fn resource(schema: &Schema, r: &Resource, builds: &AtomicUsize) -> Value {
         form: crate::write::form_meta(schema, r),
         user: None,
     };
-    serde_json::to_value(meta).expect("the resource metadata is JSON")
+    meta
 }
