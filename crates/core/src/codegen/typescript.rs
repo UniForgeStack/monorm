@@ -27,24 +27,30 @@ use crate::schema::{Model, Schema};
 
 const WIDTH: usize = 89;
 
-/// A JSDoc block with the `@label` and the `@comment`; `None` when the schema gives neither. The text ends no comment early.
-fn js_doc(label: Option<&str>, comment: Option<&str>, indent: &str) -> Option<String> {
-    let parts: Vec<String> = [label, comment].into_iter().flatten().map(|t| t.replace("*/", "*\\/").replace("\r\n", "\n")).collect();
-    if parts.is_empty() {
-        return None;
-    }
-    let mut out = format!("{indent}/**\n");
-    for (i, part) in parts.iter().enumerate() {
-        if i > 0 {
-            out.push_str(&format!("{indent} *\n"));
+/// A JSDoc block with the `lead` line, the `@label` and the `@comment`; `None` when the schema gives no text and there is no lead.
+/// A blank text is left out. With only a lead the block is one line. The text ends no comment early.
+fn js_doc(lead: Option<&str>, label: Option<&str>, comment: Option<&str>, indent: &str) -> Option<String> {
+    let clean = |t: &str| t.replace("*/", "*\\/").replace("\r\n", "\n");
+    let text = |t: Option<&str>| t.filter(|t| !t.trim().is_empty()).map(clean);
+    let parts: Vec<String> = [lead, label, comment].into_iter().filter_map(text).collect();
+    match (parts.as_slice(), lead.is_some() && parts.len() == 1) {
+        ([], _) => None,
+        ([only], true) => Some(format!("{indent}/** {only} */")),
+        _ => {
+            let mut out = format!("{indent}/**\n");
+            for (i, part) in parts.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(&format!("{indent} *\n"));
+                }
+                for line in part.lines() {
+                    out.push_str(format!("{indent} * {line}").trim_end());
+                    out.push('\n');
+                }
+            }
+            out.push_str(&format!("{indent} */"));
+            Some(out)
         }
-        for line in part.lines() {
-            out.push_str(format!("{indent} * {line}").trim_end());
-            out.push('\n');
-        }
     }
-    out.push_str(&format!("{indent} */"));
-    Some(out)
 }
 
 fn section(name: &str) -> String {
@@ -155,7 +161,7 @@ fn write_type(body: &mut String, ir: &SchemaIr, t: &TypeIr) {
     let name = &t.name;
     writeln!(body, "{}\n", section(name)).unwrap();
     let summary = format!("Immutable `{name}` value, compared with `equals()`.");
-    if let Some(doc) = js_doc(t.label.as_deref(), t.comment.as_deref(), "") {
+    if let Some(doc) = js_doc(None, t.label.as_deref(), t.comment.as_deref(), "") {
         let doc = doc.replacen("/**\n", &format!("/**\n * {summary}\n *\n"), 1);
         writeln!(body, "{doc}").unwrap();
     } else {
@@ -163,7 +169,7 @@ fn write_type(body: &mut String, ir: &SchemaIr, t: &TypeIr) {
     }
     writeln!(body, "export interface {name} {{").unwrap();
     for sf in &t.fields {
-        if let Some(doc) = js_doc(sf.display_label(), None, "  ") { writeln!(body, "{doc}").unwrap(); }
+        if let Some(doc) = js_doc(None, sf.display_label(), None, "  ") { writeln!(body, "{doc}").unwrap(); }
         writeln!(body, "  readonly {}: {};", sf.name, sub_value(sf)).unwrap();
     }
     writeln!(body, "  equals(other: unknown): boolean;\n  toJSON(): Record<string, unknown>;\n}}\n").unwrap();
@@ -406,12 +412,12 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
 
     for e in schema.enums.iter().filter(|e| app.is_none_or(|a| a.enums.contains(&e.name))) {
         writeln!(body, "{}\n", section(&e.name)).unwrap();
-        if let Some(doc) = js_doc(e.label.as_deref(), e.comment.as_deref(), "") {
+        if let Some(doc) = js_doc(None, e.label.as_deref(), e.comment.as_deref(), "") {
             writeln!(body, "{doc}").unwrap();
         }
         writeln!(body, "export const {} = {{", e.name).unwrap();
         for v in &e.values {
-            if let Some(doc) = js_doc(v.label.as_deref(), None, "  ") {
+            if let Some(doc) = js_doc(None, v.label.as_deref(), None, "  ") {
                 writeln!(body, "{doc}").unwrap();
             }
             let value = match e.storage {
@@ -473,24 +479,21 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
         writeln!(body, "export interface {name}Data {{").unwrap();
         for f in m.fields().iter().filter(|f| f.nested.is_none()) {
             let optional = m.read_flags.fields.as_ref().is_some_and(|fields| !fields.contains(&f.name));
-            if let Some(doc) = js_doc(f.label.as_deref(), f.comment.as_deref(), "  ") {
+            if let Some(doc) = js_doc(None, f.label.as_deref(), f.comment.as_deref(), "  ") {
                 writeln!(body, "{doc}").unwrap();
             }
             writeln!(body, "  readonly {}{}: {};", camel(&f.name), if optional { "?" } else { "" }, field_type(m, f)).unwrap();
         }
         for g in &groups {
-            if let Some(doc) = js_doc(g.label, None, "  ") { writeln!(body, "{doc}").unwrap(); }
+            if let Some(doc) = js_doc(None, g.label, None, "  ") { writeln!(body, "{doc}").unwrap(); }
             writeln!(body, "  readonly {}: {};", camel(g.name), or_null(g.ty.to_owned(), g.nullable)).unwrap();
         }
         writeln!(body, "}}\n").unwrap();
 
         // the instance
-        match js_doc(m.ir.label.as_deref(), m.ir.comment.as_deref(), "") {
-            None => writeln!(body, "/** A {name} row. To-one relations are typed on rows of queries that load them. */").unwrap(),
-            Some(doc) => {
-                let doc = doc.replacen("/**\n", &format!("/**\n * A {name} row. To-one relations are typed on rows of queries that load them.\n *\n"), 1);
-                writeln!(body, "{doc}").unwrap();
-            }
+        let lead = format!("A {name} row. To-one relations are typed on rows of queries that load them.");
+        if let Some(doc) = js_doc(Some(&lead), m.ir.label.as_deref(), m.ir.comment.as_deref(), "") {
+            writeln!(body, "{doc}").unwrap();
         }
         let exts = options.model_extensions(ir, name);
         let mut instances: String = exts.iter().rev().map(|(i, e)| format!(", _e{i}.{}", e.members.instance)).collect();
@@ -505,7 +508,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
             }
         }
         for r in m.ir.relations.iter().filter(|r| r.path.is_empty() && (r.kind == RelKind::Many || !r.members.is_empty())) {
-            if let Some(doc) = js_doc(r.title.as_deref(), None, "  ") { writeln!(body, "{doc}").unwrap(); }
+            if let Some(doc) = js_doc(None, r.title.as_deref(), None, "  ") { writeln!(body, "{doc}").unwrap(); }
             if !r.members.is_empty() {
                 let targets = r.members.iter().map(|member| member.target.as_str()).collect::<Vec<_>>().join(" | ");
                 let prop = camel(&r.name);
@@ -684,7 +687,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
             writeln!(body, "  readonly {}: {}Ref<S, H, O, {}, {x}>;", camel(g.name), g.ty, quote(&camel(g.name))).unwrap();
         }
         for r in &m.ir.relations {
-            if let Some(doc) = js_doc(r.title.as_deref(), None, "  ") { writeln!(body, "{doc}").unwrap(); }
+            if let Some(doc) = js_doc(None, r.title.as_deref(), None, "  ") { writeln!(body, "{doc}").unwrap(); }
             if !r.members.is_empty() {
                 let specs = r.members.iter().map(|member| format!("{}Spec", member.target)).collect::<Vec<_>>().join(" | ");
                 let relation = quote(&camel(&r.name));

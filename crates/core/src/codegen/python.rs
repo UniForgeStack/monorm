@@ -209,7 +209,7 @@ fn write_type(body: &mut String, ir: &SchemaIr, t: &TypeIr) {
 /// The docstring of a class or a field in `models.pyi`: the `@label` and the `@comment`, as one string literal on its own line(s).
 /// A backslash and a double quote are escaped, so no text ends the literal early.
 fn py_doc(label: Option<&str>, comment: Option<&str>, indent: &str) -> Option<String> {
-    let parts: Vec<&str> = [label, comment].into_iter().flatten().collect();
+    let parts: Vec<&str> = [label, comment].into_iter().flatten().filter(|t| !t.trim().is_empty()).collect();
     if parts.is_empty() {
         return None;
     }

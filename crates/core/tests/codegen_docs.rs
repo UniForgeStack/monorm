@@ -119,3 +119,15 @@ model Book {
     assert!(ts.contains("Published books\n   */\n  readonly books: RelatedSet"));
     assert!(ts.contains("Written by\n   */\n  readonly author: AuthorPath"));
 }
+
+#[test]
+fn a_blank_comment_writes_no_docstring_and_no_empty_jsdoc() {
+    let ir = dsl::compile("model Quiet {\n  id   Int    @id\n  note String @comment(\"  \")\n  @@comment(\"\")\n}\n", None).unwrap();
+    let schema = Schema::from_ir(serde_json::from_value(serde_json::to_value(&ir).unwrap()).unwrap()).unwrap();
+    let ts = typescript::generate(&ir, &schema, "schema.prisma", "@ufstack/monorm").unwrap();
+    assert!(ts.contains("/** A Quiet row. To-one relations are typed on rows of queries that load them. */\nexport interface Quiet "), "{ts}");
+    assert!(ts.contains("  readonly note: string;"), "{ts}");
+    assert!(!ts.contains("/**\n */") && !ts.contains("/**\n   */"), "{ts}");
+    let stub = python::generate(&ir, &schema, "schema.prisma").unwrap().stub;
+    assert!(!stub.contains("\"\"\"\"\"\"") && !stub.contains("\"\"\"  \"\"\""), "{stub}");
+}

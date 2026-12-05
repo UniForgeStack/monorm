@@ -563,12 +563,16 @@ fn names_word(sql: &str, word: &str) -> bool {
     })
 }
 
-/// The text of a `@label` or `@@label`: a short name, so it is not blank.
-fn label_text(text: String, pos: super::syntax::Pos, what: &str, attr: &str) -> Result<String> {
+/// Sets the `@label` or `@@label` of `what`: given once, and a short name, so not blank.
+fn set_label(slot: &mut Option<String>, text: String, pos: super::syntax::Pos, what: &str, attr: &str) -> Result<()> {
+    if slot.is_some() {
+        return err(pos, format!("{what}: {attr} is given twice"));
+    }
     if text.trim().is_empty() {
         return err(pos, format!("{what}: {attr}(\"...\") needs a text that is not blank"));
     }
-    Ok(text)
+    *slot = Some(text);
+    Ok(())
 }
 
 /// `enum Name { a b @map("B") ... @@map("db_name") @@storage(text) }`
@@ -593,12 +597,7 @@ fn enum_block(e: &EnumDecl) -> Result<EnumIr> {
         match (a.name.as_str(), one()?) {
             ("map", Value::Str(s)) => out.db_name = s.clone(),
             ("comment", Value::Str(s)) => out.comment = Some(s.clone()),
-            ("label", Value::Str(s)) => {
-                if out.label.is_some() {
-                    return err(a.pos, format!("{what}: @@label is given twice"));
-                }
-                out.label = Some(label_text(s.clone(), a.pos, &what, "@@label")?);
-            }
+            ("label", Value::Str(s)) => set_label(&mut out.label, s.clone(), a.pos, &what, "@@label")?,
             ("storage", v) => {
                 out.storage = match name_of(a.pos, v, &what)?.as_str() {
                     "native" => EnumStorage::Native,
@@ -630,12 +629,7 @@ fn enum_block(e: &EnumDecl) -> Result<EnumIr> {
             };
             match (a.name.as_str(), v) {
                 ("map", Value::Str(s)) => stored = Some(s.clone()),
-                ("label", Value::Str(s)) => {
-                    if member_label.is_some() {
-                        return err(a.pos, format!("{what}.{name}: @label is given twice"));
-                    }
-                    member_label = Some(label_text(s.clone(), a.pos, &format!("{what}.{name}"), "@label")?);
-                }
+                ("label", Value::Str(s)) => set_label(&mut member_label, s.clone(), a.pos, &format!("{what}.{name}"), "@label")?,
                 ("value", Value::Num(n)) => {
                     number = Some(n.parse().map_err(|_| super::syntax::Error {
                         pos: a.pos,
@@ -777,12 +771,7 @@ fn model_fields(m: &ModelDecl, models: &HashMap<&str, &ModelDecl>, ctx: &Ctx<'_>
         match a.name.as_str() {
             "map" => ir.table = text(a)?,
             "comment" => ir.comment = Some(text(a)?),
-            "label" => {
-                if ir.label.is_some() {
-                    return err(a.pos, format!("{}: @@label is given twice", m.name));
-                }
-                ir.label = Some(label_text(text(a)?, a.pos, &m.name, "@@label")?);
-            }
+            "label" => set_label(&mut ir.label, text(a)?, a.pos, &m.name, "@@label")?,
             "renamed_from" => ir.renamed_from = Some(text(a)?),
             "protected_write" => return err(a.pos, format!("{}: @@protected_write was removed; use @@write_rules.protect(layer: app)", m.name)),
             "managed" => {
@@ -1196,12 +1185,7 @@ fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pending
                 f.generated = Some(GeneratedIr { sql, stored });
             }
             "comment" => f.comment = Some(text(a)?),
-            "label" => {
-                if f.label.is_some() {
-                    return err(a.pos, format!("{what}: @label is given twice"));
-                }
-                f.label = Some(label_text(text(a)?, a.pos, &what, "@label")?);
-            }
+            "label" => set_label(&mut f.label, text(a)?, a.pos, &what, "@label")?,
             "map" => f.column = text(a)?,
             "renamed_from" => f.renamed_from = Some(text(a)?),
             "default" => {
@@ -1361,15 +1345,14 @@ fn rel_args(a: &Attr) -> RelArgs {
 
 /// Reads the optional display label on a member handled outside scalar lowering.
 fn member_label(member: &Member, what: &str) -> Result<Option<String>> {
-    let mut attrs = member.attrs.iter().filter(|a| a.name == "label");
-    let Some(a) = attrs.next() else { return Ok(None) };
-    if let Some(duplicate) = attrs.next() {
-        return err(duplicate.pos, format!("{what}: @label is given twice"));
+    let mut label = None;
+    for a in member.attrs.iter().filter(|a| a.name == "label") {
+        match a.args.positional.as_slice() {
+            [(_, Value::Str(text))] if a.args.named.is_empty() => set_label(&mut label, text.clone(), a.pos, what, "@label")?,
+            _ => return err(a.pos, format!("{what}: @label takes one string")),
+        }
     }
-    match a.args.positional.as_slice() {
-        [(_, Value::Str(text))] if a.args.named.is_empty() => label_text(text.clone(), a.pos, what, "@label").map(Some),
-        _ => err(a.pos, format!("{what}: @label takes one string")),
-    }
+    Ok(label)
 }
 
 fn relation(

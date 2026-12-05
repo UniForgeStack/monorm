@@ -67,8 +67,7 @@ pub(super) fn declare(items: &[Item], models: &HashMap<&str, &ModelDecl>, ctx: &
                 ("comment", Some((_, Value::Str(s)))) => comment = Some(s.clone()),
                 ("comment", _) => return err(a.pos, format!("{what}: @@comment(\"...\") takes one string")),
                 ("label", Some((_, Value::Str(s)))) => {
-                    if label.is_some() { return err(a.pos, format!("{what}: @@label is given twice")); }
-                    label = Some(super::label_text(s.clone(), a.pos, &what, "@@label")?);
+                    super::set_label(&mut label, s.clone(), a.pos, &what, "@@label")?;
                 }
                 ("label", _) => return err(a.pos, format!("{what}: @@label takes one string")),
                 (o, _) => return err(a.pos, format!("{what}: unknown attribute @@{o}; a type takes @@storage, @@comment and @@label")),
