@@ -1077,17 +1077,13 @@ fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pending
             if let Some(e) = enum_ir {
                 // A text enum sits in a text-family column and an int enum in an int-family one, so
                 // an existing `choices` column keeps its type.
-                let (family, ty) = match e.storage {
-                    EnumStorage::Text => ("VarChar, Char or Text", ColType::String),
-                    EnumStorage::Int => ("SmallInt, Integer or BigInt", ColType::Int),
+                let (word, family, ty, types) = match e.storage {
+                    EnumStorage::Text => ("text", "VarChar, Char or Text", ColType::String, &["VarChar", "Char", "Text"][..]),
+                    EnumStorage::Int => ("int", "SmallInt, Integer or BigInt", ColType::Int, &["SmallInt", "Integer", "BigInt"][..]),
                     EnumStorage::Native => return err(a.pos, format!("{what}: a native enum field's type comes from the enum; use @@storage(text) or @@storage(int) for a column type")),
                 };
-                let fits = match e.storage {
-                    EnumStorage::Text => matches!(db, "VarChar" | "Char" | "Text"),
-                    _ => matches!(db, "SmallInt" | "Integer" | "BigInt"),
-                };
-                if !fits {
-                    return err(a.pos, format!("{what}: @db.{db} does not fit the @@storage({}) enum {name}; use {family}", if e.storage == EnumStorage::Text { "text" } else { "int" }));
+                if !types.contains(&db) {
+                    return err(a.pos, format!("{what}: @db.{db} does not fit the @@storage({word}) enum {name}; use {family}"));
                 }
                 // the engine reads and writes an int8 column as `BigInt`, not `Int`
                 f.ty = if db == "BigInt" { ColType::BigInt } else { ty };
@@ -1096,13 +1092,12 @@ fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pending
                 return err(a.pos, format!("{what}: @db.{db} takes positional arguments"));
             }
             let values = a.args.positional.iter().map(|(p, v)| sql_text(*p, v)).collect::<Result<Vec<_>>>()?;
+            let limit = match (db, values.as_slice()) {
+                ("VarChar" | "Char", [n]) => n.parse::<usize>().ok(),
+                ("Char", []) => Some(1),
+                _ => None,
+            };
             if let Some(e) = enum_ir {
-                let limit = match (db, values.as_slice()) {
-                    ("VarChar", [n]) => n.parse::<usize>().ok(),
-                    ("Char", [n]) => n.parse::<usize>().ok(),
-                    ("Char", []) => Some(1),
-                    _ => None,
-                };
                 for v in &e.values {
                     match (&v.value, db) {
                         (serde_json::Value::String(s), _) => {
@@ -1129,8 +1124,8 @@ fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pending
                 }
             }
             match (f.ty, db, values.as_slice()) {
-                (ColType::String, "VarChar", [n]) if !decimal => {
-                    f.max_length = Some(n.parse().map_err(|_| super::syntax::Error { pos: a.pos, msg: format!("{what}: @db.VarChar(n) needs a positive integer") })?)
+                (ColType::String, "VarChar", [_]) if !decimal => {
+                    f.max_length = Some(limit.and_then(|n| u32::try_from(n).ok()).ok_or_else(|| super::syntax::Error { pos: a.pos, msg: format!("{what}: @db.VarChar(n) needs a positive integer") })?)
                 }
                 (ColType::String, "VarChar", []) if !decimal => {}
                 (ColType::String, "Text", []) if !decimal => f.ty = ColType::Text,

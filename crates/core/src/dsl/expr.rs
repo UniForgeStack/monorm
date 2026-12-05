@@ -320,7 +320,7 @@ pub(super) fn check(ir: &SchemaIr, model: &str, context: Context, pos: Pos, valu
     let Some(model) = ir.models.iter().find(|m| m.is_identity(model)).or(unique) else {
         return fail(span_at(pos, 1), format!("unknown model `{model}`"));
     };
-    let mut checker = Checker { ir, model, context, warnings: vec![] };
+    let mut checker = Checker { ir, model, context, warnings: vec![], ordering: false };
     let root = match context {
         Context::IndexKey => checker.key(pos, value)?,
         _ => checker.node(pos, value, None)?,
@@ -384,6 +384,8 @@ struct Checker<'a> {
     model: &'a ModelIr,
     context: Context,
     warnings: Vec<Diagnostic>,
+    /// Set while the operands of `<`, `<=`, `>`, `>=`, `!=` or `between` are typed: a bound, or a value that the column leaves out, need not be a stored value (a pulled `status <> ''`).
+    ordering: bool,
 }
 
 impl Checker<'_> {
@@ -399,6 +401,29 @@ impl Checker<'_> {
                 Some(EnumStorage::Int) => matches!(t, ColType::Int | ColType::BigInt),
                 _ => false,
             },
+            _ => false,
+        }
+    }
+
+    /// A literal that no member stores never matches, so a text or int enum refuses it.
+    fn check_stored(&self, at: Span, enum_name: &str, literal: serde_json::Value) -> Result<(), Error> {
+        let Some(e) = self.ir.enums.iter().find(|e| e.identity() == enum_name) else { return Ok(()) };
+        if e.values.iter().any(|v| v.value == literal) {
+            return Ok(());
+        }
+        if let Some(v) = literal.as_str().and_then(|s| e.values.iter().find(|v| v.name == s)) {
+            return fail(at, format!("{literal} is the name of the member `{}`, which is stored as {}; write the member or its stored value", v.name, v.value));
+        }
+        let stored = e.values.iter().map(|v| v.value.to_string()).collect::<Vec<_>>().join(", ");
+        fail(at, format!("{literal} is not a stored value of {enum_name}; the stored values are {stored}"))
+    }
+
+    /// An int enum orders by its stored numbers; a text enum has no order.
+    fn orderable(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Scalar(t) => !matches!(t, ColType::Bool | ColType::Json | ColType::Bytes),
+            Ty::Enum(name) => self.enum_storage(name) == Some(EnumStorage::Int),
+            Ty::Unknown => true,
             _ => false,
         }
     }
@@ -420,14 +445,24 @@ impl Checker<'_> {
                     return Ok(Node { ty: Ty::Scalar(ColType::Float), span, kind: NodeKind::Float(n.clone()) });
                 }
                 match n.parse::<i64>() {
-                    Ok(i) => Ok(Node { ty: Ty::Scalar(ColType::Int), span, kind: NodeKind::Int(i) }),
+                    Ok(i) => {
+                        if let Some(Ty::Enum(name)) = hint.filter(|h| !self.ordering && matches!(h, Ty::Enum(n) if self.enum_storage(n) == Some(EnumStorage::Int))) {
+                            self.check_stored(span, name, serde_json::Value::from(i))?;
+                        }
+                        Ok(Node { ty: Ty::Scalar(ColType::Int), span, kind: NodeKind::Int(i) })
+                    }
                     Err(_) => fail(span, format!("the number {n} does not fit in 64 bits")),
                 }
             }
             Value::Str(s) => {
                 let span = source_span(pos, s.chars().count() + 2);
                 let ty = match hint {
-                    Some(Ty::Enum(name)) if self.enum_storage(name) == Some(EnumStorage::Text) => Ty::Scalar(ColType::String),
+                    Some(Ty::Enum(name)) if self.enum_storage(name) == Some(EnumStorage::Text) => {
+                        if !self.ordering {
+                            self.check_stored(span, name, serde_json::Value::from(s.as_str()))?;
+                        }
+                        Ty::Scalar(ColType::String)
+                    }
                     Some(Ty::Enum(_)) => return fail(span, format!("write the member `{s}`, not a string")),
                     Some(Ty::Scalar(t @ (ColType::DateTime | ColType::Date | ColType::Time | ColType::Uuid))) => {
                         if let Err(message) = check_literal(*t, s) {
@@ -541,7 +576,7 @@ impl Checker<'_> {
                 self.require_comparable(span, &l.ty, &r.ty)?;
                 if !matches!(op, BinOp::Eq | BinOp::Ne) {
                     for side in [&l, &r] {
-                        if !orderable(&side.ty) {
+                        if !self.orderable(&side.ty) {
                             return fail(span, format!("`{}` does not order {}", op.symbol(), side.ty));
                         }
                     }
@@ -584,6 +619,13 @@ impl Checker<'_> {
     /// Types both sides of a binary operator. In a comparison, a side that has no type of its own
     /// (a string literal, or a name that is no field) gets the other side's.
     fn operands(&mut self, op: BinOp, l: &(Pos, Value), r: &(Pos, Value)) -> Result<(Node, Node), Error> {
+        let before = std::mem::replace(&mut self.ordering, matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Ne));
+        let typed = self.typed_operands(op, l, r);
+        self.ordering = before;
+        typed
+    }
+
+    fn typed_operands(&mut self, op: BinOp, l: &(Pos, Value), r: &(Pos, Value)) -> Result<(Node, Node), Error> {
         if !matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
             let left = self.node(l.0, &l.1, None)?;
             return Ok((left, self.node(r.0, &r.1, None)?));
@@ -812,14 +854,22 @@ impl Checker<'_> {
                 if positional.len() != 2 {
                     return fail(span, format!("`between` takes 2 arguments, found {}", positional.len()));
                 }
-                if !orderable(&ty) {
+                if !self.orderable(&ty) {
                     return fail(span, format!("`between` does not order {ty}"));
                 }
+                let before = std::mem::replace(&mut self.ordering, true);
                 for (arg_pos, arg) in positional {
-                    let arg = self.node(*arg_pos, arg, Some(&ty))?;
-                    self.require_comparable(arg.span, &ty, &arg.ty)?;
-                    nodes.push(arg);
+                    let arg = self.node(*arg_pos, arg, Some(&ty));
+                    let arg = arg.and_then(|arg| self.require_comparable(arg.span, &ty, &arg.ty).map(|()| arg));
+                    match arg {
+                        Ok(arg) => nodes.push(arg),
+                        Err(e) => {
+                            self.ordering = before;
+                            return Err(e);
+                        }
+                    }
                 }
+                self.ordering = before;
             }
             _ => {
                 require_text(span, name, &ty)?;
@@ -902,14 +952,6 @@ fn comparable(a: &Ty, b: &Ty) -> bool {
         (Ty::Unknown, _) | (_, Ty::Unknown) => true,
         (Ty::Scalar(x), Ty::Scalar(y)) => x == y || (is_number(*x) && is_number(*y)) || (is_text(*x) && is_text(*y)),
         (Ty::Enum(x), Ty::Enum(y)) => x == y,
-        _ => false,
-    }
-}
-
-fn orderable(t: &Ty) -> bool {
-    match t {
-        Ty::Scalar(t) => !matches!(t, ColType::Bool | ColType::Json | ColType::Bytes),
-        Ty::Unknown => true,
         _ => false,
     }
 }

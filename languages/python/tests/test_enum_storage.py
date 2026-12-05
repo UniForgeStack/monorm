@@ -122,3 +122,14 @@ async def test_drift_unmanaged_is_clean_for_a_table_that_plain_sql_made(provider
     finally:
         await db.execute(f"DROP TABLE IF EXISTS {table}")
         await db.close()
+
+
+def test_an_int_enum_orders_against_an_int_and_a_text_enum_does_not_order():
+    def text(field):
+        return f"enum Tier {{\n  free\n  paid\n  @@storage(text)\n}}\nenum Level {{\n  low @value(1)\n  high @value(10)\n  @@storage(int)\n}}\nmodel M {{\n  id Int @id\n  {field}\n}}\n"
+
+    monorm.loads(text("l Level @check(l >= 1 & l < 100)"), registry=monorm.Registry(), database={"provider": "postgresql"})
+    for field, message in [('t Tier @check(t < "a")', "does not order main.Tier"), ('t Tier @check(t == "nope")', "is not a stored value of main.Tier; the stored values are")]:
+        with pytest.raises(monorm.SchemaError) as error:
+            monorm.loads(text(field), registry=monorm.Registry(), database={"provider": "postgresql"})
+        assert message in str(error.value)

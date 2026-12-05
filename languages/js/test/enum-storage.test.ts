@@ -135,3 +135,12 @@ test("a family mismatch or a value that does not fit fails at build", () => {
   assert.match(build("l Level @db.BigInt", "low @value(1)\n  high @value(9007199254740993)"), /outside the safe integer range/);
   assert.match(build("l Level @db.BigInt", "low @value(-9007199254740993)\n  high @value(10)"), /outside the safe integer range/);
 });
+
+test("an int enum orders against an int and a text enum does not order", () => {
+  const text = (field: string): string =>
+    `enum Tier {\n  free\n  paid\n  @@storage(text)\n}\nenum Level {\n  low @value(1)\n  high @value(10)\n  @@storage(int)\n}\nmodel M {\n  id Int @id\n  ${field}\n}\n`;
+  const options = { database: { provider: "postgresql" }, registry: new Registry() };
+  loads(text("l Level @check(l >= 1 & l < 100)"), options);
+  assert.throws(() => loads(text("t Tier @check(t < \"a\")"), { ...options, registry: new Registry() }), /does not order (main\.)?Tier/);
+  assert.throws(() => loads(text('t Tier @check(t == "nope")'), { ...options, registry: new Registry() }), /is not a stored value of (main\.)?Tier; the stored values are/);
+});

@@ -168,6 +168,35 @@ fn an_enum_of_int_or_text_storage_compares_with_a_literal_of_its_stored_type() {
 }
 
 #[test]
+fn a_literal_that_no_member_stores_fails_at_the_literal() {
+    let e = error(Context::Check, r#"tier == "zzz""#);
+    assert_eq!(e.span, Span { line: 1, column: 9, len: 5 });
+    assert_eq!(e.message, r#""zzz" is not a stored value of Tier; the stored values are "F", "P""#);
+    let e = error(Context::Check, r#"tier == "paid""#);
+    assert!(e.message.contains("is the name of the member `paid`, which is stored as \"P\""), "{e}");
+    assert!(error(Context::Check, r#"tier.in_(["F", "zzz"])"#).message.contains("not a stored value of Tier"));
+    let e = error(Context::Check, "level == 5");
+    assert_eq!(e.span, Span { line: 1, column: 10, len: 1 });
+    assert_eq!(e.message, "5 is not a stored value of Level; the stored values are 1, 10");
+    assert!(error(Context::Check, "level.in_([1, 5])").message.contains("not a stored value of Level"));
+}
+
+#[test]
+fn an_int_enum_orders_against_an_int_and_a_text_enum_does_not_order() {
+    for text in ["level >= 0", "level < 100", "1 <= level", "level > low", "level.between(0, 5)", "level >= 1 & level <= 10"] {
+        shown(Context::Check, text);
+    }
+    assert!(error(Context::Check, "level >= title").message.contains("cannot compare Level with String"));
+    assert!(error(Context::Check, r#"tier < "a""#).message.contains("`<` does not order Tier"));
+    assert!(error(Context::Check, r#"tier.between("a", "b")"#).message.contains("`between` does not order Tier"));
+    assert!(error(Context::Check, "role >= 1").message.contains("cannot compare Role with Int"));
+    assert!(error(Context::Check, "level == 5").message.contains("not a stored value of Level"), "equality still names the stored values");
+    // a pulled `status <> ''` leaves a value out of the column: only `==` must name a stored value
+    shown(Context::Check, r#"tier != "none""#);
+    shown(Context::Check, "level != 5");
+}
+
+#[test]
 fn a_wrong_enum_member_fails_at_the_name() {
     let e = error(Context::Check, "role == root");
     assert_eq!(e.span, Span { line: 1, column: 9, len: 4 });
