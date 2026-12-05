@@ -1054,13 +1054,56 @@ fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pending
             if name == "Unsupported" {
                 return err(a.pos, format!("{what}: Unsupported(...) already names the SQL type"));
             }
-            if enum_ir.is_some() {
-                return err(a.pos, format!("{what}: an enum field's type comes from the enum (@@storage)"));
+            if let Some(e) = enum_ir {
+                // A text enum sits in a text-family column and an int enum in an int-family one, so
+                // an existing `choices` column keeps its type.
+                let (family, ty) = match e.storage {
+                    EnumStorage::Text => ("VarChar, Char or Text", ColType::String),
+                    EnumStorage::Int => ("SmallInt, Integer or BigInt", ColType::Int),
+                    EnumStorage::Native => return err(a.pos, format!("{what}: a native enum field's type comes from the enum; use @@storage(text) or @@storage(int) for a column type")),
+                };
+                let fits = match e.storage {
+                    EnumStorage::Text => matches!(db, "VarChar" | "Char" | "Text"),
+                    _ => matches!(db, "SmallInt" | "Integer" | "BigInt"),
+                };
+                if !fits {
+                    return err(a.pos, format!("{what}: @db.{db} does not fit the @@storage({}) enum {name}; use {family}", if e.storage == EnumStorage::Text { "text" } else { "int" }));
+                }
+                // the engine reads and writes an int8 column as `BigInt`, not `Int`
+                f.ty = if db == "BigInt" { ColType::BigInt } else { ty };
             }
             if !a.args.named.is_empty() {
                 return err(a.pos, format!("{what}: @db.{db} takes positional arguments"));
             }
             let values = a.args.positional.iter().map(|(p, v)| sql_text(*p, v)).collect::<Result<Vec<_>>>()?;
+            if let Some(e) = enum_ir {
+                let limit = match (db, values.as_slice()) {
+                    ("VarChar", [n]) => n.parse::<usize>().ok(),
+                    ("Char", [n]) => n.parse::<usize>().ok(),
+                    ("Char", []) => Some(1),
+                    _ => None,
+                };
+                for v in &e.values {
+                    match (&v.value, db) {
+                        (serde_json::Value::String(s), _) => {
+                            if let Some(n) = limit.filter(|n| s.chars().count() > *n) {
+                                return err(a.pos, format!("{what}: the value {s:?} of {name} is longer than {n} characters (@db.{db}({n}))"));
+                            }
+                            // a char(n) column pads a shorter value, so it would not read back as the member
+                            if let Some(n) = limit.filter(|n| db == "Char" && s.chars().count() < *n) {
+                                return err(a.pos, format!("{what}: the value {s:?} of {name} is shorter than {n} characters, and a char({n}) column pads it; use @db.VarChar({n}) or give every value {n} characters"));
+                            }
+                        }
+                        (n, "SmallInt") if !n.as_i64().is_some_and(|n| i16::try_from(n).is_ok()) => {
+                            return err(a.pos, format!("{what}: the value {n} of {name} does not fit @db.SmallInt (-32768 to 32767)"));
+                        }
+                        (n, "Integer") if !n.as_i64().is_some_and(|n| i32::try_from(n).is_ok()) => {
+                            return err(a.pos, format!("{what}: the value {n} of {name} does not fit @db.Integer"));
+                        }
+                        _ => {}
+                    }
+                }
+            }
             match (f.ty, db, values.as_slice()) {
                 (ColType::String, "VarChar", [n]) if !decimal => {
                     f.max_length = Some(n.parse().map_err(|_| super::syntax::Error { pos: a.pos, msg: format!("{what}: @db.VarChar(n) needs a positive integer") })?)

@@ -490,6 +490,52 @@ model Item {
     assert_eq!(v["models"][0]["fields"][1]["default"], json!(-1));
 }
 
+const CHOICES: &str = "enum Judgement {\n  fair @map(\"f\")\n  foul @map(\"x\")\n  @@storage(text)\n}\nenum Rank {\n  low @value(1)\n  high @value(300)\n  @@storage(int)\n}\n";
+
+fn choices(fields: &str) -> String {
+    format!("{CHOICES}model Order {{\n  id Int @id\n{fields}\n}}\n")
+}
+
+#[test]
+fn a_text_enum_field_takes_a_text_db_type_and_an_int_enum_field_an_int_one() {
+    let ir = ok(&choices("  a Judgement @db.VarChar(32)\n  b Judgement @db.Char(1)\n  c Judgement @db.Text\n  d Judgement\n  e Rank @db.SmallInt\n  f Rank @db.Integer\n  g Rank @db.BigInt\n  h Rank"));
+    let f = &ir.models[0].fields;
+    let got = |i: usize| (f[i].ty, f[i].max_length, f[i].db_type.clone());
+    assert_eq!(got(1), (crate::ir::ColType::String, Some(32), None));
+    assert_eq!(got(2), (crate::ir::ColType::String, None, Some("char(1)".into())));
+    assert_eq!(got(3), (crate::ir::ColType::Text, None, None));
+    assert_eq!(got(4), (crate::ir::ColType::Text, None, None));
+    assert_eq!(got(5), (crate::ir::ColType::Int, None, Some("smallint".into())));
+    assert_eq!(got(6), (crate::ir::ColType::Int, None, None));
+    assert_eq!(got(7), (crate::ir::ColType::BigInt, None, None));
+    assert_eq!(got(8), (crate::ir::ColType::Int, None, None));
+    assert!(f[1..8].iter().all(|f| f.enum_name.is_some()));
+    check(ir).unwrap();
+}
+
+#[test]
+fn an_enum_field_db_type_of_the_wrong_family_or_too_small_for_a_value_is_refused() {
+    assert!(fails(&choices("  a Judgement @db.SmallInt")).contains("@db.SmallInt does not fit the @@storage(text) enum Judgement; use VarChar, Char or Text"));
+    assert!(fails(&choices("  a Rank @db.VarChar(8)")).contains("@db.VarChar does not fit the @@storage(int) enum Rank; use SmallInt, Integer or BigInt"));
+    assert!(fails(&choices("  a Rank @db.Text")).contains("does not fit the @@storage(int) enum"));
+    assert!(fails("enum E {\n  a\n}\nmodel A {\n  id Int @id\n  e E @db.VarChar(8)\n}").contains("a native enum field's type comes from the enum"));
+    // a label longer than the column
+    let wide = "enum E {\n  long @map(\"toolong\")\n  @@storage(text)\n}\nmodel A {\n  id Int @id\n  e E @db.";
+    assert!(fails(&format!("{wide}VarChar(6)\n}}")).contains("the value \"toolong\" of E is longer than 6 characters"));
+    assert!(fails(&format!("{wide}Char(3)\n}}")).contains("longer than 3 characters"));
+    assert!(fails(&format!("{wide}Char\n}}")).contains("longer than 1 characters"));
+    ok(&format!("{wide}VarChar(7)\n}}"));
+    assert!(fails(&choices("  a Judgement @db.Char(3)")).contains("is shorter than 3 characters, and a char(3) column pads it"));
+    // a value outside the integer type
+    let big = "enum E {\n  a @value(40000)\n  @@storage(int)\n}\nmodel A {\n  id Int @id\n  e E @db.";
+    assert!(fails(&format!("{big}SmallInt\n}}")).contains("the value 40000 of E does not fit @db.SmallInt"));
+    ok(&format!("{big}Integer\n}}"));
+    ok(&format!("{big}BigInt\n}}"));
+    let huge = big.replace("40000", "3000000000");
+    assert!(fails(&format!("{huge}Integer\n}}")).contains("does not fit @db.Integer"));
+    ok(&format!("{huge}BigInt\n}}"));
+}
+
 #[test]
 fn enums_arrays_decimals() {
     let ir = ok(r#"

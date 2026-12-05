@@ -13,6 +13,12 @@ enum Level {
   @@storage(int)
 }
 
+enum Tier {
+  free @map("F")
+  paid @map("P")
+  @@storage(text)
+}
+
 model Post {
   id      BigInt   @id
   a       Int
@@ -24,7 +30,8 @@ model Post {
   created DateTime
   active  Boolean
   role    Role
-  level   Level
+  level   Level @db.SmallInt
+  tier    Tier  @db.VarChar(16)
   author_id BigInt
   author  Author   @relation(fields: [author_id], references: [id])
 }
@@ -146,6 +153,18 @@ fn an_enum_member_resolves_against_the_other_side_and_lowers_to_its_stored_value
     let checked = check_text(&ir(), "Post", Context::Check, "role == admin").unwrap();
     let NodeKind::Binary(_, _, member) = &checked.root.kind else { panic!("{:?}", checked.root) };
     assert!(matches!(&member.kind, NodeKind::EnumMember { value, .. } if value == "admin"));
+}
+
+#[test]
+fn an_enum_of_int_or_text_storage_compares_with_a_literal_of_its_stored_type() {
+    assert_eq!(shown(Context::Check, "level == 10"), "(level == 10)");
+    assert_eq!(shown(Context::Check, "level.in_([1, 10])"), "level.in_([1, 10])");
+    assert_eq!(shown(Context::Check, r#"tier == "F""#), r#"(tier == "F")"#);
+    assert_eq!(shown(Context::Check, r#"tier != "F" | level == 1"#), r#"((tier != "F") | (level == 1))"#);
+    assert_eq!(shown(Context::Check, "tier == paid"), "(tier == Tier.paid)");
+    assert!(error(Context::Check, r#"level == "x""#).message.contains("write the member `x`, not a string"));
+    assert!(error(Context::Check, "tier == 1").message.contains("cannot compare Tier with Int"));
+    assert!(error(Context::Check, "role == 1").message.contains("cannot compare Role with Int"));
 }
 
 #[test]

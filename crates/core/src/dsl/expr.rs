@@ -8,7 +8,7 @@ use std::fmt;
 use super::lower::key_options;
 use super::syntax::{self, Args, Pos, Value};
 use crate::dialect::Dialect;
-use crate::ir::{ColType, FieldIr, ModelIr, Nulls, RelKind, SchemaIr};
+use crate::ir::{ColType, EnumStorage, FieldIr, ModelIr, Nulls, RelKind, SchemaIr};
 
 pub use super::lower::KeyOptions;
 pub use super::syntax::BinOp;
@@ -387,6 +387,29 @@ struct Checker<'a> {
 }
 
 impl Checker<'_> {
+    fn enum_storage(&self, name: &str) -> Option<EnumStorage> {
+        self.ir.enums.iter().find(|e| e.identity() == name).map(|e| e.storage)
+    }
+
+    /// An enum of `text` or `int` storage also compares with a scalar of its stored type.
+    fn stored_scalar(&self, e: &Ty, s: &Ty) -> bool {
+        match (e, s) {
+            (Ty::Enum(name), Ty::Scalar(t)) => match self.enum_storage(name) {
+                Some(EnumStorage::Text) => is_text(*t),
+                Some(EnumStorage::Int) => matches!(t, ColType::Int | ColType::BigInt),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn require_comparable(&self, at: Span, a: &Ty, b: &Ty) -> Result<(), Error> {
+        if comparable(a, b) || self.stored_scalar(a, b) || self.stored_scalar(b, a) {
+            return Ok(());
+        }
+        fail(at, format!("type mismatch: cannot compare {a} with {b}"))
+    }
+
     /// Types one expression. `hint` is the type of the other side of a comparison: it types a
     /// bare enum member name.
     fn node(&mut self, pos: Pos, value: &Value, hint: Option<&Ty>) -> Result<Node, Error> {
@@ -404,6 +427,7 @@ impl Checker<'_> {
             Value::Str(s) => {
                 let span = source_span(pos, s.chars().count() + 2);
                 let ty = match hint {
+                    Some(Ty::Enum(name)) if self.enum_storage(name) == Some(EnumStorage::Text) => Ty::Scalar(ColType::String),
                     Some(Ty::Enum(_)) => return fail(span, format!("write the member `{s}`, not a string")),
                     Some(Ty::Scalar(t @ (ColType::DateTime | ColType::Date | ColType::Time | ColType::Uuid))) => {
                         if let Err(message) = check_literal(*t, s) {
@@ -514,7 +538,7 @@ impl Checker<'_> {
                 if l.ty == Ty::Null || r.ty == Ty::Null {
                     return fail(span, "`null` only goes with `==` and `!=`; use `==` or `!=`");
                 }
-                require_comparable(span, &l.ty, &r.ty)?;
+                self.require_comparable(span, &l.ty, &r.ty)?;
                 if !matches!(op, BinOp::Eq | BinOp::Ne) {
                     for side in [&l, &r] {
                         if !orderable(&side.ty) {
@@ -749,7 +773,7 @@ impl Checker<'_> {
                     let first = nodes.first().map(|n| n.ty.clone());
                     let node = self.node(*arg_pos, arg, first.as_ref())?;
                     if let Some(first) = &first {
-                        require_comparable(node.span, first, &node.ty)?;
+                        self.require_comparable(node.span, first, &node.ty)?;
                     }
                     node
                 }
@@ -780,7 +804,7 @@ impl Checker<'_> {
                 };
                 for (item_pos, item) in items {
                     let item = self.node(*item_pos, item, Some(&ty))?;
-                    require_comparable(item.span, &ty, &item.ty)?;
+                    self.require_comparable(item.span, &ty, &item.ty)?;
                     nodes.push(item);
                 }
             }
@@ -793,7 +817,7 @@ impl Checker<'_> {
                 }
                 for (arg_pos, arg) in positional {
                     let arg = self.node(*arg_pos, arg, Some(&ty))?;
-                    require_comparable(arg.span, &ty, &arg.ty)?;
+                    self.require_comparable(arg.span, &ty, &arg.ty)?;
                     nodes.push(arg);
                 }
             }
@@ -854,12 +878,6 @@ fn require_number(at: Span, name: &str, ty: &Ty) -> Result<(), Error> {
     fail(at, format!("`{name}` takes a number, found {ty}"))
 }
 
-fn require_comparable(at: Span, a: &Ty, b: &Ty) -> Result<(), Error> {
-    if comparable(a, b) {
-        return Ok(());
-    }
-    fail(at, format!("type mismatch: cannot compare {a} with {b}"))
-}
 
 fn is_number(t: ColType) -> bool {
     matches!(t, ColType::BigInt | ColType::Int | ColType::Float | ColType::Decimal)

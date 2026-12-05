@@ -43,6 +43,13 @@ impl Dialect {
 /// Stores each native enum as text, with a check on the column, where the dialect has no enum type.
 /// The logical schema keeps `native`; only the schema that the engine and the migrations read changes.
 pub fn emulate(ir: &mut SchemaIr) {
+    // A text or int enum field may carry a `@db.*` type for the PostgreSQL column; SQLite ignores the name.
+    if ir.dialect == Dialect::Sqlite {
+        let stored: Vec<String> = ir.enums.iter().filter(|e| e.storage != EnumStorage::Native).map(|e| e.identity()).collect();
+        for f in ir.models.iter_mut().flat_map(|m| m.fields.iter_mut()) {
+            if f.enum_name.as_ref().is_some_and(|n| stored.contains(n)) { f.db_type = None; }
+        }
+    }
     if ir.dialect.feature_support(Feature::NativeEnums) == FeatureSupport::Native { return; }
     let native: Vec<String> = ir.enums.iter().filter(|e| e.storage == EnumStorage::Native).map(|e| e.identity()).collect();
     if native.is_empty() { return; }
