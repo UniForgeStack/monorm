@@ -840,8 +840,8 @@ fn inline_node<'w, 'a>(w: &'w mut InlineWalk<'a>, path: Vec<&'a crate::site::Inl
                     if !s.site.inline_allows(w.grants, w.page, &at, Op::Read) {
                         continue;
                     }
-                    let values: Option<Vec<Value>> = child.parent_from.iter().map(|f| inline.resource.detail.iter().position(|d| d.field == f.field && d.path.is_empty()).map(|i| r.cells[i].clone())).collect();
-                    let Some(values) = values else { continue };
+                    // Build refuses a page that shows no key field, and `Sight::restrict` drops the node when the field is hidden.
+                    let values: Vec<Value> = child.parent_from.iter().map(|f| inline.resource.detail.iter().position(|d| d.field == f.field && d.path.is_empty()).map(|i| r.cells[i].clone()).expect("a node's parent key is in the detail of its parent")).collect();
                     let child_pins = child.child_to.iter().cloned().zip(values).collect();
                     let (next, value) = inline_node(w, at, child_pins, scope).await?;
                     scope = next;

@@ -12,6 +12,8 @@ model Offer {
   id    Int    @id @default(autoincrement())
   name  String
   tiers Tier[]
+  notes Note[]
+  slots Slot[]
 }
 
 model Tier {
@@ -21,6 +23,7 @@ model Tier {
   offer   Offer    @relation(fields: [offer_id], references: [id], onDelete: Cascade)
   rewards Reward[]
   clauses Clause[]
+  notes   Note[]
 }
 
 model Reward {
@@ -51,6 +54,29 @@ model Remark {
   condition_id Int
   text         String
   condition    Condition @relation(fields: [condition_id], references: [id], onDelete: Cascade)
+}
+
+model Note {
+  id       Int    @id @default(autoincrement())
+  offer_id Int?
+  tier_id  Int?
+  body     String
+  offer    Offer? @relation(fields: [offer_id], references: [id], onDelete: Cascade)
+  tier     Tier?  @relation(fields: [tier_id], references: [id], onDelete: Cascade)
+}
+
+model Slot {
+  id       Int    @id @default(autoincrement())
+  offer_id Int
+  code     Int    @unique @generated(id * 2)
+  offer    Offer  @relation(fields: [offer_id], references: [id], onDelete: Cascade)
+  bays     Bay[]
+}
+
+model Bay {
+  id        Int  @id @default(autoincrement())
+  slot_code Int
+  slot      Slot @relation(fields: [slot_code], references: [code])
 }
 
 model Category {
@@ -107,6 +133,29 @@ fn a_model_twice_on_one_path_is_refused() {
 }
 
 #[test]
+fn an_inline_of_the_page_may_be_a_self_relation() {
+    // Below the first level a model twice on a path is refused (the test above); an inline of the page that points at the page's own model builds, as before nesting.
+    assert!(build(json!({"resources": [{"model": "Category", "inlines": [{"model": "Category", "via": "children"}]}]})).is_ok());
+}
+
+#[test]
+fn a_nested_inline_whose_writer_has_no_service_is_refused_when_its_page_has_one() {
+    let tier = inline("Tier", json!({"inlines": [{"model": "Reward"}]}));
+    let reward = json!({"model": "Reward", "service": {"create": {}}});
+    refused(json!({"resources": [{"model": "Offer", "inlines": [tier.clone()]}, reward.clone()]}), "Offer: inline Tier > inline Reward: the page of Reward has a service or host behavior");
+    let writer = json!({"model": "Offer", "service": {"create": {}, "update": {}}, "inlines": [tier]});
+    assert!(build(json!({"resources": [writer, reward]})).is_ok());
+}
+
+#[test]
+fn the_page_of_a_node_must_show_the_field_that_its_child_inline_needs() {
+    // `Slot.code` is a generated column, so the detail of the page has no field for it; `Bay` points at it.
+    refused(json!({"resources": [{"model": "Slot", "inlines": [{"model": "Bay"}]}]}), "Slot: inline Bay: the page of Slot shows no field code for inline Bay");
+    let slot = inline("Slot", json!({"inlines": [{"model": "Bay"}]}));
+    refused(json!({"resources": [{"model": "Offer", "inlines": [slot]}]}), "Offer: inline Slot > inline Bay: the page of Slot shows no field code for inline Bay");
+}
+
+#[test]
 fn a_row_save_below_the_first_level_is_refused() {
     let tier = inline("Tier", json!({"inlines": [{"model": "Reward", "save": "row"}]}));
     refused(json!({"resources": [{"model": "Offer", "inlines": [tier]}]}), "Offer: inline Tier > inline Reward: save \"row\" is for an inline of the page");
@@ -116,6 +165,17 @@ fn a_row_save_below_the_first_level_is_refused() {
 fn an_inline_with_inlines_is_stacked() {
     let tier = json!({"model": "Tier", "style": "table", "page": {"inlines": [{"model": "Reward"}]}});
     refused(json!({"resources": [{"model": "Offer", "inlines": [tier]}]}), "has nested inlines, so its style is \"stacked\"");
+}
+
+#[tokio::test]
+async fn an_inline_with_inlines_and_no_style_is_stacked_and_a_leaf_is_a_table() {
+    let tier = json!({"model": "Tier", "page": {"inlines": [{"model": "Reward"}]}});
+    let w = world(json!({"resources": [{"model": "Offer", "inlines": [tier]}]})).await;
+    let tier = &w.site.resource("Offer").unwrap().inlines[0];
+    assert_eq!((tier.style.as_str(), tier.resource.inlines[0].style.as_str()), ("stacked", "table"));
+    let meta = w.resources(json!({"key": 1, "is_superuser": true})).await;
+    let offer = meta["resources"].as_array().unwrap().iter().find(|r| r["name"] == "Offer").unwrap();
+    assert_eq!((offer["inlines"][0]["style"].as_str(), offer["inlines"][0]["inlines"][0]["style"].as_str()), (Some("stacked"), Some("table")));
 }
 
 #[test]
@@ -157,6 +217,7 @@ async fn database(schema: &Schema) -> Arc<dyn Executor> {
         INSERT INTO \"Reward\" (id, tier_id, label) VALUES (1, 1, 'r1'), (2, 1, 'r2'), (3, 1, 'r3'), (4, 2, 'r4'), (5, 3, 'r5');
         INSERT INTO \"Clause\" (id, tier_id, name) VALUES (1, 1, 'c1'), (2, 2, 'c2');
         INSERT INTO \"Condition\" (id, clause_id, text) VALUES (1, 1, 'x1'), (2, 1, 'x2'), (3, 2, 'x3');
+        INSERT INTO \"Note\" (id, offer_id, tier_id, body) VALUES (1, 1, NULL, 'on-offer'), (2, NULL, 1, 't1a'), (3, NULL, 1, 't1b'), (4, NULL, 2, 't2a');
         INSERT INTO \"auth_user\" (id, username) VALUES (1, 'ann'), (2, 'bob');
         INSERT INTO \"auth_permission\" (id, label, codename, name) VALUES (1, 'admin', 'access', 'a'), (2, 'admin', 'read_offer', 'b'), (3, 'admin', 'view_offer', 'c'), (4, 'admin', 'view_tier', 'd'), (5, 'admin', 'view_reward', 'e');
         INSERT INTO \"auth_userpermission\" (user_id, permission_id) VALUES (1, 1), (1, 2), (2, 1), (2, 3), (2, 4);";
@@ -243,6 +304,33 @@ async fn the_page_strategy_shows_every_node_to_a_reader_of_the_page() {
     let (status, body) = w.detail(json!({"key": 1})).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(keys(&body["inlines"]["tiers"]["rows"][0]["inlines"]["rewards"]), ["1", "2", "3"]);
+}
+
+#[tokio::test]
+async fn the_page_strategy_hides_a_node_whose_page_does_not_allow_read() {
+    // Under the page strategy a node follows the page for the read permission, so only `allow` of the node page can hide it.
+    let reward = json!({"model": "Reward", "page": {"allow": ["create"]}});
+    let tier = json!({"model": "Tier", "style": "stacked", "page": {"inlines": [reward, {"model": "Clause"}]}});
+    let w = world(json!({"permissions": "page", "resources": [{"model": "Offer", "inlines": [tier]}]})).await;
+    let (status, body) = w.detail(json!({"key": 1})).await;
+    assert_eq!(status, 200, "{body}");
+    let below = &body["inlines"]["tiers"]["rows"][0]["inlines"];
+    assert_eq!((below.get("rewards"), below["clauses"]["rows"].as_array().map(Vec::len)), (None, Some(1)));
+    let list = w.resources(json!({"key": 1})).await;
+    let offer = list["resources"].as_array().unwrap().iter().find(|r| r["name"] == "Offer").unwrap();
+    let names: Vec<_> = offer["inlines"][0]["inlines"].as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["clauses"]);
+}
+
+#[tokio::test]
+async fn a_model_is_an_inline_of_two_parents_in_one_tree() {
+    let tier = inline("Tier", json!({"inlines": [{"model": "Note"}]}));
+    let w = world(json!({"resources": [{"model": "Offer", "inlines": [{"model": "Note"}, tier]}]})).await;
+    let (status, body) = w.detail(json!({"key": 1, "is_superuser": true})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(keys(&body["inlines"]["notes"]), ["1"]);
+    let (bronze, silver) = (&body["inlines"]["tiers"]["rows"][0]["inlines"]["notes"], &body["inlines"]["tiers"]["rows"][1]["inlines"]["notes"]);
+    assert_eq!((keys(bronze), keys(silver)), (vec!["2", "3"], vec!["4"]));
 }
 
 #[tokio::test]

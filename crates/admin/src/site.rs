@@ -835,8 +835,8 @@ impl Site {
             resources[r].relations = built;
         }
         for (i, c) in configs.iter().enumerate() {
-            let tree = Tree { at: String::new(), depth: 0, models: vec![resources[i].model], maxes: Vec::new(), page: &resources[i], writer: &resources[i] };
-            let built = inlines_of(&schema, &resources, &resources[i], c, strategy, &global, &mut warnings, &tree)?;
+            let tree = Tree { prefix: format!("{}: inline ", resources[i].name), models: vec![resources[i].model], maxes: Vec::new(), page: &resources[i], writer: &resources[i] };
+            let built = inlines_of(&mut Ctx { schema: &schema, resources: &resources, strategy, global: &global, warnings: &mut warnings }, &resources[i], c, &tree)?;
             resources[i].inlines = built;
         }
         for r in &resources {
@@ -1017,21 +1017,21 @@ fn merge_inline_pages(config: &mut Value) -> Result<(), Fault> {
     for (r, parent) in resources.iter().enumerate() {
         let Some(inlines) = parent.get("inlines").and_then(Value::as_array) else { continue };
         let at = parent.get("model").and_then(Value::as_str).unwrap_or("?");
-        merged[r]["inlines"] = Value::Array(merge_inlines(inlines, &resources, at, false)?);
+        merged[r]["inlines"] = Value::Array(merge_inlines(inlines, &resources, &format!("{at}: inline "))?);
     }
     config["resources"] = Value::Array(merged);
     Ok(())
 }
 
-/// `merge_inline_pages` for the wrappers of one parent. `at` names the parent: the model of a page, or the path of an inline (`Offer: inline Tier`) when `nested`.
-fn merge_inlines(inlines: &[Value], resources: &[Value], at: &str, nested: bool) -> Result<Vec<Value>, Fault> {
+/// `merge_inline_pages` for the wrappers of one parent. `prefix` starts the path of each inline in an error: `Offer: inline ` at a page, `Offer: inline Tier > inline ` below an inline.
+fn merge_inlines(inlines: &[Value], resources: &[Value], prefix: &str) -> Result<Vec<Value>, Fault> {
     let mut built = Vec::new();
     for inline in inlines {
         let Some(model) = inline.get("model").and_then(Value::as_str) else {
             built.push(inline.clone());
             continue;
         };
-        let head = if nested { format!("{at} > inline {model}") } else { format!("{at}: inline {model}") };
+        let head = format!("{prefix}{model}");
         let mut page = resources.iter().find(|p| p.get("model").and_then(Value::as_str) == Some(model)).cloned().unwrap_or_else(|| json!({"model": model}));
         if let Some(page) = page.as_object_mut() {
             // A wrapped page does not bring its inlines: nesting is opt-in in the wrapper.
@@ -1051,7 +1051,7 @@ fn merge_inlines(inlines: &[Value], resources: &[Value], at: &str, nested: bool)
         if let Some(page) = page.as_object_mut() {
             page.extend(overrides);
             if let Some(nested) = page.get("inlines").and_then(Value::as_array).cloned() {
-                page.insert("inlines".into(), Value::Array(merge_inlines(&nested, resources, &head, true)?));
+                page.insert("inlines".into(), Value::Array(merge_inlines(&nested, resources, &format!("{head} > inline "))?));
             }
         }
         let mut inline = inline.clone();
@@ -1088,15 +1088,22 @@ fn inline_relation<'a>(schema: &'a Schema, parent: &Resource, child: usize, via:
     }
 }
 
+/// What `inlines_of` reads at every level of the inline tree.
+struct Ctx<'a> {
+    schema: &'a Schema,
+    resources: &'a [Resource],
+    strategy: Strategy,
+    global: &'a crate::form::Global,
+    warnings: &'a mut Vec<String>,
+}
+
 /// Where `inlines_of` stands in the inline tree.
 struct Tree<'a> {
-    /// The path of the parent for an error: empty at a page.
-    at: String,
-    /// The inline levels above the nodes that `inlines_of` builds: 0 at a page.
-    depth: usize,
+    /// Starts the path of each node in an error: `Offer: inline ` at a page, `Offer: inline Tier > inline ` below an inline.
+    prefix: String,
     /// The models on the path: the page, then each inline.
     models: Vec<usize>,
-    /// The `max` of each inline on the path.
+    /// The `max` of each inline on the path: empty at a page, so its length is the inline levels above the nodes that `inlines_of` builds.
     maxes: Vec<usize>,
     /// The registered page at the top of the tree: its label prefixes the permission of each node.
     page: &'a Resource,
@@ -1105,12 +1112,13 @@ struct Tree<'a> {
 }
 
 /// The inlines of the page `parent`: the page of each child with its wrapper, checked. Each inline builds its own inlines from the `inlines` of its page.
-#[allow(clippy::too_many_arguments)]
-fn inlines_of(schema: &Schema, resources: &[Resource], parent: &Resource, config: &ResourceConfig, strategy: Strategy, global: &crate::form::Global, warnings: &mut Vec<String>, tree: &Tree) -> Result<Vec<Inline>, Fault> {
+fn inlines_of(ctx: &mut Ctx, parent: &Resource, config: &ResourceConfig, tree: &Tree) -> Result<Vec<Inline>, Fault> {
+    let Ctx { schema, resources, strategy, global, .. } = *ctx;
     let mut out: Vec<Inline> = Vec::new();
-    let level = tree.depth + 1;
+    let top = tree.maxes.is_empty();
+    let level = tree.maxes.len() + 1;
     for c in &config.inlines {
-        let at = if tree.depth == 0 { format!("{}: inline {}", parent.name, c.model) } else { format!("{} > inline {}", tree.at, c.model) };
+        let at = format!("{}{}", tree.prefix, c.model);
         let child = schema.model_idx(&c.model).map_err(|_| Fault::new(code::UNKNOWN_MODEL, format!("{at}: unknown model")))?;
         if !concrete(schema.model(child)) {
             return invalid(format!("{at}: not a concrete model"));
@@ -1118,7 +1126,7 @@ fn inlines_of(schema: &Schema, resources: &[Resource], parent: &Resource, config
         if level > MAX_INLINE_DEPTH {
             return invalid(format!("{at}: nests {level} levels; at most {MAX_INLINE_DEPTH}"));
         }
-        if tree.depth > 0 && tree.models.contains(&child) {
+        if !top && tree.models.contains(&child) {
             return invalid(format!("{at}: {} is already on this path", c.model));
         }
         let rel = inline_relation(schema, parent, child, c.via.as_deref(), &at)?;
@@ -1133,7 +1141,7 @@ fn inlines_of(schema: &Schema, resources: &[Resource], parent: &Resource, config
                 &default
             }
         };
-        let mut inline_resource = resource(schema, child, page, strategy, global, warnings)?;
+        let mut inline_resource = resource(schema, child, page, strategy, global, ctx.warnings)?;
         if !inline_resource.files.is_empty() {
             return invalid(format!("{at}: file fields are not edited in an inline: leave files out of the page of {}", c.model));
         }
@@ -1145,16 +1153,18 @@ fn inlines_of(schema: &Schema, resources: &[Resource], parent: &Resource, config
         }
         let save = match c.save.as_deref() {
             None | Some("with_parent") => InlineSave::WithParent,
-            Some("row") if tree.depth > 0 => return invalid(format!("{at}: save \"row\" is for an inline of the page; a nested inline saves with its row")),
+            Some("row") if !top => return invalid(format!("{at}: save \"row\" is for an inline of the page; a nested inline saves with its row")),
             Some("row") => InlineSave::Row,
             Some(other) => return invalid(format!("{at}: save is {other:?}, not with_parent or row")),
         };
         let style = match c.style.as_deref() {
-            None | Some("table") => "table",
+            None if page.inlines.is_empty() => "table",
+            None => "stacked",
+            Some("table") => "table",
             Some("stacked") => "stacked",
             Some(other) => return invalid(format!("{at}: style is {other:?}, not table or stacked")),
         };
-        let max = c.max.unwrap_or(if tree.depth == 0 { DEFAULT_INLINE_MAX } else { DEFAULT_NESTED_INLINE_MAX });
+        let max = c.max.unwrap_or(if top { DEFAULT_INLINE_MAX } else { DEFAULT_NESTED_INLINE_MAX });
         if max == 0 || max > MAX_INLINE_MAX {
             return invalid(format!("{at}: max is {max}, between 1 and {MAX_INLINE_MAX}"));
         }
@@ -1191,8 +1201,8 @@ fn inlines_of(schema: &Schema, resources: &[Resource], parent: &Resource, config
         let nested = if page.inlines.is_empty() {
             Vec::new()
         } else {
-            let below = Tree { at: at.clone(), depth: level, models: tree.models.iter().copied().chain([child]).collect(), maxes, page: tree.page, writer: if save == InlineSave::Row { &inline_resource } else { tree.writer } };
-            let nested = inlines_of(schema, resources, &inline_resource, page, strategy, global, warnings, &below)?;
+            let below = Tree { prefix: format!("{at} > inline "), models: tree.models.iter().copied().chain([child]).collect(), maxes, page: tree.page, writer: if save == InlineSave::Row { &inline_resource } else { tree.writer } };
+            let nested = inlines_of(ctx, &inline_resource, page, &below)?;
             if style == "table" {
                 return invalid(format!("{at}: has nested inlines, so its style is \"stacked\""));
             }

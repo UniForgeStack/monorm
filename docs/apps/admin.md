@@ -892,7 +892,7 @@ admin.register(Order, {"inlines": [inline(OrderLine, max=50, style="table")]})
 admin.register(OrderLine)
 ```
 
-In TypeScript, `inline(OrderLine, { max: 50 })` in the `inlines` list.
+In TypeScript, `inline(OrderLine, { max: 50, style: "table" })` in the `inlines` list.
 A bare model in the list means `inline(Model)`.
 
 The wrapper takes these keys:
@@ -902,7 +902,7 @@ The wrapper takes these keys:
 | `via` | The relation of the parent. It is required when two relations lead to the child. Two relations with no `via` is an error of `admin.check()`. |
 | `save` | `"with_parent"` (default) sends the rows with the parent in one change set and one transaction. `"row"` saves each row alone through the page of the child. |
 | `permission` | A bare name, for example `"edit_lines"`. The engine makes it `<label>.edit_lines`, and it replaces the write permission of the parent for this inline. |
-| `style` | `"table"` (default) or `"stacked"`. |
+| `style` | `"table"` or `"stacked"`. Not set: `"table"`, and `"stacked"` for an inline with child inlines. |
 | `max` | The row cap, 1 to 200. The default is 20, and 10 for an inline of an inline. |
 | `label`, `collapsed`, `delete` | The title, the collapsed state, and whether a row may be deleted (default yes). |
 | `page` | Page keys that replace the keys of the registered page. A child with no page needs the keys here. |
@@ -919,18 +919,22 @@ A wrapper `queryset` that is wider than the registered one does not widen the ro
 
 **Nested inlines.**
 The `inlines` key of the `page` of an inline lists the inlines of the row: `inline(Tier, style="stacked", page={"inlines": [Reward]})` under `Offer` shows the rewards of each tier.
+In TypeScript: `inline(Tier, { style: "stacked", page: { inlines: [Reward] } })`.
+Leave `style` out to get `"stacked"` for a node with child inlines.
 The detail of the parent then carries a tree: a row of a node with child inlines has `inlines: {name: {"rows", "truncated", "link"}}` in the same shape.
 A node has its own `max`, and the read of its rows is capped at `max` per parent row.
 The build refuses a tree with a reason that names the path (`Offer: inline Tier > inline Reward: ...`):
 - It nests more than 3 levels.
-- A model is twice on one path.
+- A model is twice on one path, below the first level. An inline of the page may point at the model of the page (a self-relation).
 - `save="row"` is below the first level: a nested inline saves with its row.
-- An inline with child inlines has `style="table"`: it must be `"stacked"`.
+- An inline with child inlines has the explicit `style="table"`: it must be `"stacked"`.
 - The rows of one path multiply to more than 2000 (`max` of each level): lower a `max`.
 - The page of the inline does not show the field that the child inline needs from the row.
 - A level breaks the host behavior rule above, like an inline of the first level.
 
-A node follows the parent node for its read permission and has an own `permission` like an inline of the page; the `model` strategy asks for the child model.
+A node follows its parent node for the read permission.
+A node can have an own `permission`, like an inline of the page.
+The `model` strategy asks for the permission of the child model.
 The user needs the read permission of every node on the path.
 A node that the user cannot read leaves the detail and the metadata, with its subtree.
 The resource list nests the same way: `resources[i].inlines[j].inlines` with `depth` (1 for an inline of the page).

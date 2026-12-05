@@ -17,6 +17,7 @@ model NOffer {
   id    Int     @id @default(autoincrement())
   name  String  @db.VarChar(20)
   tiers NTier[]
+  notes NNote[]
   @@map("n_offers")
 }
 
@@ -27,6 +28,7 @@ model NTier {
   offer    NOffer    @relation(fields: [offer_id], references: [id], onDelete: Cascade)
   rewards  NReward[]
   clauses  NClause[]
+  notes    NNote[]
   @@map("n_tiers")
 }
 
@@ -64,6 +66,16 @@ model NRemark {
   @@map("n_remarks")
 }
 
+model NNote {
+  id       Int     @id @default(autoincrement())
+  offer_id Int?
+  tier_id  Int?
+  body     String  @db.VarChar(20)
+  offer    NOffer? @relation(fields: [offer_id], references: [id], onDelete: Cascade)
+  tier     NTier?  @relation(fields: [tier_id], references: [id], onDelete: Cascade)
+  @@map("n_notes")
+}
+
 model NCategory {
   id        Int         @id @default(autoincrement())
   parent_id Int?
@@ -71,6 +83,30 @@ model NCategory {
   parent    NCategory?  @relation("tree", fields: [parent_id], references: [id])
   children  NCategory[] @relation("tree")
   @@map("n_categories")
+}
+`;
+
+const SLOT_SCHEMA = `
+model NHost {
+  id    Int     @id @default(autoincrement())
+  slots NSlot[]
+  @@map("n_hosts")
+}
+
+model NSlot {
+  id      Int    @id @default(autoincrement())
+  host_id Int
+  code    Int    @unique @generated(id * 2)
+  host    NHost  @relation(fields: [host_id], references: [id])
+  bays    NBay[]
+  @@map("n_slots")
+}
+
+model NBay {
+  id        Int   @id @default(autoincrement())
+  slot_code Int
+  slot      NSlot @relation(fields: [slot_code], references: [code])
+  @@map("n_bays")
 }
 `;
 
@@ -84,12 +120,17 @@ interface World {
   readonly models: Record<string, Loose>;
 }
 
-async function world(provider: (typeof PROVIDERS)[number], run: (w: World) => Promise<void>): Promise<void> {
+function project(provider: (typeof PROVIDERS)[number], schema: string): { dir: string; registry: Registry; models: Record<string, Loose> } {
   const dir = mkdtempSync(join(tmpdir(), "monorm-admin-nested-inlines-"));
   writeFileSync(join(dir, "package.json"), "{}");
-  writeFileSync(join(dir, "schema.prisma"), SCHEMA);
+  writeFileSync(join(dir, "schema.prisma"), schema);
   const registry = new Registry();
   const models = load(writeSettings(dir, ["admin"]), { database: { provider: provider }, registry }) as unknown as Record<string, Loose>;
+  return { dir, registry, models };
+}
+
+async function world(provider: (typeof PROVIDERS)[number], run: (w: World) => Promise<void>): Promise<void> {
+  const { dir, registry, models } = project(provider, SCHEMA);
   let db: Database;
   try {
     db = await connect(provider === "sqlite" ? "sqlite://:memory:" : PG_URL, { registry, default: false });
@@ -112,6 +153,7 @@ async function world(provider: (typeof PROVIDERS)[number], run: (w: World) => Pr
     ]);
     await models["NClause"].objects.using(db).insertMany([{ tierId: 1, name: "c1" }, { tierId: 2, name: "c2" }]);
     await models["NCondition"].objects.using(db).insertMany([{ clauseId: 1, text: "x1" }, { clauseId: 1, text: "x2" }, { clauseId: 2, text: "x3" }]);
+    await models["NNote"].objects.using(db).insertMany([{ offerId: 1, body: "on-offer" }, { tierId: 1, body: "t1a" }, { tierId: 1, body: "t1b" }, { tierId: 2, body: "t2a" }]);
     await run({ registry, db, models });
   } finally {
     await db.dropTables();
@@ -126,14 +168,14 @@ function treeSite(w: World): Admin {
   const clauses = inline(w.models["NClause"], { style: "stacked", page: { inlines: [inline(w.models["NCondition"])] } });
   const tiers = inline(w.models["NTier"], { style: "stacked", page: { inlines: [inline(w.models["NReward"]), clauses] } });
   site.register(w.models["NOffer"], { inlines: [tiers] });
-  for (const name of ["NTier", "NReward", "NClause", "NCondition", "NRemark", "NCategory"]) site.register(w.models[name]);
+  for (const name of ["NTier", "NReward", "NClause", "NCondition", "NRemark", "NCategory", "NNote"]) site.register(w.models[name]);
   return site;
 }
 
 function offerWith(w: World, tier: InlineDef): Admin {
   const site = new Admin(w.registry);
   site.register(w.models["NOffer"], { inlines: [tier] });
-  for (const name of ["NTier", "NReward", "NClause", "NCondition", "NRemark"]) site.register(w.models[name]);
+  for (const name of ["NTier", "NReward", "NClause", "NCondition", "NRemark", "NNote"]) site.register(w.models[name]);
   return site;
 }
 
@@ -161,6 +203,35 @@ for (const provider of PROVIDERS) {
     refused(site, /NCategory is already on this path/);
   }));
 
+  test(`an inline of the page may be a self-relation (${provider})`, () => world(provider, async (w) => {
+    const site = new Admin(w.registry);
+    site.register(w.models["NCategory"], { inlines: [inline(w.models["NCategory"], { via: "children" })] });
+    site.check();
+  }));
+
+  test(`a nested inline whose writer has no service is refused when its page has one (${provider})`, () => world(provider, async (w) => {
+    const tier = inline(w.models["NTier"], { page: { inlines: [inline(w.models["NReward"])] } });
+    const site = new Admin(w.registry);
+    site.register(w.models["NOffer"], { inlines: [tier] });
+    site.register(w.models["NReward"], { create: async () => { throw new Error("not called"); } });
+    refused(site, /inline main\.NTier > inline main\.NReward: the page of main\.NReward has a service or host behavior/);
+  }));
+
+  test(`the page of a node must show the field that its child inline needs (${provider})`, () => {
+    // `NSlot.code` is a generated column, so the detail of the page has no field for it; `NBay` points at it.
+    const { dir, registry, models } = project(provider, SLOT_SCHEMA);
+    try {
+      const site = new Admin(registry);
+      site.register(models["NSlot"], { inlines: [inline(models["NBay"])] });
+      refused(site, /shows no field code for inline/);
+      const nested = new Admin(registry);
+      nested.register(models["NHost"], { inlines: [inline(models["NSlot"], { page: { inlines: [inline(models["NBay"])] } })] });
+      refused(nested, /inline main\.NSlot > inline main\.NBay: the page of main\.NSlot shows no field code for inline/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test(`a row save below the first level is refused (${provider})`, () => world(provider, async (w) => {
     const tier = inline(w.models["NTier"], { style: "stacked", page: { inlines: [inline(w.models["NReward"], { save: "row" })] } });
     refused(offerWith(w, tier), /save "row" is for an inline of the page/);
@@ -179,6 +250,14 @@ for (const provider of PROVIDERS) {
   }));
 
   // -- the metadata and the detail read ---------------------------------------------------------------------------
+
+  test(`an inline with inlines and no style is stacked and a leaf is a table (${provider})`, () => world(provider, async (w) => {
+    const tier = inline(w.models["NTier"], { page: { inlines: [inline(w.models["NReward"])] } });
+    const client = offerWith(w, tier).testClient(w.db, { user: SU });
+    const meta = (await client.get("/admin/api/resources")).json().resources.find((r: Loose) => r.name === "main.NOffer");
+    const [tiers] = meta.inlines;
+    assert.deepEqual([tiers.style, tiers.inlines[0].style], ["stacked", "table"]);
+  }));
 
   test(`the metadata carries the tree and the default max is 20 then 10 (${provider})`, () => world(provider, async (w) => {
     const client = treeSite(w).testClient(w.db, { user: SU });
@@ -212,6 +291,29 @@ for (const provider of PROVIDERS) {
     const rewards = tiers.rows[0].inlines.rewards;
     assert.deepEqual([keys(rewards), rewards.truncated], [["1", "2"], true]);
     assert.equal(tiers.rows[1].inlines.rewards.truncated, false);
+  }));
+
+  test(`the page strategy hides a node whose page does not allow read (${provider})`, () => world(provider, async (w) => {
+    // Under the page strategy a node follows the page for the read permission, so only `allow` of the node page can hide it.
+    const reward = inline(w.models["NReward"], { page: { allow: ["create"] } });
+    const tier = inline(w.models["NTier"], { page: { inlines: [reward, inline(w.models["NClause"])] } });
+    const client = offerWith(w, tier).testClient(w.db, { user: SU });
+    const below = (await client.get(`${OFFER}/1`)).json().inlines.tiers.rows[0].inlines;
+    assert.deepEqual(["rewards" in below, below.clauses.rows.length], [false, 1]);
+    const meta = (await client.get("/admin/api/resources")).json().resources.find((r: Loose) => r.name === "main.NOffer");
+    assert.deepEqual(meta.inlines[0].inlines.map((n: Loose) => n.name), ["clauses"]);
+  }));
+
+  test(`a model is an inline of two parents in one tree (${provider})`, () => world(provider, async (w) => {
+    const tier = inline(w.models["NTier"], { page: { inlines: [inline(w.models["NNote"])] } });
+    const site = new Admin(w.registry);
+    site.register(w.models["NOffer"], { inlines: [inline(w.models["NNote"]), tier] });
+    for (const name of ["NTier", "NNote"]) site.register(w.models[name]);
+    site.check();
+    const body = (await site.testClient(w.db, { user: SU }).get(`${OFFER}/1`)).json().inlines;
+    assert.deepEqual(keys(body.notes), ["1"]);
+    const [bronze, silver] = body.tiers.rows.map((row: Loose) => row.inlines.notes);
+    assert.deepEqual([keys(bronze), keys(silver)], [["2", "3"], ["4"]]);
   }));
 
   test(`a nested change set is refused until it saves (${provider})`, () => world(provider, async (w) => {

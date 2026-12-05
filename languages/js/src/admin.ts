@@ -704,13 +704,14 @@ export type InlineOptions = {
   readonly save?: "with_parent" | "row";
   /** A name (`"edit_lines"` becomes `<label>.edit_lines`) that replaces the write permission of the parent. */
   readonly permission?: string;
+  /** `table` for an inline with no nested inlines (the default), `stacked` for one with (the default); `table` with nested inlines is refused. */
   readonly style?: "table" | "stacked";
   /** The row cap, 1 to 200 (20 by default, 10 for an inline of an inline). */
   readonly max?: number;
   readonly label?: string;
   readonly collapsed?: boolean;
   readonly delete?: boolean;
-  /** Page keys of the child that this inline overrides (`queryset`, `can`, `list`, `form`, `readonly`, `widgets`, `relations`, `inputs`, `checkMessages`); a model with no page takes this as its page. */
+  /** Page keys of the child that this inline overrides (`queryset`, `can`, `list`, `form`, `readonly`, `widgets`, `relations`, `inputs`, `checkMessages`, `inlines`); a model with no page takes this as its page. */
   readonly page?: ResourceConfig;
 };
 
@@ -719,7 +720,7 @@ export class InlineDef {
   readonly via: string | undefined;
   readonly save: "with_parent" | "row";
   readonly permission: string | undefined;
-  readonly style: "table" | "stacked";
+  readonly style: "table" | "stacked" | undefined;
   readonly max: number | undefined;
   readonly label: string | undefined;
   readonly collapsed: boolean;
@@ -732,8 +733,8 @@ export class InlineDef {
   ) {
     const name = model._meta.label;
     this.save = options.save ?? "with_parent";
-    this.style = options.style ?? "table";
-    adminCall(() => native().AdminConfigBuilder.checkInline(name, this.save, this.style));
+    this.style = options.style;
+    adminCall(() => native().AdminConfigBuilder.checkInline(name, this.save, this.style ?? "table"));
     this.via = options.via;
     this.permission = options.permission;
     this.max = options.max;
@@ -909,7 +910,8 @@ export class Admin {
 
   #inlineJson(parent: string, d: InlineDef, registry: Registry, fns: Fns): Record<string, unknown> {
     const child = d.model._meta.label;
-    const out: Record<string, unknown> = { model: child, save: d.save, style: d.style, collapsed: d.collapsed, delete: d.delete };
+    const out: Record<string, unknown> = { model: child, save: d.save, collapsed: d.collapsed, delete: d.delete };
+    if (d.style !== undefined) out["style"] = d.style;
     if (d.via !== undefined) out["via"] = d.via;
     if (d.permission !== undefined) out["permission"] = d.permission;
     if (d.label !== undefined) out["label"] = d.label;

@@ -86,7 +86,7 @@ def _admin_call(fn: Callable[..., Any], *args: Any) -> Any:
 class InlineDef:
     """A to-many relation that the detail page of the parent edits in place; see :func:`inline`."""
 
-    def __init__(self, model: type[Model], via: str | None, save: str, permission: str | None, style: str, max: int | None, label: str | None, collapsed: bool, delete: bool, page: Mapping[str, Any] | None) -> None:
+    def __init__(self, model: type[Model], via: str | None, save: str, permission: str | None, style: str | None, max: int | None, label: str | None, collapsed: bool, delete: bool, page: Mapping[str, Any] | None) -> None:
         self.model = model
         self.via = via
         self.save = save
@@ -105,7 +105,7 @@ def inline(
     via: str | None = None,
     save: Literal["with_parent", "row"] = "with_parent",
     permission: str | None = None,
-    style: Literal["table", "stacked"] = "table",
+    style: Literal["table", "stacked"] | None = None,
     max: int | None = None,
     label: str | None = None,
     collapsed: bool = False,
@@ -117,9 +117,10 @@ def inline(
     ``via`` names the relation of the parent when more than one leads to ``model``. ``save="with_parent"`` sends the rows with the parent
     in one change set and one transaction; ``"row"`` saves each row alone through the page of the child. ``permission`` is a name
     (``"edit_lines"`` becomes ``<label>.edit_lines``) that replaces the write permission of the parent. ``max`` is the row cap (1 to 200; 20 by default, 10 for an inline of an inline). ``page`` overrides page keys of the child:
-    ``queryset``, ``can``, ``list``, ``form``, ``readonly``, ``widgets``, ``relations``, ``inputs`` and ``check_messages``.
+    ``queryset``, ``can``, ``list``, ``form``, ``readonly``, ``widgets``, ``relations``, ``inputs``, ``check_messages`` and ``inlines`` (the nested inlines).
+    ``style`` is ``"table"`` for an inline with no nested inlines and ``"stacked"`` for one with; ``"table"`` with nested inlines is refused.
     """
-    _admin_call(_native.AdminConfigBuilder.check_inline, model._meta.label, save, style)
+    _admin_call(_native.AdminConfigBuilder.check_inline, model._meta.label, save, style if style is not None else "table")
     return InlineDef(model, via, save, permission, style, max, label, collapsed, delete, page)
 
 
@@ -905,8 +906,8 @@ class Admin:
 
     def _inline_json(self, parent: str, d: InlineDef, fns: _Fns) -> dict[str, Any]:
         child = d.model._meta.label
-        out: dict[str, Any] = {"model": child, "save": d.save, "style": d.style, "collapsed": d.collapsed, "delete": d.delete}
-        for key in ("via", "permission", "label", "max"):
+        out: dict[str, Any] = {"model": child, "save": d.save, "collapsed": d.collapsed, "delete": d.delete}
+        for key in ("via", "permission", "style", "label", "max"):
             if (value := getattr(d, key)) is not None:
                 out[key] = value
         page = self._resource_json(child, d.model, d.page, fns, top=False)

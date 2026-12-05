@@ -118,7 +118,7 @@ export interface InlineInfo {
   chips: RelationInfo[];
   collapsed: boolean;
   delete: boolean;
-  /** The inline levels above this node: 1 for an inline of the page. */
+  /** The level of this node: 1 for an inline of the page, 2 for an inline of that inline. */
   depth: number;
   fields: Column[];
   form: FormField[];

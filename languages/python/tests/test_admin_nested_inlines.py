@@ -15,6 +15,7 @@ model NOffer {
   id    Int     @id @default(autoincrement())
   name  String  @db.VarChar(20)
   tiers NTier[]
+  notes NNote[]
   @@map("n_offers")
 }
 
@@ -25,6 +26,7 @@ model NTier {
   offer    NOffer    @relation(fields: [offer_id], references: [id], onDelete: Cascade)
   rewards  NReward[]
   clauses  NClause[]
+  notes    NNote[]
   @@map("n_tiers")
 }
 
@@ -62,6 +64,16 @@ model NRemark {
   @@map("n_remarks")
 }
 
+model NNote {
+  id       Int     @id @default(autoincrement())
+  offer_id Int?
+  tier_id  Int?
+  body     String  @db.VarChar(20)
+  offer    NOffer? @relation(fields: [offer_id], references: [id], onDelete: Cascade)
+  tier     NTier?  @relation(fields: [tier_id], references: [id], onDelete: Cascade)
+  @@map("n_notes")
+}
+
 model NCategory {
   id        Int         @id @default(autoincrement())
   parent_id Int?
@@ -69,6 +81,30 @@ model NCategory {
   parent    NCategory?  @relation("tree", fields: [parent_id], references: [id])
   children  NCategory[] @relation("tree")
   @@map("n_categories")
+}
+"""
+
+SLOT_SCHEMA = """
+model NHost {
+  id    Int     @id @default(autoincrement())
+  slots NSlot[]
+  @@map("n_hosts")
+}
+
+model NSlot {
+  id      Int    @id @default(autoincrement())
+  host_id Int
+  code    Int    @unique @generated(id * 2)
+  host    NHost  @relation(fields: [host_id], references: [id])
+  bays    NBay[]
+  @@map("n_slots")
+}
+
+model NBay {
+  id        Int   @id @default(autoincrement())
+  slot_code Int
+  slot      NSlot @relation(fields: [slot_code], references: [code])
+  @@map("n_bays")
 }
 """
 
@@ -94,6 +130,9 @@ async def world(request, tmp_path):
     )
     await models["NClause"].objects.using(db).insert_many([{"tier_id": 1, "name": "c1"}, {"tier_id": 2, "name": "c2"}])
     await models["NCondition"].objects.using(db).insert_many([{"clause_id": 1, "text": "x1"}, {"clause_id": 1, "text": "x2"}, {"clause_id": 2, "text": "x3"}])
+    await models["NNote"].objects.using(db).insert_many(
+        [{"offer_id": 1, "body": "on-offer"}, {"tier_id": 1, "body": "t1a"}, {"tier_id": 1, "body": "t1b"}, {"tier_id": 2, "body": "t2a"}]
+    )
     yield registry, db, models
     await db.drop_tables()
     await db.close()
@@ -105,7 +144,7 @@ def tree_site(registry, models, **options):
     clauses = admin.inline(models["NClause"], style="stacked", page={"inlines": [models["NCondition"]]})
     tiers = admin.inline(models["NTier"], style="stacked", page={"inlines": [models["NReward"], clauses]})
     site.register(models["NOffer"], {"inlines": [tiers]})
-    for name in ("NTier", "NReward", "NClause", "NCondition", "NRemark", "NCategory"):
+    for name in ("NTier", "NReward", "NClause", "NCondition", "NRemark", "NCategory", "NNote"):
         site.register(models[name])
     return site
 
@@ -113,7 +152,7 @@ def tree_site(registry, models, **options):
 def offer_with(registry, models, tier):
     site = admin.Admin(registry)
     site.register(models["NOffer"], {"inlines": [tier]})
-    for name in ("NTier", "NReward", "NClause", "NCondition", "NRemark"):
+    for name in ("NTier", "NReward", "NClause", "NCondition", "NRemark", "NNote"):
         site.register(models[name])
     return site
 
@@ -148,6 +187,40 @@ async def test_a_model_twice_on_one_path_is_refused(world):
         site.check()
 
 
+async def test_an_inline_of_the_page_may_be_a_self_relation(world):
+    registry, _, models = world
+    site = admin.Admin(registry)
+    site.register(models["NCategory"], {"inlines": [admin.inline(models["NCategory"], via="children")]})
+    site.check()
+
+
+async def test_a_nested_inline_whose_writer_has_no_service_is_refused_when_its_page_has_one(world):
+    registry, _, models = world
+    tier = admin.inline(models["NTier"], page={"inlines": [models["NReward"]]})
+    site = admin.Admin(registry)
+    site.register(models["NOffer"], {"inlines": [tier]})
+    async def create(ctx, values):
+        raise AssertionError("not called")
+
+    site.register(models["NReward"], {"create": create})
+    with pytest.raises(admin.AdminConfigError, match="inline main.NTier > inline main.NReward: the page of main.NReward has a service or host behavior"):
+        site.check()
+
+
+async def test_the_page_of_a_node_must_show_the_field_that_its_child_inline_needs(tmp_path):
+    # `NSlot.code` is a generated column, so the detail of the page has no field for it; `NBay` points at it.
+    registry = monorm.Registry()
+    models = load_project(tmp_path, "sqlite", SLOT_SCHEMA, apps=("admin",), registry=registry)
+    site = admin.Admin(registry)
+    site.register(models["NSlot"], {"inlines": [models["NBay"]]})
+    with pytest.raises(admin.AdminConfigError, match="shows no field code for inline"):
+        site.check()
+    nested = admin.Admin(registry)
+    nested.register(models["NHost"], {"inlines": [admin.inline(models["NSlot"], page={"inlines": [models["NBay"]]})]})
+    with pytest.raises(admin.AdminConfigError, match="inline main.NSlot > inline main.NBay: the page of main.NSlot shows no field code for inline"):
+        nested.check()
+
+
 async def test_a_row_save_below_the_first_level_is_refused(world):
     registry, _, models = world
     tier = admin.inline(models["NTier"], style="stacked", page={"inlines": [admin.inline(models["NReward"], save="row")]})
@@ -172,6 +245,15 @@ async def test_the_rows_of_one_path_stay_in_the_tree_budget(world):
 
 
 # -- the metadata and the detail read ----------------------------------------------------------------------------------
+
+
+async def test_an_inline_with_inlines_and_no_style_is_stacked_and_a_leaf_is_a_table(world):
+    registry, db, models = world
+    tier = admin.inline(models["NTier"], page={"inlines": [models["NReward"]]})
+    client = offer_with(registry, models, tier).test_client(db, user=SU)
+    meta = next(r for r in (await client.get("/admin/api/resources")).json()["resources"] if r["name"] == "main.NOffer")
+    (tiers,) = meta["inlines"]
+    assert (tiers["style"], tiers["inlines"][0]["style"]) == ("stacked", "table")
 
 
 async def test_the_metadata_carries_the_tree_and_the_default_max_is_20_then_10(world):
@@ -208,6 +290,32 @@ async def test_a_nested_node_truncates_at_its_own_max(world):
     rewards = tiers["rows"][0]["inlines"]["rewards"]
     assert (keys(rewards), rewards["truncated"]) == (["1", "2"], True)
     assert tiers["rows"][1]["inlines"]["rewards"]["truncated"] is False
+
+
+async def test_the_page_strategy_hides_a_node_whose_page_does_not_allow_read(world):
+    # Under the page strategy a node follows the page for the read permission, so only `allow` of the node page can hide it.
+    registry, db, models = world
+    reward = admin.inline(models["NReward"], page={"allow": ["create"]})
+    tier = admin.inline(models["NTier"], page={"inlines": [reward, models["NClause"]]})
+    client = offer_with(registry, models, tier).test_client(db, user=SU)
+    below = (await client.get(f"{OFFER}/1")).json()["inlines"]["tiers"]["rows"][0]["inlines"]
+    assert ("rewards" in below, len(below["clauses"]["rows"])) == (False, 1)
+    meta = next(r for r in (await client.get("/admin/api/resources")).json()["resources"] if r["name"] == "main.NOffer")
+    assert [n["name"] for n in meta["inlines"][0]["inlines"]] == ["clauses"]
+
+
+async def test_a_model_is_an_inline_of_two_parents_in_one_tree(world):
+    registry, db, models = world
+    tier = admin.inline(models["NTier"], page={"inlines": [models["NNote"]]})
+    site = admin.Admin(registry)
+    site.register(models["NOffer"], {"inlines": [models["NNote"], tier]})
+    for name in ("NTier", "NNote"):
+        site.register(models[name])
+    site.check()
+    body = (await site.test_client(db, user=SU).get(f"{OFFER}/1")).json()["inlines"]
+    assert keys(body["notes"]) == ["1"]
+    bronze, silver = (row["inlines"]["notes"] for row in body["tiers"]["rows"])
+    assert (keys(bronze), keys(silver)) == (["2", "3"], ["4"])
 
 
 async def test_a_nested_change_set_is_refused_until_it_saves(world):
