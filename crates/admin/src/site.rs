@@ -749,6 +749,21 @@ impl Site {
             }
         }
         let added = builtin::apply(&schema, &mut configs);
+        // The form never carries the password hash, so a user page that needs it cannot create: `create_user` makes users.
+        for c in &mut configs {
+            let idx = schema.model_idx(&c.model).expect("checked above, or a model of the schema");
+            let needs = secret_field(&schema, idx).is_some_and(|f| !f.nullable && !crate::write::has_default(f));
+            if !needs || c.service.get(Op::Create).is_some() {
+                continue;
+            }
+            match &mut c.allow {
+                None => c.allow = Some(Op::ALL.iter().filter(|o| **o != Op::Create).map(|o| o.name().to_owned()).collect()),
+                Some(list) if list.iter().any(|o| o == Op::Create.name()) => {
+                    return invalid_in(&c.model, "allow has create, but the admin never writes the password hash a new user needs: leave create out, and make users with `create_user`".to_string());
+                }
+                Some(_) => {}
+            }
+        }
         let mut resources = Vec::new();
         let mut warnings = Vec::new();
         for c in &configs {
@@ -1370,7 +1385,7 @@ fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Stra
     let mut columns = match &list.columns {
         Some(names) if names.is_empty() => return invalid_in(&name, "\u{1}list.columns\u{2} is empty".to_string()),
         Some(names) => names.iter().map(|n| extra(n).map_or_else(|| column(schema, idx, n), Ok)).collect::<Result<Vec<_>, _>>()?,
-        None => model.ir.fields.iter().filter(|f| listable(f)).map(|f| column(schema, idx, &f.name)).collect::<Result<Vec<_>, _>>()?,
+        None => model.ir.fields.iter().filter(|f| listable(f) && !is_secret(schema, idx, &f.name)).map(|f| column(schema, idx, &f.name)).collect::<Result<Vec<_>, _>>()?,
     };
     for e in &extras.columns {
         if !columns.iter().any(|c| c.label == e.label) {
@@ -1420,7 +1435,7 @@ fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Stra
         key_positions.push(columns.iter().position(|o| o.label == c.label).ok_or_else(|| Fault::new(code::UNKNOWN_FIELD, format!("{name}: the key field {:?} is not a column", k.name)))?);
         key_columns.push(c);
     }
-    let mut detail = model.ir.fields.iter().filter(|f| listable(f)).map(|f| column(schema, idx, &f.name)).collect::<Result<Vec<_>, _>>()?;
+    let mut detail = model.ir.fields.iter().filter(|f| listable(f) && !is_secret(schema, idx, &f.name)).map(|f| column(schema, idx, &f.name)).collect::<Result<Vec<_>, _>>()?;
     if !config.views.is_empty() && !config.host_behavior {
         return invalid_in(&name, "views needs \u{1}host_behavior\u{2}: the host converts a view field and writes it".to_string());
     }
@@ -1686,6 +1701,21 @@ fn listable(f: &monorm_core::ir::FieldIr) -> bool {
     f.generated.is_none()
 }
 
+/// The password hash field of the user model: the model with to-many `roles` and `permissions` through join models and a string `password`.
+/// No page, form, search, filter or write ever reaches it; a person sets the password with the `set_password` action.
+pub(crate) fn secret_field(schema: &Schema, idx: usize) -> Option<&monorm_core::ir::FieldIr> {
+    let m = schema.model(idx);
+    let many = |n: &str| matches!(m.relation(n), Ok((r, _)) if r.kind == RelKind::Many && r.through.is_some());
+    if !many("roles") || !many("permissions") {
+        return None;
+    }
+    m.ir.fields.iter().find(|f| f.name == "password" && f.ty == ColType::String && !f.array)
+}
+
+fn is_secret(schema: &Schema, idx: usize, field: &str) -> bool {
+    secret_field(schema, idx).is_some_and(|f| f.name == field)
+}
+
 /// Marks the columns of the view fields and gives them the type of the shown value. Answers the labels of the read-only ones.
 fn apply_views(name: &str, model: &monorm_core::schema::Model, views: &BTreeMap<String, String>, sets: &mut [&mut Vec<Column>]) -> Result<Vec<String>, Fault> {
     let mut read_only = Vec::new();
@@ -1733,6 +1763,9 @@ pub(crate) fn column(schema: &Schema, root: usize, spec: &str) -> Result<Column,
         let hint = if m.relation(field_name).is_ok() { format!(": {field_name:?} is a relation, name one of its fields") } else { String::new() };
         return err_code_in(model_name, code::UNKNOWN_FIELD, format!("unknown field {spec:?}{hint}"));
     };
+    if is_secret(schema, cur, field_name) {
+        return invalid_in(model_name, format!("field {spec:?} is the password hash: the admin never shows or writes it; set a password with `set_password`"));
+    }
     let mut ty = ValueType::scalar(field.ty);
     ty.array = field.array;
     ty.enum_idx = field.enum_idx;

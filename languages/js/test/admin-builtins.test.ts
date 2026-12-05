@@ -98,3 +98,24 @@ for (const provider of PROVIDERS) {
     assert.deepEqual(rows.map((r: Loose) => [r.user_id, r.role_id]), [[Number(user.id), Number(role.id)]]);
   }));
 }
+
+for (const provider of PROVIDERS) {
+  test(`the user page never shows, lists or accepts the password hash (${provider})`, () => world(provider, async ({ site, db, models }) => {
+    const client = site.testClient(db, { user: SU });
+    const user = await models["User"].objects.using(db).filter(models["User"].username.eq("ann")).first();
+    const hashText = String(user.password);
+    assert.ok(hashText.length > 0);
+    const meta = (await client.get(`${API}/resources`)).text;
+    assert.ok(!meta.replaceAll("set_password", "").includes("password"));
+    for (const uri of [`${API}/resources/auth.User`, `${API}/resources/auth.User/${user.id}`]) {
+      const reply = await client.get(uri);
+      assert.equal(reply.status, 200, reply.text);
+      assert.ok(reply.text.includes("ann") && !reply.text.includes("password") && !reply.text.includes(hashText));
+    }
+    const refused = await client.patch(`${API}/resources/auth.User/${user.id}`, { json: { set: { password: "x" }, loaded: { username: "ann" } } });
+    assert.ok([400, 422].includes(refused.status) && refused.text.includes("This field cannot be written."), refused.text);
+    assert.equal((await models["User"].objects.using(db).filter(models["User"].id.eq(user.id)).first()).password, hashText);
+    // No form carries the hash a new user needs, so the user page cannot create.
+    assert.equal((await client.post(`${API}/resources/auth.User`, { json: { set: { username: "bob" } } })).status, 403);
+  }));
+}

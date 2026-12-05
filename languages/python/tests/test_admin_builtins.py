@@ -77,3 +77,22 @@ async def test_the_role_membership_of_a_user_is_a_resource(world):
     names = [c["label"] for c in listed["columns"]]
     rows = [dict(zip(names, row)) for row in listed["rows"]]
     assert [(r["user_id"], r["role_id"]) for r in rows] == [(user.id, role.id)]
+
+
+async def test_the_user_page_never_shows_lists_or_accepts_the_password_hash(world):
+    site, db, models = world
+    client = site.test_client(db, user=SU)
+    user = await models["auth.User"].objects.using(db).filter(models["auth.User"].username == "ann").first()
+    hash_text = user.password
+    assert hash_text
+    meta = (await client.get(f"{API}/resources")).text
+    assert "password" not in meta.replace("set_password", "")
+    for uri in (f"{API}/resources/auth.User", f"{API}/resources/auth.User/{user.id}"):
+        reply = await client.get(uri)
+        assert reply.status == 200, reply.text
+        assert "ann" in reply.text and "password" not in reply.text and hash_text not in reply.text
+    refused = await client.patch(f"{API}/resources/auth.User/{user.id}", json={"set": {"password": "x"}, "loaded": {"username": "ann"}})
+    assert refused.status in (400, 422) and "This field cannot be written." in refused.text, refused.text
+    assert (await models["auth.User"].objects.using(db).filter(models["auth.User"].id == user.id).first()).password == hash_text
+    # No form carries the hash a new user needs, so the user page cannot create.
+    assert (await client.post(f"{API}/resources/auth.User", json={"set": {"username": "bob"}})).status == 403
