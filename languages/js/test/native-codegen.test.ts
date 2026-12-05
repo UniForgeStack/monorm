@@ -42,3 +42,29 @@ test("native generation accepts subpath imports and dollar export names", (t) =>
   assert.ok(generated.includes("useQuerySet(Post, () => _q0.$Q$);"));
   assert.ok(generated.includes("readonly queries: _q0.$Q$;"));
 });
+
+test("generated declarations carry label and comment as docstrings", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "monorm-native-codegen-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const schema = join(dir, "schema.prisma");
+  writeFileSync(
+    schema,
+    [
+      "model Item {",
+      "  id    Int    @id",
+      '  title String @label("Headline") @comment("The \\"public\\" title")',
+      '  note  String @comment("Ends a block */ and a \\\\ docstring \\"\\"\\"")',
+      "  plain String",
+      '  @@label("Catalog item")',
+      '  @@comment("One thing for sale.")',
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const generated = native().generateTypescript(schema);
+  assert.ok(generated.includes('  /**\n   * Headline\n   *\n   * The "public" title\n   */\n  readonly title: string;'));
+  assert.ok(generated.includes("Ends a block *\\/ and a"));
+  assert.ok(generated.includes(" * Catalog item\n *\n * One thing for sale.\n */\nexport interface Item "));
+  assert.ok(generated.includes("  readonly plain: string;"));
+  assert.ok(!generated.includes("*/\n  readonly plain"));
+});

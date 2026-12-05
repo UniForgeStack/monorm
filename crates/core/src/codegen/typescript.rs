@@ -27,6 +27,26 @@ use crate::schema::{Model, Schema};
 
 const WIDTH: usize = 89;
 
+/// A JSDoc block with the `@label` and the `@comment`; `None` when the schema gives neither. The text ends no comment early.
+fn js_doc(label: Option<&str>, comment: Option<&str>, indent: &str) -> Option<String> {
+    let parts: Vec<String> = [label, comment].into_iter().flatten().map(|t| t.replace("*/", "*\\/").replace("\r\n", "\n")).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let mut out = format!("{indent}/**\n");
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            out.push_str(&format!("{indent} *\n"));
+        }
+        for line in part.lines() {
+            out.push_str(format!("{indent} * {line}").trim_end());
+            out.push('\n');
+        }
+    }
+    out.push_str(&format!("{indent} */"));
+    Some(out)
+}
+
 fn section(name: &str) -> String {
     let head = format!("// -- {name} ");
     format!("{head}{}", "-".repeat(WIDTH.saturating_sub(head.len())))
@@ -439,6 +459,9 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
         writeln!(body, "export interface {name}Data {{").unwrap();
         for f in m.fields().iter().filter(|f| f.nested.is_none()) {
             let optional = m.read_flags.fields.as_ref().is_some_and(|fields| !fields.contains(&f.name));
+            if let Some(doc) = js_doc(f.label.as_deref(), f.comment.as_deref(), "  ") {
+                writeln!(body, "{doc}").unwrap();
+            }
             writeln!(body, "  readonly {}{}: {};", camel(&f.name), if optional { "?" } else { "" }, field_type(m, f)).unwrap();
         }
         for g in &groups {
@@ -447,11 +470,13 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
         writeln!(body, "}}\n").unwrap();
 
         // the instance
-        writeln!(
-            body,
-            "/** A {name} row. To-one relations are typed on rows of queries that load them. */"
-        )
-        .unwrap();
+        match js_doc(m.ir.label.as_deref(), m.ir.comment.as_deref(), "") {
+            None => writeln!(body, "/** A {name} row. To-one relations are typed on rows of queries that load them. */").unwrap(),
+            Some(doc) => {
+                let doc = doc.replacen("/**\n", &format!("/**\n * A {name} row. To-one relations are typed on rows of queries that load them.\n *\n"), 1);
+                writeln!(body, "{doc}").unwrap();
+            }
+        }
         let exts = options.model_extensions(ir, name);
         let mut instances: String = exts.iter().rev().map(|(i, e)| format!(", _e{i}.{}", e.members.instance)).collect();
         if let Some(class) = methods_of(name) {

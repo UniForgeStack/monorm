@@ -199,6 +199,18 @@ fn write_type(body: &mut String, ir: &SchemaIr, t: &TypeIr) {
     body.push('\n');
 }
 
+/// The docstring of a class or a field in `models.pyi`: the `@label` and the `@comment`, as one string literal on its own line(s).
+/// A backslash and a double quote are escaped, so no text ends the literal early.
+fn py_doc(label: Option<&str>, comment: Option<&str>, indent: &str) -> Option<String> {
+    let parts: Vec<&str> = [label, comment].into_iter().flatten().collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let text = parts.join("\n\n").replace('\\', "\\\\").replace('"', "\\\"").replace("\r\n", "\n");
+    let body: Vec<String> = text.split('\n').enumerate().map(|(i, l)| if i == 0 || l.is_empty() { l.to_owned() } else { format!("{indent}{l}") }).collect();
+    Some(format!("{indent}\"\"\"{}\"\"\"", body.join("\n")))
+}
+
 /// Generates `models.py` / `models.pyi` for `ir` (already validated as `schema`).
 /// `source` names the schema file in the header comment.
 pub fn generate(ir: &SchemaIr, schema: &Schema, source: &str) -> Result<Generated, String> {
@@ -441,6 +453,9 @@ pub(super) fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, optio
         let methods = if model_methods.contains_key(name.as_str()) { format!("_{name}Methods, ") } else { String::new() };
         let bases = type_model_bases(type_models, name);
         writeln!(body, "class {name}({instances}{methods}{}):", if bases == "Model" { bases } else { format!("{bases}, Model") }).unwrap();
+        if let Some(doc) = py_doc(m.ir.label.as_deref(), m.ir.comment.as_deref(), "    ") {
+            writeln!(body, "{doc}").unwrap();
+        }
         for a in &m.field_adapters {
             let Some((_, u)) = adapters.of(&a.adapter) else { continue };
             for member in &u.runtime.members {
@@ -452,6 +467,9 @@ pub(super) fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, optio
             let line = format!("{}: f.{}[{}]", f.name, field_class(f), field_type(m, f));
             let clash = inherited.iter().any(|(n, l)| *n == f.name && *l != line);
             writeln!(body, "    {line}{}", if clash { "  # type: ignore[assignment]" } else { "" }).unwrap();
+            if let Some(doc) = py_doc(f.label.as_deref(), f.comment.as_deref(), "    ") {
+                writeln!(body, "{doc}").unwrap();
+            }
         }
         for g in &groups {
             writeln!(body, "    {}: f.Nested[{}, _{}Ref]", g.name, or_none(g.ty.to_owned(), g.nullable), g.ty).unwrap();

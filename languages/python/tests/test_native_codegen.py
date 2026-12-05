@@ -1,5 +1,8 @@
 """Native generators use the same explicit query-set mappings as the CLI."""
 
+import ast
+import inspect
+
 import pytest
 
 from monorm import _native
@@ -44,3 +47,25 @@ def test_generate_python_checks_query_sets(tmp_path, query_sets, message):
     schema.write_text("model Post {\n id Int @id\n}\n")
     with pytest.raises(_native.SchemaError, match=message):
         _native.generate_python(str(schema), query_sets)
+
+
+def test_generated_declarations_carry_label_and_comment_as_docstrings(tmp_path):
+    schema = tmp_path / "schema.prisma"
+    schema.write_text(
+        "model Item {\n"
+        "  id    Int    @id\n"
+        '  title String @label("Headline") @comment("The \\"public\\" title")\n'
+        '  note  String @comment("Ends a block */ and a \\\\ docstring \\"\\"\\"")\n'
+        "  plain String\n"
+        '  @@label("Catalog item")\n'
+        '  @@comment("One thing for sale.")\n'
+        "}\n"
+    )
+    _, stub = _native.generate_python(str(schema))
+    cls = next(n for n in ast.parse(stub).body if isinstance(n, ast.ClassDef) and n.name == "Item")
+    assert ast.get_docstring(cls) == "Catalog item\n\nOne thing for sale."
+    docs = {}
+    for node, nxt in zip(cls.body, cls.body[1:]):
+        if isinstance(node, ast.AnnAssign) and isinstance(nxt, ast.Expr) and isinstance(nxt.value, ast.Constant):
+            docs[node.target.id] = inspect.cleandoc(nxt.value.value)
+    assert docs == {"title": 'Headline\n\nThe "public" title', "note": 'Ends a block */ and a \\ docstring """'}
