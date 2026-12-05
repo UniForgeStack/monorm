@@ -17,6 +17,24 @@ TypeScript shows the camelCase name.
 The column has the field name, or the `map:` argument: `@@soft_delete.deleted_at(map: "_deleted_at")` keeps a live column `_deleted_at`.
 A model that already has a field of that name, or a field on that column, fails the build with an error that names both fields.
 On an `abstract` or `extends` base (the inherit extension), the attribute reaches each concrete child.
+A base that holds a creation time and the update time for many models is one abstract model:
+
+```prisma
+model Timestamped {
+  created_at DateTime @default(now())
+  @@timestamps.updated_at
+  @@inherit.abstract
+}
+
+model Note {
+  id    Int    @id
+  title String
+  @@inherit.extends("Timestamped")
+}
+```
+
+`Note` has `created_at` and `updated_at`, and the trigger of `updated_at` in database mode.
+`created_at` is plain `@default(now())`: the database sets it on insert and no update changes it.
 The old field attributes (`@timestamps.updated_at`, `@soft_delete.deleted_at`, `@locking.version`) fail the build with the exact model-attribute line to use.
 The line keeps the old column: an old field with `@map("x")` prints `map: "x"`, and an old field `editedAt` prints `@@timestamps.updated_at("edited_at", map: "editedAt")`.
 `@@locking.version` always adds an `Int` field.
@@ -70,6 +88,10 @@ await Note.objects.filter(Note.id.eq(1)).update({ title: "b" }); // updatedAt is
 ```
 
 * The attribute adds `updated_at DateTime @default(now())`.
+* A `@@managed(false)` model: `mode: "database"` fails the build with `extension monorm.timestamps adds or changes database objects for unmanaged model <Name>`, because the trigger would change a table that another service owns.
+  `mode: "application"` builds, adds no DDL, and `create_tables` and migrations skip the table.
+  The model still has the `updated_at` field, so the table must already hold the column.
+  Each ORM update of the model sets the field; a write from another service sets it only if that service does.
 * `upsert: "drop"` (the default) leaves the field out of the default upsert update list; `upsert: "pick"` puts it in.
   An explicit `update_fields` wins.
 * Each ORM update (query set `update()`, instance `update()`, `update_many()`) sets the field to the current time, unless the update sets the field.

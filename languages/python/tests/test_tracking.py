@@ -1232,3 +1232,33 @@ model Page {
     finally:
         await db.drop_tables()
         await db.close()
+
+
+UNMANAGED_NOTE = """
+model Note {{
+  id    Int    @id
+  views Int    @default(0)
+  @@managed(false)
+  @@timestamps.updated_at(mode: "{mode}")
+  @@map("tracking_unmanaged_notes")
+}}"""
+
+
+@requires("monorm.timestamps")
+async def test_updated_at_on_an_unmanaged_model_needs_application_mode_and_a_column_of_its_own():
+    with pytest.raises(Exception, match=r"monorm.timestamps adds or changes database objects for unmanaged model Note"):
+        monorm.loads(UNMANAGED_NOTE.format(mode="database"), registry=monorm.Registry(), database={"provider": "sqlite"})
+    registry = monorm.Registry()
+    models = monorm.loads(UNMANAGED_NOTE.format(mode="application"), registry=registry, database={"provider": "sqlite"})
+    db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
+    try:
+        await db.create_tables()
+        # The table belongs to another service: it holds the column, and MonOrm creates no table and no trigger.
+        await db.execute("CREATE TABLE tracking_unmanaged_notes (id INTEGER PRIMARY KEY, views INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+        await db.execute("INSERT INTO tracking_unmanaged_notes (id, updated_at) VALUES (1, '2000-01-01 00:00:00')")
+        assert await db.fetch("SELECT name FROM sqlite_master WHERE type = 'trigger'") == []
+        notes = models["Note"].objects.using(db)
+        [row] = await notes.filter(models["Note"].id == 1).update(views=1).returning()
+        assert as_utc(row.updated_at) > OLD
+    finally:
+        await db.close()

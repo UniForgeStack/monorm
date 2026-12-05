@@ -961,3 +961,28 @@ model Doc {
     } finally { await db.dropTables(); await db.close(); }
   });
 }
+
+const UNMANAGED_NOTE = (mode: string) => `
+model Note {
+  id    Int    @id
+  views Int    @default(0)
+  @@managed(false)
+  @@timestamps.updated_at(mode: "${mode}")
+  @@map("tracking_unmanaged_notes")
+}`;
+
+test("updated_at on an unmanaged model needs application mode and a column of its own", { skip: !hasExtension("monorm.timestamps") }, async () => {
+  assert.throws(() => loads(UNMANAGED_NOTE("database"), { database: { provider: "sqlite" }, registry: new Registry() }), /monorm.timestamps adds or changes database objects for unmanaged model Note/);
+  const registry = new Registry();
+  const models = await loads(UNMANAGED_NOTE("application"), { database: { provider: "sqlite" }, registry }) as unknown as Models;
+  const db = await connect("sqlite://:memory:", { registry, default: false });
+  try {
+    await db.createTables();
+    // The table belongs to another service: it holds the column, and MonOrm creates no table and no trigger.
+    await db.execute("CREATE TABLE tracking_unmanaged_notes (id INTEGER PRIMARY KEY, views INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)");
+    await db.execute("INSERT INTO tracking_unmanaged_notes (id, updated_at) VALUES (1, '2000-01-01 00:00:00')");
+    assert.deepEqual(await db.fetch("SELECT name FROM sqlite_master WHERE type = 'trigger'"), []);
+    const [row] = await models.Note!.objects.using(db).filter(models.Note!.id.eq(1)).update({ views: 1 }).returning();
+    assert.ok(row.updatedAt > OLD);
+  } finally { await db.close(); }
+});
