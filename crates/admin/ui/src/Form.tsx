@@ -390,7 +390,7 @@ function FormBody({ meta, columns, cells, flags, rows, id, zone, site, reload, m
   }
 
   const stale = Object.keys(conflicts).length > 0;
-  const inlineNames = (meta.inlines ?? []).map((i) => `${i.name}.`);
+  const inlineNames = (meta.inlines ?? []).map((i) => `${i.name}[`);
   const unplaced = Object.keys(problems.fields).filter((n) => !inlineNames.some((p) => n.startsWith(p)) && !fields.some(({ column }) => column.label === n) && !(meta.inputs ?? []).some((d) => d.name === n));
   // One line for each field that has a message: a link to the field, or only its name for an inline row or an input.
   const sumItems = [...new Set([...Object.keys(problems.fields).filter((n) => (problems.fields[n]?.length ?? 0) > 0), ...Object.keys(conflicts)])].flatMap((n) => {

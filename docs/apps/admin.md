@@ -953,18 +953,38 @@ The `model` strategy asks for the permission of the child model.
 The user needs the read permission of every node on the path.
 A node that the user cannot read leaves the detail and the metadata, with its subtree.
 The resource list nests the same way: `resources[i].inlines[j].inlines` with `depth` (1 for an inline of the page).
-A nested change set is not saved yet: a row with `inlines` in a save answers `400`.
+A nested change set saves in one transaction: see "Nested writes" below.
 
 **`with_parent`.**
-The write of the parent carries `inlines: {name: {"create": [{"set"}], "update": [{"key", "set", "loaded"}], "delete": [key]}}`.
+The write of the parent carries `inlines: {name: {"create": [{"set"}], "update": [{"key", "set", "loaded"}], "delete": [{"key", "loaded"}]}}`. A delete entry may also be the bare key text.
 The admin applies deletes, then updates, then creates, in the transaction of the parent write.
-A conflict or a field error names the row: `{name}.new.{i}.{field}` for a new row and `{name}.{key}.{field}` for a stored row.
+A conflict or a field error names the row by a bracket path: `{name}[+{i}].{field}` for the i-th new row and `{name}[{key}].{field}` for a stored row. The `{key}` is the encoded key text (`"01"` and `"1"` name one row of an integer key).
+A nested row adds its levels: `tiers[7].rewards[+1].percent`.
+A message about a whole row goes to `rows[path]` in the `422` body and, with the label, to `form`.
 A new parent takes only `create` rows.
 A change of the rows needs the `update` permission of the parent, also with an own `permission`: use `save="row"` for rows that a user may change without it.
 With the `page` strategy and no own `permission`, deleting a row needs the `delete` permission of the parent.
 A service of the parent reads `ctx.inlines` (Python and TypeScript) and writes the child rows itself.
 A parent with host behavior and no service needs `save="row"` or a service: the build says so.
 A child page with a service or host behavior needs `save="row"` or a service on the parent: the build says so.
+
+**Nested writes.**
+A row of a change set may carry `inlines: {child: {"create", "update", "delete"}}` for its own child rows.
+There are no temporary ids: a child of a new row is a `create` entry inside that row.
+A stored row that only has child changes is an `update` entry with `inlines` and no `set`. It writes no row and no audit row.
+The server answers `400` for: an unknown inline name, a `save="row"` node, an unknown key in a spec, `update` or `delete` below a created row, `inlines` on a delete entry, the same row twice (also under two spellings of its key), and an `update` entry with no `set` and no `inlines`.
+A list holds at most 200 entries and a request holds at most 2000 entries in all.
+The server reads every stored row at every level `FOR UPDATE` in a scope that its stored parent pins, so a forged key or a row of another parent answers `404`.
+The lock order is the page row first, then depth first in tree order; the rows of one node under one parent go in the order of their encoded keys.
+A subtree that a delete removes is read in the order of its page, not in key order.
+At each node the server applies deletes, then updates, then creates; the children of a row apply after the row.
+A delete of a row removes its subtree bottom up, one audit row for each row.
+The `max` of a node counts the rows of one parent row, net of deletes. The message is `{label} holds at most {max} rows.` in `form`, and under the path of the parent row in `rows` when that row is below the page.
+The audit row has the full node path in `extra.inline`, for example `Offer.tiers.rewards`.
+The subtree is closed: a node that allows neither `create` nor `update` closes its children, and its `ops` are empty. The server checks each entry, so an `update` entry needs `update` on its node and the row `can change` rule also when it only carries children.
+A page with a service on the host route takes one level only: a nested change set answers `400` until the bridge carries it.
+The rows of a `save="row"` inline may hold `with_parent` children: the row routes take the same `inlines` field.
+A page delete and a row delete rely on the `onDelete` of the schema; they do not remove a subtree.
 
 **`row`.**
 The page of the parent saves, and each row has its own buttons.

@@ -14,7 +14,7 @@ use serde_json::Value as Json;
 
 use crate::error::{code, AdminError, Fault, Spelling};
 use crate::json;
-use crate::site::{Inline, Resource, Site};
+use crate::site::{Inline, InlineSave, Resource, Site};
 use crate::sql::{mark, Table};
 
 /// The site gate: every strategy needs it.
@@ -247,7 +247,9 @@ impl Site {
         if !above.is_empty() && !self.inline_allows(grants, page, above, Op::Read) {
             return false;
         }
-        if op != Op::Read && (!page.allow.contains(&Op::Update) || crate::write::write_reason(&self.schema, page, Op::Update).is_some()) {
+        // A `row` node above writes its rows with its own page: that page must take an update too.
+        let writers = std::iter::once(page).chain(above.iter().filter(|i| i.save == InlineSave::Row).map(|i| &i.resource));
+        if op != Op::Read && writers.into_iter().any(|w| !w.allow.contains(&Op::Update) || crate::write::write_reason(&self.schema, w, Op::Update).is_some()) {
             return false;
         }
         let needed = self.inline_requires(page, path, op);
@@ -290,7 +292,7 @@ impl Site {
                     bypass: self.bypassable(grants, r),
                     field_permissions: r.field_permissions.iter().filter(|f| self.allowed_extra(grants, r, &format!("{}.{f}", r.label))).cloned().collect(),
                 });
-                meta.inlines = self.user_inlines(grants, r, &mut Vec::new(), &r.inlines, &r.meta.inlines);
+                meta.inlines = self.user_inlines(grants, r, &mut Vec::new(), &r.inlines, &r.meta.inlines, true);
                 meta
             })
             .collect();
@@ -299,18 +301,20 @@ impl Site {
     }
 
     /// The metadata of the inline nodes that the user may read: `ops` and `link` per node, children filtered the same way.
-    fn user_inlines<'a>(&self, grants: &Grants, page: &Resource, path: &mut Vec<&'a Inline>, inlines: &'a [Inline], metas: &[crate::wire::InlineInfo]) -> Vec<crate::wire::InlineInfo> {
+    /// `open` is false below a node that the user can neither update nor create in: that node closes its whole subtree (the write refuses a row below it), so the nodes below offer no `ops`.
+    fn user_inlines<'a>(&self, grants: &Grants, page: &Resource, path: &mut Vec<&'a Inline>, inlines: &'a [Inline], metas: &[crate::wire::InlineInfo], open: bool) -> Vec<crate::wire::InlineInfo> {
         let mut out = Vec::new();
         for (i, m) in inlines.iter().zip(metas) {
             path.push(i);
             if self.inline_allows(grants, page, path, Op::Read) {
                 let mut m = m.clone();
-                let ops = [Op::Create, Op::Update, Op::Delete].iter().filter(|o| self.inline_allows(grants, page, path, **o) && crate::write::write_reason(&self.schema, &i.resource, **o).is_none()).map(|o| o.name()).collect();
-                m.user = Some(crate::wire::InlineUserKeys { ops });
+                let allowed: Vec<Op> = [Op::Create, Op::Update, Op::Delete].into_iter().filter(|o| open && self.inline_allows(grants, page, path, *o) && crate::write::write_reason(&self.schema, &i.resource, *o).is_none()).collect();
+                let below = open && allowed.iter().any(|o| matches!(o, Op::Create | Op::Update));
+                m.user = Some(crate::wire::InlineUserKeys { ops: allowed.iter().map(|o| o.name()).collect() });
                 if m.link.as_deref().and_then(|l| self.resource(l)).is_none_or(|l| !self.allows(grants, l, Op::Read)) {
                     m.link = None;
                 }
-                m.inlines = self.user_inlines(grants, page, path, &i.resource.inlines, &m.inlines);
+                m.inlines = self.user_inlines(grants, page, path, &i.resource.inlines, &m.inlines, below);
                 out.push(m);
             }
             path.pop();

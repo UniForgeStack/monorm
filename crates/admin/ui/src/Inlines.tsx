@@ -93,10 +93,10 @@ export function planInlines(meta: api.Resource, state: InlineState, zone: Zone):
       const { set, local: bad } = collect(inline, r, zone);
       if (r.key === null) {
         const at = part.create.length;
-        for (const [label, m] of Object.entries(bad)) local[`${inline.name}.new.${at}.${label}`] = m;
+        for (const [label, m] of Object.entries(bad)) local[`${inline.name}[+${at}].${label}`] = m;
         if (Object.keys(set).length > 0) part.create.push({ set });
       } else {
-        for (const [label, m] of Object.entries(bad)) local[`${inline.name}.${r.key}.${label}`] = m;
+        for (const [label, m] of Object.entries(bad)) local[`${inline.name}[${r.key}].${label}`] = m;
         if (Object.keys(set).length > 0) part.update.push({ key: r.key, set, loaded: loadedAll(inline, r) });
       }
     }
@@ -171,7 +171,7 @@ function InlineBlock({ inline, meta, rows, setRows, errors, conflicts, zone, sit
   const mayAdd = writable && ops.includes("create");
   const live = rows.filter((r) => !r.removed).length;
   const full = live >= inline.max;
-  const prefix = `${inline.name}.`;
+  const prefix = `${inline.name}[`;
   const bad = Object.keys(errors).some((k) => k.startsWith(prefix)) || Object.keys(conflicts).some((k) => k.startsWith(prefix));
   const [open, setOpen] = useState(!inline.collapsed);
   // A problem in a collapsed inline opens it.
@@ -179,7 +179,7 @@ function InlineBlock({ inline, meta, rows, setRows, errors, conflicts, zone, sit
     if (bad) setOpen(true);
   }, [bad]);
   const at = createdAt(inline, rows, zone);
-  const problemKey = (r: Row, label: string) => (r.key === null ? `${prefix}new.${at.get(r.uid) ?? -1}.${label}` : `${prefix}${r.key}.${label}`);
+  const problemKey = (r: Row, label: string) => (r.key === null ? `${prefix}+${at.get(r.uid) ?? -1}].${label}` : `${prefix}${r.key}].${label}`);
   const errorsOf = (r: Row, label: string) => [...(r.problems?.fields?.[label] ?? []), ...(errors[problemKey(r, label)] ?? [])];
   const patch = (uid: number, f: (r: Row) => Row) => setRows((all) => all.map((r) => (r.uid === uid ? f(r) : r)));
   const allows = (r: Row, rule: string) => !(inline.can ?? []).includes(rule) || r.flags[rule] === true;

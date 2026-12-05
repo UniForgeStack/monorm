@@ -172,11 +172,17 @@ pub(crate) fn guard_extras<'a>(schema: &monorm_core::schema::Schema, resource: &
     guard_labels(model, &resource.detail).iter().filter(|g| !resource.columns.iter().any(|c| c.label == **g)).filter_map(|g| resource.detail.iter().find(|d| d.label == *g)).collect()
 }
 
+/// The refusal of a nested change set on a page that a host route serves.
+pub(crate) const HOST_ONE_LEVEL: &str = "the service of this page takes one level of inline rows";
+
 /// Messages for fields, and messages for the form.
 #[derive(Default)]
 pub(crate) struct Problems {
     pub(crate) fields: BTreeMap<String, Vec<String>>,
     pub(crate) form: Vec<String>,
+    /// Messages about a whole row of a nested inline, by bracket path; `form` carries the same text with the label of the node.
+    /// Messages about a field of such a row are in `fields`, under the same bracket path.
+    pub(crate) rows: BTreeMap<String, Vec<String>>,
 }
 
 impl Problems {
@@ -185,12 +191,16 @@ impl Problems {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.fields.is_empty() && self.form.is_empty()
+        self.fields.is_empty() && self.form.is_empty() && self.rows.is_empty()
     }
 
     pub(crate) fn response(self) -> Response {
         let message = "the values were not saved";
-        (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"ok": false, "error": {"kind": "Invalid", "message": message}, "fields": self.fields, "form": self.form}))).into_response()
+        let mut body = json!({"ok": false, "error": {"kind": "Invalid", "message": message}, "fields": self.fields, "form": self.form});
+        if !self.rows.is_empty() {
+            body["rows"] = json!(self.rows);
+        }
+        (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
     }
 }
 
@@ -831,18 +841,26 @@ pub(crate) async fn create(State(s): Shared, user: Option<Extension<User>>, Path
 }
 
 /// The parent of the rows that an inline route writes: the values that tie a row to it, and the row cap.
-pub(crate) struct Pin {
+pub(crate) struct Pin<'a> {
     pub(crate) pins: Vec<(Column, Value)>,
     pub(crate) max: usize,
+    /// The page that holds the permission names, for the rows below the child page of an inline route.
+    pub(crate) root: Option<Root<'a>>,
+}
+
+/// The page above an inline route and the inline names from it down to the resource of the call.
+pub(crate) struct Root<'a> {
+    pub(crate) page: crate::sight::Sight<'a>,
+    pub(crate) above: Vec<String>,
 }
 
 /// The labels of the pinned fields: the parent sets them, a request never does.
-fn pinned_labels(pin: Option<&Pin>) -> Vec<String> {
+fn pinned_labels(pin: Option<&Pin<'_>>) -> Vec<String> {
     pin.map(|p| p.pins.iter().map(|(c, _)| c.label.clone()).collect()).unwrap_or_default()
 }
 
 /// A row that would pass the cap of the inline is a form problem.
-async fn check_cap(s: &State_, c: &Call<'_>, p: &Pin, problems: &mut Problems) -> Result<(), Response> {
+async fn check_cap(s: &State_, c: &Call<'_>, p: &Pin<'_>, problems: &mut Problems) -> Result<(), Response> {
     let rows = crate::server::child_rows(s, &c.resource, &c.user, &c.scope).await.map_err(|e| list_failure(&c.meta, e))?;
     let have = list::read_pinned(&s.site, &c.resource, c.scope.executor(), s.target, s.viewer(), &p.pins, &rows, p.max, false).await.map_err(|e| list_failure(&c.meta, e))?;
     if have.len() >= p.max {
@@ -883,7 +901,7 @@ pub(crate) async fn plain_insert(s: &State_, c: &Call<'_>, resource: &Resource, 
 }
 
 /// `create`, with the pins of an inline row.
-pub(crate) async fn create_in(s: &State_, c: Call<'_>, pin: Option<&Pin>) -> Response {
+pub(crate) async fn create_in(s: &State_, c: Call<'_>, pin: Option<&Pin<'_>>) -> Response {
     let set = match c.set() {
         Ok(m) => m,
         Err(m) => return c.bad(&m).await,
@@ -921,10 +939,13 @@ pub(crate) async fn create_in(s: &State_, c: Call<'_>, pin: Option<&Pin>) -> Res
             return r;
         }
     }
-    let changes = match inlinewrite::check(s, &c, Op::Create, None, &mut problems).await {
+    let changes = match inlinewrite::check(s, &c, pin, Op::Create, None, &mut problems).await {
         Ok(ch) => ch,
         Err(f) => return inlinewrite::refuse(s, c, f).await,
     };
+    if route.is_some() && changes.nested() {
+        return c.bad(HOST_ONE_LEVEL).await;
+    }
     if problems.is_empty() {
         if let Err(r) = check_picks(s, &c, resource, &set, None, &mut problems).await {
             c.scope.rollback().await;
@@ -1045,7 +1066,7 @@ pub(crate) async fn update(State(s): Shared, user: Option<Extension<User>>, Path
 }
 
 /// `update`, inside the pins of an inline row.
-pub(crate) async fn update_in(s: &State_, c: Call<'_>, pin: Option<&Pin>) -> Response {
+pub(crate) async fn update_in(s: &State_, c: Call<'_>, pin: Option<&Pin<'_>>) -> Response {
     let sight = c.resource.clone();
     let (site, resource) = (&s.site, &*sight);
     let model = site.schema.model(resource.model);
@@ -1119,10 +1140,13 @@ pub(crate) async fn update_in(s: &State_, c: Call<'_>, pin: Option<&Pin>) -> Res
         c.scope.rollback().await;
         return conflict_response(found);
     }
-    let changes = match inlinewrite::check(s, &c, Op::Update, Some((&key, &reach.rows)), &mut problems).await {
+    let changes = match inlinewrite::check(s, &c, pin, Op::Update, Some((&key, &reach.rows)), &mut problems).await {
         Ok(ch) => ch,
         Err(f) => return inlinewrite::refuse(s, c, f).await,
     };
+    if route.is_some() && changes.nested() {
+        return c.bad(HOST_ONE_LEVEL).await;
+    }
     if let Some(function) = route {
         if let Err(r) = check_picks(s, &c, resource, &set, None, &mut problems).await {
             c.scope.rollback().await;
@@ -1209,7 +1233,7 @@ pub(crate) async fn destroy(State(s): Shared, user: Option<Extension<User>>, Pat
 }
 
 /// `destroy`, inside the pins of an inline row.
-pub(crate) async fn destroy_in(s: &State_, c: Call<'_>, pin: Option<&Pin>) -> Response {
+pub(crate) async fn destroy_in(s: &State_, c: Call<'_>, pin: Option<&Pin<'_>>) -> Response {
     let sight = c.resource.clone();
     let (site, resource) = (&s.site, &*sight);
     let loaded = c.loaded();
@@ -1292,7 +1316,7 @@ pub(crate) async fn run_update(s: &State_, c: &Call<'_>, reach: &crate::server::
 }
 
 /// The same reach with the pins of an inline row added to its row scope.
-fn pinned_reach(mut reach: crate::server::Reach, pin: Option<&Pin>) -> Result<crate::server::Reach, ListError> {
+fn pinned_reach(mut reach: crate::server::Reach, pin: Option<&Pin<'_>>) -> Result<crate::server::Reach, ListError> {
     if let Some(p) = pin {
         reach.rows = list::pin_scope(&reach.rows, &p.pins)?;
     }

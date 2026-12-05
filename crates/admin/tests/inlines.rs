@@ -199,7 +199,7 @@ async fn one_refused_row_refuses_the_whole_change_set() {
     }}});
     let (status, out) = w.send("PATCH", "/resources/Order/1", Some(body)).await;
     assert_eq!(status, 422, "{out}");
-    assert_eq!(out["fields"]["lines.new.0.sku"], json!(["This field is required."]));
+    assert_eq!(out["fields"]["lines[+0].sku"], json!(["This field is required."]));
     assert_eq!(w.lines().await, LINES);
     assert_eq!(text(&w.rows("SELECT status FROM \"Order\" WHERE id = 1").await[0][0]), "open");
     assert!(w.audit().await.is_empty());
@@ -251,7 +251,7 @@ async fn a_stale_loaded_value_is_a_409_with_a_prefixed_key_and_writes_nothing() 
     let body = json!({"set": {"status": "paid"}, "loaded": {"status": "open"}, "inlines": {"lines": {"update": [{"key": "1", "set": {"qty": 10}, "loaded": {"qty": 99}}]}}});
     let (status, out) = w.send("PATCH", "/resources/Order/1", Some(body)).await;
     assert_eq!(status, 409, "{out}");
-    assert_eq!(out["conflicts"]["lines.1.qty"], json!({"loaded": 99, "current": 1}));
+    assert_eq!(out["conflicts"]["lines[1].qty"], json!({"loaded": 99, "current": 1}));
     assert_eq!(w.lines().await, LINES);
     assert!(w.audit().await.is_empty());
 }

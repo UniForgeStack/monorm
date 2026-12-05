@@ -1,11 +1,21 @@
 //! Writes of inline rows.
 //!
 //! An inline with `save: with_parent` sends its rows in the body of the parent write, as one change set:
-//! `inlines: {name: {create: [{set}], update: [{key, set, loaded}], delete: [key | {key, loaded}]}}`.
-//! `check` reads and locks every row, applies the permissions, the cap and the page rules, and refuses the
-//! whole write when one row fails. `apply` runs the checked rows in the transaction of the parent
-//! (deletes, then updates, then creates), or `Changes::json` goes to the service of the parent.
+//! `inlines: {name: {create: [{set, inlines}], update: [{key, set, loaded, inlines}], delete: [key | {key, loaded}]}}`.
+//! A row of any change set may carry `inlines` for its own child nodes: the children hang in the entry of the parent row, with no temporary ids.
+//! An `update` entry with an empty `set` writes no row: it only holds the children. A `delete` entry takes the stored rows below it with it.
+//! `check` reads and locks every stored row at every level, in a row scope pinned to its stored parent row, so a key under the wrong parent is a 404.
+//! It applies the permissions, the caps and the page rules, and refuses the whole write when one row fails.
+//! The locks go in this order: the page row, then depth first in the order of the tree; below one parent row, the rows of one node in the order of their encoded keys.
+//! `apply` runs the checked rows in the transaction of the parent: per node the deletes (a row below the deleted row first), then the updates, then the creates;
+//! the children of a row follow the row. `Changes::json` goes to the service of the parent, for a flat change set.
 //! An inline with `save: row` has its own routes: the child page writes one row, inside the pins of the parent.
+//!
+//! A problem of a row has the path of the row: `tiers[7].rewards[+1].percent`. `[<key>]` is a stored row, `[+<i>]` the i-th created row of the node under its parent row.
+
+#![allow(clippy::result_large_err)]
+
+use std::collections::HashSet;
 
 use axum::extract::{Path, Request};
 use axum::http::StatusCode;
@@ -18,8 +28,11 @@ use crate::hostwrite::{by_field, key_object};
 use crate::list::{self, RowScope};
 use crate::permissions::Op;
 use crate::server::{authorize, child_rows, deny, error_response, segment, reach, reject, Reach, Shared, State_, User};
-use crate::site::{Column, Inline, InlineSave, MAX_INLINE_MAX, Resource};
-use crate::write::{self, Call, Pin, Problems};
+use crate::site::{Column, Inline, InlineSave, MAX_INLINE_MAX, MAX_TREE_ROWS, Resource};
+use crate::write::{self, Call, Pin, Problems, Root};
+
+/// A boxed future: the walk of the tree calls itself, so its functions cannot be plain `async fn`.
+type Later<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
 /// Why a change set stops: a reply to send after a rollback, or a refusal to audit.
 pub(crate) enum Fail {
@@ -30,6 +43,8 @@ pub(crate) enum Fail {
 struct Created {
     set: Map<String, Value>,
     values: Vec<(String, sea_query::Value)>,
+    /// The new rows below this row: creates only.
+    below: Vec<Part>,
 }
 
 struct Updated {
@@ -39,16 +54,29 @@ struct Updated {
     loaded: Map<String, Value>,
     changed: Vec<(String, sea_query::Value, Value)>,
     before: Vec<Value>,
+    below: Vec<Part>,
 }
 
 struct Deleted {
     raw: String,
     key: Vec<Value>,
     before: Vec<Value>,
+    /// The stored rows below this row, by node: they go first.
+    below: Vec<Doomed>,
+}
+
+/// The stored rows of one node below a row that the request deletes.
+struct Doomed {
+    inline: Inline,
+    audit: String,
+    rows: RowScope,
+    items: Vec<Deleted>,
 }
 
 struct Part {
     inline: Inline,
+    /// The name of the node in the audit rows: `Offer.tiers.rewards`.
+    audit: String,
     /// The child columns and the values that tie the rows to the parent. Empty while the parent is new.
     pins: Vec<(Column, Value)>,
     /// The row scope of the inline with the pins: what an update or delete may reach.
@@ -58,6 +86,12 @@ struct Part {
     deletes: Vec<Deleted>,
 }
 
+impl Part {
+    fn has_entries(&self) -> bool {
+        !(self.creates.is_empty() && self.updates.is_empty() && self.deletes.is_empty())
+    }
+}
+
 /// The checked rows of the inlines of one parent write.
 pub(crate) struct Changes {
     parts: Vec<Part>,
@@ -65,7 +99,12 @@ pub(crate) struct Changes {
 
 impl Changes {
     pub(crate) fn is_empty(&self) -> bool {
-        self.parts.iter().all(|p| p.creates.is_empty() && p.updates.is_empty() && p.deletes.is_empty())
+        self.parts.iter().all(|p| !p.has_entries())
+    }
+
+    /// A row carries children, or a deleted row takes rows with it: `json` has no place for them yet.
+    pub(crate) fn nested(&self) -> bool {
+        self.parts.iter().any(|p| p.creates.iter().any(|r| !r.below.is_empty()) || p.updates.iter().any(|r| !r.below.is_empty()) || p.deletes.iter().any(|r| !r.below.is_empty()))
     }
 
     /// The change set as the service of the parent gets it: values by field name, keys as objects, the stored values before the change.
@@ -92,7 +131,6 @@ fn bad(message: impl AsRef<str>) -> Fail {
     Fail::Reply(reject(StatusCode::BAD_REQUEST, "BadRequest", message.as_ref()))
 }
 
-#[allow(clippy::result_large_err)]
 fn items<'v>(spec: &'v Map<String, Value>, what: &str) -> Result<&'v [Value], Fail> {
     match spec.get(what) {
         None => Ok(&[]),
@@ -106,24 +144,46 @@ fn pins_of(inline: &Inline, values: Vec<Value>) -> Vec<(Column, Value)> {
     inline.child_to.iter().cloned().zip(values).collect()
 }
 
-/// A problem of one row under the name of the row: `<inline>.<row>.<field>`.
-fn merge(problems: &mut Problems, prefix: &str, inline: &Inline, mut sub: Problems) {
-    for (field, messages) in std::mem::take(&mut sub.fields) {
-        problems.fields.entry(format!("{prefix}.{field}")).or_default().extend(messages);
+/// The inlines on the way from `page` down by node names: what the permission names of a node read.
+fn node_path<'p>(page: &'p Resource, names: &[String]) -> Option<Vec<&'p Inline>> {
+    let (mut at, mut out) = (page, Vec::new());
+    for n in names {
+        let inline = at.inlines.iter().find(|i| &i.name == n)?;
+        out.push(inline);
+        at = &inline.resource;
     }
-    problems.form.extend(sub.form.into_iter().map(|m| format!("{}: {m}", inline.label)));
+    Some(out)
 }
 
-/// Read, lock and check the rows of the change set in the body. The caller runs `apply`, or sends `json` to a service.
-/// `parent` is the key and the row scope of the parent record on an update; a new parent has none.
-pub(crate) async fn check(s: &State_, c: &Call<'_>, parent_op: Op, parent: Option<(&[Value], &RowScope)>, problems: &mut Problems) -> Result<Changes, Fail> {
-    let mut changes = Changes { parts: Vec::new() };
-    let Some(sets) = c.body.get("inlines") else { return Ok(changes) };
+/// The values of the parent columns of `inline` in the cells of a row of `owner`: what pins the rows below it.
+fn row_values(c: &Call<'_>, owner: &Resource, inline: &Inline, cells: &[Value]) -> Result<Vec<Value>, Response> {
+    let mut values = Vec::new();
+    for from in &inline.parent_from {
+        let Some(at) = owner.detail.iter().position(|d| d.field == from.field && d.path.is_empty()) else {
+            return Err(write::server_error(&c.meta, &format!("the page {:?} shows no field {:?} for the inline {:?}", owner.name, from.field, inline.name)));
+        };
+        values.push(cells[at].clone());
+    }
+    Ok(values)
+}
+
+/// The key values of a stored row of a change set, with its encoded key text.
+/// The text, not the text that the client sent, is the path, the order of the locks and the "twice" check: `"01"` and `"1"` are one row.
+fn stored_key(child: &Resource, name: &str, raw: &str, seen: &mut HashSet<String>) -> Result<(String, Vec<Value>), Fail> {
+    let (_, key) = write::decode_key(child, raw).map_err(bad)?;
+    let text = key::encode(&key);
+    if !seen.insert(text.clone()) {
+        return Err(bad(format!("{name:?}: the row {text:?} is in the change set twice")));
+    }
+    Ok((text, key))
+}
+
+/// The shape of the whole change set, before any read: names, lists, the rules for new and deleted rows, the size of the request.
+fn scan(owner: &Resource, sets: Option<&Value>, new: Option<&str>, count: &mut usize) -> Result<(), Fail> {
+    let Some(sets) = sets else { return Ok(()) };
     let Value::Object(sets) = sets else { return Err(bad("\"inlines\" is an object")) };
-    let site = &s.site;
-    let mut conflicts = Map::new();
     for (name, spec) in sets {
-        let Some(inline) = c.resource.inlines.iter().find(|i| &i.name == name) else { return Err(bad(format!("no inline {name:?}"))) };
+        let Some(inline) = owner.inlines.iter().find(|i| &i.name == name) else { return Err(bad(format!("no inline {name:?}"))) };
         if inline.save != InlineSave::WithParent {
             return Err(bad(format!("the inline {name:?} saves by row")));
         }
@@ -132,152 +192,325 @@ pub(crate) async fn check(s: &State_, c: &Call<'_>, parent_op: Op, parent: Optio
             return Err(bad(format!("{name:?}: unknown key {k:?}")));
         }
         let (create, update, delete) = (items(spec, "create")?, items(spec, "update")?, items(spec, "delete")?);
-        if create.iter().chain(update.iter()).chain(delete.iter()).any(|item| item.get("inlines").is_some()) {
-            return Err(bad(format!("{name:?}: a row cannot carry \"inlines\" yet: nested rows do not save")));
+        if let Some(what) = new.filter(|_| !update.is_empty() || !delete.is_empty()) {
+            return Err(bad(format!("{name:?}: a new {what} has only new rows")));
         }
-        if parent_op == Op::Create && (!update.is_empty() || !delete.is_empty()) {
-            return Err(bad(format!("{name:?}: a new record has only new rows")));
+        *count += create.len() + update.len() + delete.len();
+        if *count > MAX_TREE_ROWS {
+            return Err(bad(format!("a change set holds at most {MAX_TREE_ROWS} rows")));
         }
-        let child = &inline.resource;
-        for (op, count) in [(Op::Create, create.len()), (Op::Update, update.len()), (Op::Delete, delete.len())] {
-            if count == 0 {
-                continue;
-            }
-            if op == Op::Delete && !inline.delete {
-                return Err(Fail::Reply(reject(StatusCode::FORBIDDEN, "Forbidden", &format!("the inline {name:?} does not delete rows"))));
-            }
-            if !child.allow.contains(&op) {
-                return Err(Fail::Deny { resource: child.name.clone(), changes: json!({"reason": "allow"}) });
-            }
-            if !site.inline_allows(&c.grants, &c.resource, &[inline], op) {
-                return Err(Fail::Deny { resource: child.name.clone(), changes: json!({"needs": site.inline_requires(&c.resource, &[inline], op)}) });
-            }
+        for item in create {
+            scan(&inline.resource, item.get("inlines"), Some("row"), count)?;
         }
-        for (op, present) in [(Op::Create, !create.is_empty()), (Op::Update, !update.is_empty()), (Op::Delete, !delete.is_empty())] {
-            if let Some(reason) = present.then(|| write::write_reason(&site.schema, child, op)).flatten() {
-                return Err(Fail::Reply(reject(StatusCode::FORBIDDEN, "ReadOnly", &reason)));
-            }
+        for item in update {
+            scan(&inline.resource, item.get("inlines"), None, count)?;
         }
-        let unpinned = child_rows(s, child, &c.user, &c.scope).await.map_err(|e| Fail::Reply(write::list_failure(&c.meta, e)))?;
-        let (pins, rows) = match parent {
-            Some((key, parent_rows)) => {
-                let related = site.inline_related(inline);
-                let values = match list::parent_values(site, &c.resource, &related, c.scope.executor(), s.target, key, parent_rows).await {
-                    Ok(Some(v)) => v,
-                    Ok(None) => return Err(Fail::Reply(reject(StatusCode::NOT_FOUND, "NotFound", "no such record"))),
-                    Err(e) => return Err(Fail::Reply(write::list_failure(&c.meta, e))),
-                };
-                let pins = pins_of(inline, values);
-                let rows = list::pin_scope(&unpinned, &pins).map_err(|e| Fail::Reply(write::list_failure(&c.meta, e)))?;
-                (pins, rows)
-            }
-            None => (Vec::new(), unpinned.clone()),
-        };
-        let pin_labels: Vec<&String> = inline.child_to.iter().map(|col| &col.label).collect();
-        let mut part = Part { inline: inline.clone(), pins: pins.clone(), rows, creates: Vec::new(), updates: Vec::new(), deletes: Vec::new() };
+        if delete.iter().any(|item| item.get("inlines").is_some()) {
+            return Err(bad(format!("{name:?}: a deleted row cannot carry \"inlines\"")));
+        }
+    }
+    Ok(())
+}
 
-        if !create.is_empty() {
-            let existing = if pins.is_empty() {
-                0
-            } else {
-                list::read_pinned(site, child, c.scope.executor(), s.target, s.viewer(), &pins, &unpinned, MAX_INLINE_MAX + 1, false).await.map_err(|e| Fail::Reply(write::list_failure(&c.meta, e)))?.len()
-            };
-            if (existing + create.len()).saturating_sub(delete.len()) > inline.max {
-                problems.form.push(format!("{} holds at most {} rows.", inline.label, inline.max));
-            }
+/// Where the rows of a node hang.
+#[derive(Clone, Copy)]
+enum Parent<'p> {
+    /// A row that this request creates: no stored child row.
+    New,
+    /// The record of the write, by key, in its row scope.
+    Page(&'p [Value], &'p RowScope),
+    /// A stored row of a node, by its locked cells.
+    Row(&'p [Value]),
+}
+
+/// One walk over the change set: the call, the page that owns the permission names, the problems and the conflicts found so far.
+struct Walk<'w, 'a> {
+    s: &'w State_,
+    c: &'w Call<'a>,
+    /// The page that holds the permission names, and the nodes from it down to the resource of the call (a row inline route starts below the page).
+    page: &'w Resource,
+    above: &'w [String],
+    problems: &'w mut Problems,
+    conflicts: Map<String, Value>,
+}
+
+impl<'w, 'a> Walk<'w, 'a> {
+    fn audit(&self, names: &[String]) -> String {
+        let mut path = vec![self.page.name.clone()];
+        path.extend(self.above.iter().chain(names).cloned());
+        path.join(".")
+    }
+
+    /// May the user run `op` on the rows of this node: the inline flags, the page, the permission names and the write state of the model.
+    fn gate(&self, names: &[String], inline: &Inline, op: Op) -> Result<(), Fail> {
+        let (site, child) = (&self.s.site, &inline.resource);
+        if op == Op::Delete && !inline.delete {
+            return Err(Fail::Reply(reject(StatusCode::FORBIDDEN, "Forbidden", &format!("the inline {:?} does not delete rows", inline.name))));
         }
-        let model = site.schema.model(child.model);
-        for (i, item) in create.iter().enumerate() {
-            let Some(set) = item.get("set").and_then(Value::as_object) else { return Err(bad(format!("{name:?}: a new row needs a \"set\" object"))) };
-            let prefix = format!("{name}.new.{i}");
-            let mut sub = Problems::default();
-            let values = write::convert_set(site, child, set, false, &mut sub);
-            for label in pin_labels.iter().filter(|l| set.contains_key(**l)) {
-                sub.field(label, "The parent sets this field.");
-            }
-            for col in child.detail.iter().filter(|col| write::writable(col) && !pin_labels.contains(&&col.label)) {
-                if let Ok(f) = model.field(&col.field) {
-                    if !f.nullable && !write::has_default(f) && !set.contains_key(&col.label) {
-                        sub.field(&col.label, "This field is required.");
-                    }
+        if !child.allow.contains(&op) {
+            return Err(Fail::Deny { resource: child.name.clone(), changes: json!({"reason": "allow"}) });
+        }
+        let full: Vec<String> = self.above.iter().chain(names).cloned().collect();
+        let Some(path) = node_path(self.page, &full) else { return Err(bad(format!("no inline {:?}", inline.name))) };
+        if !site.inline_allows(&self.c.grants, self.page, &path, op) {
+            return Err(Fail::Deny { resource: child.name.clone(), changes: json!({"needs": site.inline_requires(self.page, &path, op)}) });
+        }
+        if let Some(reason) = write::write_reason(&site.schema, child, op) {
+            return Err(Fail::Reply(reject(StatusCode::FORBIDDEN, "ReadOnly", &reason)));
+        }
+        Ok(())
+    }
+
+    /// The problems of one row, under its path: field messages by field, the others by row and in the form with the label of the node.
+    fn row_problems(&mut self, path: &str, inline: &Inline, mut sub: Problems) {
+        for (field, messages) in std::mem::take(&mut sub.fields) {
+            self.problems.fields.entry(format!("{path}.{field}")).or_default().extend(messages);
+        }
+        self.row_messages(path, &inline.label, sub.form);
+    }
+
+    /// The nodes of `owner` that the change set names, in the order of the config, each as a checked part.
+    /// `names` is the way to `owner`; `prefix` is the path of the parent row with a dot, or empty.
+    fn children<'x>(&'x mut self, owner: &'x Resource, names: &'x [String], prefix: &'x str, sets: Option<&'x Value>, parent: Parent<'x>) -> Later<'x, Result<Vec<Part>, Fail>> {
+        Box::pin(async move {
+            let mut out = Vec::new();
+            let Some(Value::Object(sets)) = sets else { return Ok(out) };
+            for inline in &owner.inlines {
+                let Some(Value::Object(spec)) = sets.get(&inline.name) else { continue };
+                let mut at = names.to_vec();
+                at.push(inline.name.clone());
+                let part = self.node(owner, &at, prefix, inline, spec, parent).await?;
+                if names.is_empty() || part.has_entries() {
+                    out.push(part);
                 }
             }
-            if sub.is_empty() {
-                write::check_picks(s, c, child, set, None, &mut sub).await.map_err(Fail::Reply)?;
-            }
-            merge(problems, &prefix, inline, sub);
-            part.creates.push(Created { set: set.clone(), values });
-        }
+            Ok(out)
+        })
+    }
 
-        let mut seen = std::collections::HashSet::new();
-        let guards: Vec<String> = model.guards.iter().filter_map(|&p| model.fields().get(p)).filter_map(|f| child.detail.iter().find(|d| d.field == f.name && write::writable(d)).map(|d| d.label.clone())).collect();
-        for item in update {
-            let Some(raw) = item.get("key").and_then(Value::as_str) else { return Err(bad(format!("{name:?}: an updated row needs a \"key\""))) };
-            let Some(set) = item.get("set").and_then(Value::as_object) else { return Err(bad(format!("{name:?}: an updated row needs a \"set\" object"))) };
-            let loaded = item.get("loaded").and_then(Value::as_object).cloned().unwrap_or_default();
-            if let Some(g) = guards.iter().find(|g| !loaded.contains_key(*g)) {
-                return Err(bad(format!("{name:?}: \"loaded\" needs the guard field {g:?}")));
+    /// One node below one parent row: permissions, the pins from the parent, the cap, then the new rows, then the stored rows in key order.
+    fn node<'x>(&'x mut self, owner: &'x Resource, names: &'x [String], prefix: &'x str, inline: &'x Inline, spec: &'x Map<String, Value>, parent: Parent<'x>) -> Later<'x, Result<Part, Fail>> {
+        Box::pin(async move {
+            let (s, c) = (self.s, self.c);
+            let site = &s.site;
+            let (name, child) = (&inline.name, &inline.resource);
+            let (create, update, delete) = (items(spec, "create")?, items(spec, "update")?, items(spec, "delete")?);
+            for (op, count) in [(Op::Create, create.len()), (Op::Update, update.len()), (Op::Delete, delete.len())] {
+                if count > 0 {
+                    self.gate(names, inline, op)?;
+                }
             }
-            if let Some(n) = set.keys().find(|n| !loaded.contains_key(*n) && child.detail.iter().any(|d| &d.label == *n && write::writable(d))) {
-                return Err(bad(format!("{name:?}: \"loaded\" needs the value of {n:?}")));
-            }
-            let (raw, key) = write::decode_key(child, raw).map_err(bad)?;
-            if !seen.insert(raw.clone()) {
-                return Err(bad(format!("{name:?}: the row {raw:?} is in the change set twice")));
-            }
-            let record = fetch(s, c, child, &key, &part.rows, true).await?;
-            if record.flags.get("change") == Some(&Value::Bool(false)) {
-                return Err(Fail::Deny { resource: child.name.clone(), changes: json!({"reason": "can", "rule": "change"}) });
-            }
-            let mut compared: Vec<String> = set.keys().cloned().collect();
-            compared.extend(guards.iter().cloned());
-            for (field, v) in write::conflicts(site, child, &record.cells, &loaded, &compared) {
-                conflicts.insert(format!("{name}.{raw}.{field}"), v);
-            }
-            let prefix = format!("{name}.{raw}");
-            let mut sub = Problems::default();
-            let values = write::convert_set(site, child, set, true, &mut sub);
-            for label in pin_labels.iter().filter(|l| set.contains_key(**l)) {
-                sub.field(label, "The parent sets this field.");
-            }
-            let changed = write::changed_values(site, child, values, &record.cells);
-            if sub.is_empty() {
-                let names: Vec<String> = changed.iter().map(|(n, _, _)| n.clone()).collect();
-                write::check_picks(s, c, child, set, Some(&names), &mut sub).await.map_err(Fail::Reply)?;
-            }
-            merge(problems, &prefix, inline, sub);
-            part.updates.push(Updated { raw, key, set: set.clone(), loaded, changed, before: record.cells });
-        }
-
-        for item in delete {
-            let (raw, loaded) = match item {
-                Value::String(raw) => (raw.as_str(), Map::new()),
-                Value::Object(o) => match o.get("key").and_then(Value::as_str) {
-                    Some(raw) => (raw, o.get("loaded").and_then(Value::as_object).cloned().unwrap_or_default()),
-                    None => return Err(bad(format!("{name:?}: a deleted row needs a \"key\""))),
-                },
-                _ => return Err(bad(format!("{name:?}: a deleted row is a key"))),
+            let unpinned = child_rows(s, child, &c.user, &c.scope).await.map_err(|e| Fail::Reply(write::list_failure(&c.meta, e)))?;
+            let (pins, rows) = match parent {
+                Parent::New => (Vec::new(), unpinned.clone()),
+                Parent::Page(key, parent_rows) => {
+                    let related = site.inline_related(inline);
+                    let values = match list::parent_values(site, owner, &related, c.scope.executor(), s.target, key, parent_rows).await {
+                        Ok(Some(v)) => v,
+                        Ok(None) => return Err(Fail::Reply(reject(StatusCode::NOT_FOUND, "NotFound", "no such record"))),
+                        Err(e) => return Err(Fail::Reply(write::list_failure(&c.meta, e))),
+                    };
+                    let pins = pins_of(inline, values);
+                    let rows = list::pin_scope(&unpinned, &pins).map_err(|e| Fail::Reply(write::list_failure(&c.meta, e)))?;
+                    (pins, rows)
+                }
+                Parent::Row(cells) => {
+                    let pins = pins_of(inline, row_values(c, owner, inline, cells).map_err(Fail::Reply)?);
+                    let rows = list::pin_scope(&unpinned, &pins).map_err(|e| Fail::Reply(write::list_failure(&c.meta, e)))?;
+                    (pins, rows)
+                }
             };
-            let (raw, key) = write::decode_key(child, raw).map_err(bad)?;
-            if !seen.insert(raw.clone()) {
-                return Err(bad(format!("{name:?}: the row {raw:?} is in the change set twice")));
+            let pin_labels: Vec<&String> = inline.child_to.iter().map(|col| &col.label).collect();
+            let mut part = Part { inline: inline.clone(), audit: self.audit(names), pins: pins.clone(), rows, creates: Vec::new(), updates: Vec::new(), deletes: Vec::new() };
+
+            if !create.is_empty() {
+                let existing = if pins.is_empty() {
+                    0
+                } else {
+                    list::read_pinned(site, child, c.scope.executor(), s.target, s.viewer(), &pins, &unpinned, MAX_INLINE_MAX + 1, false).await.map_err(|e| Fail::Reply(write::list_failure(&c.meta, e)))?.len()
+                };
+                if (existing + create.len()).saturating_sub(delete.len()) > inline.max {
+                    let message = format!("{} holds at most {} rows.", inline.label, inline.max);
+                    // Below the page the full node is a row: the message also goes to that row, so the form shows which one.
+                    if let Some(parent_row) = prefix.strip_suffix('.') {
+                        self.problems.rows.entry(parent_row.to_owned()).or_default().push(message.clone());
+                    }
+                    self.problems.form.push(message);
+                }
             }
-            let record = fetch(s, c, child, &key, &part.rows, true).await?;
-            if record.flags.get("delete") == Some(&Value::Bool(false)) {
-                return Err(Fail::Deny { resource: child.name.clone(), changes: json!({"reason": "can", "rule": "delete"}) });
+            let model = site.schema.model(child.model);
+            for (i, item) in create.iter().enumerate() {
+                let Some(set) = item.get("set").and_then(Value::as_object) else { return Err(bad(format!("{name:?}: a new row needs a \"set\" object"))) };
+                let path = format!("{prefix}{name}[+{i}]");
+                let mut sub = Problems::default();
+                let values = write::convert_set(site, child, set, false, &mut sub);
+                for label in pin_labels.iter().filter(|l| set.contains_key(**l)) {
+                    sub.field(label, "The parent sets this field.");
+                }
+                for col in child.detail.iter().filter(|col| write::writable(col) && !pin_labels.contains(&&col.label)) {
+                    if let Ok(f) = model.field(&col.field) {
+                        if !f.nullable && !write::has_default(f) && !set.contains_key(&col.label) {
+                            sub.field(&col.label, "This field is required.");
+                        }
+                    }
+                }
+                if sub.is_empty() {
+                    write::check_picks(s, c, child, set, None, &mut sub).await.map_err(Fail::Reply)?;
+                }
+                self.row_problems(&path, inline, sub);
+                let below = self.children(child, names, &format!("{path}."), item.get("inlines"), Parent::New).await?;
+                part.creates.push(Created { set: set.clone(), values, below });
             }
-            let fields: Vec<String> = loaded.keys().cloned().collect();
-            for (field, v) in write::conflicts(site, child, &record.cells, &loaded, &fields) {
-                conflicts.insert(format!("{name}.{raw}.{field}"), v);
+
+            let guards = write::guard_labels(model, &child.detail);
+            // The stored rows of one node: one list in the order of the encoded keys, the order of the row locks.
+            let mut stored: Vec<(String, Vec<Value>, &Value, bool)> = Vec::new();
+            let mut seen = HashSet::new();
+            for item in update {
+                let Some(raw) = item.get("key").and_then(Value::as_str) else { return Err(bad(format!("{name:?}: an updated row needs a \"key\""))) };
+                let (raw, key) = stored_key(child, name, raw, &mut seen)?;
+                stored.push((raw, key, item, false));
             }
-            part.deletes.push(Deleted { raw, key, before: record.cells });
+            for item in delete {
+                let raw = match item {
+                    Value::String(raw) => raw.as_str(),
+                    Value::Object(o) => match o.get("key").and_then(Value::as_str) {
+                        Some(raw) => raw,
+                        None => return Err(bad(format!("{name:?}: a deleted row needs a \"key\""))),
+                    },
+                    _ => return Err(bad(format!("{name:?}: a deleted row is a key"))),
+                };
+                let (raw, key) = stored_key(child, name, raw, &mut seen)?;
+                stored.push((raw, key, item, true));
+            }
+            stored.sort_by(|a, b| a.0.cmp(&b.0));
+
+            for (raw, key, item, is_delete) in stored {
+                let path = format!("{prefix}{name}[{raw}]");
+                if is_delete {
+                    let loaded = item.get("loaded").and_then(Value::as_object).cloned().unwrap_or_default();
+                    let record = fetch(s, c, child, &key, &part.rows, true).await?;
+                    if record.flags.get("delete") == Some(&Value::Bool(false)) {
+                        return Err(Fail::Deny { resource: child.name.clone(), changes: json!({"reason": "can", "rule": "delete"}) });
+                    }
+                    let fields: Vec<String> = loaded.keys().cloned().collect();
+                    for (field, v) in write::conflicts(site, child, &record.cells, &loaded, &fields) {
+                        self.conflicts.insert(format!("{path}.{field}"), v);
+                    }
+                    let below = self.doomed(child, names, &path, &inline.label, &record.cells).await?;
+                    part.deletes.push(Deleted { raw, key, before: record.cells, below });
+                    continue;
+                }
+                let has_children = item.get("inlines").is_some();
+                let set = match item.get("set") {
+                    Some(Value::Object(set)) => set.clone(),
+                    None if has_children => Map::new(),
+                    _ => return Err(bad(format!("{name:?}: an updated row needs a \"set\" object"))),
+                };
+                let loaded = item.get("loaded").and_then(Value::as_object).cloned().unwrap_or_default();
+                // A row with no `set` is not written: it has no guard to compare.
+                let own_guards: &[String] = if set.is_empty() { &[] } else { &guards };
+                if let Some(g) = own_guards.iter().find(|g| !loaded.contains_key(*g)) {
+                    return Err(bad(format!("{name:?}: \"loaded\" needs the guard field {g:?}")));
+                }
+                if let Some(n) = set.keys().find(|n| !loaded.contains_key(*n) && child.detail.iter().any(|d| &d.label == *n && write::writable(d))) {
+                    return Err(bad(format!("{name:?}: \"loaded\" needs the value of {n:?}")));
+                }
+                let record = fetch(s, c, child, &key, &part.rows, true).await?;
+                if record.flags.get("change") == Some(&Value::Bool(false)) {
+                    return Err(Fail::Deny { resource: child.name.clone(), changes: json!({"reason": "can", "rule": "change"}) });
+                }
+                let mut compared: Vec<String> = set.keys().cloned().collect();
+                compared.extend(own_guards.iter().cloned());
+                for (field, v) in write::conflicts(site, child, &record.cells, &loaded, &compared) {
+                    self.conflicts.insert(format!("{path}.{field}"), v);
+                }
+                let mut sub = Problems::default();
+                let values = write::convert_set(site, child, &set, true, &mut sub);
+                for label in pin_labels.iter().filter(|l| set.contains_key(**l)) {
+                    sub.field(label, "The parent sets this field.");
+                }
+                let changed = write::changed_values(site, child, values, &record.cells);
+                if sub.is_empty() {
+                    let names: Vec<String> = changed.iter().map(|(n, _, _)| n.clone()).collect();
+                    write::check_picks(s, c, child, &set, Some(&names), &mut sub).await.map_err(Fail::Reply)?;
+                }
+                self.row_problems(&path, inline, sub);
+                let below = self.children(child, names, &format!("{path}."), item.get("inlines"), Parent::Row(&record.cells)).await?;
+                part.updates.push(Updated { raw, key, set, loaded, changed, before: record.cells, below });
+            }
+            Ok(part)
+        })
+    }
+
+    /// The stored rows below a row that the request deletes, node by node, each locked and checked for `delete`.
+    /// `owner` is the node of the deleted row, `path` its path, `label` the label of its node.
+    fn doomed<'x>(&'x mut self, owner: &'x Resource, names: &'x [String], path: &'x str, label: &'x str, cells: &'x [Value]) -> Later<'x, Result<Vec<Doomed>, Fail>> {
+        Box::pin(async move {
+            let (s, c) = (self.s, self.c);
+            let site = &s.site;
+            let mut out = Vec::new();
+            for inline in &owner.inlines {
+                let child = &inline.resource;
+                let pins = pins_of(inline, row_values(c, owner, inline, cells).map_err(Fail::Reply)?);
+                let unpinned = child_rows(s, child, &c.user, &c.scope).await.map_err(|e| Fail::Reply(write::list_failure(&c.meta, e)))?;
+                let rows = list::pin_scope(&unpinned, &pins).map_err(|e| Fail::Reply(write::list_failure(&c.meta, e)))?;
+                let found = list::read_pinned(site, child, c.scope.executor(), s.target, s.viewer(), &pins, &unpinned, inline.max + 1, true).await.map_err(|e| Fail::Reply(write::list_failure(&c.meta, e)))?;
+                if found.is_empty() {
+                    continue;
+                }
+                let mut at = names.to_vec();
+                at.push(inline.name.clone());
+                self.gate(&at, inline, Op::Delete)?;
+                if found.len() > inline.max {
+                    self.row_messages(path, label, vec![format!("holds more than {} {}: delete them on their page first", inline.max, inline.label)]);
+                    continue;
+                }
+                let mut items = Vec::new();
+                for row in found {
+                    if row.flags.get("delete") == Some(&Value::Bool(false)) {
+                        return Err(Fail::Deny { resource: child.name.clone(), changes: json!({"reason": "can", "rule": "delete"}) });
+                    }
+                    let row_path = format!("{path}.{}[{}]", inline.name, row.key);
+                    let below = self.doomed(child, &at, &row_path, &inline.label, &row.cells).await?;
+                    items.push(Deleted { key: write::key_of(child, &row.cells), raw: row.key, before: row.cells, below });
+                }
+                out.push(Doomed { inline: inline.clone(), audit: self.audit(&at), rows, items });
+            }
+            Ok(out)
+        })
+    }
+
+    /// Messages about the row at `path`: under the row in `rows`, and in the form with the label of its node.
+    fn row_messages(&mut self, path: &str, label: &str, messages: Vec<String>) {
+        if messages.is_empty() {
+            return;
         }
-        changes.parts.push(part);
+        self.problems.rows.entry(path.to_owned()).or_default().extend(messages.iter().cloned());
+        self.problems.form.extend(messages.into_iter().map(|m| format!("{label}: {m}")));
     }
-    if !conflicts.is_empty() {
-        return Err(Fail::Reply(write::conflict_response(conflicts)));
+}
+
+/// Read, lock and check the rows of the change set in the body. The caller runs `apply`, or sends `json` to a service.
+/// `parent` is the key and the row scope of the parent record on an update; a new parent has none.
+/// `pin` is set on an inline row route: the permission names start at the page above.
+pub(crate) async fn check(s: &State_, c: &Call<'_>, pin: Option<&Pin<'_>>, parent_op: Op, parent: Option<(&[Value], &RowScope)>, problems: &mut Problems) -> Result<Changes, Fail> {
+    let Some(sets) = c.body.get("inlines") else { return Ok(Changes { parts: Vec::new() }) };
+    scan(&c.resource, Some(sets), (parent_op == Op::Create).then_some("record"), &mut 0)?;
+    let (page, above): (&Resource, &[String]) = match pin.and_then(|p| p.root.as_ref()) {
+        Some(Root { page, above }) => (&**page, above.as_slice()),
+        None => (&*c.resource, &[]),
+    };
+    let mut walk = Walk { s, c, page, above, problems, conflicts: Map::new() };
+    let parent = match parent {
+        Some((key, rows)) => Parent::Page(key, rows),
+        None => Parent::New,
+    };
+    let parts = walk.children(&c.resource, &[], "", Some(sets), parent).await?;
+    if !walk.conflicts.is_empty() {
+        return Err(Fail::Reply(write::conflict_response(walk.conflicts)));
     }
-    Ok(changes)
+    Ok(Changes { parts })
 }
 
 /// One locked row of the inline, inside the row scope of the inline: 404 when it is not one of the rows of the parent.
@@ -289,51 +522,71 @@ async fn fetch(s: &State_, c: &Call<'_>, child: &Resource, key: &[Value], rows: 
     }
 }
 
-/// Run the checked rows: deletes, then updates, then creates, with one audit row per row under the name of the child page.
+/// Run the checked rows, per node: deletes, then updates, then creates, with one audit row per row under the path of the node.
 /// `parent_cells` are the detail cells of a parent that the same request created. The caller rolls back on an error.
 pub(crate) async fn apply(s: &State_, c: &Call<'_>, changes: &Changes, parent_cells: Option<&[Value]>) -> Result<(), Response> {
     for part in &changes.parts {
+        apply_part(s, c, part, &c.resource, parent_cells).await?;
+    }
+    Ok(())
+}
+
+fn audit_extra(audit: &str) -> Map<String, Value> {
+    Map::from_iter([("inline".to_owned(), json!(audit))])
+}
+
+fn apply_part<'x>(s: &'x State_, c: &'x Call<'_>, part: &'x Part, owner: &'x Resource, parent_cells: Option<&'x [Value]>) -> Later<'x, Result<(), Response>> {
+    Box::pin(async move {
         let (inline, child) = (&part.inline, &part.inline.resource);
         let pins = match parent_cells {
-            Some(cells) => new_pins(c, inline, cells)?,
+            Some(cells) => new_pins(c, owner, inline, cells)?,
             None => part.pins.clone(),
         };
-        let extra = || -> Map<String, Value> { Map::from_iter([("inline".to_owned(), json!(format!("{}.{}", c.resource.name, inline.name)))]) };
         let reach = Reach { rows: part.rows.clone(), labels: Vec::new(), change: false };
         for row in &part.deletes {
-            write::delete_row(s, c, child, &reach, &row.key).await?;
-            let diff: Map<String, Value> = child.detail.iter().zip(&row.before).filter(|(_, v)| !v.is_null()).map(|(d, v)| (d.label.clone(), json!({"from": v, "to": null}))).collect();
-            write::write_audit_for(s, c, child, "delete", &row.raw, &row.before, Value::Object(diff), extra()).await.map_err(|m| write::server_error(&c.meta, &m))?;
+            remove(s, c, child, &part.audit, &reach, row).await?;
         }
         for row in &part.updates {
-            if row.changed.is_empty() {
-                continue;
+            if !row.changed.is_empty() {
+                write::update_changed(s, c, child, &reach, &row.key, &row.changed).await?;
+                let diff: Map<String, Value> = row.changed.iter().filter_map(|(n, _, to)| child.detail.iter().position(|d| &d.label == n).map(|at| (n.clone(), json!({"from": row.before[at], "to": to})))).collect();
+                write::write_audit_for(s, c, child, "update", &row.raw, &row.before, Value::Object(diff), audit_extra(&part.audit)).await.map_err(|m| write::server_error(&c.meta, &m))?;
             }
-            write::update_changed(s, c, child, &reach, &row.key, &row.changed).await?;
-            let diff: Map<String, Value> = row.changed.iter().filter_map(|(n, _, to)| child.detail.iter().position(|d| &d.label == n).map(|at| (n.clone(), json!({"from": row.before[at], "to": to})))).collect();
-            write::write_audit_for(s, c, child, "update", &row.raw, &row.before, Value::Object(diff), extra()).await.map_err(|m| write::server_error(&c.meta, &m))?;
+            for below in &row.below {
+                apply_part(s, c, below, child, None).await?;
+            }
         }
         for row in &part.creates {
             let cells = write::plain_insert(s, c, child, row.values.clone(), &pins).await?;
             let raw = key::encode(&write::key_of(child, &cells));
             let diff: Map<String, Value> = child.detail.iter().zip(&cells).filter(|(_, v)| !v.is_null()).map(|(d, v)| (d.label.clone(), json!({"from": null, "to": v}))).collect();
-            write::write_audit_for(s, c, child, "create", &raw, &cells, Value::Object(diff), extra()).await.map_err(|m| write::server_error(&c.meta, &m))?;
+            write::write_audit_for(s, c, child, "create", &raw, &cells, Value::Object(diff), audit_extra(&part.audit)).await.map_err(|m| write::server_error(&c.meta, &m))?;
+            for below in &row.below {
+                apply_part(s, c, below, child, Some(&cells)).await?;
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
+}
+
+/// Delete a row with the rows below it, bottom up: a row below goes before its parent, each with its own audit row.
+fn remove<'x>(s: &'x State_, c: &'x Call<'_>, child: &'x Resource, audit: &'x str, reach: &'x Reach, row: &'x Deleted) -> Later<'x, Result<(), Response>> {
+    Box::pin(async move {
+        for doomed in &row.below {
+            let inner = Reach { rows: doomed.rows.clone(), labels: Vec::new(), change: false };
+            for item in &doomed.items {
+                remove(s, c, &doomed.inline.resource, &doomed.audit, &inner, item).await?;
+            }
+        }
+        write::delete_row(s, c, child, reach, &row.key).await?;
+        let diff: Map<String, Value> = child.detail.iter().zip(&row.before).filter(|(_, v)| !v.is_null()).map(|(d, v)| (d.label.clone(), json!({"from": v, "to": null}))).collect();
+        write::write_audit_for(s, c, child, "delete", &row.raw, &row.before, Value::Object(diff), audit_extra(audit)).await.map_err(|m| write::server_error(&c.meta, &m))
+    })
 }
 
 /// The pins of the rows of a parent that this request created: the cells of the new record, matched to the columns by field.
-#[allow(clippy::result_large_err)]
-fn new_pins(c: &Call<'_>, inline: &Inline, cells: &[Value]) -> Result<Vec<(Column, Value)>, Response> {
-    let mut values = Vec::new();
-    for from in &inline.parent_from {
-        let Some(at) = c.resource.detail.iter().position(|d| d.field == from.field && d.path.is_empty()) else {
-            return Err(write::server_error(&c.meta, &format!("the page {:?} shows no field {:?} for the inline {:?}", c.resource.name, from.field, inline.name)));
-        };
-        values.push(cells[at].clone());
-    }
-    Ok(pins_of(inline, values))
+fn new_pins(c: &Call<'_>, owner: &Resource, inline: &Inline, cells: &[Value]) -> Result<Vec<(Column, Value)>, Response> {
+    Ok(pins_of(inline, row_values(c, owner, inline, cells)?))
 }
 
 /// End a call that `check` stopped: roll back and reply, or audit the refusal.
@@ -349,7 +602,7 @@ pub(crate) async fn refuse(s: &State_, c: Call<'_>, fail: Fail) -> Response {
 
 /// The steps that every row route shares: user, parent page, inline (404 unless it saves by row), the permission of the operation,
 /// the pins from the parent record, the body. `key_back` counts the URL segments from the end to the parent key.
-async fn open_inline<'a>(s: &'a State_, user: Option<Extension<User>>, parent: &str, inline: &str, op: Op, req: Request, key_back: usize) -> Result<(Call<'a>, Pin), Box<Response>> {
+async fn open_inline<'a>(s: &'a State_, user: Option<Extension<User>>, parent: &str, inline: &str, op: Op, req: Request, key_back: usize) -> Result<(Call<'a>, Pin<'a>), Box<Response>> {
     let (user, scope, grants) = authorize(s, user).await?;
     let (meta, uri) = write::meta_of(s, &req);
     // The view of the user: an inline whose parent field is hidden is not there for the user.
@@ -423,7 +676,9 @@ async fn open_inline<'a>(s: &'a State_, user: Option<Extension<User>>, parent: &
             return Err(Box::new(error_response(e)));
         }
     };
-    let pin = Pin { pins: pins_of(inline, values), max: inline.max };
+    let (pins, max, above) = (pins_of(inline, values), inline.max, vec![inline.name.clone()]);
+    let root = Root { page: sight.expect("the view of the parent was read"), above };
+    let pin = Pin { pins, max, root: Some(root) };
     let call = Call { resource: child_sight, user, grants, scope, meta, uri, body: Map::new() };
     Ok((write::read_body(call, req).await?, pin))
 }
