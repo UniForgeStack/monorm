@@ -1036,7 +1036,7 @@ fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pending
         return err(*pos, format!("{what}: unknown type {name}; a {name} field needs @{attribute}(...) (namespace {}.*)", crate::behavior::attribute_namespace(attribute)));
     } else {
         let hint = if name == "Generic" {
-            "; Generic belongs to the built-in generic extension and needs @generic.relation(...)"
+            "; `Generic` is not a known type here: an installed extension may provide it"
         } else {
             "; is its app in [apps]?"
         };

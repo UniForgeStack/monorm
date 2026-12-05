@@ -175,7 +175,7 @@ async def test_generic_field_form_creates_the_pair_and_the_reverse(tmp_path, pro
     # A bare `Generic` type gets the plain error with a package hint.
     with pytest.raises(Exception, match=r"unknown type Generic; expected a model or") as bare:
         _native.compile_schema("model Tag {\n id Int @id\n target Generic?\n}", None, resolve_extensions())
-    assert "Generic belongs to the built-in generic extension and needs @generic.relation" in str(bare.value)
+    assert "`Generic` is not a known type here: an installed extension may provide it" in str(bare.value)
 
     schema = tmp_path / "schema.prisma"
     schema.write_text(

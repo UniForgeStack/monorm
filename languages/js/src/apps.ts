@@ -2,7 +2,7 @@
  * Finds the schema of each installed app that `[apps]` lists as `app:<package>`.
  *
  * Build time only (`monorm generate`, `monorm migrate`): generated models embed the compiled schema.
- * The apps bundled with `monorm` (`auth`) need no installation. Any other app declares its schema in
+ * The apps bundled with `monorm` need no installation. Any other app declares its schema in
  * its `package.json`: `"monorm": {"app": "./schema.prisma"}`.
  * Resolution is the one of Node (`node_modules` from the importing schema's real directory), so an
  * app that only another app depends on resolves under npm, pnpm and bun.

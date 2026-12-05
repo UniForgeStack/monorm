@@ -164,7 +164,7 @@ Python uses `to_json` and `from_json` of the codec, and TypeScript uses `toJson`
 
 A custom field adapter turns this on with three optional hooks:
 
-| Python (`AdminFieldView`) | TypeScript | Meaning |
+| Python (`monorm.admin.AdminFieldView`) | TypeScript (`AdminFieldView` of `monorm/admin`) | Meaning |
 |---|---|---|
 | `admin_mode()` | `adminMode()` | `"json"` (show and edit the JSON) or `"text"` (show `N bytes`, refuse an edit). |
 | `admin_to_view(stored)` | `adminToView(stored)` | The JSON of the stored bytes. It raises an error when the bytes do not decode. |

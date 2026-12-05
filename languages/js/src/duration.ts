@@ -1,6 +1,6 @@
 /**
  * `Duration`: a signed whole number of microseconds, for `Duration` columns. The value is
- * immutable. Its text is `[-][D ]HH:MM:SS[.ffffff]` (the Rust core, the admin and Python
+ * immutable. Its text is `[-][D ]HH:MM:SS[.ffffff]` (the Rust core, a host such as an admin page and Python
  * use the same text); `Duration.parse` also reads a time-only ISO 8601 form (`PT1H30M`).
  */
 

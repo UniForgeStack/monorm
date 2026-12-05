@@ -144,11 +144,11 @@ fn validation_from_js(env: &Env, error: V) -> napi::Result<Option<ValidationErro
     Ok(Some(out))
 }
 
-/// The `[auth] password_rules` of the project in `dir` as a JSON list (the default list when it is not set).
+/// The `password_rules` of the table `section` in the settings of the project in `dir`, as a JSON list (the default list when it is not set).
 /// Throws the text of a wrong setting.
 #[napi(js_name = "passwordRules")]
-pub fn password_rules(dir: String) -> napi::Result<String> {
-    monorm_core::password::json::settings(Path::new(&dir)).map_err(napi::Error::from_reason)
+pub fn password_rules(dir: String, section: String) -> napi::Result<String> {
+    monorm_core::password::json::settings(Path::new(&dir), &section).map_err(napi::Error::from_reason)
 }
 
 /// Runs the built-in password rules (a JSON list of entries) on `password`; `attrs_json` maps a user attribute to its text.
@@ -1640,17 +1640,6 @@ impl Engine {
     ) -> napi::Result<PromiseRaw<'env, Vec<Vec<Option<String>>>>> {
         let conn = self.conn(tx);
         env.spawn_future(async move { conn.query_text(sql).await.map_err(db_tagged) })
-    }
-
-    /// Writes one admin log row on `tx` (the connection when null) and returns its id; Rust builds the SQL.
-    #[cfg(feature = "admin")]
-    #[napi]
-    pub fn admin_log<'env>(&self, env: &'env Env, entry_json: String, tx: Option<&Transaction>) -> napi::Result<PromiseRaw<'env, i64>> {
-        let (conn, schema) = (self.conn(tx), self.schema.clone());
-        env.spawn_future(async move {
-            let entry: serde_json::Value = serde_json::from_str(&entry_json).map_err(query_err)?;
-            monorm_admin::hostwrite::log_entry(&schema, conn.as_ref(), &entry).await.map_err(query_err)
-        })
     }
 
     #[napi]

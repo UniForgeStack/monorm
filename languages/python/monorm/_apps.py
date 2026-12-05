@@ -2,7 +2,7 @@
 
 Used by ``monorm generate``, ``monorm migrate``, ``monorm.load(path)`` and ``Migrations(path)``.
 An app declares its schema in an ``monorm.apps`` entry point named like its distribution
-(``monorm-auth = "monorm_auth:schema.prisma"``: the package, a colon, the file name; `pyproject.toml` accepts only this form). No app package is imported.
+(``my-app = "my_app:schema.prisma"``: the package, a colon, the file name; `pyproject.toml` accepts only this form). No app package is imported.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ def _schema_of(name: str) -> Path | None:
             return None
         raise SchemaError(
             f'[apps] app:{name}: the `{name}` package declares no schema; '
-            f'it needs a `monorm.apps` entry point named `{name}` whose value is `<package>:<schema file>`, such as `monorm_auth:schema.prisma`'
+            f'it needs a `monorm.apps` entry point named `{name}` whose value is `<package>:<schema file>`, such as `my_app:schema.prisma`'
         )
     entry = matches[0]
     module, _, file = entry.value.partition(":")

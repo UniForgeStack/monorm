@@ -1,4 +1,4 @@
-//! The text form of a Duration, one format for the admin, the Rust client and both bindings:
+//! The text form of a Duration, one format for every host of the core and both bindings:
 //! `[-][D ]HH:MM:SS[.ffffff]`. `parse_micros` also reads a time-only ISO 8601 subset (`PT1H30M`).
 
 const SECOND: u128 = 1_000_000;

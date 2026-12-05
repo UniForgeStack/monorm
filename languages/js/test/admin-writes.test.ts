@@ -8,6 +8,7 @@ import { test } from "node:test";
 
 import { Admin, AdminConfigError } from "../src/admin.js";
 import { querySet } from "../src/admin-write.js";
+import { native } from "../src/native.js";
 import { hasExtension } from "./artifact-caps.js";
 import { allowWrites, connect, Duration, load, param, Registry, type Database } from "../src/index.js";
 
@@ -209,17 +210,17 @@ for (const provider of PROVIDERS) {
     const site = new Admin(w.registry);
     site.register(Locked, { allowProtectedWrites: true } as never);
     const client = site.testClient(w.db, { user: SU });
-    const db: Loose = w.db;
-    const adminLog: (entry: string) => Promise<number> = db.adminLog.bind(db);
-    db.adminLog = async (entry: string) => {
-      await adminLog(entry);
+    const addon: Loose = native();
+    const adminLog = addon.adminLog;
+    addon.adminLog = async (...args: unknown[]) => {
+      await adminLog.apply(addon, args);
       throw new Error("the host fails after the audit row");
     };
     try {
       const failed = await client.patch(`${LOCKED}/1`, { json: { set: { x: 2 }, loaded: { x: 1 } } });
       assert.ok(failed.status >= 500, failed.text);
     } finally {
-      delete db.adminLog;
+      addon.adminLog = adminLog;
     }
     assert.equal((await Locked.objects.using(w.db).first()).x, 1);
     assert.deepEqual(await audit(w), []);

@@ -18,8 +18,9 @@ import json
 import re
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
-from typing import Any, TypeVar, cast
+from typing import Any, Literal, Protocol, TypeVar, cast
 
+from . import _native
 from ._duration import format_duration, parse_duration
 from .adapters import _ADAPTERS as _adapters
 from .adapters import FieldAdapterError
@@ -274,7 +275,7 @@ async def _write_log(db: Any, user_key: str, action: str, resource: str, record_
     except Exception:
         raise RuntimeError("the admin log needs the AdminLogEntry model: list the admin app in [apps]") from None
     entry = {"user_key": user_key, "action": action, "resource": resource, "record_key": record_key, "record_label": label, "changes": None if changes is None else dict(changes)}
-    return cast(int, await db._admin_log(json.dumps(entry, default=str)))
+    return await _native.admin_log(db._engine, json.dumps(entry, default=str), db._tx())
 
 
 # -- values from the JSON of the request -----------------------------------------------------------------------------
@@ -309,6 +310,23 @@ class ViewError(Exception):
     def __init__(self, field: str, message: str) -> None:
         super().__init__(message)
         self.field = field
+
+
+class AdminFieldView(Protocol):
+    """Optional hooks of an adapter that the admin shows as another value than its stored bytes.
+
+    The stored value is ``bytes``. ``admin_mode`` is ``"json"`` (the admin shows and edits the JSON that
+    ``admin_to_view`` gives) or ``"text"`` (the admin shows "N bytes" and refuses an edit)."""
+
+    def admin_mode(self) -> Literal["json", "text"]: ...
+
+    def admin_to_view(self, stored: bytes) -> Any:
+        """The JSON of the stored bytes. It raises when the bytes do not decode."""
+        ...
+
+    def admin_from_view(self, value: Any) -> Any:
+        """The value of the field (what ``validate`` takes) that a JSON value of the form stands for. It raises a ``FieldAdapterError`` for a bad value."""
+        ...
 
 
 def admin_mode_of(adapter: Any) -> str | None:

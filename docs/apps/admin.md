@@ -1104,6 +1104,7 @@ An `admin.input` of the child page has no control in the inline, and a `with_par
 
 A `Bytes` field can show as another value.
 The field adapter turns this on (the proto extension does it for a message field): its `admin_mode` hook (TypeScript `adminMode`) returns `"json"` or `"text"`.
+The hooks form the `AdminFieldView` protocol (Python `monorm.admin.AdminFieldView`, TypeScript `AdminFieldView` of `monorm/admin`).
 The registration then sets `host_behavior` and `views` for you.
 In a custom setup, `views` maps a field to `json` or `text`, and it needs `host_behavior`: without it the build fails.
 

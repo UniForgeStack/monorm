@@ -22,7 +22,7 @@ import { pipeline } from "node:stream/promises";
 import { HOST, authUserTable, hostDispatch, type HostFunction } from "./admin-host.js";
 import * as grants from "./admin-permissions.js";
 import { Reply, routeHost, Stream, type RouteFunction, type RouteRequest } from "./admin-routes.js";
-import { action, actionDef, actionFunction, Context, download, InputDef, input, log, message, redirect, refresh, serviceFunction, viewHost, writerHost, type ActionDef, type ActionFunction, type ActionOptions, type ActionResult, type InlineChanges } from "./admin-write.js";
+import { action, actionDef, actionFunction, Context, download, InputDef, input, log, message, redirect, refresh, serviceFunction, viewHost, writerHost, type ActionDef, type ActionFunction, type AdminFieldView, type ActionOptions, type ActionResult, type InlineChanges } from "./admin-write.js";
 import { fieldAdapters, hasFieldAdapters } from "./adapters.js";
 import { HOST_FIELDS, type AggregateColumn, type BadgeColour, type BrandConfig, type BrandLink, type ComputedColumn, type DateHierarchy, type EmbedConfig, type Fieldset, type FormSection, type FrameConfig, type ListConfig, type NamedChoice, type NamedFilter, type PackageTabConfig, type RelationConfig, type ResourceConfig, type SwitcherBuild, type SwitcherConfig, type SwitcherService, type ThemeConfig } from "./admin-types.js";
 import type { RoleSeedReport, SyncReport } from "./admin-permissions.js";
@@ -953,7 +953,7 @@ export class Admin {
     if (config.allowProtectedWrites === true) out["allow_protected_writes"] = true;
     if (hasFieldAdapters(cls._meta)) {
       out["host_behavior"] = true;
-      const views = Object.fromEntries([...fieldAdapters(cls._meta)].flatMap(([field, adapter]) => (adapter.adminMode === undefined ? [] : [[cls._meta.fieldList.find((f) => f.name === field)?.ir ?? field, adapter.adminMode()] as const])));
+      const views = Object.fromEntries([...fieldAdapters(cls._meta)].flatMap(([field, adapter]) => ((adapter as AdminFieldView).adminMode === undefined ? [] : [[cls._meta.fieldList.find((f) => f.name === field)?.ir ?? field, (adapter as AdminFieldView).adminMode!()] as const])));
       if (Object.keys(views).length > 0) out["views"] = views;
     }
     return out;
@@ -1074,4 +1074,4 @@ export const admin = {
 
 export { action, Context, download, InputDef, input, log, message, redirect, refresh, Reply, Stream };
 export type { RouteFunction, RouteRequest };
-export type { ActionDef, ActionFunction, ActionOptions, ActionResult, InlineChanges };
+export type { ActionDef, ActionFunction, AdminFieldView, ActionOptions, ActionResult, InlineChanges };

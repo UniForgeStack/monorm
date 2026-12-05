@@ -405,10 +405,22 @@ fn admin_role_grants(patterns: Vec<String>, names: Vec<String>, role: &str) -> P
     monorm_admin::permissions::role_grants(&patterns, &names, role).map_err(admin_error)
 }
 
+/// Writes one admin log row on `tx` (the connection when None) and returns its id; Rust builds the SQL.
+#[pyfunction]
+#[pyo3(signature = (engine, entry_json, tx = None))]
+fn admin_log<'py>(py: Python<'py>, engine: &Engine, entry_json: String, tx: Option<&Bound<'py, Transaction>>) -> PyResult<Bound<'py, PyAny>> {
+    let (conn, schema) = (engine.conn(tx), engine.schema.clone());
+    pyo3_async_runtimes::tokio::future_into_py(py, async move {
+        let entry: Value = serde_json::from_str(&entry_json).map_err(|e| crate::query_err(e.to_string()))?;
+        monorm_admin::hostwrite::log_entry(&schema, conn.as_ref(), &entry).await.map_err(crate::query_err)
+    })
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(admin_site, m)?)?;
     m.add_function(wrap_pyfunction!(admin_settings, m)?)?;
     m.add_function(wrap_pyfunction!(admin_role_grants, m)?)?;
+    m.add_function(wrap_pyfunction!(admin_log, m)?)?;
     m.add_class::<AdminSite>()?;
     m.add_class::<AdminConfigBuilder>()?;
     m.add_class::<AdminServer>()?;

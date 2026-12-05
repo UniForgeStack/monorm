@@ -31,7 +31,7 @@ from ._admin_host import HOST as _HOST, auth_user_table
 from . import _admin_routes
 from ._admin_routes import Reply, RouteFunction, RouteRequest, Stream
 from ._duration import format_duration
-from ._admin_write import ActionDef, Context, InputDef, action, action_def, action_function, admin_mode_of, download, input, is_sync, is_threaded, log, message, redirect, refresh, service_function, threaded, view_host, writer_host
+from ._admin_write import ActionDef, AdminFieldView, Context, InputDef, action, action_def, action_function, admin_mode_of, download, input, is_sync, is_threaded, log, message, redirect, refresh, service_function, threaded, view_host, writer_host
 from ._admin_permissions import RoleSeedReport, SyncReport
 from ._admin_types import HOST_FIELDS, AggregateColumn, BadgeColour, BrandConfig, BrandLink, ComputedColumn, DateHierarchy, EmbedConfig, Fieldset, FrameConfig, ListConfig, NamedChoice, NamedFilter, PackageTabConfig, RelationConfig, ResourceConfig, SectionConfig, SwitcherBuild, SwitcherConfig, SwitcherService, ThemeConfig
 from .adapters import _ADAPTERS as _adapters
@@ -43,7 +43,7 @@ if TYPE_CHECKING:
     from .db import Database
     from .model import Registry
 
-__all__ = ["Admin", "AdminConfigError", "AdminSettingsError", "AdminResponse", "AdminTestClient", "AggregateColumn", "BadgeColour", "BrandConfig", "BrandLink", "ThemeConfig", "ActionDef", "ComputedColumn", "Context", "DateHierarchy", "EmbedConfig", "Fieldset", "FrameConfig", "InlineDef", "ListConfig", "NamedChoice", "NamedFilter", "PackageTabConfig", "RelationConfig", "Reply", "ResourceConfig", "RoleSeedReport", "RouteRequest", "SectionConfig", "Stream", "SwitcherBuild", "SwitcherConfig", "SwitcherService", "SyncReport", "action", "check", "download", "inline", "input", "log", "message", "redirect", "refresh", "register", "test_client", "threaded", "url"]
+__all__ = ["Admin", "AdminFieldView", "AdminConfigError", "AdminSettingsError", "AdminResponse", "AdminTestClient", "AggregateColumn", "BadgeColour", "BrandConfig", "BrandLink", "ThemeConfig", "ActionDef", "ComputedColumn", "Context", "DateHierarchy", "EmbedConfig", "Fieldset", "FrameConfig", "InlineDef", "ListConfig", "NamedChoice", "NamedFilter", "PackageTabConfig", "RelationConfig", "Reply", "ResourceConfig", "RoleSeedReport", "RouteRequest", "SectionConfig", "Stream", "SwitcherBuild", "SwitcherConfig", "SwitcherService", "SyncReport", "action", "check", "download", "inline", "input", "log", "message", "redirect", "refresh", "register", "test_client", "threaded", "url"]
 
 DEFAULT_BASE_PATH = "/admin"
 

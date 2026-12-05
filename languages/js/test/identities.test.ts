@@ -101,7 +101,7 @@ for (const [provider, url] of [
   test(`a Generic field creates its pair, its index and the reverse field (${provider})`, { skip: !url }, async () => {
     // A package compiles into a schema only when the schema uses its namespace, so a bare `Generic` type gets the plain error with a package hint.
     const bare = () => native().compileSchema("model Tag {\n id Int @id\n target Generic?\n}", null, resolveExtensions());
-    assert.throws(bare, (e: Error) => /unknown type Generic; expected a model or/.test(e.message) && e.message.includes("Generic belongs to the built-in generic extension and needs @generic.relation"));
+    assert.throws(bare, (e: Error) => /unknown type Generic; expected a model or/.test(e.message) && e.message.includes("`Generic` is not a known type here: an installed extension may provide it"));
     const dir = mkdtempSync(join(scratch, "generic-field-"));
     const path = join(dir, "schema.prisma");
     try {

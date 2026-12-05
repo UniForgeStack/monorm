@@ -1,4 +1,4 @@
-//! Password rules: the built-in rules of the auth app, and the `[auth] password_rules` setting.
+//! Password rules: the built-in rules, and the `password_rules` setting in a section of the settings file.
 //!
 //! A rule entry is a JSON object: `{"rule": "min_length", "min": 8}`. A name with `:` (`module:attr`) is a custom
 //! rule that only the host language can run. The built-in rules run here, so Python and TypeScript agree.
@@ -182,24 +182,24 @@ fn normalize(entry: &Value, camel: bool) -> Result<Value, Fault> {
     parse_built_in(name, map, camel).map(|(_, normal)| normal)
 }
 
-/// The rule list of the project in `dir`: the `[auth] password_rules` setting, or the default list when it is not set.
+/// The rule list of the project in `dir`: the `password_rules` setting of the table `section`, or the default list when it is not set.
 /// Every entry is in the normal form: a built-in rule has all its options in snake_case, a custom rule is as written.
 /// A name that is not a rule, an unknown option and a bad value are errors that name the file and the key.
 /// `path` of `common` is made absolute against `dir`.
-pub fn rules_from_settings(settings: &Settings, dir: &Path) -> Result<Vec<Value>, String> {
+pub fn rules_from_settings(settings: &Settings, dir: &Path, section: &str) -> Result<Vec<Value>, String> {
     let camel = settings.source() == Some(Source::PackageJson);
     let (right, other) = if camel { ("passwordRules", "password_rules") } else { ("password_rules", "passwordRules") };
-    let Some(section) = settings.section("auth") else { return Ok(default_rules()) };
-    let Value::Object(table) = section else { return Err(settings.wrong("auth", "must be a table")) };
+    let Some(found) = settings.section(section) else { return Ok(default_rules()) };
+    let Value::Object(table) = found else { return Err(settings.wrong(section, "must be a table")) };
     if let Some(key) = table.keys().find(|k| k.as_str() != right) {
         let what = if key == other { format!("is not a setting; use `{right}`") } else { format!("is not a setting; the key is `{right}`") };
-        return Err(settings.wrong(&format!("auth.{key}"), &what));
+        return Err(settings.wrong(&format!("{section}.{key}"), &what));
     }
     let Some(list) = table.get(right) else { return Ok(default_rules()) };
-    let Value::Array(items) = list else { return Err(settings.wrong(&format!("auth.{right}"), "must be a list of rules")) };
+    let Value::Array(items) = list else { return Err(settings.wrong(&format!("{section}.{right}"), "must be a list of rules")) };
     let mut out = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
-        let at = |key: &str| if key.is_empty() { format!("auth.{right}[{i}]") } else { format!("auth.{right}[{i}].{key}") };
+        let at = |key: &str| if key.is_empty() { format!("{section}.{right}[{i}]") } else { format!("{section}.{right}[{i}].{key}") };
         let mut normal = normalize(item, camel).map_err(|(key, what)| settings.wrong(&at(&key), &what))?;
         if normal["rule"] == "common" {
             if let Some(p) = normal.get("path").and_then(Value::as_str) {
@@ -305,8 +305,8 @@ pub mod json {
     use super::*;
 
     /// `rules_from_settings` for the project in `dir`, as a JSON list.
-    pub fn settings(dir: &Path) -> Result<String, String> {
-        let rules = rules_from_settings(&Settings::load(dir)?, dir)?;
+    pub fn settings(dir: &Path, section: &str) -> Result<String, String> {
+        let rules = rules_from_settings(&Settings::load(dir)?, dir, section)?;
         serde_json::to_string(&rules).map_err(|e| e.to_string())
     }
 
@@ -456,15 +456,15 @@ mod tests {
     #[test]
     fn no_setting_gives_the_default_list_and_an_empty_list_turns_the_rules_off() {
         let (none, dir) = settings("monorm.toml", "migrations = \"db\"\n");
-        assert_eq!(rules_from_settings(&none, &dir).unwrap(), default_rules());
+        assert_eq!(rules_from_settings(&none, &dir, "auth").unwrap(), default_rules());
         let (off, dir) = settings("monorm.toml", "[auth]\npassword_rules = []\n");
-        assert!(rules_from_settings(&off, &dir).unwrap().is_empty());
+        assert!(rules_from_settings(&off, &dir, "auth").unwrap().is_empty());
     }
 
     #[test]
     fn a_list_fills_the_defaults_and_keeps_a_custom_rule_as_written() {
         let (s, dir) = settings("monorm.toml", "[auth]\npassword_rules = [{rule = \"min_length\", min = 12}, {rule = \"user_similarity\"}, {rule = \"my.mod:NoCompany\", word = \"acme\"}]\n");
-        let rules = rules_from_settings(&s, &dir).unwrap();
+        let rules = rules_from_settings(&s, &dir, "auth").unwrap();
         assert_eq!(rules[0], json!({"rule": "min_length", "min": 12}));
         assert_eq!(rules[1], json!({"rule": "user_similarity", "attributes": ["username", "email"], "max_similarity": 0.7}));
         assert_eq!(rules[2], json!({"rule": "my.mod:NoCompany", "word": "acme"}));
@@ -473,12 +473,12 @@ mod tests {
     #[test]
     fn package_json_spells_options_in_camel_case() {
         let (s, dir) = settings("package.json", r#"{"monorm": {"auth": {"passwordRules": [{"rule": "user_similarity", "maxSimilarity": 0.5}]}}}"#);
-        assert_eq!(rules_from_settings(&s, &dir).unwrap()[0]["max_similarity"], json!(0.5));
+        assert_eq!(rules_from_settings(&s, &dir, "auth").unwrap()[0]["max_similarity"], json!(0.5));
         let (s, dir) = settings("package.json", r#"{"monorm": {"auth": {"passwordRules": [{"rule": "user_similarity", "max_similarity": 0.5}]}}}"#);
-        let e = rules_from_settings(&s, &dir).unwrap_err();
+        let e = rules_from_settings(&s, &dir, "auth").unwrap_err();
         assert_eq!(e, "package.json: `monorm.auth.passwordRules[0].max_similarity` is not an option of `user_similarity`; use `maxSimilarity`");
         let (s, dir) = settings("package.json", r#"{"monorm": {"auth": {"password_rules": []}}}"#);
-        assert_eq!(rules_from_settings(&s, &dir).unwrap_err(), "package.json: `monorm.auth.password_rules` is not a setting; use `passwordRules`");
+        assert_eq!(rules_from_settings(&s, &dir, "auth").unwrap_err(), "package.json: `monorm.auth.password_rules` is not a setting; use `passwordRules`");
     }
 
     #[test]
@@ -502,7 +502,7 @@ mod tests {
         ];
         for (text, expected) in cases {
             let (s, dir) = settings("monorm.toml", text);
-            let e = rules_from_settings(&s, &dir).unwrap_err();
+            let e = rules_from_settings(&s, &dir, "auth").unwrap_err();
             assert!(e.starts_with(expected), "{e} should start with {expected}");
         }
     }
@@ -511,7 +511,7 @@ mod tests {
     fn breached_is_opt_in_gets_its_defaults_and_is_left_to_the_binding() {
         assert!(!default_rules().iter().any(|r| r["rule"] == "breached"));
         let (s, dir) = settings("monorm.toml", "[auth]\npassword_rules = [{rule = \"breached\"}, {rule = \"breached\", threshold = 3, host = \"http://localhost:9/\", timeout = 0.5, fail = \"closed\"}]\n");
-        let rules = rules_from_settings(&s, &dir).unwrap();
+        let rules = rules_from_settings(&s, &dir, "auth").unwrap();
         assert_eq!(rules[0], json!({"rule": "breached", "threshold": 0, "host": "https://api.pwnedpasswords.com", "timeout": 2.0, "fail": "open"}));
         assert_eq!(rules[1], json!({"rule": "breached", "threshold": 3, "host": "http://localhost:9/", "timeout": 0.5, "fail": "closed"}));
         assert!(check(&rules, "password", &Map::new()).unwrap().is_empty());

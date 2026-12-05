@@ -144,7 +144,7 @@ async function custom(spec: string, options: Entry): Promise<PasswordRule> {
  * cannot be imported, throws here and not at the first password.
  */
 export async function loadRules(directory: string = process.cwd()): Promise<PasswordRule[]> {
-  const entries = JSON.parse(native().passwordRules(directory)) as Entry[];
+  const entries = JSON.parse(native().passwordRules(directory, "auth")) as Entry[];
   const out: PasswordRule[] = [];
   for (const entry of entries) {
     const { rule: name, ...options } = entry as Entry & { rule: string };

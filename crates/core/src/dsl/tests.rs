@@ -329,7 +329,7 @@ fn errors_point_at_the_problem() {
         ("model A {\n  id BigInt @id\n  x Strng\n}".to_owned(), "<schema>:3:5: A.x: unknown type Strng"),
         (
             "model A {\n  id BigInt @id\n  target Generic?\n}".into(),
-            "unknown type Generic; expected a model or BigInt, Int, Float, Boolean, String, DateTime, Json, Decimal, Bytes, an enum or Unsupported(\"<extension type>\"); Generic belongs to the built-in generic extension and needs @generic.relation(...)",
+            "unknown type Generic; expected a model or BigInt, Int, Float, Boolean, String, DateTime, Json, Decimal, Bytes, an enum or Unsupported(\"<extension type>\"); `Generic` is not a known type here: an installed extension may provide it",
         ),
         ("model A {\n  id BigInt @id @prim\n}".into(), "unknown attribute @prim"),
         ("model A {\n  x Int\n}".into(), "model A has no @id field"),

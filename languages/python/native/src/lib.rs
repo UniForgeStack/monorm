@@ -1330,17 +1330,6 @@ impl Engine {
         })
     }
 
-    /// Writes one admin log row on `tx` (the connection when None) and returns its id; Rust builds the SQL.
-    #[cfg(feature = "admin")]
-    #[pyo3(signature = (entry_json, tx = None))]
-    fn admin_log<'py>(&self, py: Python<'py>, entry_json: String, tx: Option<&Bound<'py, Transaction>>) -> PyResult<Bound<'py, PyAny>> {
-        let (conn, schema) = (self.conn(tx), self.schema.clone());
-        pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let entry: serde_json::Value = serde_json::from_str(&entry_json).map_err(|e| query_err(e.to_string()))?;
-            monorm_admin::hostwrite::log_entry(&schema, conn.as_ref(), &entry).await.map_err(query_err)
-        })
-    }
-
     fn create_tables<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let stmts = migrate::create_all(&self.schema).map_err(schema_err)?;
         let conn = self.conn(None);
@@ -1985,11 +1974,11 @@ fn test_raise_validation_error(error: Bound<'_, PyAny>) -> PyResult<()> {
     })
 }
 
-/// The `[auth] password_rules` of the project in `dir` as a JSON list (the default list when it is not set).
+/// The `password_rules` of the table `section` in the settings of the project in `dir`, as a JSON list (the default list when it is not set).
 /// Raises `ValueError` with the text of a wrong setting.
 #[pyfunction]
-fn password_rules(dir: &str) -> PyResult<String> {
-    monorm_core::password::json::settings(std::path::Path::new(dir)).map_err(pyo3::exceptions::PyValueError::new_err)
+fn password_rules(dir: &str, section: &str) -> PyResult<String> {
+    monorm_core::password::json::settings(std::path::Path::new(dir), section).map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
 /// Runs the built-in password rules (a JSON list of entries) on `password`; `attrs_json` maps a user attribute to its text.

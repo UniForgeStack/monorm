@@ -17,7 +17,7 @@
 //! }
 //! ```
 //!
-//! An `[apps]` entry `"app:monorm-auth"` reads the schema of an installed app; the host resolves the name
+//! An `[apps]` entry `"app:my-app"` reads the schema of an installed app; the host resolves the name
 //! to a file and gives the loader an [`Installed`] set.
 //!
 //! [`compile`] turns a file into the [`SchemaIr`] every binding consumes. The full

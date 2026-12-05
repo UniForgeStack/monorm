@@ -9,7 +9,7 @@
 //! A `pyproject.toml` without `[tool.monorm]` and a `package.json` without `"monorm"` hold no settings,
 //! so the lookup goes on. The settings are a table of keys. The `monorm` command reads `database`, `apps`, `migrations`,
 //! `query_sets` and `model_methods` (`querySets` and `modelMethods` in `package.json`; the other spelling is an error, see [`Settings::reject_spelling`]);
-//! every other key (for example `[admin]`) belongs to its owner, which reads it with [`Settings::section`].
+//! every other key (for example the table of an app) belongs to its owner, which reads it with [`Settings::section`].
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

@@ -529,7 +529,7 @@ pub struct ModelIr {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub app: String,
     /// The label of the app whose history owns the table, when it is not `app`: a pass that makes a model replace another one gives it the app of its own schema and the table of the replaced model.
-    /// `app` names the model (its identity, its permissions, its admin pages); `table_app` names the migration history that creates its table. Empty means `app`.
+    /// `app` names the model (its identity, its permissions, its pages in a host such as an admin page); `table_app` names the migration history that creates its table. Empty means `app`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub table_app: String,
     pub table: String,

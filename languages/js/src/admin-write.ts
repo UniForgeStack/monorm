@@ -5,6 +5,7 @@
  * (`database.transaction(...)`) and answers an envelope that the service maps to a status:
  * `{ ok: true, key, audited }`, or `{ ok: false, kind: "not_found" | "conflict" | "invalid" }`.
  */
+import { native, wait } from "./native.js";
 import type { HostFunction } from "./admin-host.js";
 import type { Database } from "./db.js";
 import { fieldAdapter, FieldAdapterError, type FieldAdapter } from "./adapters.js";
@@ -276,7 +277,7 @@ async function writeLog(db: Database, user: string, action: string, resource: st
   }
   const entry = { user_key: user, action, resource, record_key: recordKey, record_label: label, changes };
   const text = JSON.stringify(entry, (_key, v) => (typeof v === "bigint" ? v.toString() : v));
-  return db.adminLog(text);
+  return wait(() => native().adminLog(db.engine, text, db.tx()));
 }
 
 // -- values from the JSON of the request ---------------------------------------------------------------------------
@@ -307,18 +308,31 @@ export class ViewError extends Error {
   }
 }
 
+/** Optional hooks of a {@link FieldAdapter} for a field of stored bytes that the admin shows as another value. */
+export interface AdminFieldView {
+  /** Optional. A field of stored bytes that the admin shows as another value: `"json"` (the admin shows and edits the JSON of `adminToView`) or `"text"` (the admin shows "N bytes" and refuses an edit). */
+  adminMode?(): "json" | "text";
+  /** The JSON of the stored bytes. It throws when the bytes do not decode. */
+  adminToView?(stored: Uint8Array): unknown;
+  /** The value of the field (what `validate` takes) that a JSON value of the form stands for. It throws a {@link FieldAdapterError} for a bad value. */
+  adminFromView?(value: unknown): unknown;
+}
+
+/** A field adapter that may carry the admin hooks. */
+export type ViewAdapter = FieldAdapter & AdminFieldView;
+
 /** The adapter of a field that the admin shows as JSON, or `undefined`. */
-function viewAdapter(meta: ModelMeta, name: string): FieldAdapter | undefined {
-  const adapter = fieldAdapter(meta, name);
+function viewAdapter(meta: ModelMeta, name: string): ViewAdapter | undefined {
+  const adapter = fieldAdapter(meta, name) as ViewAdapter | undefined;
   return adapter?.adminMode?.() === "json" ? adapter : undefined;
 }
 
 function shownAsText(meta: ModelMeta, name: string): boolean {
-  return fieldAdapter(meta, name)?.adminMode?.() === "text";
+  return (fieldAdapter(meta, name) as ViewAdapter | undefined)?.adminMode?.() === "text";
 }
 
 /** What the admin shows for stored bytes: the JSON, or "N bytes" for bytes that do not decode or an adapter with no JSON. */
-export function viewOf(adapter: FieldAdapter, stored: Uint8Array | null | undefined): unknown {
+export function viewOf(adapter: ViewAdapter, stored: Uint8Array | null | undefined): unknown {
   if (stored === null || stored === undefined) return null;
   if (adapter.adminMode?.() === "json" && adapter.adminToView !== undefined) {
     try {

@@ -301,7 +301,6 @@ export interface NativeEngine extends NativeInspector {
   explain(opJson: string, params: unknown[], analyze: boolean, tx: NativeTransaction | null, trace?: NativeTrace | null): Promise<string>;
   fetch(sql: string, params: unknown[], tx: NativeTransaction | null, trace?: NativeTrace | null): Promise<Record<string, unknown>[]>;
   fetchText(sql: string, tx: NativeTransaction | null): Promise<(string | null)[][]>;
-  adminLog(entryJson: string, tx: NativeTransaction | null): Promise<number>;
   executeScript(statements: string[], tx: NativeTransaction | null): Promise<void>;
   migrationStatus(layout: NativeMigrationLayout): Promise<string>;
   migrateUp(layout: NativeMigrationLayout, target: string | null, allowDestructive: boolean, ops?: string | null): Promise<string[]>;
@@ -354,6 +353,8 @@ interface Addon {
   };
   /** The `[admin]` settings of the project in `dir` as JSON; throws the text of a wrong setting. */
   adminSettings(dir: string): string;
+  /** One admin log row on `tx` (the connection when null); answers the id. */
+  adminLog(engine: NativeEngine, entryJson: string, tx: NativeTransaction | null): Promise<number>;
   /** The names that the glob `patterns` of `role` select, in the order of `names`; throws the text of a wrong pattern. */
   adminRoleGrants(patterns: string[], names: string[], role: string): string[];
   /** The parameter index of an open scope key in a statement's `scope` map. */
@@ -373,8 +374,8 @@ interface Addon {
   generateTypescript(path: string, runtime?: string | null, querySets?: Record<string, string> | null, modelMethods?: Record<string, string> | null, apps?: Record<string, string> | null, extensions?: Record<string, string> | null): string;
   setDecimalClass(ctor: unknown): void;
   setValidationClass(ctor: unknown): void;
-  /** The `[auth] password_rules` of the project in `dir`, as a JSON list; throws the text of a wrong setting. */
-  passwordRules(dir: string): string;
+  /** The `password_rules` of the table `section` in the settings of the project in `dir`, as a JSON list; throws the text of a wrong setting. */
+  passwordRules(dir: string, section: string): string;
   /** Runs the built-in rule entries (JSON) on a password; `attrsJson` maps a user attribute to its text. Gives the errors as JSON. */
   passwordCheck(rulesJson: string, password: string, attrsJson: string): string;
   /** The help text of each built-in rule entry, as JSON. */

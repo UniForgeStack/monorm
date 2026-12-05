@@ -375,3 +375,13 @@ impl AdminConfigBuilder {
         Ok(AdminSite { site: Arc::new(site), handles })
     }
 }
+
+/// Writes one admin log row on `tx` (the connection when null) and returns its id; Rust builds the SQL.
+#[napi(js_name = "adminLog")]
+pub fn admin_log<'env>(env: &'env Env, engine: &Engine, entry_json: String, tx: Option<&Transaction>) -> napi::Result<PromiseRaw<'env, i64>> {
+    let (conn, schema) = (engine.conn(tx), engine.schema.clone());
+    env.spawn_future(async move {
+        let entry: Value = serde_json::from_str(&entry_json).map_err(crate::query_err)?;
+        monorm_admin::hostwrite::log_entry(&schema, conn.as_ref(), &entry).await.map_err(crate::query_err)
+    })
+}

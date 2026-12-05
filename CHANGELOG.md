@@ -5,6 +5,7 @@ All notable changes are listed here, in the [Keep a Changelog](https://keepachan
 ## [Unreleased]
 
 - Admin: a list filter on an enum field with no `@label` takes the `@@label` of the enum as its title. Nothing else shows the enum label. Breaking: none.
+- Breaking (alpha): `AdminFieldView`, the optional admin hooks of a field adapter, moved to the admin module. Python: `from monorm.admin import AdminFieldView` (was `monorm.adapters`). TypeScript: `type AdminFieldView` from `monorm/admin`; the optional `adminMode`, `adminToView` and `adminFromView` left the `FieldAdapter` type. The hooks work as before.
 
 ## [0.1.7] - 2026-12-05
 

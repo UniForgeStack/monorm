@@ -56,7 +56,7 @@ def load_rules(directory: str | None = None) -> list[PasswordRule]:
     No setting gives the default rules; an empty list gives no rules. A wrong setting, or a custom rule that
     cannot be imported, raises here and not at the first password.
     """
-    entries = json.loads(_native.password_rules(directory or os.getcwd()))
+    entries = json.loads(_native.password_rules(directory or os.getcwd(), "auth"))
     out: list[PasswordRule] = []
     for entry in entries:
         name, options = entry["rule"], {k: v for k, v in entry.items() if k != "rule"}

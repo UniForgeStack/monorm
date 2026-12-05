@@ -238,7 +238,7 @@ class Database:
     @contextmanager
     def bind_request(self, tx: _native.Transaction, *, scope: Mapping[str, Any] | None = None) -> Iterator[None]:
         """``with db.bind_request(tx, scope={...}):`` — runs the block on a transaction
-        that something else opened and will end, such as the admin service for each host
+        that something else opened and will end, such as a host service for each host
         call. Every statement of this database in the block uses ``tx``; a ``transaction()``
         block in it is a savepoint; the caller commits or rolls back ``tx``. ``scope`` gives
         the values of :func:`scope`. ``on_commit`` in the block raises
@@ -658,10 +658,6 @@ class Database:
 
     async def _fetch_text(self, sql: str) -> list[tuple[str | None, ...]]:
         return await self._engine.fetch_text(sql, self._tx())
-
-    async def _admin_log(self, entry: str) -> int:
-        """One admin log row, written by Rust on the current transaction. ``entry`` is its JSON; answers the id."""
-        return int(await self._engine.admin_log(entry, self._tx()))
 
     async def create_tables(self) -> None:
         """Create the whole schema (extensions, tables, constraints, indexes, functions,
