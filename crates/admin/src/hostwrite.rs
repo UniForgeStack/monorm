@@ -17,6 +17,7 @@ use serde_json::{json, Map, Value};
 
 use crate::audit::{self, Entry};
 use crate::bridge::{BridgeError, CallContext};
+use crate::inlinewrite::Spot;
 use crate::key;
 use crate::list;
 use crate::permissions::Op;
@@ -342,11 +343,18 @@ async fn answer_of(s: &State_, c: Call<'_>, p: Prepared, answer: Value) -> Respo
                 if let Some(fields) = answer["fields"].as_object() {
                     for (name, messages) in fields {
                         for m in texts(Some(messages)) {
-                            problems.field(name, m);
+                            match crate::inlinewrite::locate(resource, p.inlines.as_ref(), name) {
+                                Spot::Record | Spot::Row { field: Some(_), .. } => problems.field(name, m),
+                                Spot::Row { path, label, .. } => {
+                                    problems.form.push(format!("{label}: {m}"));
+                                    problems.rows.entry(path).or_default().push(m);
+                                }
+                                Spot::Unknown => problems.form.push(format!("{name}: {m}")),
+                            }
                         }
                     }
                 }
-                problems.form = texts(answer.get("form"));
+                problems.form.extend(texts(answer.get("form")));
                 problems.response()
             }
             "sync_service" => {

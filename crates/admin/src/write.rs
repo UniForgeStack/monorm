@@ -172,9 +172,6 @@ pub(crate) fn guard_extras<'a>(schema: &monorm_core::schema::Schema, resource: &
     guard_labels(model, &resource.detail).iter().filter(|g| !resource.columns.iter().any(|c| c.label == **g)).filter_map(|g| resource.detail.iter().find(|d| d.label == *g)).collect()
 }
 
-/// The refusal of a nested change set on a page that a host route serves.
-pub(crate) const HOST_ONE_LEVEL: &str = "the service of this page takes one level of inline rows";
-
 /// Messages for fields, and messages for the form.
 #[derive(Default)]
 pub(crate) struct Problems {
@@ -943,9 +940,6 @@ pub(crate) async fn create_in(s: &State_, c: Call<'_>, pin: Option<&Pin<'_>>) ->
         Ok(ch) => ch,
         Err(f) => return inlinewrite::refuse(s, c, f).await,
     };
-    if route.is_some() && changes.nested() {
-        return c.bad(HOST_ONE_LEVEL).await;
-    }
     if problems.is_empty() {
         if let Err(r) = check_picks(s, &c, resource, &set, None, &mut problems).await {
             c.scope.rollback().await;
@@ -1144,9 +1138,6 @@ pub(crate) async fn update_in(s: &State_, c: Call<'_>, pin: Option<&Pin<'_>>) ->
         Ok(ch) => ch,
         Err(f) => return inlinewrite::refuse(s, c, f).await,
     };
-    if route.is_some() && changes.nested() {
-        return c.bad(HOST_ONE_LEVEL).await;
-    }
     if let Some(function) = route {
         if let Err(r) = check_picks(s, &c, resource, &set, None, &mut problems).await {
             c.scope.rollback().await;

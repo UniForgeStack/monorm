@@ -8,7 +8,7 @@
 //! It applies the permissions, the caps and the page rules, and refuses the whole write when one row fails.
 //! The locks go in this order: the page row, then depth first in the order of the tree; below one parent row, the rows of one node in the order of their encoded keys.
 //! `apply` runs the checked rows in the transaction of the parent: per node the deletes (a row below the deleted row first), then the updates, then the creates;
-//! the children of a row follow the row. `Changes::json` goes to the service of the parent, for a flat change set.
+//! the children of a row follow the row. `Changes::json` goes to the service of the parent, as a tree: a service writes the rows itself, and `locate` reads the key of its errors.
 //! An inline with `save: row` has its own routes: the child page writes one row, inside the pins of the parent.
 //!
 //! A problem of a row has the path of the row: `tiers[7].rewards[+1].percent`. `[<key>]` is a stored row, `[+<i>]` the i-th created row of the node under its parent row.
@@ -41,6 +41,8 @@ pub(crate) enum Fail {
 }
 
 struct Created {
+    /// The bracket path of the row: `tiers[+0]`.
+    path: String,
     set: Map<String, Value>,
     values: Vec<(String, sea_query::Value)>,
     /// The new rows below this row: creates only.
@@ -48,6 +50,7 @@ struct Created {
 }
 
 struct Updated {
+    path: String,
     raw: String,
     key: Vec<Value>,
     set: Map<String, Value>,
@@ -58,6 +61,7 @@ struct Updated {
 }
 
 struct Deleted {
+    path: String,
     raw: String,
     key: Vec<Value>,
     before: Vec<Value>,
@@ -69,6 +73,8 @@ struct Deleted {
 struct Doomed {
     inline: Inline,
     audit: String,
+    /// The columns and values that tie the stored rows to the deleted parent row.
+    pins: Vec<(Column, Value)>,
     rows: RowScope,
     items: Vec<Deleted>,
 }
@@ -102,25 +108,35 @@ impl Changes {
         self.parts.iter().all(|p| !p.has_entries())
     }
 
-    /// A row carries children, or a deleted row takes rows with it: `json` has no place for them yet.
-    pub(crate) fn nested(&self) -> bool {
-        self.parts.iter().any(|p| p.creates.iter().any(|r| !r.below.is_empty()) || p.updates.iter().any(|r| !r.below.is_empty()) || p.deletes.iter().any(|r| !r.below.is_empty()))
-    }
-
-    /// The change set as the service of the parent gets it: values by field name, keys as objects, the stored values before the change.
-    /// `model` names the child model; `pin` pairs each child field with the parent field and its value (null while the parent is new).
+    /// The change set as the service of the parent gets it, by inline name: see `node_json`.
     pub(crate) fn json(&self) -> Value {
-        let mut out = Map::new();
-        for p in &self.parts {
-            let (child, name) = (&p.inline.resource, &p.inline.name);
-            let create: Vec<Value> = p.creates.iter().map(|r| json!({"set": by_field(child, &r.set)})).collect();
-            let update: Vec<Value> = p.updates.iter().map(|r| json!({"key": key_object(child, &r.key), "set": by_field(child, &r.set), "loaded": by_field(child, &r.loaded), "before": before(child, &r.before)})).collect();
-            let delete: Vec<Value> = p.deletes.iter().map(|r| json!({"key": key_object(child, &r.key), "before": before(child, &r.before)})).collect();
-            let pin: Vec<Value> = p.inline.child_to.iter().zip(&p.inline.parent_from).enumerate().map(|(i, (c, f))| json!({"child": c.field, "parent": f.field, "value": p.pins.get(i).map(|(_, v)| v)})).collect();
-            out.insert(name.clone(), json!({"model": child.name, "pin": pin, "create": create, "update": update, "delete": delete}));
-        }
-        Value::Object(out)
+        parts_json(&self.parts)
     }
+}
+
+/// One node as the service gets it: values by field name, keys as objects, the stored values before the change.
+/// `model` names the child model; `pin` pairs each child field with the parent field and its value (null while the parent is new).
+/// Each row has its bracket `path` and the `inlines` of its own children in the same shape; a stored row below a deleted row is a `delete` entry.
+fn node_json(inline: &Inline, pins: &[(Column, Value)], create: Vec<Value>, update: Vec<Value>, delete: Vec<Value>) -> Value {
+    let pin: Vec<Value> = inline.child_to.iter().zip(&inline.parent_from).enumerate().map(|(i, (c, f))| json!({"child": c.field, "parent": f.field, "value": pins.get(i).map(|(_, v)| v)})).collect();
+    json!({"model": inline.resource.name, "pin": pin, "create": create, "update": update, "delete": delete})
+}
+
+fn parts_json(parts: &[Part]) -> Value {
+    let mut out = Map::new();
+    for p in parts {
+        let child = &p.inline.resource;
+        let create = p.creates.iter().map(|r| json!({"path": r.path, "set": by_field(child, &r.set), "inlines": parts_json(&r.below)})).collect();
+        let update = p.updates.iter().map(|r| json!({"path": r.path, "key": key_object(child, &r.key), "set": by_field(child, &r.set), "loaded": by_field(child, &r.loaded), "before": before(child, &r.before), "inlines": parts_json(&r.below)})).collect();
+        let delete = p.deletes.iter().map(|r| delete_json(child, r)).collect();
+        out.insert(p.inline.name.clone(), node_json(&p.inline, &p.pins, create, update, delete));
+    }
+    Value::Object(out)
+}
+
+fn delete_json(child: &Resource, r: &Deleted) -> Value {
+    let below: Map<String, Value> = r.below.iter().map(|d| (d.inline.name.clone(), node_json(&d.inline, &d.pins, Vec::new(), Vec::new(), d.items.iter().map(|i| delete_json(&d.inline.resource, i)).collect()))).collect();
+    json!({"path": r.path, "key": key_object(child, &r.key), "before": before(child, &r.before), "inlines": below})
 }
 
 fn before(r: &Resource, cells: &[Value]) -> Value {
@@ -359,7 +375,7 @@ impl<'w, 'a> Walk<'w, 'a> {
                 }
                 self.row_problems(&path, inline, sub);
                 let below = self.children(child, names, &format!("{path}."), item.get("inlines"), Parent::New).await?;
-                part.creates.push(Created { set: set.clone(), values, below });
+                part.creates.push(Created { path, set: set.clone(), values, below });
             }
 
             let guards = write::guard_labels(model, &child.detail);
@@ -398,7 +414,7 @@ impl<'w, 'a> Walk<'w, 'a> {
                         self.conflicts.insert(format!("{path}.{field}"), v);
                     }
                     let below = self.doomed(child, names, &path, &inline.label, &record.cells).await?;
-                    part.deletes.push(Deleted { raw, key, before: record.cells, below });
+                    part.deletes.push(Deleted { path, raw, key, before: record.cells, below });
                     continue;
                 }
                 let has_children = item.get("inlines").is_some();
@@ -437,7 +453,7 @@ impl<'w, 'a> Walk<'w, 'a> {
                 }
                 self.row_problems(&path, inline, sub);
                 let below = self.children(child, names, &format!("{path}."), item.get("inlines"), Parent::Row(&record.cells)).await?;
-                part.updates.push(Updated { raw, key, set, loaded, changed, before: record.cells, below });
+                part.updates.push(Updated { path, raw, key, set, loaded, changed, before: record.cells, below });
             }
             Ok(part)
         })
@@ -473,9 +489,9 @@ impl<'w, 'a> Walk<'w, 'a> {
                     }
                     let row_path = format!("{path}.{}[{}]", inline.name, row.key);
                     let below = self.doomed(child, &at, &row_path, &inline.label, &row.cells).await?;
-                    items.push(Deleted { key: write::key_of(child, &row.cells), raw: row.key, before: row.cells, below });
+                    items.push(Deleted { path: row_path, key: write::key_of(child, &row.cells), raw: row.key, before: row.cells, below });
                 }
-                out.push(Doomed { inline: inline.clone(), audit: self.audit(&at), rows, items });
+                out.push(Doomed { inline: inline.clone(), audit: self.audit(&at), pins, rows, items });
             }
             Ok(out)
         })
@@ -489,6 +505,94 @@ impl<'w, 'a> Walk<'w, 'a> {
         self.problems.rows.entry(path.to_owned()).or_default().extend(messages.iter().cloned());
         self.problems.form.extend(messages.into_iter().map(|m| format!("{label}: {m}")));
     }
+}
+
+/// Where a field key of a service error points.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Spot {
+    /// A field of the record (the key names no row).
+    Record,
+    /// A row of the change set the service got, and the field of that row (none: the whole row), with the label of the node of the row.
+    Row { path: String, field: Option<String>, label: String },
+    /// A key that looks like a path but names no row of the change set.
+    Unknown,
+}
+
+/// The row path and the field in a key such as `tiers[+0].rewards[1].percent`: the row path ends at its last `]`.
+fn split_path(key: &str) -> Option<(&str, Option<&str>)> {
+    let mut at = 0;
+    loop {
+        let rest = &key[at..];
+        let open = rest.find('[')?;
+        let name = &rest[..open];
+        if name.is_empty() || name.contains(['.', ']']) {
+            return None;
+        }
+        let close = rest.find(']')?;
+        let inner = rest.get(open + 1..close)?;
+        let plain = |c: char| c.is_ascii_alphanumeric() || "%,._~-".contains(c);
+        let digits = inner.strip_prefix('+').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        if !(digits || (!inner.is_empty() && inner.chars().all(plain))) {
+            return None;
+        }
+        let end = at + close + 1;
+        match key.get(end..) {
+            Some("") => return Some((key, None)),
+            Some(tail) => {
+                let tail = tail.strip_prefix('.')?;
+                if tail.is_empty() {
+                    return None;
+                }
+                if tail.contains('[') {
+                    at = end + 1;
+                } else {
+                    return Some((&key[..end], Some(tail)));
+                }
+            }
+            None => return None,
+        }
+    }
+}
+
+/// The bracket paths of the rows in a change set as the service gets it (`Changes::json`).
+fn row_paths(nodes: &Value, out: &mut HashSet<String>) {
+    for node in nodes.as_object().into_iter().flat_map(Map::values) {
+        for op in ["create", "update", "delete"] {
+            for row in node[op].as_array().into_iter().flatten() {
+                if let Some(path) = row["path"].as_str() {
+                    out.insert(path.to_owned());
+                }
+                row_paths(&row["inlines"], out);
+            }
+        }
+    }
+}
+
+/// Read the key of a service error: a field of a row of the change set (`tiers[+0].rewards[1].percent`), a whole row, or a field of the record.
+/// `page` is the resource that the service writes and `sent` the change set it got.
+pub(crate) fn locate(page: &Resource, sent: Option<&Value>, key: &str) -> Spot {
+    if !key.contains(['[', ']']) {
+        return Spot::Record;
+    }
+    let Some((row, field)) = split_path(key) else { return Spot::Unknown };
+    let mut paths = HashSet::new();
+    row_paths(sent.unwrap_or(&Value::Null), &mut paths);
+    if !paths.contains(row) {
+        return Spot::Unknown;
+    }
+    let mut at = page;
+    let mut label = String::new();
+    for segment in row.split("].") {
+        let name = segment.split('[').next().unwrap_or(segment);
+        match at.inlines.iter().find(|i| i.name == name) {
+            Some(inline) => {
+                label = inline.label.clone();
+                at = &inline.resource;
+            }
+            None => return Spot::Unknown,
+        }
+    }
+    Spot::Row { path: row.to_owned(), field: field.map(str::to_owned), label }
 }
 
 /// Read, lock and check the rows of the change set in the body. The caller runs `apply`, or sends `json` to a service.

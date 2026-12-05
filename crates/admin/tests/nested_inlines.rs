@@ -1,8 +1,8 @@
 //! Nested inlines: the page of an inline holds inlines, so a record shows a tree of rows. Build refusals, metadata, detail read and permissions, on SQLite in memory.
 mod common;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use monorm_admin::{call_body, Site};
+use monorm_admin::{call_body, call_full, AuthConfig, BoxFuture, BridgeError, CallContext, HostBridge, Security, SecurityOptions, Site};
 use monorm_core::{dsl, migrate, schema::Schema};
 use monorm_engine::db::{self, Executor};
 use serde_json::{json, Value};
@@ -624,4 +624,119 @@ async fn the_children_of_a_row_node_need_the_page_of_that_node_to_take_an_update
     let meta = w.resources(json!({"key": 1, "is_superuser": true})).await;
     let page = meta["resources"].as_array().unwrap().iter().find(|r| r["name"] == "Offer").unwrap();
     assert_eq!(page["inlines"][0]["inlines"][0]["ops"], json!([]));
+}
+
+// -- the bridge: a page with a service gets the nested change set ---------------------------------------------------------
+
+/// The host records each call and answers a canned envelope.
+struct Host {
+    seen: Mutex<Vec<(String, Value)>>,
+    answer: Mutex<Value>,
+}
+
+impl HostBridge for Host {
+    fn call(&self, name: &str, payload: Value, _ctx: CallContext) -> BoxFuture<Result<Value, BridgeError>> {
+        self.seen.lock().unwrap().push((name.to_owned(), payload));
+        let answer = self.answer.lock().unwrap().clone();
+        Box::pin(async move { Ok(answer) })
+    }
+}
+
+fn service_offer() -> Value {
+    let clauses = inline("Clause", json!({"inlines": [{"model": "Condition"}]}));
+    let tier = inline("Tier", json!({"inlines": [{"model": "Reward"}, clauses]}));
+    json!({"resources": [{"model": "Offer", "service": {"create": {}, "update": {}}, "inlines": [tier]}]})
+}
+
+impl World {
+    /// A write through the host bridge: the answer of the host, then the status and body of the admin.
+    async fn serve(&self, host: &Arc<Host>, method: &str, uri: &str, body: Value) -> (u16, Value) {
+        let auth = AuthConfig { security: Security::new(&[7u8; 32], SecurityOptions::default()).unwrap(), bridge: host.clone() };
+        let (status, _, out) = call_full(self.site.clone(), self.conn.clone(), method, &format!("/admin/api{uri}"), Some(json!({"key": 1, "is_superuser": true})), Some(auth), Some(("application/json", body.to_string().into_bytes()))).await;
+        (status, serde_json::from_slice(&out).unwrap_or(Value::Null))
+    }
+}
+
+fn host(answer: Value) -> Arc<Host> {
+    Arc::new(Host { seen: Mutex::new(Vec::new()), answer: Mutex::new(answer) })
+}
+
+fn tree_body() -> Value {
+    offer(json!({"tiers": {
+        "create": [{"set": {"name": "Gold"}, "inlines": {"rewards": {"create": [{"set": {"label": "a"}}]}, "clauses": {"create": [{"set": {"name": "k"}, "inlines": {"conditions": {"create": [{"set": {"text": "t"}}]}}}]}}}],
+        "update": [{"key": "1", "inlines": {"clauses": {"update": [{"key": "1", "inlines": {"conditions": {"update": [{"key": "2", "set": {"text": "new"}, "loaded": {"text": "x2"}}]}}}]}}}],
+        "delete": ["2"]
+    }}))
+}
+
+#[tokio::test]
+async fn a_page_service_gets_the_nested_change_set_with_paths_and_null_pins_and_the_admin_writes_no_row() {
+    let w = world(service_offer()).await;
+    let h = host(json!({"ok": true}));
+    let (status, out) = w.serve(&h, "PATCH", "/resources/Offer/1", tree_body()).await;
+    assert_eq!(status, 200, "{out}");
+    let seen = h.seen.lock().unwrap().clone();
+    assert_eq!(seen.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["service.Offer.update"]);
+    let tiers = &seen[0].1["inlines"]["tiers"];
+    assert_eq!(tiers["pin"], json!([{"child": "offer_id", "parent": "id", "value": 1}]));
+    let created = &tiers["create"][0];
+    assert_eq!((created["path"].as_str(), &created["set"]["name"]), (Some("tiers[+0]"), &json!("Gold")));
+    let rewards = &created["inlines"]["rewards"];
+    assert_eq!(rewards["pin"], json!([{"child": "tier_id", "parent": "id", "value": null}]), "no id below a created row");
+    assert_eq!(rewards["create"][0]["path"], "tiers[+0].rewards[+0]");
+    let condition = &created["inlines"]["clauses"]["create"][0]["inlines"]["conditions"];
+    assert_eq!((condition["create"][0]["path"].as_str(), &condition["pin"][0]["value"]), (Some("tiers[+0].clauses[+0].conditions[+0]"), &Value::Null));
+    let stored = &tiers["update"][0];
+    assert_eq!((stored["path"].as_str(), &stored["inlines"]["rewards"], &stored["inlines"]["clauses"]["pin"][0]["value"]), (Some("tiers[1]"), &Value::Null, &json!(1)));
+    let level3 = &stored["inlines"]["clauses"]["update"][0]["inlines"]["conditions"]["update"][0];
+    assert_eq!((level3["path"].as_str(), &level3["key"], &level3["set"], &level3["inlines"]), (Some("tiers[1].clauses[1].conditions[2]"), &json!({"id": 2}), &json!({"text": "new"}), &json!({})));
+    let gone = &tiers["delete"][0];
+    assert_eq!((gone["path"].as_str(), &gone["key"]), (Some("tiers[2]"), &json!({"id": 2})));
+    assert_eq!(gone["inlines"]["rewards"]["delete"][0]["path"], "tiers[2].rewards[4]", "the stored rows below a deleted row");
+    assert_eq!(gone["inlines"]["clauses"]["delete"][0]["inlines"]["conditions"]["delete"][0]["path"], "tiers[2].clauses[2].conditions[3]");
+    assert_eq!(w.rows("SELECT count(*) FROM \"Tier\"").await, ["3"], "the admin applies no row of a service tree");
+    assert_eq!(w.rows(REWARDS).await, SEED_REWARDS);
+}
+
+#[tokio::test]
+async fn a_service_error_at_a_row_path_shows_at_that_key_and_any_other_key_is_a_form_message() {
+    let w = world(service_offer()).await;
+    let level3 = "tiers[1].clauses[1].conditions[2].text";
+    let created = "tiers[+0].rewards[+0].label";
+    let h = host(json!({"ok": false, "kind": "invalid", "fields": {level3: ["Too old."], created: ["Taken."], "tiers[+7].name": ["Nobody."], "tiers[1": ["Broken."], "name": ["Plain."]}, "form": []}));
+    let (status, out) = w.serve(&h, "PATCH", "/resources/Offer/1", tree_body()).await;
+    assert_eq!(status, 422, "{out}");
+    assert_eq!(out["fields"][level3], json!(["Too old."]));
+    assert_eq!(out["fields"][created], json!(["Taken."]));
+    assert_eq!(out["fields"]["name"], json!(["Plain."]));
+    for stray in ["tiers[+7].name", "tiers[1"] {
+        assert!(out["fields"].get(stray).is_none(), "{stray} is no row of this change set: {out}");
+    }
+    let form = out["form"].to_string();
+    assert!(form.contains("tiers[+7].name: Nobody.") && form.contains("tiers[1: Broken."), "{form}");
+}
+
+#[tokio::test]
+async fn a_service_error_that_names_a_whole_row_shows_at_the_row() {
+    let w = world(service_offer()).await;
+    let h = host(json!({"ok": false, "kind": "invalid", "fields": {"tiers[1].clauses[1]": ["Closed."]}, "form": []}));
+    let body = offer(json!({"tiers": {"update": [{"key": "1", "inlines": {"clauses": {"update": [{"key": "1", "set": {"name": "c9"}, "loaded": {"name": "c1"}}]}}}]}}));
+    let (status, out) = w.serve(&h, "PATCH", "/resources/Offer/1", body).await;
+    assert_eq!(status, 422, "{out}");
+    assert_eq!(out["rows"]["tiers[1].clauses[1]"], json!(["Closed."]));
+    assert!(out["form"].to_string().contains("Closed."), "{out}");
+}
+
+#[tokio::test]
+async fn the_form_messages_of_the_host_stay_beside_the_messages_that_a_path_key_adds() {
+    let w = world(service_offer()).await;
+    let h = host(json!({"ok": false, "kind": "invalid", "fields": {"tiers[1].clauses[1]": ["Closed."], "tiers[+7].name": ["Nobody."]}, "form": ["Host says no."]}));
+    let body = offer(json!({"tiers": {"update": [{"key": "1", "inlines": {"clauses": {"update": [{"key": "1", "set": {"name": "c9"}, "loaded": {"name": "c1"}}]}}}]}}));
+    let (status, out) = w.serve(&h, "PATCH", "/resources/Offer/1", body).await;
+    assert_eq!(status, 422, "{out}");
+    let form = out["form"].to_string();
+    for text in ["Host says no.", "Closed.", "tiers[+7].name: Nobody."] {
+        assert!(form.contains(text), "{text} is missing from the form messages: {out}");
+    }
+    assert_eq!(out["rows"]["tiers[1].clauses[1]"], json!(["Closed."]));
 }
