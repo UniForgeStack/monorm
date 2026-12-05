@@ -182,6 +182,8 @@ class ResourceConfig(TypedDict):
     """Field permissions that change a field: ``{price: "change_price"}`` makes ``price`` read-only for a user who does not hold ``<label>.change_price``."""
     check_messages: NotRequired[Mapping[str, str]]
     """The form message of each named ``@@check``, by the name of the check. A failed check without an entry shows a generic message."""
+    count: NotRequired[bool]
+    """Show a card with the row count of the table on the admin home page. PostgreSQL gives the planner estimate (shown with ≈), SQLite an exact count. The number covers the whole table: it ignores ``queryset``, staff scope, row-level security and soft-deleted rows. Only a user who may view the resource sees the card."""
     create: NotRequired[Callable[..., Any]]
     """The service of a create: a function ``(ctx, values)`` returns the new record. It owns its transactions."""
     delete: NotRequired[Callable[..., Any]]

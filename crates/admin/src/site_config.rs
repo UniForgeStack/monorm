@@ -569,6 +569,9 @@ pub struct ResourceConfig {
     /// Enable the built-in password action on the active auth user resource.
     #[serde(default)]
     pub set_password: bool,
+    /// Show a card with the row count of the table on the admin home page. PostgreSQL gives the planner estimate (shown with ≈), SQLite an exact count. The number covers the whole table: it ignores `queryset`, staff scope, row-level security and soft-deleted rows. Only a user who may view the resource sees the card.
+    #[serde(default)]
+    pub count: bool,
     /// An async function `(record)` that returns the banners of one record: a list of `{level, text}`, with `level` one of `info`, `warning` and `danger`. One host call for each detail read, under the tabs. A failure shows one danger banner.
     #[schemars(extend("x-monorm-type" = "banners_function"))]
     pub banners: Option<String>,

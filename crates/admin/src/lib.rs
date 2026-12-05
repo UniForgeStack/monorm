@@ -27,6 +27,7 @@ pub mod list;
 pub mod listwrite;
 pub mod meta;
 pub mod oidc;
+pub mod counts;
 pub mod packages;
 pub mod permissions;
 pub mod relations;

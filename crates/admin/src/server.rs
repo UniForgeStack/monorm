@@ -320,15 +320,18 @@ async fn resources(State(s): Shared, user: Option<Extension<User>>) -> Response 
         Ok(t) => t,
         Err(r) => return *r,
     };
-    if let Err(e) = scope.commit().await {
-        return database_error(&e.message);
-    }
     let mut meta = s.site.user_metadata(&grants);
     if s.bridge.is_none() {
         close_host_forms(&mut meta.resources);
     }
     let visible: Vec<&str> = meta.resources.iter().map(|r| r.name.as_str()).collect();
-    Json(json!({"ok": true, "brand": s.site.brand, "nav": s.site.nav(&visible), "resources": meta.resources, "permissions": meta.permissions, "admin_major": crate::packages::ADMIN_MAJOR, "packages": s.site.packages.meta(), "frame_cards": s.site.frame_cards})).into_response()
+    // One statement for every count card; a resource that the user may not view is not in `visible`.
+    let tables: Vec<(&str, &str)> = s.site.resources.iter().filter(|r| r.count && visible.contains(&r.name.as_str())).map(|r| (r.name.as_str(), s.site.schema.model(r.model).table())).collect();
+    let counts: serde_json::Map<String, Value> = crate::counts::read(scope.executor(), &tables).await.into_iter().map(|(name, c)| (name, json!(c))).collect();
+    if let Err(e) = scope.commit().await {
+        return database_error(&e.message);
+    }
+    Json(json!({"ok": true, "brand": s.site.brand, "nav": s.site.nav(&visible), "resources": meta.resources, "permissions": meta.permissions, "admin_major": crate::packages::ADMIN_MAJOR, "packages": s.site.packages.meta(), "frame_cards": s.site.frame_cards, "counts": counts})).into_response()
 }
 
 /// With no host, a resource whose write needs host code cannot save: say so in its form metadata.

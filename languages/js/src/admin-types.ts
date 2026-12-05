@@ -189,6 +189,8 @@ export interface ResourceConfig {
   readonly change?: Readonly<Record<string, string>>;
   /** The form message of each named `@@check`, by the name of the check. A failed check without an entry shows a generic message. */
   readonly checkMessages?: Readonly<Record<string, string>>;
+  /** Show a card with the row count of the table on the admin home page. PostgreSQL gives the planner estimate (shown with ≈), SQLite an exact count. The number covers the whole table: it ignores `queryset`, staff scope, row-level security and soft-deleted rows. Only a user who may view the resource sees the card. */
+  readonly count?: boolean;
   /** The service of a create: a function `(ctx, values)` returns the new record. It owns its transactions. */
   readonly create?: (ctx: Context, values: any) => Promise<unknown>;
   /** The service of a delete: a function `(ctx, qs)`. */

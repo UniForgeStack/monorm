@@ -386,6 +386,8 @@ pub struct Resource {
     /// Bulk delete of the list: on by default.
     pub bulk_delete: bool,
     pub set_password: bool,
+    /// A count card on the home page.
+    pub count: bool,
     pub title: String,
     pub group: Option<String>,
     /// A lucide icon name for the navigation item.
@@ -984,6 +986,7 @@ const INLINE_PAGE_REFUSED: &[(&str, &str)] = &[
     ("actions", "an inline has no actions"),
     ("bulk_delete", "an inline has no bulk delete"),
     ("set_password", "an inline has no set password action"),
+    ("count", "an inline has no home count card"),
     ("banners", "an inline has no banners: the registered page of the child has them"),
     ("form_component", "a replaced form cannot be a row of a table"),
     ("detail_tabs", "a detail tab belongs to the registered page of the child"),
@@ -1291,7 +1294,7 @@ fn concrete(m: &monorm_core::schema::Model) -> bool {
 
 impl ResourceConfig {
     fn of(model: &str) -> ResourceConfig {
-        ResourceConfig { model: model.to_owned(), list: ListConfig::default(), allow: None, perms: None, title: None, group: None, icon: None, field_permissions: Vec::new(), see: BTreeMap::new(), change: BTreeMap::new(), actions: Vec::new(), bulk_delete: true, set_password: false, banners: None, queryset: None, can: BTreeMap::new(), check_messages: BTreeMap::new(), service: Default::default(), inputs: Vec::new(), allow_protected_writes: false, host_behavior: false, form: None, readonly: Vec::new(), views: BTreeMap::new(), widgets: BTreeMap::new(), form_component: None, detail_tabs: Vec::new(), frames: Vec::new(), fieldsets: Vec::new(), relations: BTreeMap::new(), files: Vec::new(), inlines: Vec::new() }
+        ResourceConfig { model: model.to_owned(), list: ListConfig::default(), allow: None, perms: None, title: None, group: None, icon: None, field_permissions: Vec::new(), see: BTreeMap::new(), change: BTreeMap::new(), actions: Vec::new(), bulk_delete: true, set_password: false, count: false, banners: None, queryset: None, can: BTreeMap::new(), check_messages: BTreeMap::new(), service: Default::default(), inputs: Vec::new(), allow_protected_writes: false, host_behavior: false, form: None, readonly: Vec::new(), views: BTreeMap::new(), widgets: BTreeMap::new(), form_component: None, detail_tabs: Vec::new(), frames: Vec::new(), fieldsets: Vec::new(), relations: BTreeMap::new(), files: Vec::new(), inlines: Vec::new() }
     }
 }
 
@@ -1513,6 +1516,7 @@ fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Stra
         actions,
         bulk_delete: config.bulk_delete,
         set_password: config.set_password,
+        count: config.count,
         title,
         group: config.group.clone(),
         icon: config.icon.clone(),
