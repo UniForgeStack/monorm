@@ -994,9 +994,77 @@ A delete of a row removes its subtree bottom up, one audit row for each row.
 The `max` of a node counts the rows of one parent row, net of deletes. The message is `{label} holds at most {max} rows.` in `form`, and under the path of the parent row in `rows` when that row is below the page.
 The audit row has the full node path in `extra.inline`, for example `Offer.tiers.rewards`.
 The subtree is closed: a node that allows neither `create` nor `update` closes its children, and its `ops` are empty. The server checks each entry, so an `update` entry needs `update` on its node and the row `can change` rule also when it only carries children.
-A page with a service on the host route takes one level only: a nested change set answers `400` until the bridge carries it.
+A page with a service on the host route gets the checked change set in `ctx.inlines`: see "Services and nested rows" below. The admin applies no row of such a tree.
 The rows of a `save="row"` inline may hold `with_parent` children: the row routes take the same `inlines` field.
 A page delete and a row delete rely on the `onDelete` of the schema; they do not remove a subtree.
+
+**Services and nested rows.**
+A page with a service (and a `row` inline page with one) gets the same checked change set in `ctx.inlines`, as a tree.
+The server runs the chain check, the locks, the conflict compare, the caps and the permission checks before the service call. The service then writes every row itself.
+- `ctx.inlines[name]` is `{model, pin, create, update, delete}`. `model` is the child model class.
+- Each row has `path` (for example `tiers[+0]` or `tiers[1].clauses[2]`) and its own `inlines` with the same shape. A `delete` row lists the stored rows below it in `inlines`, so the service can delete bottom up.
+- `pin` lists `{child, parent, value}`: set the `child` field of a new row to `value`. `value` is `None` (`null`) when the parent row is new: use the field `parent` of the new parent row, which the service has just written.
+- A service raises `ValidationError` with the key `"<path>.<field>"` (for example `tiers[1].clauses[1].conditions[2].text`) to show a message at that field. A key that names a row alone (`tiers[1].clauses[1]`) shows at the row. A key that is no path of the change set is a message of the form.
+- A service that does not call `ctx.audit()` gets one audit row from the admin server, with the change set in `extra.inlines`. A service that writes audit rows for the child rows does so itself.
+
+This service walks the tree: deletes bottom up, then updates, then creates, each child of a new row after the row. The tests of both bindings run this code.
+
+```python
+async def write_rows(db, inlines, parent):
+    """What a service does with the tree: a node pins its rows to the parent row, and a created row hands its id to its children."""
+    for spec in inlines.values():
+        model = spec["model"]
+        pin = {p["child"]: parent[p["parent"]] if p["value"] is None else p["value"] for p in spec["pin"]}
+        for row in spec["delete"]:
+            await write_rows(db, row["inlines"], row["key"])
+            await model.objects.using(db).filter(model.id == row["key"]["id"]).delete()
+        for row in spec["update"]:
+            if row["set"]:
+                await model.objects.using(db).filter(model.id == row["key"]["id"]).update(**row["set"])
+            await write_rows(db, row["inlines"], row["key"])
+        for row in spec["create"]:
+            made = await model.objects.using(db).insert(**row["set"], **pin)
+            await write_rows(db, row["inlines"], {"id": made.id})
+
+
+async def update(ctx, qs, changes):
+    async with ctx.database.transaction():
+        await qs.update(**changes)
+        await write_rows(ctx.database, ctx.inlines, ctx.key)
+```
+
+```typescript
+type Loose = any;
+
+const attribute = (field: string): string => field.replace(/_([a-z])/g, (_m, c: string) => c.toUpperCase());
+
+/** What a service does with the tree: a node pins its rows to the parent row, and a created row hands its id to its children. */
+async function writeRows(db: Database, inlines: Readonly<Record<string, InlineChanges>>, parent: Record<string, unknown>): Promise<void> {
+  for (const spec of Object.values(inlines)) {
+    const model = spec.model as Loose;
+    const pin = Object.fromEntries(spec.pin.map((p) => [attribute(p.child), p.value === null ? parent[p.parent] : p.value]));
+    for (const row of spec.delete) {
+      await writeRows(db, row.inlines, row.key);
+      await model.objects.using(db).filter(model.id.eq(row.key["id"])).delete();
+    }
+    for (const row of spec.update) {
+      if (Object.keys(row.set).length > 0) await model.objects.using(db).filter(model.id.eq(row.key["id"])).update(row.set);
+      await writeRows(db, row.inlines, row.key);
+    }
+    for (const row of spec.create) {
+      const made = await model.objects.using(db).insert({ ...row.set, ...pin });
+      await writeRows(db, row.inlines, { id: made.id });
+    }
+  }
+}
+
+const update: ResourceConfig["update"] = async (ctx, qs, changes) => {
+  await ctx.database!.transaction(async () => {
+    await qs.update(changes);
+    await writeRows(ctx.database!, ctx.inlines, ctx.key!);
+  });
+};
+```
 
 **`row`.**
 The page of the parent saves, and each row has its own buttons.
