@@ -2,7 +2,7 @@
 import { JsonEditor } from "./components/json-editor";
 import { Input, Select, Textarea } from "./components/ui/input";
 import { Switch } from "./components/ui/switch";
-import { inputType, stepsSeconds, type Input as Value } from "./format";
+import { choiceTitle, inputType, stepsSeconds, type Input as Value } from "./format";
 import type * as api from "./api";
 
 export interface ControlProps {
@@ -30,7 +30,7 @@ export function ValueControl({ w, column: c, value, set, blank, id, name, disabl
     return (
       <Select {...common} value={String(value)} onChange={(e) => set(e.target.value)}>
         <option value="">{blank}</option>
-        {c.choices?.map((v) => <option key={v} value={v}>{v}</option>)}
+        {c.choices?.map((v) => <option key={v} value={v}>{choiceTitle(c, v)}</option>)}
       </Select>
     );
   }

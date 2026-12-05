@@ -7,7 +7,7 @@ import { Input, Select } from "./components/ui/input";
 import { Collapsible } from "./components/ui/collapsible";
 import { Popover } from "./components/ui/popover";
 import { dayOf, plusDays, writeRange } from "./dates";
-import { type Zone } from "./format";
+import { choiceTitle, type Zone } from "./format";
 import { Button } from "./ui";
 
 /** The keys of a list URL that hold a position, not a view: any change of the view drops them. */
@@ -119,7 +119,7 @@ function opText(f: api.Filter, op: string, values: string[], zone: Zone): string
   if (op === "lte") return f.kind === "date" ? `to ${one}` : `≤ ${one}`;
   if (op === "lt") return f.kind === "datetime" ? `to ${plusDays(day(one), -1)}` : `< ${one}`;
   if (op === "gt") return `> ${one}`;
-  return `${op ? `${op} ` : "is "}${values.join(", ")}`;
+  return `${op ? `${op} ` : "is "}${values.map((v) => (f.kind === "enum" ? choiceTitle(f, v) : v)).join(", ")}`;
 }
 
 /** One chip for each active filter, each with a button that removes it, and a button that removes all. */
@@ -249,7 +249,7 @@ function Choices({ filter, params, change }: { filter: api.Filter; params: Param
               })
             }
           />
-          {c}
+          {choiceTitle(filter, c)}
         </label>
       ))}
     </div>

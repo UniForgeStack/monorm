@@ -69,3 +69,62 @@ async def test_the_labels_of_the_register_call_beat_the_label_of_the_schema(worl
     comment = (await resources(site.test_client(db, user={"key": 1, "is_superuser": True})))["LbComment"]
     assert [c["title"] for c in comment["columns"][:2]] == ["Message", "Order"]
     assert comment["filters"][0]["title"] == "Order"
+
+
+ENUM_SOURCE = """
+enum LbJudgement {
+  fair @map("f") @label("Fair play")
+  foul @map("x")
+  @@storage(text)
+  @@label("Verdict")
+}
+
+enum LbRank {
+  low  @value(1) @label("Low rank")
+  high @value(300)
+  @@storage(int)
+}
+
+enum LbPlain {
+  one
+  two
+  @@storage(text)
+}
+
+model LbMatch {
+  id      Int         @id
+  verdict LbJudgement
+  rank    LbRank
+  plain   LbPlain
+}
+"""
+
+
+@pytest.fixture
+async def enum_world():
+    registry = monorm.Registry()
+    models = monorm.loads(ENUM_SOURCE, database={"provider": "postgres"}, registry=registry)
+    try:
+        db = await monorm.connect(PG_URL, registry=registry, default=False)
+    except monorm.DatabaseError as e:
+        pytest.skip(f"{PG_URL} not reachable: {e}")
+    yield registry, db, models["LbMatch"]
+    await db.close()
+
+
+async def test_a_member_label_reaches_the_column_and_the_filter_by_name_and_by_stored_value(enum_world):
+    registry, db, Match = enum_world
+    site = admin.Admin(registry)
+    site.register(Match, {"list": {"columns": [Match.verdict, Match.rank, Match.plain], "order": [Match.id], "filters": [Match.verdict, Match.rank, Match.plain]}})
+    match = (await resources(site.test_client(db, user={"key": 1, "is_superuser": True})))["LbMatch"]
+    verdict, rank, plain = match["columns"][:3]
+    assert verdict["choice_titles"] == {"fair": "Fair play", "f": "Fair play"}
+    assert rank["choice_titles"] == {"low": "Low rank"}
+    assert "choice_titles" not in plain
+    assert verdict["choices"] == ["fair", "foul"]
+    field = next(c for c in match["fields"] if c["label"] == "verdict")
+    assert field["choice_titles"] == verdict["choice_titles"]
+    filters = match["filters"]
+    assert filters[0]["choice_titles"] == {"fair": "Fair play", "f": "Fair play"}
+    assert filters[1]["choice_titles"] == {"low": "Low rank"}
+    assert "choice_titles" not in filters[2]

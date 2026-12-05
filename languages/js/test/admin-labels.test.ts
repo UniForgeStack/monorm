@@ -74,3 +74,63 @@ test("the labels of the register call beat the label of the schema", (t) => worl
   assert.deepEqual(comment.columns.slice(0, 2).map((c: any) => c.title), ["Message", "Order"]);
   assert.equal(comment.filters[0].title, "Order");
 }, t));
+
+const ENUM_SOURCE = `
+enum LbJudgement {
+  fair @map("f") @label("Fair play")
+  foul @map("x")
+  @@storage(text)
+  @@label("Verdict")
+}
+
+enum LbRank {
+  low  @value(1) @label("Low rank")
+  high @value(300)
+  @@storage(int)
+}
+
+enum LbPlain {
+  one
+  two
+  @@storage(text)
+}
+
+model LbMatch {
+  id      Int         @id
+  verdict LbJudgement
+  rank    LbRank
+  plain   LbPlain
+}
+`;
+
+async function enumWorld(run: (w: { registry: Registry; db: Awaited<ReturnType<typeof connect>>; Match: Loose }) => Promise<void>, t: { skip: (why: string) => void }): Promise<void> {
+  const registry = new Registry();
+  const models = loads(ENUM_SOURCE, { database: { provider: "postgres" }, registry }) as Record<string, Loose>;
+  let db;
+  try {
+    db = await connect(PG_URL, { registry, default: false });
+  } catch (e) {
+    t.skip(`${PG_URL} not reachable: ${e}`);
+    return;
+  }
+  try {
+    await run({ registry, db, Match: models["LbMatch"] });
+  } finally {
+    await db.close();
+  }
+}
+
+test("a member label reaches the column and the filter by name and by stored value", (t) => enumWorld(async ({ registry, db, Match }) => {
+  const site = new Admin(registry);
+  site.register(Match, { list: { columns: [Match.verdict, Match.rank, Match.plain], order: [Match.id], filters: [Match.verdict, Match.rank, Match.plain] } } as any);
+  const match = (await resources(site.testClient(db, { user: { key: 1, is_superuser: true } })))["LbMatch"];
+  const [verdict, rank, plain] = match.columns.slice(0, 3);
+  assert.deepEqual(verdict.choice_titles, { fair: "Fair play", f: "Fair play" });
+  assert.deepEqual(rank.choice_titles, { low: "Low rank" });
+  assert.equal("choice_titles" in plain, false);
+  assert.deepEqual(verdict.choices, ["fair", "foul"]);
+  assert.deepEqual(match.fields.find((c: any) => c.label === "verdict").choice_titles, verdict.choice_titles);
+  assert.deepEqual(match.filters[0].choice_titles, { fair: "Fair play", f: "Fair play" });
+  assert.deepEqual(match.filters[1].choice_titles, { low: "Low rank" });
+  assert.equal("choice_titles" in match.filters[2], false);
+}, t));

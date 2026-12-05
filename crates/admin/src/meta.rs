@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use monorm_core::ir::ColType;
 use monorm_core::schema::Schema;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 use crate::list::{is_text, ranged};
 use crate::error::{opt, Fault};
@@ -244,6 +245,7 @@ pub fn column(schema: &Schema, c: &Column) -> wire::ColumnMeta {
         widget: widget(c).to_owned(),
         help: c.help.clone(),
         choices: enum_names(schema, c),
+        choice_titles: enum_titles(schema, c),
         empty: None,
         computed: None,
         ref_: None,
@@ -255,6 +257,24 @@ pub fn column(schema: &Schema, c: &Column) -> wire::ColumnMeta {
 fn enum_names(schema: &Schema, c: &Column) -> Option<Vec<String>> {
     let e = c.ty.enum_idx.and_then(|i| schema.enums.get(i as usize))?;
     Some(e.values.iter().map(|v| v.name.clone()).collect())
+}
+
+/// The `@label` of each member that has one, under its name and under its stored text (a row cell shows the stored text).
+/// A key that two members would give with different labels (`a @map("b")` next to a member `b`) has no title: it shows as it is.
+fn enum_titles(schema: &Schema, c: &Column) -> Option<BTreeMap<String, String>> {
+    let e = c.ty.enum_idx.and_then(|i| schema.enums.get(i as usize))?;
+    let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for v in &e.values {
+        let Some(label) = &v.label else { continue };
+        for key in std::iter::once(v.name.as_str()).chain(v.value.as_str()) {
+            let slot = out.entry(key.to_owned()).or_insert_with(|| Some(label.clone()));
+            if slot.as_ref().is_some_and(|seen| seen != label) {
+                *slot = None;
+            }
+        }
+    }
+    let out: BTreeMap<String, String> = out.into_iter().filter_map(|(k, v)| v.map(|v| (k, v))).collect();
+    (!out.is_empty()).then_some(out)
 }
 
 /// A column of a list: the title and the empty text that the config gives, and whether the value is computed.
@@ -317,12 +337,12 @@ fn filter(schema: &Schema, r: &Resource, f: &Filter) -> wire::FilterMeta {
             if c.nullable || is_text(c.ty) {
                 operators.extend(["empty", "notempty"]);
             }
-            wire::FilterMeta { name: f.name.clone(), title, kind, ty: Some(c.ty.ty), nullable: c.nullable, operators, choices: enum_names(schema, c), target: None }
+            wire::FilterMeta { name: f.name.clone(), title, kind, ty: Some(c.ty.ty), nullable: c.nullable, operators, choices: enum_names(schema, c), choice_titles: enum_titles(schema, c), target: None }
         }
         FilterKind::Relation { target, from, .. } => {
             let nullable = from.iter().all(|c| c.nullable);
             let operators = if nullable { vec!["eq", "empty", "notempty"] } else { vec!["eq"] };
-            wire::FilterMeta { name: f.name.clone(), title, kind: "relation", ty: None, nullable, operators, choices: None, target: Some(target.clone()) }
+            wire::FilterMeta { name: f.name.clone(), title, kind: "relation", ty: None, nullable, operators, choices: None, choice_titles: None, target: Some(target.clone()) }
         }
     }
 }

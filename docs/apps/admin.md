@@ -376,6 +376,18 @@ A foreign key column keeps its own `@label` over the name of its relation.
 A column of a related model (`author.name`) has the readable path as its title; it shows the help text of its field.
 SQLite refuses `@comment`; `@label` works on every database.
 
+### Enum member labels
+
+`@label("Fair play")` on an enum member gives the text that the admin shows for that value.
+It shows in the list cell, the detail page, the select options of a form and of a list edit, the options of an enum filter and the chip of an active filter.
+A member without a label shows as it does today (the member name, or the stored text of a text enum).
+The label changes only the text on screen: the value in a form, a filter or a write is still the member name or the stored value.
+The metadata of a column and of an enum filter carries `choice_titles`: the labels of the labelled members, keyed by the member name and by the stored text.
+A column or filter without a labelled member has no `choice_titles`.
+A key that two members give with different labels (`a @map("b")` next to a member `b`) has no title and shows as it is.
+The CSV export keeps the raw values.
+The admin shows no enum name, so `@@label` on an enum reaches only the generated models.
+
 ### To-many tabs
 
 The detail page shows each to-many relation as a tab, and the tab is the list of the child resource, with its search, filters and sort.

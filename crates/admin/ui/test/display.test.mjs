@@ -38,3 +38,9 @@ test("an int has a text key and a bool badge replaces the icon", () => {
   assert.deepEqual(shown(true, column, true), { kind: "badge", colour: "green", text: "Yes" });
   assert.deepEqual(shown(false, column, false), { kind: "badge", colour: "grey", text: "No" });
 });
+
+test("a badge shows the label of an enum member", () => {
+  const column = { widget: "select", array: false, badge: { open: "green" }, choice_titles: { open: "Open now" } };
+  assert.deepEqual(shown("open", column, false), { kind: "badge", colour: "green", text: "Open now" });
+  assert.deepEqual(shown("held", column, false), { kind: "badge", colour: "grey", text: "held" });
+});

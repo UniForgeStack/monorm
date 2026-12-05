@@ -65,6 +65,9 @@ pub struct ColumnMeta {
     pub help: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub choices: Option<Vec<String>>,
+    /// The `@label` of the enum members that have one: the stored value or the member name to its text. A member with no label is absent and shows as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub choice_titles: Option<BTreeMap<String, String>>,
     /// What an empty value shows, when the config sets a text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub empty: Option<String>,
@@ -107,6 +110,9 @@ pub struct FilterMeta {
     pub operators: Vec<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub choices: Option<Vec<String>>,
+    /// The `@label` of the enum members that have one: the stored value or the member name to its text. A member with no label is absent and shows as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub choice_titles: Option<BTreeMap<String, String>>,
     /// A relation filter: the resource whose key is the value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,

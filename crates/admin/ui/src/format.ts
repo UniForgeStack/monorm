@@ -19,12 +19,16 @@ export function dateTime(value: string, zone: Zone): string {
   }).format(date);
 }
 
+/** The text of an enum value: its `@label`, else the value as it is. */
+export const choiceTitle = (column: { choice_titles?: Record<string, string> }, value: string): string => column.choice_titles?.[value] ?? value;
+
 /** One cell as text. A `Date` (no time of day) has no zone and shows as the server gave it. */
 export function cell(value: unknown, column: Column, zone: Zone): string {
   if (value === null || value === undefined) return "";
   if (Array.isArray(value)) return value.map((v) => cell(v, { ...column, array: false }, zone)).join(", ");
   if (column.widget === "checkbox") return value ? "Yes" : "No";
   if (column.widget === "datetime" && typeof value === "string") return dateTime(value, zone);
+  if (typeof value === "string" && column.choice_titles) return choiceTitle(column, value);
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);
 }

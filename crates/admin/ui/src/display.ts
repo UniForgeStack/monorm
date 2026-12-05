@@ -8,6 +8,8 @@ export interface DisplayColumn {
   array: boolean;
   /** The value, as text, to a colour name. */
   badge?: Record<string, string>;
+  /** The `@label` of the enum members: the value to its text. */
+  choice_titles?: Record<string, string>;
 }
 
 export type Shown =
@@ -30,7 +32,7 @@ export function shown(value: unknown, column: DisplayColumn, icons: boolean): Sh
   if (column.badge) {
     if (value === null || value === undefined) return null;
     const named = column.badge[keyOf(value)];
-    return { kind: "badge", colour: named !== undefined && COLOURS.has(named) ? (named as BadgeColour) : "grey", text: bool ? (value ? "Yes" : "No") : String(value) };
+    return { kind: "badge", colour: named !== undefined && COLOURS.has(named) ? (named as BadgeColour) : "grey", text: bool ? (value ? "Yes" : "No") : (column.choice_titles?.[String(value)] ?? String(value)) };
   }
   if (!icons || !bool) return null;
   if (value === null || value === undefined) return { kind: "icon", icon: "dash", label: "Empty" };

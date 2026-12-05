@@ -42,6 +42,8 @@ export interface Column {
   array: boolean;
   /** The value, as text, to a badge colour: the list and the detail page show the value as a badge. */
   badge?: Record<string, string>;
+  /** The `@label` of the enum members that have one: the stored value or the member name to its text. A member with no label is absent and shows as it is. */
+  choice_titles?: Record<string, string>;
   choices?: string[];
   /** The value is computed: it has no field of its own. */
   computed?: boolean;
@@ -84,6 +86,8 @@ export interface FieldsetMeta {
 
 /** One filter of the filter bar. A field filter has a `type`; a relation filter has a `target`. */
 export interface Filter {
+  /** The `@label` of the enum members that have one: the stored value or the member name to its text. A member with no label is absent and shows as it is. */
+  choice_titles?: Record<string, string>;
   choices?: string[];
   kind: "enum" | "bool" | "number" | "datetime" | "date" | "uuid" | "text" | "relation";
   name: string;
