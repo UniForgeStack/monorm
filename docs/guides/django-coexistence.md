@@ -31,11 +31,14 @@ A managed model keeps every name and argument.
 
 - A check on one column becomes a `@check(...)` on that field.
   A check on more than one column becomes a `@@check` with no name.
+  A check that names a column that pull leaves out is not written: pull lists it as a gap.
 - A text or int column with a one-column check `col IN (...)` or `col = ANY (ARRAY[...])` becomes an enum.
   The enum has `@@storage(text)` or `@@storage(int)`, and the field has the `@db.*` type of the column.
   The enum name is the model name and the field name in PascalCase (`BlogPostStatus`).
   Member names come from the values; a value that is no valid name gets `@map` (text) or `@value` (int, `V10`, `VMinus1`).
   The enum carries the constraint, so pull writes no separate check for it.
+  A check that names one value (PostgreSQL writes `IN ('a')` as `= 'a'`) and a `char(n)` column give no enum: the check stays a field `@check`.
+  The first `IN` check of a column makes the enum, whatever the order of the other checks.
 - A column that is a key, a foreign key, an array or a generated column stays `String` or `Int`.
 
 Limit: the database has no record of the Django `choices` of a field.

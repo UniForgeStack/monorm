@@ -889,17 +889,22 @@ pub fn pull_claims(db: &DbSchema, gaps: &[String], claimed: &[ClaimedRule], obje
         if unmanaged {
             let names: Vec<&str> = t.columns.iter().map(|c| c.name.as_str()).collect();
             let mut seen = BTreeSet::new();
+            let mut singles: Vec<(&str, &str)> = vec![];
             for ck in &t.checks {
                 if !seen.insert(super::model::normalize_ws(&ck.expr)) {
                     continue;
                 }
                 let columns = pull_checks::columns(&ck.expr, &names);
-                let (true, Some(&column)) = (columns.len() == 1, columns.iter().next()) else {
-                    loose_checks.push(&ck.expr);
-                    continue;
-                };
-                if !derived.contains_key(column) && !field_checks.contains_key(column) {
-                    if let Some((c, values, db_attr)) = check_enum(db, t, &ck.expr, &enums) {
+                match (columns.len(), columns.iter().next()) {
+                    (1, Some(&column)) => singles.push((column, &ck.expr)),
+                    _ => loose_checks.push(&ck.expr),
+                }
+            }
+            // A list check wins its column whatever the order of the checks; another check on that column stays a field check.
+            let mut rest = vec![];
+            for (column, expr) in singles {
+                if !derived.contains_key(column) {
+                    if let Some((c, values, db_attr)) = check_enum(db, t, expr, &enums) {
                         let field = m.field(&c.name);
                         let name = unique_name(format!("{}{}", m.name, pascal(&field)), &mut type_names);
                         let members = enum_block(&name, &values, &mut enum_blocks);
@@ -908,10 +913,13 @@ pub fn pull_claims(db: &DbSchema, gaps: &[String], claimed: &[ClaimedRule], obje
                         continue;
                     }
                 }
+                rest.push((column, expr));
+            }
+            for (column, expr) in rest {
                 match field_checks.contains_key(column) {
-                    true => loose_checks.push(&ck.expr),
+                    true => loose_checks.push(expr),
                     false => {
-                        field_checks.insert(column, &ck.expr);
+                        field_checks.insert(column, expr);
                     }
                 }
             }
@@ -1016,9 +1024,14 @@ pub fn pull_claims(db: &DbSchema, gaps: &[String], claimed: &[ClaimedRule], obje
             }
         }
         if unmanaged {
+            let names: Vec<&str> = t.columns.iter().map(|c| c.name.as_str()).collect();
             let left_out = field_checks.iter().filter(|(c, _)| !m.fields.contains_key(**c)).map(|(_, e)| *e);
             for expr in loose_checks.iter().copied().chain(left_out) {
-                m.attrs.push(format!("@@check(raw({}))", quoted(expr)));
+                if pull_checks::columns(expr, &names).iter().all(|c| m.fields.contains_key(*c)) {
+                    m.attrs.push(format!("@@check(raw({}))", quoted(expr)));
+                } else {
+                    gaps.push(format!("check {} on {} uses a column that is left out", quoted(expr), t.name));
+                }
             }
         }
         for c in t.checks.iter().filter(|_| !unmanaged) {
@@ -1675,7 +1688,7 @@ mod tests {
         let mut post = Table {
             name: "blog_post".into(),
             managed,
-            columns: vec![col("id", if pg { "bigint" } else { "integer" }), col("author_id", if pg { "bigint" } else { "integer" }), col("status", text(true)), col("kind", text(false)), col("rank", if pg { "bigint" } else { "integer" }), col("score", if pg { "integer" } else { "integer" }), col("title", text(true))],
+            columns: vec![col("id", if pg { "bigint" } else { "integer" }), col("author_id", if pg { "bigint" } else { "integer" }), col("status", text(true)), col("kind", text(false)), col("rank", if pg { "bigint" } else { "integer" }), col("score", "integer"), col("title", text(true))],
             ..Default::default()
         };
         post.primary_key = Some(PrimaryKey { name: "blog_post_pkey".into(), columns: vec!["id".into()] });
@@ -1688,7 +1701,7 @@ mod tests {
             on_update: None,
             deferrable: Some(Deferrable::Deferred),
         });
-        post.uniques.push(Unique { name: "blog_post_title_kind_7c1d_uniq".into(), columns: vec!["title".into(), "kind".into()], nulls_not_distinct: false, deferrable: None });
+        post.uniques.push(Unique { name: "blog_post_title_kind_7c1d_uniq".into(), columns: vec!["title".into(), "kind".into()], nulls_not_distinct: true, deferrable: None });
         post.uniques.push(Unique { name: "blog_post_title_0a2b_uniq".into(), columns: vec!["title".into()], nulls_not_distinct: false, deferrable: Some(Deferrable::Deferred) });
         let key = |c: &str| IndexKey { column: Some(c.into()), expr: None, collation: None, opclass: None, desc: false, nulls: None };
         let index = |name: &str, c: &str| Index { name: name.into(), unique: false, method: None, keys: vec![key(c)], include: vec![], where_: None, with: vec![], nulls_not_distinct: false };
@@ -1721,7 +1734,7 @@ mod tests {
         assert!(out.contains("@@index([status], name: \"blog_post_status_other\")"), "{out}");
         assert!(out.contains("@@check(raw(\"(length(kind) < 9)\"))"), "{out}");
         assert!(out.contains("@@check(((title != kind)))"), "{out}");
-        for gone in ["map:", "deferrable", "blog_post_status_check", "_uniq", "name: \"blog_post_kind", "blog_post_pkey", "@label", "@@label"] {
+        for gone in ["map:", "deferrable", "blog_post_status_check", "_uniq", "name: \"blog_post_kind", "blog_post_pkey", "@label", "@@label", "nulls_not_distinct"] {
             assert!(!out.contains(gone), "{gone}\n{out}");
         }
         assert!(crate::dsl::compile_installed_with_overrides(&out, None, &Default::default(), &Default::default()).is_ok(), "{out}");
@@ -1736,11 +1749,43 @@ mod tests {
         assert!(!out.contains("@db."), "{out}");
     }
 
+    fn checked_table(checks: &[&str], extra: &[Column]) -> DbSchema {
+        let mut columns = vec![col("id", "bigint"), col("status", "text")];
+        columns.extend_from_slice(extra);
+        let mut t = Table { name: "item".into(), managed: false, columns, ..Default::default() };
+        t.primary_key = Some(PrimaryKey { name: "item_pkey".into(), columns: vec!["id".into()] });
+        for (i, expr) in checks.iter().enumerate() {
+            t.checks.push(crate::migrate::model::Check { name: format!("c{i}"), expr: (*expr).into() });
+        }
+        DbSchema { tables: vec![t], dialect: Dialect::Postgres, version: 1, ..Default::default() }
+    }
+
+    #[test]
+    fn a_list_check_makes_an_enum_whatever_the_order_of_the_checks() {
+        for checks in [["status <> ''", "status IN ('a', 'b')"], ["status IN ('a', 'b')", "status <> ''"]] {
+            let out = pull(&checked_table(&checks, &[]), &[]).schema;
+            assert!(out.contains("enum ItemStatus {"), "{checks:?}\n{out}");
+            assert!(out.contains("status ItemStatus @db.Text @check((status != \"\"))"), "{checks:?}\n{out}");
+            assert!(!out.contains("@@check"), "{checks:?}\n{out}");
+        }
+    }
+
+    #[test]
+    fn a_check_that_names_a_left_out_column_is_a_gap_and_not_an_attribute() {
+        let db = checked_table(&["tag IS NOT NULL", "(tag IS NULL) OR (status <> '')"], &[col("tag", "tsvector")]);
+        let pulled = pull(&db, &[]);
+        let code: String = pulled.schema.lines().filter(|l| !l.starts_with("//")).collect();
+        assert!(!code.contains("@@check") && !code.contains("tag"), "{}", pulled.schema);
+        assert_eq!(pulled.gaps.iter().filter(|g| g.contains("uses a column that is left out")).count(), 2, "{:?}", pulled.gaps);
+        assert!(crate::dsl::compile_installed_with_overrides(&pulled.schema, None, &Default::default(), &Default::default()).is_ok(), "{}", pulled.schema);
+    }
+
     #[test]
     fn a_managed_model_keeps_its_names_and_checks() {
         let out = pull(&django_db(true, Dialect::Postgres), &[]).schema;
         assert!(out.contains("map: \"blog_post_author_id_9f3a_fk_blog_author_id\")"), "{out}");
         assert!(out.contains("deferrable: deferred"), "{out}");
+        assert!(out.contains("nulls_not_distinct: true"), "{out}");
         assert!(out.contains("@@check(raw(\"(kind <> ''::text)\"), name: \"blog_post_kind_nonempty\")"), "{out}");
         assert!(out.contains("@@index([status], name: \"blog_post_status_5e_like\")"), "{out}");
         assert!(!out.contains("enum BlogPostStatus"), "{out}");
