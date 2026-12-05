@@ -56,9 +56,19 @@ fn scratch(name: &str, source: &str) -> PathBuf {
     file
 }
 
-/// The IR without what a state does not keep: the order of models and enums, and the source place of an attribute.
+/// Remove every display label: the state keeps none, so a lowered IR has none.
+fn without_labels(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Object(o) => { o.remove("label"); o.values_mut().for_each(without_labels); }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(without_labels),
+        _ => {}
+    }
+}
+
+/// The IR without what a state does not keep: the order of models and enums, the display labels, and the source place of an attribute.
 fn comparable(ir: &monorm_core::ir::SchemaIr) -> serde_json::Value {
     let mut v = serde_json::to_value(ir).unwrap();
+    without_labels(&mut v);
     for key in ["models", "enums", "functions", "extensions"] {
         if let Some(list) = v.get_mut(key).and_then(|l| l.as_array_mut()) { list.sort_by_key(|x| x["name"].as_str().unwrap_or("").to_owned()); }
     }
