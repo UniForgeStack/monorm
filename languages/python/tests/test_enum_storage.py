@@ -98,6 +98,9 @@ def test_a_family_mismatch_or_a_value_that_does_not_fit_fails_at_build():
     assert "does not fit @db.SmallInt" in build("l Level @db.SmallInt", "low @value(1)\n  high @value(70000)")
     assert "a char(6) column pads it" in build("t Tier @db.Char(6)")
     assert "write the member `x`, not a string" in build('l Level @check(l == "x")')
+    # TypeScript reads the member as a number, so it must be exact there
+    assert "outside the safe integer range" in build("l Level @db.BigInt", "low @value(1)\n  high @value(9007199254740993)")
+    assert "outside the safe integer range" in build("l Level @db.BigInt", "low @value(-9007199254740993)\n  high @value(10)")
 
 
 async def test_drift_unmanaged_is_clean_for_a_table_that_plain_sql_made(provider, tmp_path):

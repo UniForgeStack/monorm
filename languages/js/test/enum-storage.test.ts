@@ -69,7 +69,7 @@ for (const provider of ["sqlite", "postgresql"]) {
       await db.createTables();
       await Ticket.objects.using(db).insertMany(ROWS);
       const rows = await Ticket.objects.using(db).orderBy("id");
-      assert.deepEqual(rows.map((r: Any) => [r.tier, r.level, r.rank, r.note, r.code]), [["free", 1, 10n, "free", "free"], ["paid", 10, 1n, "paid", "paid"]]);
+      assert.deepEqual(rows.map((r: Any) => [r.tier, r.level, r.rank, r.note, r.code]), [["free", 1, 10, "free", "free"], ["paid", 10, 1, "paid", "paid"]]);
       if (provider === "postgresql") {
         const types = await db.fetch("SELECT column_name, data_type, character_maximum_length FROM information_schema.columns WHERE table_name = 'es_ticket' ORDER BY ordinal_position");
         assert.deepEqual(types.map((r: Any) => [r["column_name"], r["data_type"], r["character_maximum_length"]]), [
@@ -131,4 +131,7 @@ test("a family mismatch or a value that does not fit fails at build", () => {
   assert.match(build("t Tier @db.Char(6)"), /a char\(6\) column pads it/);
   assert.match(build("l Level @db.SmallInt", "low @value(1)\n  high @value(70000)"), /does not fit @db\.SmallInt/);
   assert.match(build('l Level @check(l == "x")'), /write the member `x`, not a string/);
+  // TypeScript reads the member as a number, so it must be exact there
+  assert.match(build("l Level @db.BigInt", "low @value(1)\n  high @value(9007199254740993)"), /outside the safe integer range/);
+  assert.match(build("l Level @db.BigInt", "low @value(-9007199254740993)\n  high @value(10)"), /outside the safe integer range/);
 });

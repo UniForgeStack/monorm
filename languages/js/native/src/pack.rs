@@ -112,6 +112,16 @@ fn cell(out: &mut Vec<u8>, c: Cell<'_>) {
     }
 }
 
+/// An int enum column of any width reads as the enum's number: the build keeps each member in the safe integer range, so a
+/// float carries it exactly, and TypeScript types the field as the numeric enum.
+fn enum_number(c: Cell<'_>, is_enum: bool) -> Cell<'_> {
+    match c {
+        Cell::BigInt(n) if is_enum => Cell::Float(n as f64),
+        Cell::Array(items) if is_enum => Cell::Array(items.into_iter().map(|i| enum_number(i, true)).collect()),
+        c => c,
+    }
+}
+
 /// The cells of `rows`, row after row, in the layout above.
 pub fn pack(rows: &dyn RowSet, types: &[ValueType]) -> DbResult<Vec<u8>> {
     // One tag and an eight-byte scalar payload, rounded up; variable-length cells grow it.
@@ -119,7 +129,7 @@ pub fn pack(rows: &dyn RowSet, types: &[ValueType]) -> DbResult<Vec<u8>> {
     let mut out = Vec::with_capacity(rows.len() * types.len() * ESTIMATED_CELL_BYTES);
     for r in 0..rows.len() {
         for (col, ty) in types.iter().enumerate() {
-            cell(&mut out, rows.cell(r, col, *ty)?);
+            cell(&mut out, enum_number(rows.cell(r, col, *ty)?, ty.enum_idx.is_some()));
         }
     }
     Ok(out)

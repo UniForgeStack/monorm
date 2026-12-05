@@ -534,6 +534,12 @@ fn an_enum_field_db_type_of_the_wrong_family_or_too_small_for_a_value_is_refused
     let huge = big.replace("40000", "3000000000");
     assert!(fails(&format!("{huge}Integer\n}}")).contains("does not fit @db.Integer"));
     ok(&format!("{huge}BigInt\n}}"));
+    // TypeScript reads the member as a number: it must be exact there
+    ok(&format!("{}BigInt\n}}", big.replace("40000", "9007199254740991")));
+    ok(&format!("{}BigInt\n}}", big.replace("40000", "-9007199254740991")));
+    for out_of_range in ["9007199254740993", "-9007199254740993"] {
+        assert!(fails(&format!("{}BigInt\n}}", big.replace("40000", out_of_range))).contains("outside the safe integer range"), "{out_of_range}");
+    }
 }
 
 #[test]

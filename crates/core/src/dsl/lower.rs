@@ -1100,6 +1100,10 @@ fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pending
                         (n, "Integer") if !n.as_i64().is_some_and(|n| i32::try_from(n).is_ok()) => {
                             return err(a.pos, format!("{what}: the value {n} of {name} does not fit @db.Integer"));
                         }
+                        // TypeScript reads the member as a number, so it must be exact there
+                        (n, "BigInt") if !n.as_i64().is_some_and(|n| n.unsigned_abs() < 1u64 << 53) => {
+                            return err(a.pos, format!("{what}: the value {n} of {name} is outside the safe integer range (±2^53 - 1) that a TypeScript number holds exactly"));
+                        }
                         _ => {}
                     }
                 }
