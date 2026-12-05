@@ -160,6 +160,7 @@ model LbBook {
   author LbWriter @relation(fields: [author_id], references: [id]) @label("Written by")
   tenant_id Int
   cover Json? @storage.file(storage: "covers")
+  back_cover Json? @storage.file(storage: "covers") @label("Rear")
   @@scope.by(tenant: tenant_id)
 }
 `;
@@ -194,8 +195,10 @@ test("nested, relation, app and extension labels reach the admin", async () => {
       assert.equal(writer.inlines[0].label, override ? "Works" : "Published books");
       const bookFields = titles(book.fields);
       assert.equal(bookFields["author_id"], override ? "Writer" : "Written by");
-      assert.equal(bookFields["tenant_id"], "Scope (tenant)");
-      assert.equal(bookFields["cover"], "File");
+      // A field the user declares keeps its own name; an extension names only the fields it adds.
+      assert.equal(bookFields["tenant_id"], "Tenant id");
+      assert.equal(bookFields["cover"], "Cover");
+      assert.equal(bookFields["back_cover"], "Rear");
       assert.equal(r["LbWriterEvent"].title, "Writer history");
     }
   } finally {

@@ -376,7 +376,7 @@ A foreign-key column uses the relation's `@label` when supplied. Otherwise the c
 
 A nested field such as `address.city` displays as “Address › City” when both labels are set. The nested field's label comes from the model field's `@label` or its type's `@@label` by default. A subfield with a missing label keeps its usual title.
 
-`title` in an entry file's `app settings` gives the app a sidebar group for resources that have no explicit group. The group key is the app label. A generated history model uses the tracked model's label followed by “ history”. Extension fields may supply default titles, which a resource can override with `labels`.
+`title` in an entry file's `app settings` gives the app a sidebar group for resources that have no explicit group. The group key is the app label. A generated history model uses the tracked model's label followed by “ history”. A field that an extension adds (soft delete, timestamps, locking, a generic relation) has a default title, which a resource can override with `labels`. A field that you declare keeps its own name or `@label`, even when an extension uses it.
 A column of a related model (`author.name`) has the readable path as its title; it shows the help text of its field.
 SQLite refuses `@comment`; `@label` works on every database.
 

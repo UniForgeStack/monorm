@@ -155,6 +155,7 @@ model LbBook {
   author LbWriter @relation(fields: [author_id], references: [id]) @label("Written by")
   tenant_id Int
   cover Json? @storage.file(storage: "covers")
+  back_cover Json? @storage.file(storage: "covers") @label("Rear")
   @@scope.by(tenant: tenant_id)
 }
 """
@@ -189,8 +190,10 @@ async def test_nested_relation_app_and_extension_labels_reach_the_admin():
             assert writer["inlines"][0]["label"] == ("Works" if override else "Published books")
             book_fields = {c["label"]: c["title"] for c in book["fields"]}
             assert book_fields["author_id"] == ("Writer" if override else "Written by")
-            assert book_fields["tenant_id"] == "Scope (tenant)"
-            assert book_fields["cover"] == "File"
+            # A field the user declares keeps its own name; an extension names only the fields it adds.
+            assert book_fields["tenant_id"] == "Tenant id"
+            assert book_fields["cover"] == "Cover"
+            assert book_fields["back_cover"] == "Rear"
             assert r["LbWriterEvent"]["title"] == "Writer history"
     finally:
         await db.close()
