@@ -20,6 +20,7 @@ pub mod online;
 pub mod ops;
 pub mod pg;
 pub mod pull;
+mod pull_checks;
 mod reconcile;
 pub mod render;
 pub mod sqlite;

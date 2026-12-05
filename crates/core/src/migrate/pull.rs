@@ -8,7 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
-use super::model::{object_name, DbSchema, ForeignKey, Function, Index, IndexKey, Table, Unique};
+use super::model::{expression_tag, object_name, Column, DbSchema, ForeignKey, Function, Index, IndexKey, Table, Unique};
+use super::pull_checks::{self, Value};
 use crate::dialect::Dialect;
 use crate::ir::{Deferrable, ForEach, Nulls, OnDelete, TriggerEvent, TriggerTiming};
 
@@ -475,6 +476,77 @@ fn field_type(ty: &str, dialect: Dialect, enums: &HashMap<String, String>) -> Op
     Some((t.into(), attr, array))
 }
 
+/// Tests that a value of a check list fits the column.
+type Fits = Box<dyn Fn(&Value) -> bool>;
+
+/// The enum that a check on an unmanaged table implies: the column that the check limits to a list of
+/// values, the values, and the `@db.*` attribute that keeps the column type. `None` when the check is
+/// another shape or the column cannot be an enum field.
+fn check_enum<'a>(db: &DbSchema, t: &'a Table, expr: &str, enums: &HashMap<String, String>) -> Option<(&'a Column, Vec<Value>, Option<String>)> {
+    let names: Vec<&str> = t.columns.iter().map(|c| c.name.as_str()).collect();
+    let (name, values) = pull_checks::value_list(expr, &names)?;
+    let c = t.column(name)?;
+    let in_key = t.primary_key.as_ref().is_some_and(|p| p.columns.contains(&c.name));
+    let in_link = t.foreign_keys.iter().any(|f| f.columns.contains(&c.name))
+        || db.tables.iter().any(|o| o.foreign_keys.iter().any(|f| f.ref_table == t.name && f.ref_columns.contains(&c.name)));
+    if in_key || in_link || c.generated.is_some() || c.identity {
+        return None;
+    }
+    let (ty, attr, array) = field_type(&c.ty, db.dialect, enums)?;
+    if array {
+        return None;
+    }
+    let sqlite = db.dialect == Dialect::Sqlite;
+    let attr = attr.as_deref();
+    let (db_attr, fits): (Option<String>, Fits) = match (&values[0], ty.as_str()) {
+        (Value::Text(_), "String") => {
+            let (db_attr, limit) = match attr {
+                _ if sqlite => (None, None),
+                None => (Some("@db.VarChar".to_owned()), None),
+                Some("@db.Text") => (Some("@db.Text".to_owned()), None),
+                Some(a) if a.starts_with("@db.VarChar(") => (Some(a.to_owned()), a.trim_start_matches("@db.VarChar(").trim_end_matches(')').parse::<usize>().ok()),
+                _ => return None,
+            };
+            (db_attr, Box::new(move |v| matches!(v, Value::Text(s) if !s.is_empty() && limit.is_none_or(|n| s.chars().count() <= n))))
+        }
+        (Value::Int(_), "Int" | "BigInt") => {
+            let (db_attr, low, high): (Option<&str>, i64, i64) = match (attr, ty.as_str()) {
+                _ if sqlite => (None, i32::MIN.into(), i32::MAX.into()),
+                (_, "BigInt") => (Some("@db.BigInt"), -((1 << 53) - 1), (1 << 53) - 1),
+                (None, _) => (Some("@db.Integer"), i32::MIN.into(), i32::MAX.into()),
+                (Some("@db.SmallInt"), _) => (Some("@db.SmallInt"), i16::MIN.into(), i16::MAX.into()),
+                _ => return None,
+            };
+            (db_attr.map(str::to_owned), Box::new(move |v| matches!(v, Value::Int(n) if (low..=high).contains(n))))
+        }
+        _ => return None,
+    };
+    values.iter().all(fits).then_some((c, values, db_attr))
+}
+
+/// Writes the enum block of a check list into `blocks`, and returns its members and their values.
+fn enum_block(name: &str, values: &[Value], blocks: &mut Vec<String>) -> Vec<(String, String)> {
+    let mut used = BTreeSet::new();
+    let (mut lines, mut members) = (vec![], vec![]);
+    for v in values {
+        match v {
+            Value::Text(s) => {
+                let member = unique_name(identifier(s), &mut used);
+                lines.push(if member == *s { format!("  {member}") } else { format!("  {member} @map({})", quoted(s)) });
+                members.push((member, s.clone()));
+            }
+            Value::Int(n) => {
+                let member = unique_name(format!("V{}{}", if *n < 0 { "Minus" } else { "" }, n.unsigned_abs()), &mut used);
+                lines.push(format!("  {member} @value({n})"));
+                members.push((member, n.to_string()));
+            }
+        }
+    }
+    lines.push(format!("  @@storage({})", if matches!(values[0], Value::Text(_)) { "text" } else { "int" }));
+    blocks.push(format!("enum {name} {{\n{}\n}}", lines.join("\n")));
+    members
+}
+
 /// A quoted SQL literal at the start of `s`: its value and the text after it.
 fn sql_string(s: &str) -> Option<(String, &str)> {
     let rest = s.strip_prefix('\'')?;
@@ -531,6 +603,12 @@ fn default_attr(default: &str, kind: &FieldKind<'_>) -> String {
         return match kind.ty {
             "String" | "DateTime" | "Json" => format!("@default({})", quoted(&value)),
             _ if numeric && is_number(&value) => format!("@default({value})"),
+            _ => raw(),
+        };
+    }
+    if let Some(values) = kind.enum_values {
+        return match values.iter().find(|(_, v)| v == d) {
+            Some((member, _)) if is_number(d) => format!("@default({member})"),
             _ => raw(),
         };
     }
@@ -767,7 +845,7 @@ pub fn pull_claims(db: &DbSchema, gaps: &[String], claimed: &[ClaimedRule], obje
             continue;
         }
         let expected_pk = object_name(&[&t.name, "pkey"]);
-        if pk.columns.len() == 1 && pk.name != expected_pk {
+        if t.managed && pk.columns.len() == 1 && pk.name != expected_pk {
             gaps.push(format!("primary key {} of {} is named {expected_pk} by the schema", pk.name, t.name));
         }
         let name = unique_name(pascal(&t.name), &mut type_names);
@@ -798,10 +876,46 @@ pub fn pull_claims(db: &DbSchema, gaps: &[String], claimed: &[ClaimedRule], obje
         let single_uniques: BTreeSet<&str> = t
             .uniques
             .iter()
-            .filter(|u| shorthand_unique(t, u))
+            .filter(|u| shorthand_unique(t, u, !t.managed))
             .map(|u| u.columns[0].as_str())
             .collect();
         let claim = claimed.iter().find(|c| c.table == t.name);
+        // An unmanaged model has no DDL: it keeps no constraint or index name, and a check
+        // goes on its column, or becomes an enum when it limits the column to a list of values.
+        let unmanaged = !t.managed;
+        let mut derived: HashMap<&str, (String, Option<String>)> = HashMap::new();
+        let mut field_checks: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut loose_checks: Vec<&str> = vec![];
+        if unmanaged {
+            let names: Vec<&str> = t.columns.iter().map(|c| c.name.as_str()).collect();
+            let mut seen = BTreeSet::new();
+            for ck in &t.checks {
+                if !seen.insert(super::model::normalize_ws(&ck.expr)) {
+                    continue;
+                }
+                let columns = pull_checks::columns(&ck.expr, &names);
+                let (true, Some(&column)) = (columns.len() == 1, columns.iter().next()) else {
+                    loose_checks.push(&ck.expr);
+                    continue;
+                };
+                if !derived.contains_key(column) && !field_checks.contains_key(column) {
+                    if let Some((c, values, db_attr)) = check_enum(db, t, &ck.expr, &enums) {
+                        let field = m.field(&c.name);
+                        let name = unique_name(format!("{}{}", m.name, pascal(&field)), &mut type_names);
+                        let members = enum_block(&name, &values, &mut enum_blocks);
+                        enum_values.insert(name.clone(), members);
+                        derived.insert(column, (name, db_attr));
+                        continue;
+                    }
+                }
+                match field_checks.contains_key(column) {
+                    true => loose_checks.push(&ck.expr),
+                    false => {
+                        field_checks.insert(column, &ck.expr);
+                    }
+                }
+            }
+        }
         for c in &t.columns {
             if let Some(claim) = claim.filter(|claim| claim.column == c.name) {
                 // the attribute adds this field
@@ -813,11 +927,15 @@ pub fn pull_claims(db: &DbSchema, gaps: &[String], claimed: &[ClaimedRule], obje
             }
             let field = m.field(&c.name);
             gaps.extend(interval_note(&c.ty, dialect, &t.name, &c.name));
-            let Some((ty, db_attr, array)) = field_type(&c.ty, dialect, &enums) else {
+            let Some((mut ty, mut db_attr, array)) = field_type(&c.ty, dialect, &enums) else {
                 gaps.push(format!("column {}.{} has type {}, which the schema can't declare; it is left out", t.name, c.name, c.ty));
                 m.fields.remove(&c.name);
                 continue;
             };
+            if let Some((name, attr)) = derived.get(c.name.as_str()) {
+                ty = name.clone();
+                db_attr = attr.clone();
+            }
             let mut line = format!("{field} {ty}{}{}", if array { "[]" } else { "" }, if c.nullable { "?" } else { "" });
             let mut attrs = vec![];
             if c.name == pk {
@@ -843,6 +961,9 @@ pub fn pull_claims(db: &DbSchema, gaps: &[String], claimed: &[ClaimedRule], obje
                 attrs.push(format!("@map({})", quoted(&c.name)));
             }
             attrs.extend(db_attr);
+            if let Some(expr) = field_checks.get(c.name.as_str()).filter(|_| m.fields.contains_key(&c.name)) {
+                attrs.push(format!("@check(raw({}))", quoted(expr)));
+            }
             if let Some(cm) = &c.comment {
                 attrs.push(format!("@comment({})", quoted(cm)));
             }
@@ -855,35 +976,52 @@ pub fn pull_claims(db: &DbSchema, gaps: &[String], claimed: &[ClaimedRule], obje
         let keep = |cols: &[String], m: &ModelOut<'_>| cols.iter().all(|c| m.fields.contains_key(c));
         if let Some(pk) = t.primary_key.as_ref().filter(|p| p.columns.len() > 1) {
             let mut args = vec![m.fields_list(&pk.columns)];
-            if pk.name != object_name(&[&t.name, "pkey"]) {
+            if !unmanaged && pk.name != object_name(&[&t.name, "pkey"]) {
                 args.push(format!("map: {}", quoted(&pk.name)));
             }
             m.attrs.push(format!("@@id({})", args.join(", ")));
         }
 
+        let mut taken = BTreeSet::new();
         for u in &t.uniques {
-            if shorthand_unique(t, u) {
+            if shorthand_unique(t, u, unmanaged) {
                 continue;
             }
             if !keep(&u.columns, m) {
                 gaps.push(format!("unique {}.{} uses a column that is left out", t.name, u.name));
                 continue;
             }
-            let mut args = vec![m.fields_list(&u.columns), format!("map: {}", quoted(&u.name))];
-            if u.nulls_not_distinct {
-                args.push("nulls_not_distinct: true".into());
+            let mut args = vec![m.fields_list(&u.columns)];
+            if unmanaged {
+                let mut parts = vec![t.name.as_str()];
+                parts.extend(u.columns.iter().map(String::as_str));
+                parts.push("key");
+                if !taken.insert(object_name(&parts)) {
+                    args.push(format!("map: {}", quoted(&u.name)));
+                }
+            } else {
+                args.push(format!("map: {}", quoted(&u.name)));
+                if u.nulls_not_distinct {
+                    args.push("nulls_not_distinct: true".into());
+                }
+                args.extend(deferrable(u.deferrable).map(str::to_owned));
             }
-            args.extend(deferrable(u.deferrable).map(str::to_owned));
             m.attrs.push(format!("@@unique({})", args.join(", ")));
         }
         for ix in &t.indexes {
-            if let Some(line) = index_attr(m, ix, &single_uniques) {
+            if let Some(line) = index_attr(m, ix, &single_uniques, &mut taken) {
                 m.attrs.push(line);
             } else {
                 gaps.push(format!("index {} uses a column that is left out", ix.name));
             }
         }
-        for c in &t.checks {
+        if unmanaged {
+            let left_out = field_checks.iter().filter(|(c, _)| !m.fields.contains_key(**c)).map(|(_, e)| *e);
+            for expr in loose_checks.iter().copied().chain(left_out) {
+                m.attrs.push(format!("@@check(raw({}))", quoted(expr)));
+            }
+        }
+        for c in t.checks.iter().filter(|_| !unmanaged) {
             m.attrs.push(format!("@@check(raw({}), name: {})", quoted(&c.expr), quoted(&c.name)));
         }
         for x in &t.exclusions {
@@ -952,11 +1090,14 @@ pub fn pull_claims(db: &DbSchema, gaps: &[String], claimed: &[ClaimedRule], obje
         if let Some(a) = fk.on_update {
             args.push(format!("onUpdate: {}", action(a)));
         }
-        args.extend(deferrable(fk.deferrable).map(str::to_owned));
+        let unmanaged = !models[ci].table.managed;
+        if !unmanaged {
+            args.extend(deferrable(fk.deferrable).map(str::to_owned));
+        }
         let mut default_name = vec![models[ci].table.name.as_str()];
         default_name.extend(fk.columns.iter().map(String::as_str));
         default_name.push("fkey");
-        if fk.name != object_name(&default_name) {
+        if !unmanaged && fk.name != object_name(&default_name) {
             args.push(format!("map: {}", quoted(&fk.name)));
         }
         models[ci].lines.push(format!("{rel_field} {parent_name}{} @relation({})", if nullable { "?" } else { "" }, args.join(", ")));
@@ -1095,7 +1236,7 @@ pub fn pull_claims(db: &DbSchema, gaps: &[String], claimed: &[ClaimedRule], obje
             m.attrs.push(format!("@@depends_on([{}])", reads.join(", ")));
         }
         for ix in &v.indexes {
-            match index_attr(&m, ix, &BTreeSet::new()) {
+            match index_attr(&m, ix, &BTreeSet::new(), &mut BTreeSet::new()) {
                 Some(line) => m.attrs.push(line),
                 None => gaps.push(format!("index {} uses a column that is left out", ix.name)),
             }
@@ -1204,29 +1345,42 @@ fn writable(f: &Function) -> bool {
 }
 
 /// Whether `u` is written as `@unique` on its field: the one the schema would make.
-fn shorthand_unique(t: &Table, u: &Unique) -> bool {
-    t.partition_of.is_none() && u.columns.len() == 1 && u.name == object_name(&[&t.name, &u.columns[0], "key"]) && !u.nulls_not_distinct && u.deferrable.is_none()
+/// An unmanaged model keeps no name or flag of a constraint, so any single-column unique is one.
+fn shorthand_unique(t: &Table, u: &Unique, unmanaged: bool) -> bool {
+    t.partition_of.is_none()
+        && u.columns.len() == 1
+        && (unmanaged || u.name == object_name(&[&t.name, &u.columns[0], "key"]) && !u.nulls_not_distinct && u.deferrable.is_none())
 }
 
 /// `@@index(...)` for an index, or `None` when it uses a column that is left out.
 /// `unique` are the `@unique` columns: the schema drops a plain index on one of them.
-fn index_attr(m: &ModelOut<'_>, ix: &Index, unique: &BTreeSet<&str>) -> Option<String> {
+/// `taken` holds the default names of the indexes and uniques of the model that an unmanaged model wrote without a name.
+fn index_attr(m: &ModelOut<'_>, ix: &Index, unique: &BTreeSet<&str>, taken: &mut BTreeSet<String>) -> Option<String> {
     if ix.keys.iter().any(|k| k.column.as_ref().is_some_and(|c| !m.fields.contains_key(c))) || ix.include.iter().any(|c| !m.fields.contains_key(c)) {
         return None;
     }
     let keys: Vec<String> = ix.keys.iter().map(|k| m.key(k, None)).collect();
+    let unmanaged = !m.table.managed;
+    let default_name = {
+        let tags: Vec<String> = ix.keys.iter().map(|k| k.column.clone().unwrap_or_else(|| expression_tag(k.expr.as_deref().unwrap_or("")))).collect();
+        object_name(&[&m.table.name, &tags.join("_"), "idx"])
+    };
+    let named = if unmanaged { !taken.insert(default_name.clone()) } else { true };
     let plain = ix.keys.len() == 1
         && !ix.unique
         && ix.method.is_none()
         && ix.include.is_empty()
         && ix.where_.is_none()
         && ix.with.is_empty()
-        && ix.keys[0].column.as_ref().is_some_and(|c| ix.name == object_name(&[&m.table.name, c, "idx"]) && !unique.contains(c.as_str()))
+        && ix.keys[0].column.as_ref().is_some_and(|c| unmanaged && !named || ix.name == default_name && !unique.contains(c.as_str()))
         && ix.keys[0] == IndexKey { column: ix.keys[0].column.clone(), expr: None, collation: None, opclass: None, desc: false, nulls: None };
     if plain {
         return Some(format!("@@index([{}])", keys.join(", ")));
     }
-    let mut args = vec![format!("[{}]", keys.join(", ")), format!("name: {}", quoted(&ix.name))];
+    let mut args = vec![format!("[{}]", keys.join(", "))];
+    if named {
+        args.push(format!("name: {}", quoted(&ix.name)));
+    }
     if ix.unique {
         args.push("unique: true".into());
     }
@@ -1236,7 +1390,7 @@ fn index_attr(m: &ModelOut<'_>, ix: &Index, unique: &BTreeSet<&str>) -> Option<S
     if !ix.include.is_empty() {
         args.push(format!("include: {}", m.fields_list(&ix.include)));
     }
-    if ix.nulls_not_distinct {
+    if ix.nulls_not_distinct && !unmanaged {
         args.push("nulls_not_distinct: true".into());
     }
     if !ix.with.is_empty() {
@@ -1510,6 +1664,86 @@ mod tests {
         assert!(out.contains("author Users @relation(fields: [author_id], references: [id], onDelete: Cascade, deferrable: deferred, map: \"blog_post_author_id_fk\")"), "{out}");
         assert!(out.contains("blog_post_set BlogPost[]"), "{out}");
         assert!(out.contains("id BigInt @id @default(autoincrement())"), "{out}");
+    }
+
+    /// A Django-made pair of tables: non-default constraint and index names, a check per column.
+    fn django_db(managed: bool, dialect: Dialect) -> DbSchema {
+        let pg = dialect == Dialect::Postgres;
+        let text = |len: bool| if !pg { "TEXT" } else if len { "character varying(20)" } else { "text" };
+        let mut author = Table { name: "blog_author".into(), managed, columns: vec![col("id", if pg { "bigint" } else { "integer" })], ..Default::default() };
+        author.primary_key = Some(PrimaryKey { name: "blog_author_pkey".into(), columns: vec!["id".into()] });
+        let mut post = Table {
+            name: "blog_post".into(),
+            managed,
+            columns: vec![col("id", if pg { "bigint" } else { "integer" }), col("author_id", if pg { "bigint" } else { "integer" }), col("status", text(true)), col("kind", text(false)), col("rank", if pg { "bigint" } else { "integer" }), col("score", if pg { "integer" } else { "integer" }), col("title", text(true))],
+            ..Default::default()
+        };
+        post.primary_key = Some(PrimaryKey { name: "blog_post_pkey".into(), columns: vec!["id".into()] });
+        post.foreign_keys.push(ForeignKey {
+            name: "blog_post_author_id_9f3a_fk_blog_author_id".into(),
+            columns: vec!["author_id".into()],
+            ref_table: "blog_author".into(),
+            ref_columns: vec!["id".into()],
+            on_delete: None,
+            on_update: None,
+            deferrable: Some(Deferrable::Deferred),
+        });
+        post.uniques.push(Unique { name: "blog_post_title_kind_7c1d_uniq".into(), columns: vec!["title".into(), "kind".into()], nulls_not_distinct: false, deferrable: None });
+        post.uniques.push(Unique { name: "blog_post_title_0a2b_uniq".into(), columns: vec!["title".into()], nulls_not_distinct: false, deferrable: Some(Deferrable::Deferred) });
+        let key = |c: &str| IndexKey { column: Some(c.into()), expr: None, collation: None, opclass: None, desc: false, nulls: None };
+        let index = |name: &str, c: &str| Index { name: name.into(), unique: false, method: None, keys: vec![key(c)], include: vec![], where_: None, with: vec![], nulls_not_distinct: false };
+        post.indexes.push(index("blog_post_status_5e_like", "status"));
+        post.indexes.push(index("blog_post_status_other", "status"));
+        let (status, kind) = if pg {
+            ("((status)::text = ANY ((ARRAY['draft'::character varying, 'in review'::character varying])::text[]))", "(kind <> ''::text)")
+        } else {
+            ("\"status\" IN ('draft', 'in review')", "kind <> ''")
+        };
+        for (name, expr) in [("blog_post_status_check", status), ("blog_post_kind_nonempty", kind), ("blog_post_kind_short", "(length(kind) < 9)"), ("blog_post_rank_in", if pg { "(rank = ANY (ARRAY[(1)::bigint, (10)::bigint, (-1)::bigint]))" } else { "rank IN (1, 10, -1)" }), ("blog_post_score_range", "((score >= 0) AND (score <= 5))"), ("blog_post_both", "(title <> kind)")] {
+            post.checks.push(crate::migrate::model::Check { name: name.into(), expr: expr.into() });
+        }
+        DbSchema { tables: vec![post, author], dialect, version: 1, ..Default::default() }
+    }
+
+    #[test]
+    fn an_unmanaged_model_keeps_no_ddl_only_argument_and_turns_checks_into_enums() {
+        let out = pull(&django_db(false, Dialect::Postgres), &[]).schema;
+        assert!(out.contains("author BlogAuthor @relation(fields: [author_id], references: [id])"), "{out}");
+        assert!(out.contains("enum BlogPostStatus {\n  draft\n  in_review @map(\"in review\")\n  @@storage(text)\n}"), "{out}");
+        assert!(out.contains("enum BlogPostRank {\n  V1 @value(1)\n  V10 @value(10)\n  VMinus1 @value(-1)\n  @@storage(int)\n}"), "{out}");
+        assert!(out.contains("status BlogPostStatus @db.VarChar(20)"), "{out}");
+        assert!(out.contains("rank BlogPostRank @db.BigInt"), "{out}");
+        assert!(out.contains("kind String @db.Text @check(raw(\"(kind <> ''::text)\"))"), "{out}");
+        assert!(out.contains("score Int @check(((((score >= 0)) & ((score <= 5)))))"), "{out}");
+        assert!(out.contains("title String @unique @db.VarChar(20)"), "{out}");
+        assert!(out.contains("@@unique([title, kind])\n"), "{out}");
+        assert!(out.contains("@@index([status])\n"), "{out}");
+        assert!(out.contains("@@index([status], name: \"blog_post_status_other\")"), "{out}");
+        assert!(out.contains("@@check(raw(\"(length(kind) < 9)\"))"), "{out}");
+        assert!(out.contains("@@check(((title != kind)))"), "{out}");
+        for gone in ["map:", "deferrable", "blog_post_status_check", "_uniq", "name: \"blog_post_kind", "blog_post_pkey"] {
+            assert!(!out.contains(gone), "{gone}\n{out}");
+        }
+        assert!(crate::dsl::compile_installed_with_overrides(&out, None, &Default::default(), &Default::default()).is_ok(), "{out}");
+    }
+
+    #[test]
+    fn an_unmanaged_sqlite_model_reads_its_checks_the_same_way() {
+        let out = pull(&django_db(false, Dialect::Sqlite), &[]).schema;
+        assert!(out.contains("status BlogPostStatus\n") || out.contains("status BlogPostStatus "), "{out}");
+        assert!(out.contains("enum BlogPostRank {"), "{out}");
+        assert!(out.contains("@@storage(int)"), "{out}");
+        assert!(!out.contains("@db."), "{out}");
+    }
+
+    #[test]
+    fn a_managed_model_keeps_its_names_and_checks() {
+        let out = pull(&django_db(true, Dialect::Postgres), &[]).schema;
+        assert!(out.contains("map: \"blog_post_author_id_9f3a_fk_blog_author_id\")"), "{out}");
+        assert!(out.contains("deferrable: deferred"), "{out}");
+        assert!(out.contains("@@check(raw(\"(kind <> ''::text)\"), name: \"blog_post_kind_nonempty\")"), "{out}");
+        assert!(out.contains("@@index([status], name: \"blog_post_status_5e_like\")"), "{out}");
+        assert!(!out.contains("enum BlogPostStatus"), "{out}");
     }
 
     #[test]
