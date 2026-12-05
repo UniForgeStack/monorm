@@ -14,6 +14,8 @@ const SETTINGS = '[database]\nprovider = "sqlite"\n[apps]\nmain = "schema.prisma
 const POST = "model Post {\n  id Int @id\n}\n";
 const AUTH = 'app settings {\n  label = "acme"\n}\nmodel User {\n  id Int @id\n}\n';
 const BILLING = 'app settings {\n  label = "billing"\n}\nmodel Invoice {\n  id Int @id\n}\n';
+const COMMON = 'app settings {\n  label = "common"\n}\nmodel Timestamped {\n  created_at DateTime @default(now())\n  @@inherit.abstract\n}\n';
+const CHILD_POST = 'model Post {\n  id Int @id\n  @@inherit.extends("common.Timestamped")\n}\n';
 
 function write(file: string, text: string): string {
   mkdirSync(dirname(file), { recursive: true });
@@ -87,6 +89,15 @@ test("the command line resolves apps before it runs a command", (t) => {
   const ok = run();
   assert.equal(ok.code, 0, ok.err);
   assert.match(ok.out, /\(3 models\)/);
+});
+
+test("a project app extends an abstract base of an installed app", (t) => {
+  const dir = project(t, '[database]\nprovider = "sqlite"\n[apps]\nmain = "schema.prisma"\ncommon = "app:monorm-common"\n');
+  write(join(dir, "schema.prisma"), CHILD_POST);
+  pkg(join(dir, "node_modules"), "monorm-common", COMMON);
+  const models = load(join(dir, "monorm.toml"), { registry: new Registry() });
+  assert.deepEqual(Object.keys(models), ["main.Post"]);
+  assert.deepEqual([...models["main.Post"]!._meta.fields.keys()].sort(), ["createdAt", "id"]);
 });
 
 // TypeScript names the app `auth`; the Python package names it `monorm-auth`.

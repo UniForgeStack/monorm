@@ -123,6 +123,39 @@ app settings {
 - The package ships its migrations folder. The project applies it unchanged, on any database.
   `makemigrations` warns before it writes a file into a package folder.
 
+## A shared base in an installed app
+
+An installed app can hold only abstract models.
+A project app extends one of them with the identity `label.Name`:
+
+```prisma
+// monorm_common/schema.prisma, the package that holds the app
+app settings {
+  label = "common"
+}
+model Timestamped {
+  created_at DateTime @default(now())
+  @@inherit.abstract
+}
+```
+
+```toml
+[apps]
+main = "schema.prisma"
+common = "app:monorm-common"     # on Node write "app:<npm package>"
+```
+
+```prisma
+// schema.prisma, app main
+model Post {
+  id Int @id
+  @@inherit.extends("common.Timestamped")
+}
+```
+
+`Post` gets `created_at`; the app `common` has no table and no migration.
+See [the inherit extension](../extensions/inherit.md#a-base-in-another-app).
+
 ## Move an app to another project
 
 1. Copy the app folder (entry file, part files, migrations folder), or install its package.

@@ -18,6 +18,8 @@ SETTINGS = '[database]\nprovider = "sqlite"\n[apps]\nmain = "schema.prisma"\nfix
 POST = "model Post {\n  id Int @id\n}\n"
 AUTH = 'app settings {\n  label = "fixtureauth"\n}\nmodel User {\n  id Int @id\n  @@query_set("UserQueries")\n}\n'
 BILLING = 'app settings {\n  label = "billing"\n}\nmodel Invoice {\n  id Int @id\n}\n'
+COMMON = 'app settings {\n  label = "common"\n}\nmodel Timestamped {\n  created_at DateTime @default(now())\n  @@inherit.abstract\n}\n'
+CHILD_POST = 'model Post {\n  id Int @id\n  @@inherit.extends("common.Timestamped")\n}\n'
 
 
 def install(site: Path, dist: str, schema: str | None, entry: str | None, *, package: str | None = None) -> Path:
@@ -90,6 +92,15 @@ def test_the_command_line_resolves_apps_before_it_runs_a_command(site: Path, tmp
     (site / "monorm_billing-0.1.dist-info" / "entry_points.txt").write_text("[monorm.apps]\nmonorm-billing = monorm_billing:schema.prisma\n")
     assert main(["check"]) == 0
     assert "(3 models)" in capfd.readouterr().out
+
+
+def test_a_project_app_extends_an_abstract_base_of_an_installed_app(site: Path, tmp_path: Path) -> None:
+    install(site, "monorm-common", COMMON, "monorm_common:schema.prisma")
+    settings = project(tmp_path, '[database]\nprovider = "sqlite"\n[apps]\nmain = "schema.prisma"\ncommon = "app:monorm-common"\n')
+    (tmp_path / "schema.prisma").write_text(CHILD_POST)
+    models = monorm.load(settings, registry=Registry())
+    assert sorted(models) == ["main.Post"]
+    assert sorted(models["main.Post"]._meta.fields) == ["created_at", "id"]
 
 
 # Python names the app like its distribution: `monorm-auth`; the TypeScript package names it `auth`.

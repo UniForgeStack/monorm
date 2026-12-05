@@ -56,6 +56,25 @@ model MyUser {
   A primary key on another field is an error.
   Redeclare the primary key field of the base (`id`) instead.
 
+### A base in another app
+
+In a project with apps, `@@inherit.extends` takes the identity `label.Name` of a base in another app.
+A plain name finds a base of the own app first, as every model name does.
+
+```prisma
+// apps/shop/shop.prisma
+model Order {
+  id Int @id
+  @@inherit.extends("common.Timestamped")
+}
+```
+
+An app never imports a file of another app, so one part file belongs to one app.
+A file that two apps import fails with "a file belongs to one app, and this one belongs to app `a` and to app `b` ...".
+A base that several apps share lives in its own app (`common` here), and the other apps name it with `label.Name`.
+The abstract base adds no table to `common`.
+A Python package can ship that app: see [Installed apps](../guides/apps.md#a-shared-base-in-an-installed-app).
+
 ### A many-to-many relation
 
 `through: "{model}Team"` on a list relation of an abstract model makes the relation many-to-many.
