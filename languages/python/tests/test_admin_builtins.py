@@ -30,7 +30,7 @@ async def world(request, tmp_path):
     await models["auth.User"].objects.using(db).insert_many([{"username": "ann", "email": "ann@example.com", "password": make_password("pw")}])
     await models["auth.Role"].objects.using(db).insert_many([{"name": "editor"}])
     site = admin.Admin(registry)
-    site.register(models["auth.User"])
+    site.register(models["auth.User"], {"field_roles": {"password": "password"}})
     await site.sync_permissions(db)
     # A permission that no admin option names must not reach the role form.
     await models["auth.Permission"].objects.using(db).insert_many([{"label": "other", "codename": "x", "name": "Can x"}])
@@ -110,3 +110,21 @@ async def test_a_request_that_searches_sorts_or_filters_by_the_password_hash_nev
     exported = await client.get(f"{API}/export/auth.User")
     assert exported.status == 200, exported.text
     assert "ann" in exported.text and "password" not in exported.text.replace("set_password", "") and hash_text not in exported.text
+
+
+async def test_a_user_page_without_the_password_mark_shows_the_hash_and_a_secret_role_shows_a_star(world):
+    _, db, models = world
+    user = await models["auth.User"].objects.using(db).filter(models["auth.User"].username == "ann").first()
+    plain = admin.Admin(world[0]._registry)
+    plain.register(models["auth.User"])
+    reply = await plain.test_client(db, user=SU).get(f"{API}/resources/auth.User/{user.id}")
+    assert user.password in reply.text, reply.text
+    starred = admin.Admin(world[0]._registry)
+    starred.register(models["auth.User"], {"field_roles": {"password": "secret"}, "list": {"columns": ["username", "password"]}})
+    for uri in (f"{API}/resources/auth.User", f"{API}/resources/auth.User/{user.id}"):
+        reply = await starred.test_client(db, user=SU).get(uri)
+        assert reply.status == 200 and '"*"' in reply.text and user.password not in reply.text, reply.text
+    with pytest.raises(admin.AdminConfigError):
+        bad = admin.Admin(world[0]._registry)
+        bad.register(models["auth.User"], {"field_roles": {"password": "hidden"}})
+        bad.test_client(db, user=SU)

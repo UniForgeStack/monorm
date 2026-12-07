@@ -566,7 +566,10 @@ pub struct ResourceConfig {
     /// `false` removes the bulk delete of the list. It is on by default; it needs the delete permission, and a `delete` service gets the query set.
     #[serde(default = "yes")]
     pub bulk_delete: bool,
-    /// Enable the built-in password action on the active auth user resource.
+    /// The role of a field: `password` (a hash that the host hashes on write: the admin never shows, lists, searches, sorts, filters, exports or accepts it) or `secret` (shown as `*`, never read or written). Without the `password` mark a field shows its stored value.
+    #[serde(default)]
+    pub field_roles: BTreeMap<String, String>,
+    /// Enable the built-in password action on the user model resource.
     #[serde(default)]
     pub set_password: bool,
     /// Show a card with the row count of the table on the admin home page. PostgreSQL gives the planner estimate (shown with ≈), SQLite an exact count. The number covers the whole table: it ignores `queryset`, staff scope, row-level security and soft-deleted rows. Only a user who may view the resource sees the card.

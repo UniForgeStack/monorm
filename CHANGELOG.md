@@ -4,6 +4,7 @@ All notable changes are listed here, in the [Keep a Changelog](https://keepachan
 
 ## [Unreleased]
 
+- Admin: `register` takes `field_roles` (TypeScript `fieldRoles`): `password` (the admin never shows, lists, searches, sorts, filters, exports or accepts the field) and `secret` (shown as `*`). Breaking (alpha): the admin no longer finds the password hash by the `password` field of `auth.User`, and `secret_field()` is gone. Upgrade: add `field_roles={"password": "password"}` to the `register` config of the user model (`monorm admin init` writes it). A config without it shows the hash.
 - A bound set takes `update_many(rows)` (TypeScript `updateMany(rows)`): one value per row, as on a query set, in one statement, and it fills the same objects in place. A row whose key is not the key of a bound object raises `TypeError`. With `@@locking.version`, it checks the loaded versions, as `update()` does. Breaking: none.
 - A bound set takes `explain()`: the plan of its read, as on a query set. Breaking: none.
 - Command line: a package registers a command in the `monorm.commands` entry point group (Python) or in `"monorm": {"commands"}` of its `package.json` (TypeScript); the core help lists the commands that the native library registers. `monorm admin` uses this table. `monorm admin sync-permissions` calls a permission store that the auth app provides (`monorm.admin_permissions` entry point, `"monorm": {"adminPermissions"}`); the admin imports no auth code. Breaking: none.

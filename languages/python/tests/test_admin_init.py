@@ -79,7 +79,7 @@ def test_admin_init_registers_the_installed_apps_with_the_user_set_password(tmp_
     assert cli(["admin", "init"]) == 0
     module = (tmp_path / "admin.py").read_text()
     assert "from schema import Book\n" in module and "from monorm_apps.auth import User\n" in module
-    assert 'admin.register(User, {"set_password": True})' in module and "admin.register(Book)\n" in module
+    assert 'admin.register(User, {"set_password": True, "field_roles": {"password": "password"}})' in module and "admin.register(Book)\n" in module
     # the roles, permissions and the audit log are built in; the admin app's own tables are no page
     assert "Role" not in module and "Session" not in module and "monorm_apps.admin" not in module
     capfd.readouterr()
@@ -94,7 +94,7 @@ def test_admin_init_aliases_a_model_that_two_apps_name(tmp_path, monkeypatch):
     assert cli(["admin", "init"]) == 0
     module = (tmp_path / "admin.py").read_text()
     assert "from monorm_apps.auth import User as auth_User\n" in module
-    assert 'admin.register(auth_User, {"set_password": True})' in module and "admin.register(User)\n" in module
+    assert 'admin.register(auth_User, {"set_password": True, "field_roles": {"password": "password"}})' in module and "admin.register(User)\n" in module
 
 
 def test_admin_init_without_apps_refuses_a_project_with_a_history(tmp_path, capfd, monkeypatch):

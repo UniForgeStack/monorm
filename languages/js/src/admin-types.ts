@@ -199,6 +199,8 @@ export interface ResourceConfig {
   readonly detailTabs?: readonly string[];
   /** Names such as `see_credential` that become `<label>.<name>`. */
   readonly fieldPermissions?: readonly string[];
+  /** The role of a field: `password` (a hash that the host hashes on write: the admin never shows, lists, searches, sorts, filters, exports or accepts it) or `secret` (shown as `*`, never read or written). Without the `password` mark a field shows its stored value. */
+  readonly fieldRoles?: Readonly<Record<string, string>>;
   /** Named groups of fields, each with a title. */
   readonly fieldsets?: readonly Fieldset[];
   /** File fields by field name, each with the name of its storage in the `storage` registry of the admin (`{cover: "media"}`). A file field is a nullable `Json` field that holds the reference of the file. */
@@ -229,7 +231,7 @@ export interface ResourceConfig {
   readonly relations?: Readonly<Record<string, RelationConfig>>;
   /** Field permissions that show a field: the entry `cost` with the value `"see_cost"` shows the column `cost` only to a user who holds `<label>.see_cost`. Without it the field leaves the list, detail, tabs, search, filters, sort, export, labels, inlines and the response. A filter, sort or write on it is an error. */
   readonly see?: Readonly<Record<string, string>>;
-  /** Enable the built-in password action on the active auth user resource. */
+  /** Enable the built-in password action on the user model resource. */
   readonly setPassword?: boolean;
   /** The name in the navigation and the page heading (the model name, spaced, by default). */
   readonly title?: string;

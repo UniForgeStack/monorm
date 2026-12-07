@@ -20,6 +20,7 @@ use crate::form::FormConfig;
 use crate::key;
 use crate::meta;
 use crate::permissions::{Op, Strategy};
+use crate::roles::{Role, Roles};
 use crate::site_config::{self, Handles};
 use crate::site_config::{Config, SwitcherConfig, QuerysetConfig, ResourceConfig, ListConfig, DateHierarchyConfig, ActionConfig};
 
@@ -694,6 +695,8 @@ pub struct Site {
     pub(crate) frame_cards: Vec<Value>,
     pub(crate) embeds: BTreeMap<String, crate::frames::Embed>,
     pub(crate) meta_builds: AtomicUsize,
+    /// The roles of the fields (`password`, `secret`), read by every path to a field.
+    pub(crate) roles: Roles,
     /// The user views of the pages that bind fields: one for each page and set of granted names.
     pub(crate) views: Mutex<Views>,
 }
@@ -762,10 +765,11 @@ impl Site {
             }
         }
         let added = builtin::apply(&schema, &mut configs);
+        let roles = Roles::build(&schema, &configs)?;
         // The form never carries the password hash, so a user page that needs it cannot create: `create_user` makes users.
         for c in &mut configs {
             let idx = schema.model_idx(&c.model).expect("checked above, or a model of the schema");
-            let needs = secret_field(&schema, idx).is_some_and(|f| !f.nullable && !crate::write::has_default(f));
+            let needs = roles.password(idx).and_then(|name| schema.model(idx).ir.fields.iter().find(|f| f.name == name)).is_some_and(|f| !f.nullable && !crate::write::has_default(f));
             if !needs || c.service.get(Op::Create).is_some() {
                 continue;
             }
@@ -787,8 +791,8 @@ impl Site {
             if c.set_password && config.user_table.as_deref() != Some(schema.model(idx).ir.table.as_str()) {
                 return invalid(format!("{}: \u{1}set_password\u{2} needs the auth user model", c.model));
             }
-            let mut built = resource(&schema, idx, c, strategy, &global, &mut warnings)?;
-            built.frames = crate::frames::build(&c.frames, &origins, &base_path, Some((&schema, idx)))?;
+            let mut built = resource(&schema, &roles, idx, c, strategy, &global, &mut warnings)?;
+            built.frames = crate::frames::build(&c.frames, &origins, &base_path, Some((&schema, &roles, idx)))?;
             crate::frames::check_fieldsets(&built)?;
             resources.push(built);
         }
@@ -832,7 +836,7 @@ impl Site {
         for (r, f) in resources.iter_mut().zip(refs) {
             r.refs = f;
         }
-        let tabs: Vec<Vec<Tab>> = (0..resources.len()).map(|i| tabs_of(&schema, &resources, i)).collect::<Result<_, _>>()?;
+        let tabs: Vec<Vec<Tab>> = (0..resources.len()).map(|i| tabs_of(&schema, &roles, &resources, i)).collect::<Result<_, _>>()?;
         for (r, t) in resources.iter_mut().zip(tabs) {
             let mut names: BTreeSet<&str> = t.iter().map(|t| t.name.as_str()).chain(r.package_tabs.iter().map(|t| t.name.as_str())).collect();
             for name in r.fieldsets.iter().map(|f| f.name.as_str()).chain(r.frames.iter().map(|f| f.name())) {
@@ -843,12 +847,12 @@ impl Site {
             r.tabs = t;
         }
         for (r, c) in configs.iter().enumerate() {
-            let built = crate::relations::build(&schema, &resources, &resources[r], &c.relations)?;
+            let built = crate::relations::build(&schema, &roles, &resources, &resources[r], &c.relations)?;
             resources[r].relations = built;
         }
         for (i, c) in configs.iter().enumerate() {
             let tree = Tree { prefix: format!("{}: inline ", resources[i].name), models: vec![resources[i].model], maxes: Vec::new(), page: &resources[i], writer: &resources[i] };
-            let built = inlines_of(&mut Ctx { schema: &schema, resources: &resources, strategy, global: &global, warnings: &mut warnings }, &resources[i], c, &tree)?;
+            let built = inlines_of(&mut Ctx { schema: &schema, roles: &roles, resources: &resources, strategy, global: &global, warnings: &mut warnings }, &resources[i], c, &tree)?;
             resources[i].inlines = built;
         }
         for r in &resources {
@@ -891,7 +895,7 @@ impl Site {
             0 => None,
             ms => Some(Duration::from_millis(ms)),
         };
-        let mut site = Site { schema, base_path, prefix, strategy, resources, brand, groups, group_icons: config.group_icons.clone(), statement_timeout, export_idle_timeout, warnings, routes: Vec::new(), packages, ui_csp, frame_cards, embeds: BTreeMap::new(), meta_builds, views: Mutex::new(Default::default()) };
+        let mut site = Site { schema, base_path, prefix, strategy, resources, brand, groups, group_icons: config.group_icons.clone(), statement_timeout, export_idle_timeout, warnings, routes: Vec::new(), packages, ui_csp, frame_cards, embeds: BTreeMap::new(), meta_builds, roles, views: Mutex::new(Default::default()) };
         site.embeds = crate::frames::build_embeds(&config.embeds, &site)?;
         site.routes = crate::routes::build(&config.routes, &site)?;
         if let Some(role) = added.role {
@@ -963,18 +967,18 @@ impl Site {
         let child = self.sight(&tab.target, grants)?;
         let parent_model = self.schema.model(parent.model);
         let relation = parent_model.ir.relations.iter().find(|r| r.name == rel)?;
-        let (parent_from, child_to) = (field_columns(&self.schema, parent.model, &relation.from)?, field_columns(&self.schema, child.model, &relation.to)?);
+        let (parent_from, child_to) = (field_columns(&self.schema, &self.roles, parent.model, &relation.from)?, field_columns(&self.schema, &self.roles, child.model, &relation.to)?);
         Some(Related { child, parent_from, child_to })
     }
 }
 
 /// The columns of the fields that `names` (field or column names) point to.
-pub(crate) fn field_columns(schema: &Schema, model: usize, names: &[String]) -> Option<Vec<Column>> {
+pub(crate) fn field_columns(schema: &Schema, roles: &Roles, model: usize, names: &[String]) -> Option<Vec<Column>> {
     names
         .iter()
         .map(|n| {
             let f = schema.model(model).ir.fields.iter().find(|f| f.name == *n || f.column == *n)?;
-            column(schema, model, &f.name).ok()
+            column(schema, roles, model, &f.name).ok()
         })
         .collect()
 }
@@ -999,6 +1003,7 @@ const INLINE_PAGE_REFUSED: &[(&str, &str)] = &[
     ("actions", "an inline has no actions"),
     ("bulk_delete", "an inline has no bulk delete"),
     ("set_password", "an inline has no set password action"),
+    ("field_roles", "a field role belongs to the registered page of the child"),
     ("count", "an inline has no home count card"),
     ("banners", "an inline has no banners: the registered page of the child has them"),
     ("form_component", "a replaced form cannot be a row of a table"),
@@ -1104,6 +1109,7 @@ fn inline_relation<'a>(schema: &'a Schema, parent: &Resource, child: usize, via:
 /// What `inlines_of` reads at every level of the inline tree.
 struct Ctx<'a> {
     schema: &'a Schema,
+    roles: &'a Roles,
     resources: &'a [Resource],
     strategy: Strategy,
     global: &'a crate::form::Global,
@@ -1126,7 +1132,7 @@ struct Tree<'a> {
 
 /// The inlines of the page `parent`: the page of each child with its wrapper, checked. Each inline builds its own inlines from the `inlines` of its page.
 fn inlines_of(ctx: &mut Ctx, parent: &Resource, config: &ResourceConfig, tree: &Tree) -> Result<Vec<Inline>, Fault> {
-    let Ctx { schema, resources, strategy, global, .. } = *ctx;
+    let Ctx { schema, roles, resources, strategy, global, .. } = *ctx;
     let mut out: Vec<Inline> = Vec::new();
     let top = tree.maxes.is_empty();
     let level = tree.maxes.len() + 1;
@@ -1154,11 +1160,11 @@ fn inlines_of(ctx: &mut Ctx, parent: &Resource, config: &ResourceConfig, tree: &
                 &default
             }
         };
-        let mut inline_resource = resource(schema, child, page, strategy, global, ctx.warnings)?;
+        let mut inline_resource = resource(schema, ctx.roles, child, page, strategy, global, ctx.warnings)?;
         if !inline_resource.files.is_empty() {
             return invalid(format!("{at}: file fields are not edited in an inline: leave files out of the page of {}", c.model));
         }
-        let (Some(parent_from), Some(child_to)) = (field_columns(schema, parent.model, &rel.from), field_columns(schema, child, &rel.to)) else {
+        let (Some(parent_from), Some(child_to)) = (field_columns(schema, roles, parent.model, &rel.from), field_columns(schema, roles, child, &rel.to)) else {
             return invalid(format!("{at}: the relation {:?} needs fields on both sides", rel.name));
         };
         if let Some(from) = parent_from.iter().find(|f| !parent.detail.iter().any(|d| d.field == f.field && d.path.is_empty())) {
@@ -1210,7 +1216,7 @@ fn inlines_of(ctx: &mut Ctx, parent: &Resource, config: &ResourceConfig, tree: &
             }
         }
         inline_resource.links = links_of(schema, resources, &inline_resource);
-        inline_resource.relations = crate::relations::build(schema, resources, &inline_resource, &page.relations)?;
+        inline_resource.relations = crate::relations::build(schema, roles, resources, &inline_resource, &page.relations)?;
         let nested = if page.inlines.is_empty() {
             Vec::new()
         } else {
@@ -1242,13 +1248,13 @@ fn inlines_of(ctx: &mut Ctx, parent: &Resource, config: &ResourceConfig, tree: &
 
 /// The tabs of resource `i`: the to-many relations that lead to a resource, and are not a many-to-many.
 /// A relation with fixed conditions or union members has no tab: the tab and its "Add" prefill read only `from` and `to`.
-fn tabs_of(schema: &Schema, resources: &[Resource], i: usize) -> Result<Vec<Tab>, Fault> {
+fn tabs_of(schema: &Schema, roles: &Roles, resources: &[Resource], i: usize) -> Result<Vec<Tab>, Fault> {
     let r = &resources[i];
     let model = schema.model(r.model);
     let usable = |rel: &monorm_core::ir::RelationIr| -> Option<String> {
         let (_, target) = model.relation(&rel.name).ok()?;
         let child = resources.iter().find(|o| o.model == target)?;
-        (rel.kind == RelKind::Many && rel.through.is_none() && rel.path.is_empty() && !rel.is_conditioned() && field_columns(schema, r.model, &rel.from).is_some() && field_columns(schema, child.model, &rel.to).is_some()).then(|| child.name.clone())
+        (rel.kind == RelKind::Many && rel.through.is_none() && rel.path.is_empty() && !rel.is_conditioned() && field_columns(schema, roles, r.model, &rel.from).is_some() && field_columns(schema, roles, child.model, &rel.to).is_some()).then(|| child.name.clone())
     };
     let mut out = Vec::new();
     match &r.tabs_config {
@@ -1317,7 +1323,7 @@ fn concrete(m: &monorm_core::schema::Model) -> bool {
 
 impl ResourceConfig {
     fn of(model: &str) -> ResourceConfig {
-        ResourceConfig { model: model.to_owned(), list: ListConfig::default(), allow: None, perms: None, title: None, group: None, icon: None, field_permissions: Vec::new(), see: BTreeMap::new(), change: BTreeMap::new(), actions: Vec::new(), bulk_delete: true, set_password: false, count: false, banners: None, queryset: None, can: BTreeMap::new(), check_messages: BTreeMap::new(), service: Default::default(), inputs: Vec::new(), allow_protected_writes: false, host_behavior: false, form: None, readonly: Vec::new(), views: BTreeMap::new(), widgets: BTreeMap::new(), form_component: None, detail_tabs: Vec::new(), frames: Vec::new(), fieldsets: Vec::new(), relations: BTreeMap::new(), files: Vec::new(), inlines: Vec::new() }
+        ResourceConfig { model: model.to_owned(), list: ListConfig::default(), allow: None, perms: None, title: None, group: None, icon: None, field_permissions: Vec::new(), see: BTreeMap::new(), change: BTreeMap::new(), field_roles: BTreeMap::new(), actions: Vec::new(), bulk_delete: true, set_password: false, count: false, banners: None, queryset: None, can: BTreeMap::new(), check_messages: BTreeMap::new(), service: Default::default(), inputs: Vec::new(), allow_protected_writes: false, host_behavior: false, form: None, readonly: Vec::new(), views: BTreeMap::new(), widgets: BTreeMap::new(), form_component: None, detail_tabs: Vec::new(), frames: Vec::new(), fieldsets: Vec::new(), relations: BTreeMap::new(), files: Vec::new(), inlines: Vec::new() }
     }
 }
 
@@ -1395,7 +1401,7 @@ fn permission_options(name: &str, app: &str, config: &ResourceConfig, field_name
     Ok(PermissionOptions { label, allow, split_delete })
 }
 
-fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Strategy, global: &crate::form::Global, warnings: &mut Vec<String>) -> Result<Resource, Fault> {
+fn resource(schema: &Schema, roles: &Roles, idx: usize, config: &ResourceConfig, strategy: Strategy, global: &crate::form::Global, warnings: &mut Vec<String>) -> Result<Resource, Fault> {
     let list = &config.list;
     let model = schema.model(idx);
     let name = schema.model_label(idx);
@@ -1406,12 +1412,12 @@ fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Stra
         }
     }
     let PermissionOptions { label, allow, split_delete } = permission_options(&name, &model.ir.app, config, &field_names, strategy)?;
-    let extras = extra_columns(schema, idx, &name, list)?;
+    let extras = extra_columns(schema, roles, idx, &name, list)?;
     let extra = |n: &str| extras.columns.iter().find(|e| e.label == n).cloned();
     let mut columns = match &list.columns {
         Some(names) if names.is_empty() => return invalid_in(&name, "\u{1}list.columns\u{2} is empty".to_string()),
-        Some(names) => names.iter().map(|n| extra(n).map_or_else(|| column(schema, idx, n), Ok)).collect::<Result<Vec<_>, _>>()?,
-        None => default_columns(schema, idx)?,
+        Some(names) => names.iter().map(|n| extra(n).map_or_else(|| column(schema, roles, idx, n), Ok)).collect::<Result<Vec<_>, _>>()?,
+        None => default_columns(schema, roles, idx)?,
     };
     for e in &extras.columns {
         if !columns.iter().any(|c| c.label == e.label) {
@@ -1431,11 +1437,11 @@ fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Stra
             Some(rest) => (true, rest),
             None => (false, spec.as_str()),
         };
-        order.push(order_column(schema, idx, field, desc, &name)?);
+        order.push(order_column(schema, roles, idx, field, desc, &name)?);
     }
     for key in model.key_fields() {
         if !order.iter().any(|o| o.column.path.is_empty() && o.column.field == key.name) {
-            order.push(OrderColumn { column: column(schema, idx, &key.name)?, desc: false });
+            order.push(OrderColumn { column: column(schema, roles, idx, &key.name)?, desc: false });
         }
     }
     // The cursor reads the order columns of the last row, so each one is a column of the row.
@@ -1457,11 +1463,11 @@ fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Stra
     let mut key_columns = Vec::new();
     let mut key_positions = Vec::new();
     for k in model.key_fields() {
-        let c = column(schema, idx, &k.name)?;
+        let c = column(schema, roles, idx, &k.name)?;
         key_positions.push(columns.iter().position(|o| o.label == c.label).ok_or_else(|| Fault::new(code::UNKNOWN_FIELD, format!("{name}: the key field {:?} is not a column", k.name)))?);
         key_columns.push(c);
     }
-    let mut detail = default_columns(schema, idx)?;
+    let mut detail = default_columns(schema, roles, idx)?;
     if !config.views.is_empty() && !config.host_behavior {
         return invalid_in(&name, "views needs \u{1}host_behavior\u{2}: the host converts a view field and writes it".to_string());
     }
@@ -1483,8 +1489,8 @@ fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Stra
         return invalid_in(&name, format!("icon {icon:?} must be a lucide icon name such as \"book-open\""));
     }
     check_badges(schema, &name, &list.badges, &listed, &columns)?;
-    let search = search_fields(schema, idx, &name, list, warnings)?;
-    let mut sortable = sortable_columns(schema, idx, &name, list, &columns)?;
+    let search = search_fields(schema, roles, idx, &name, list, warnings)?;
+    let mut sortable = sortable_columns(schema, roles, idx, &name, list, &columns)?;
     for c in columns.iter().filter(|c| extras.sortable.contains(&c.label)) {
         let by = c.order_by();
         let indexed = by.path.is_empty() && by.source == Source::Field && model.field(&by.field).is_ok_and(|f| leads_btree(&model.ir, f, false));
@@ -1501,8 +1507,8 @@ fn resource(schema: &Schema, idx: usize, config: &ResourceConfig, strategy: Stra
             return invalid_in(&name, "a label or an empty text has at most 80 characters".to_string());
         }
     }
-    let date_hierarchy = date_hierarchy_of(schema, idx, &name, list, warnings)?;
-    let filters = filter_specs(schema, idx, &name, list, date_hierarchy.as_ref())?;
+    let date_hierarchy = date_hierarchy_of(schema, roles, idx, &name, list, warnings)?;
+    let filters = filter_specs(schema, roles, idx, &name, list, date_hierarchy.as_ref())?;
     let named_filters = named_filters(schema, idx, &name, list)?;
     let queryset = queryset_of(schema, idx, &name, config.queryset.as_ref())?;
     let banners = banners_of(&name, config.banners.as_deref())?;
@@ -1729,24 +1735,9 @@ fn listable(f: &monorm_core::ir::FieldIr) -> bool {
     f.generated.is_none()
 }
 
-/// The columns of a list and a detail page with no `columns` option: every listable field but a secret.
-fn default_columns(schema: &Schema, idx: usize) -> Result<Vec<Column>, Fault> {
-    schema.model(idx).ir.fields.iter().filter(|f| listable(f) && !is_secret(schema, idx, &f.name)).map(|f| column(schema, idx, &f.name)).collect()
-}
-
-/// The password hash field of the user model of the installed `auth` app: the `password` field of `auth.User`.
-/// No page, form, search, filter or write ever reaches it; a person sets the password with the `set_password` action.
-/// A user model of another app is not detected: name `list.columns` and the form fields to keep its hash out.
-pub(crate) fn secret_field(schema: &Schema, idx: usize) -> Option<&monorm_core::ir::FieldIr> {
-    let m = schema.model(idx);
-    if m.ir.app != "auth" || m.ir.name != "User" {
-        return None;
-    }
-    m.ir.fields.iter().find(|f| f.name == "password" && f.ty == ColType::String && !f.array)
-}
-
-fn is_secret(schema: &Schema, idx: usize, field: &str) -> bool {
-    secret_field(schema, idx).is_some_and(|f| f.name == field)
+/// The columns of a list and a detail page with no `columns` option: every listable field but a password.
+fn default_columns(schema: &Schema, roles: &Roles, idx: usize) -> Result<Vec<Column>, Fault> {
+    schema.model(idx).ir.fields.iter().filter(|f| listable(f) && roles.get(idx, &f.name) != Some(Role::Password)).map(|f| column(schema, roles, idx, &f.name)).collect()
 }
 
 /// Marks the columns of the view fields and gives them the type of the shown value. Answers the labels of the read-only ones.
@@ -1774,7 +1765,7 @@ fn apply_views(name: &str, model: &monorm_core::schema::Model, views: &BTreeMap<
 }
 
 /// A column from `author.name`: each name before the last is a to-one relation.
-pub(crate) fn column(schema: &Schema, root: usize, spec: &str) -> Result<Column, Fault> {
+pub(crate) fn column(schema: &Schema, roles: &Roles, root: usize, spec: &str) -> Result<Column, Fault> {
     let model_name = &schema.model_label(root);
     let mut parts: Vec<&str> = spec.split('.').collect();
     let field_name = parts.pop().unwrap_or_default();
@@ -1796,8 +1787,10 @@ pub(crate) fn column(schema: &Schema, root: usize, spec: &str) -> Result<Column,
         let hint = if m.relation(field_name).is_ok() { format!(": {field_name:?} is a relation, name one of its fields") } else { String::new() };
         return err_code_in(model_name, code::UNKNOWN_FIELD, format!("unknown field {spec:?}{hint}"));
     };
-    if is_secret(schema, cur, field_name) {
-        return invalid_in(model_name, format!("field {spec:?} is the password hash: the admin never shows or writes it; set a password with `set_password`"));
+    match roles.get(cur, field_name) {
+        Some(Role::Password) => return invalid_in(model_name, format!("field {spec:?} has the role password: the admin never shows or writes it; set a password with `set_password`")),
+        Some(Role::Secret) => return Ok(Column::bare(spec.to_owned(), field.name.clone(), ValueType::scalar(ColType::String), false, Source::Expr(json!({"t": "text", "value": "*"})))),
+        None => {}
     }
     let mut ty = ValueType::scalar(field.ty);
     ty.array = field.array;
@@ -1831,11 +1824,11 @@ fn nested_title(schema: &Schema, nested: &monorm_core::ir::NestedIr) -> Option<S
     Some(labels.join(" › "))
 }
 
-fn order_column(schema: &Schema, root: usize, field: &str, desc: bool, name: &str) -> Result<OrderColumn, Fault> {
+fn order_column(schema: &Schema, roles: &Roles, root: usize, field: &str, desc: bool, name: &str) -> Result<OrderColumn, Fault> {
     if field.contains('.') {
         return invalid_in(name, format!("order {field:?}: order takes a field of {name}, not of a related model"));
     }
-    let column = column(schema, root, field)?;
+    let column = column(schema, roles, root, field)?;
     let f = schema.model(root).field(field).map_err(|e| invalid_fault(e.to_string()))?;
     if column.nullable {
         return invalid_in(name, format!("order {field:?}: the field is nullable, and a keyset page cannot compare NULLs"));
@@ -1879,7 +1872,7 @@ fn check_badges(schema: &Schema, name: &str, badges: &BTreeMap<String, BTreeMap<
 }
 
 /// The columns that a sort header may use: own fields in the list that a keyset page can compare.
-fn sortable_columns(schema: &Schema, idx: usize, name: &str, list: &ListConfig, columns: &[Column]) -> Result<Vec<Sortable>, Fault> {
+fn sortable_columns(schema: &Schema, roles: &Roles, idx: usize, name: &str, list: &ListConfig, columns: &[Column]) -> Result<Vec<Sortable>, Fault> {
     let model = schema.model(idx);
     let named: Vec<String> = match &list.sortable {
         Some(names) => names.clone(),
@@ -1888,7 +1881,7 @@ fn sortable_columns(schema: &Schema, idx: usize, name: &str, list: &ListConfig, 
     let mut out = Vec::new();
     for field in named {
         let explicit = list.sortable.is_some();
-        let ok = order_column(schema, idx, &field, false, name);
+        let ok = order_column(schema, roles, idx, &field, false, name);
         match ok {
             Ok(o) => {
                 if !columns.iter().any(|c| c.label == o.column.label) {
@@ -1959,7 +1952,7 @@ fn fulltext_config(m: &ModelIr, f: &FieldIr) -> Option<String> {
 
 /// The search fields of a resource, each with the mode that its indexes serve. A field that no index serves is a warning;
 /// a field of a type that no mode fits is an error.
-fn search_fields(schema: &Schema, idx: usize, name: &str, list: &ListConfig, warnings: &mut Vec<String>) -> Result<Vec<SearchField>, Fault> {
+fn search_fields(schema: &Schema, roles: &Roles, idx: usize, name: &str, list: &ListConfig, warnings: &mut Vec<String>) -> Result<Vec<SearchField>, Fault> {
     let model = schema.model(idx);
     let mut out: Vec<SearchField> = Vec::new();
     for field in list.search.clone().unwrap_or_default() {
@@ -1969,7 +1962,7 @@ fn search_fields(schema: &Schema, idx: usize, name: &str, list: &ListConfig, war
         if out.iter().any(|s| s.column.field == field) {
             return err_code_in(name, code::DUPLICATE, format!("search {field:?} is listed twice"));
         }
-        let column = column(schema, idx, &field)?;
+        let column = column(schema, roles, idx, &field)?;
         let f = model.field(&field).map_err(|e| invalid_fault(e.to_string()))?;
         let ty = column.ty;
         let text = matches!(ty.ty, ColType::String | ColType::Text) && !ty.array && ty.enum_idx.is_none();
@@ -2122,7 +2115,7 @@ fn same_type(declared: ColType, found: ColType) -> bool {
     declared == found || matches!((declared, found), (ColType::String, ColType::Text) | (ColType::Text, ColType::String))
 }
 
-fn extra_columns(schema: &Schema, idx: usize, name: &str, list: &ListConfig) -> Result<Extras, Fault> {
+fn extra_columns(schema: &Schema, roles: &Roles, idx: usize, name: &str, list: &ListConfig) -> Result<Extras, Fault> {
     let model = schema.model(idx);
     let mut columns: Vec<Column> = Vec::new();
     let mut sortable = Vec::new();
@@ -2157,7 +2150,7 @@ fn extra_columns(schema: &Schema, idx: usize, name: &str, list: &ListConfig) -> 
         };
         let sort = match &c.order_by {
             Some(_) if c.sortable == Some(false) => return invalid_in(name, format!("computed {:?}: \u{1}order_by\u{2} makes the column sortable, and sortable is false", c.name)),
-            Some(by) => Some(Box::new(order_by_column(schema, idx, name, &c.name, by, nullable)?)),
+            Some(by) => Some(Box::new(order_by_column(schema, roles, idx, name, &c.name, by, nullable)?)),
             None => None,
         };
         if sort.is_some() {
@@ -2206,12 +2199,12 @@ fn extra_columns(schema: &Schema, idx: usize, name: &str, list: &ListConfig) -> 
 
 /// The column that `order_by` of a computed column names: a field path (at most one to-one hop) or an expression.
 /// A keyset page compares the value, so it is never NULL and has a type that compares.
-fn order_by_column(schema: &Schema, idx: usize, name: &str, computed: &str, by: &Value, nullable: bool) -> Result<Column, Fault> {
+fn order_by_column(schema: &Schema, roles: &Roles, idx: usize, name: &str, computed: &str, by: &Value, nullable: bool) -> Result<Column, Fault> {
     let who = format!("{name}: computed {computed:?}: order_by");
     let orderable = |ty: ValueType| !ty.array && ty.enum_idx.is_none() && !matches!(ty.ty, ColType::Json | ColType::Decimal);
     match by {
         Value::String(path) => {
-            let col = column(schema, idx, path).map_err(|e| Fault { text: format!("computed {computed:?}: order_by: {}", e.text), ..e })?;
+            let col = column(schema, roles, idx, path).map_err(|e| Fault { text: format!("computed {computed:?}: order_by: {}", e.text), ..e })?;
             if col.path.len() > 1 {
                 return invalid(format!("{who} {path:?} goes through {} relations; it takes at most one to-one relation", col.path.len()));
             }
@@ -2262,10 +2255,10 @@ fn filterable(c: &Column) -> bool {
 
 /// The date field of the drill-down bar: a date or datetime field, with one relation hop allowed.
 /// A warning, not an error, when no index leads with it: each count then reads the whole filtered table.
-fn date_hierarchy_of(schema: &Schema, idx: usize, name: &str, list: &ListConfig, warnings: &mut Vec<String>) -> Result<Option<DateHierarchy>, Fault> {
+fn date_hierarchy_of(schema: &Schema, roles: &Roles, idx: usize, name: &str, list: &ListConfig, warnings: &mut Vec<String>) -> Result<Option<DateHierarchy>, Fault> {
     let Some(config) = &list.date_hierarchy else { return Ok(None) };
     let field = config.field();
-    let c = column(schema, idx, field).map_err(|e| Fault { text: format!("{}: {}", opt("date_hierarchy"), e.text), ..e })?;
+    let c = column(schema, roles, idx, field).map_err(|e| Fault { text: format!("{}: {}", opt("date_hierarchy"), e.text), ..e })?;
     if c.path.len() > 1 {
         return invalid_in(name, format!("\u{1}date_hierarchy\u{2} {field:?}: one relation hop is the most"));
     }
@@ -2287,7 +2280,7 @@ fn date_hierarchy_of(schema: &Schema, idx: usize, name: &str, list: &ListConfig,
     Ok(Some(DateHierarchy { field: field.to_owned(), column: c, counts }))
 }
 
-fn filter_specs(schema: &Schema, idx: usize, name: &str, list: &ListConfig, date: Option<&DateHierarchy>) -> Result<Vec<Filter>, Fault> {
+fn filter_specs(schema: &Schema, roles: &Roles, idx: usize, name: &str, list: &ListConfig, date: Option<&DateHierarchy>) -> Result<Vec<Filter>, Fault> {
     let model = schema.model(idx);
     let mut out: Vec<Filter> = Vec::new();
     let extra = date.map(|d| d.field.clone()).filter(|f| !list.filters.contains(f));
@@ -2296,10 +2289,10 @@ fn filter_specs(schema: &Schema, idx: usize, name: &str, list: &ListConfig, date
             return err_code_in(name, code::DUPLICATE, format!("filter {spec:?} is listed twice"));
         }
         if !spec.contains('.') && model.relation(spec).is_ok() {
-            out.push(Filter { name: spec.clone(), kind: relation_filter(schema, idx, name, spec)? });
+            out.push(Filter { name: spec.clone(), kind: relation_filter(schema, roles, idx, name, spec)? });
             continue;
         }
-        let c = column(schema, idx, spec).map_err(|e| Fault { text: e.text.replace("list column", "filter"), ..e })?;
+        let c = column(schema, roles, idx, spec).map_err(|e| Fault { text: e.text.replace("list column", "filter"), ..e })?;
         if !filterable(&c) {
             return err_code_in(name, code::UNSUPPORTED, format!("filter {spec:?}: a filter does not take an array, json or decimal field"));
         }
@@ -2314,7 +2307,7 @@ fn filter_specs(schema: &Schema, idx: usize, name: &str, list: &ListConfig, date
 }
 
 /// A to-one relation as a filter: the foreign key fields on the model compare with a key of the target.
-fn relation_filter(schema: &Schema, idx: usize, name: &str, spec: &str) -> Result<FilterKind, Fault> {
+fn relation_filter(schema: &Schema, roles: &Roles, idx: usize, name: &str, spec: &str) -> Result<FilterKind, Fault> {
     let model = schema.model(idx);
     let (rel, target_idx) = model.relation(spec).map_err(|e| invalid_fault(e.to_string()))?;
     if rel.kind != RelKind::One {
@@ -2336,8 +2329,8 @@ fn relation_filter(schema: &Schema, idx: usize, name: &str, spec: &str) -> Resul
         let Some(f) = model.ir.fields.iter().find(|f| f.column == rel.from[n] || f.name == rel.from[n]) else {
             return err_code_in(name, code::UNKNOWN_FIELD, format!("filter {spec:?}: the foreign key field {:?} is not a field", rel.from[n]));
         };
-        from.push(column(schema, idx, &f.name)?);
-        key.push(column(schema, target_idx, &k.name)?);
+        from.push(column(schema, roles, idx, &f.name)?);
+        key.push(column(schema, roles, target_idx, &k.name)?);
     }
     Ok(FilterKind::Relation { target: schema.model_label(target_idx), from, key })
 }

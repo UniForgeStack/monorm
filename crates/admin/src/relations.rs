@@ -25,6 +25,7 @@ use crate::sight::Sight;
 use crate::error::Fault;
 use crate::error::code;
 use crate::site::{column, err_code, invalid, queryset_of, Column, Queryset, Resource, Source};
+use crate::roles::Roles;
 use crate::site_config::{QuerysetConfig, RelationConfig};
 
 /// The rows that one autocomplete call returns when the call sets no limit, and the most it returns.
@@ -109,13 +110,13 @@ fn plain_text(c: &Column) -> bool {
 }
 
 /// The picker and chip settings of a resource, checked against the target resources.
-pub(crate) fn build(schema: &Schema, resources: &[Resource], r: &Resource, config: &std::collections::BTreeMap<String, RelationConfig>) -> Result<Vec<Relation>, Fault> {
+pub(crate) fn build(schema: &Schema, roles: &Roles, resources: &[Resource], r: &Resource, config: &std::collections::BTreeMap<String, RelationConfig>) -> Result<Vec<Relation>, Fault> {
     let model = schema.model(r.model);
     let mut out = Vec::new();
     for (name, c) in config {
         let at = format!("{}: relation {name:?}", r.name);
         if let Some(rel) = model.ir.relations.iter().find(|x| x.name == *name).filter(|x| x.is_conditioned()) {
-            out.push(link(schema, resources, r, &at, rel, c)?);
+            out.push(link(schema, roles, resources, r, &at, rel, c)?);
             continue;
         }
         let Ok((rel, target_idx)) = model.relation(name) else { return err_code(code::RELATION_UNKNOWN, format!("{}: relations has '{name}', which is not a relation of the model", r.name)) };
@@ -125,7 +126,7 @@ pub(crate) fn build(schema: &Schema, resources: &[Resource], r: &Resource, confi
         let Some(target) = resources.iter().find(|o| o.model == target_idx) else { return invalid(format!("{at} leads to {}, which is not a resource", schema.model(target_idx).ir.identity())) };
         let label = match &c.label {
             Some(l) => {
-                let col = column(schema, target.model, l)?;
+                let col = column(schema, roles, target.model, l)?;
                 if !plain_text(&col) {
                     return invalid(format!("{at}: label {l:?} is not a text column of {}", target.name));
                 }
@@ -192,7 +193,7 @@ pub(crate) fn build(schema: &Schema, resources: &[Resource], r: &Resource, confi
 }
 
 /// A relation with fixed conditions or union members, shown as a read-only link to the page of the related row.
-fn link(schema: &Schema, resources: &[Resource], r: &Resource, at: &str, rel: &monorm_core::ir::RelationIr, c: &RelationConfig) -> Result<Relation, Fault> {
+fn link(schema: &Schema, roles: &Roles, resources: &[Resource], r: &Resource, at: &str, rel: &monorm_core::ir::RelationIr, c: &RelationConfig) -> Result<Relation, Fault> {
     if c.choices.is_some() || c.create {
         return invalid(format!("{at}: a relation with fixed conditions or union members is a read-only link: it takes no choices and no create"));
     }
@@ -229,8 +230,8 @@ fn link(schema: &Schema, resources: &[Resource], r: &Resource, at: &str, rel: &m
         if members.is_empty() {
             return invalid(format!("{at}: no member of the union leads to a resource"));
         }
-        let type_column = column(schema, r.model, field)?;
-        let key = column(schema, r.model, key)?;
+        let type_column = column(schema, roles, r.model, field)?;
+        let key = column(schema, roles, r.model, key)?;
         let members = members.into_iter().map(|(target, value)| UnionMember { target, value: crate::json::shown(schema, type_column.ty, &value) }).collect();
         relation.linked = Some(Linked::Union { type_column, key, members });
         return Ok(relation);
@@ -246,7 +247,7 @@ fn link(schema: &Schema, resources: &[Resource], r: &Resource, at: &str, rel: &m
     let [_] = &target.key_columns[..] else { return err_code(code::UNSUPPORTED, format!("{at}: {} has a composite key, which a link does not support", target.name)) };
     let label = match &c.label {
         Some(l) => {
-            let col = column(schema, target.model, l)?;
+            let col = column(schema, roles, target.model, l)?;
             if !plain_text(&col) {
                 return invalid(format!("{at}: label {l:?} is not a text column of {}", target.name));
             }
@@ -256,10 +257,10 @@ fn link(schema: &Schema, resources: &[Resource], r: &Resource, at: &str, rel: &m
     };
     let mut conditions = Vec::new();
     for x in &rel.conditions {
-        conditions.push((column(schema, target.model, &x.field)?, x.value.clone()));
+        conditions.push((column(schema, roles, target.model, &x.field)?, x.value.clone()));
     }
     relation.target = target.name.clone();
-    relation.linked = Some(Linked::Many { to: column(schema, target.model, &rel.to[0])?, conditions, label });
+    relation.linked = Some(Linked::Many { to: column(schema, roles, target.model, &rel.to[0])?, conditions, label });
     Ok(relation)
 }
 

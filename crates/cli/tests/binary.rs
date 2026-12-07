@@ -802,7 +802,7 @@ fn admin_init_without_apps_writes_the_table_and_registers_the_installed_apps() {
     );
     let module = std::fs::read_to_string(dir.join("admin.py")).unwrap();
     assert!(module.contains("from schema import Book\n") && module.contains("from monorm_apps.auth import User\n"), "{module}");
-    assert!(module.contains("admin.register(User, {\"set_password\": True})") && module.contains("admin.register(Book)\n"), "{module}");
+    assert!(module.contains("admin.register(User, {\"set_password\": True, \"field_roles\": {\"password\": \"password\"}})") && module.contains("admin.register(Book)\n"), "{module}");
     // Role is built in, and the admin app's own tables are no page.
     assert!(!module.contains("Role") && !module.contains("Preference"), "{module}");
     assert_eq!(std::fs::read_to_string(dir.join("schema.prisma")).unwrap(), SCHEMA);
@@ -815,7 +815,7 @@ fn admin_init_without_apps_writes_the_table_and_registers_the_installed_apps() {
     let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(package.join("package.json")).unwrap()).unwrap();
     assert_eq!(value["monorm"]["apps"], serde_json::json!({"main": "schema.prisma", "auth": "app:auth", "admin": "app:admin"}));
     let module = std::fs::read_to_string(package.join("admin.ts")).unwrap();
-    assert!(module.contains("admin.register(models.Book);") && module.contains("admin.register(models[\"auth.User\"], { setPassword: true });"), "{module}");
+    assert!(module.contains("admin.register(models.Book);") && module.contains("admin.register(models[\"auth.User\"], { setPassword: true, fieldRoles: { password: \"password\" } });"), "{module}");
 }
 
 #[test]

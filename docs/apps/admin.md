@@ -69,10 +69,9 @@ See [Start the admin](#start-the-admin) for every setting.
    ```
 
 `admin init` registers every concrete model of the schema app and of the installed apps, and each resource allows all four operations (`read`, `create`, `update` and `delete`).
-The one config is `User` of the auth app: it has `set_password` on, and it has no create, because `create_user` makes users.
-The user page never shows, lists, searches or accepts the password hash; a new password goes through the `set_password` action.
-The admin finds the hash by the identity of the model: the `password` field of `User` in the installed `auth` app.
-A user model of another app is not found this way: name its columns with `list.columns` and the fields of its form, and leave the hash out.
+The one config is `User` of the auth app: it has `set_password` on and the `password` field role on its hash field, and it has no create, because `create_user` makes users.
+A field with the role `password` is never shown, listed, searched, sorted, filtered, exported or accepted; a new password goes through the `set_password` action.
+A `register` config without the `password` role shows the stored hash of a user model: mark the hash field on every page of a user model (see [Field roles](#field-roles)).
 Add `allow: ["read"]` to a `register` config to make a resource read-only.
 The server needs the variable `MONORM_ADMIN_SECRET` to sign sessions (see [`MONORM_ADMIN_SECRET`](#monorm_admin_secret)).
 A login needs an active user with a valid password: the login creates the session.
@@ -1099,6 +1098,23 @@ The detail answer has `inlines: {name: {"rows": [{"key", "values", "flags"}], "t
 The UI shows a table or stacked blocks, with "Add row" (off at the cap), "Remove" and "Delete".
 A problem in a collapsed inline opens it.
 An `admin.input` of the child page has no control in the inline, and a `with_parent` change set carries no inputs: only a `row` save runs the inputs of the child page, through the API.
+
+### Field roles
+
+`field_roles` (TypeScript `fieldRoles`) in a `register` config marks a field with a role.
+It maps a field name to one of two roles.
+
+```python
+admin.register(User, {"field_roles": {"password": "password"}})
+```
+
+- `password`: the field holds a hash that the host hashes on write. The admin never shows, lists, searches, sorts, filters, exports or accepts it, on its own page, in a relation column, in an inline or in a CSV export. The field must be a `String`. A page that names the field in `columns`, `search`, `order`, `filters` or `sortable` is a build error. A model with a required `password` field cannot allow `create`: make users with `create_user`.
+- `secret`: the field shows `*` in a list and on a detail page. The admin never reads its value and never accepts a write to it.
+
+A role belongs to the model, so it holds on every path to the field: the registered page of the model sets it, and a relation or an inline of another page reads it.
+A field with no role shows its stored value.
+**A config without the `password` role shows the hash.** Mark the hash field of every user model.
+An unknown field, a role other than `password` or `secret`, and `password` on a field that is not a `String` are build errors.
 
 ### Fields with a view
 

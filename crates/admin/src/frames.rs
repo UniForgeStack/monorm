@@ -9,6 +9,7 @@ use url::{Origin, Url};
 
 use crate::error::{code, Fault};
 use crate::site::{check_name, column, Column, Resource, Site, err_code};
+use crate::roles::Roles;
 use crate::site_config::{FrameConfig, Fieldset, EmbedConfig};
 
 #[derive(Debug)]
@@ -107,7 +108,7 @@ fn allowed_path(path: &str, base: &str) -> bool {
 }
 
 impl Template {
-    fn build(raw: &str, origins: &[String], base: &str, model: Option<(&Schema, usize)>) -> Result<Self, Fault> {
+    fn build(raw: &str, origins: &[String], base: &str, model: Option<(&Schema, &Roles, usize)>) -> Result<Self, Fault> {
         let bad = || Fault::new(code::FRAME, format!("invalid frame URL template {raw:?}"));
         if raw.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control() || b == b'\\') {
             return Err(bad());
@@ -138,8 +139,8 @@ impl Template {
                 .and_then(|v| v.strip_suffix('}'))
                 .filter(|v| !v.contains(['{', '}']))
                 .ok_or_else(bad)?;
-            let (schema, model) = model.ok_or_else(|| Fault::new(code::FRAME, "frame cards cannot have placeholders"))?;
-            let c = column(schema, model, field)?;
+            let (schema, roles, model) = model.ok_or_else(|| Fault::new(code::FRAME, "frame cards cannot have placeholders"))?;
+            let c = column(schema, roles, model, field)?;
             if c.path.len() > 1 || c.ty.array || c.ty.ty == ColType::Json {
                 return err_code(code::FRAME, format!("frame field {field:?} must be scalar and may use at most one relation hop"));
             }
@@ -273,7 +274,7 @@ impl Frame {
     }
 }
 
-pub(crate) fn build(configs: &[FrameConfig], origins: &[String], base: &str, model: Option<(&Schema, usize)>) -> Result<Vec<Frame>, Fault> {
+pub(crate) fn build(configs: &[FrameConfig], origins: &[String], base: &str, model: Option<(&Schema, &Roles, usize)>) -> Result<Vec<Frame>, Fault> {
     let mut seen = BTreeSet::new();
     configs
         .iter()
@@ -341,7 +342,7 @@ pub(crate) fn build_embeds(configs: &BTreeMap<String, EmbedConfig>, site: &Site)
         let invalid = |message: &str| Fault::new(code::FRAME, format!("embed {name:?}: {message}"));
         let resource = site.resource(&c.resource).ok_or_else(|| invalid("unknown resource"))?;
         let model = site.schema.model(resource.model);
-        let lookup = column(&site.schema, resource.model, &c.lookup)?;
+        let lookup = column(&site.schema, &site.roles, resource.model, &c.lookup)?;
         let f = model.field(&c.lookup).map_err(|_| invalid("lookup must be a unique field of the resource"))?;
         let unique = f.unique
             || (resource.key_columns.len() == 1 && resource.key_columns[0].field == f.name)

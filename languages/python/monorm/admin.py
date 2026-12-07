@@ -889,6 +889,8 @@ class Admin:
                 return {"function": value} if "$fn" in value or "$host" in value else value
 
             resource["actions"] = _actions_json(name, model, config["actions"], action_fn)
+        if "field_roles" in config:
+            resource["field_roles"] = dict(config["field_roles"])
         if "set_password" in config:
             resource["set_password"] = config["set_password"]
         if "bulk_delete" in config:

@@ -192,7 +192,7 @@ impl Site {
         v.form.readonly.extend(locked.iter().cloned());
         let model = self.schema.model(page.model);
         v.tabs.retain(|t| {
-            let from = model.ir.relations.iter().find(|r| r.name == t.name).and_then(|r| field_columns(&self.schema, page.model, &r.from));
+            let from = model.ir.relations.iter().find(|r| r.name == t.name).and_then(|r| field_columns(&self.schema, &self.roles, page.model, &r.from));
             from.is_some_and(|f| f.iter().all(|c| !hidden.contains(&c.label)))
         });
         v.inlines.retain(|i| i.parent_from.iter().all(|c| !hidden.contains(&c.label)));

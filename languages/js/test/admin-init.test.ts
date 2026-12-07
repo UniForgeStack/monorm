@@ -89,9 +89,9 @@ test("admin init registers the installed apps with the user set password", () =>
   assert.equal(run.code, 0, run.err);
   const module = readFileSync(join(dir, "admin.ts"), "utf8");
   assert.ok(module.includes("admin.register(models.Book);"), module);
-  assert.ok(module.includes('admin.register(models["auth.User"], { setPassword: true });'), module);
+  assert.ok(module.includes('admin.register(models["auth.User"], { setPassword: true, fieldRoles: { password: "password" } });'), module);
   // the roles, permissions and the audit log are built in; the admin app's own tables are no page
-  assert.ok(!module.includes("Role") && !module.includes("Session") && !module.includes("admin.Session"), module);
+  assert.ok(!/\bRole\b/.test(module) && !module.includes("Session") && !module.includes("admin.Session"), module);
   const loaded = cli(["generate", "typescript", "-o", "models.ts"], dir);
   assert.equal(loaded.code, 0, loaded.err);
   // the names that the `--models` form imports exist in the generated files
@@ -106,7 +106,7 @@ test("admin init aliases a model that two apps name", () => {
   assert.equal(run.code, 0, run.err);
   const module = readFileSync(join(dir, "admin.ts"), "utf8");
   assert.ok(module.includes('import { User as auth_User } from "./monorm_apps/auth.js";\n'), module);
-  assert.ok(module.includes("admin.register(auth_User, { setPassword: true });") && module.includes("admin.register(User);"), module);
+  assert.ok(module.includes('admin.register(auth_User, { setPassword: true, fieldRoles: { password: "password" } });') && module.includes("admin.register(User);"), module);
 });
 
 test("admin init without apps refuses a project with a history", () => {

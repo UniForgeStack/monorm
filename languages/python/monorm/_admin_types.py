@@ -192,6 +192,8 @@ class ResourceConfig(TypedDict):
     """Package detail tabs, each ``<package>.<tab>``: the detail page shows them after the relation tabs."""
     field_permissions: NotRequired[Sequence[str]]
     """Names such as ``see_credential`` that become ``<label>.<name>``."""
+    field_roles: NotRequired[Mapping[str, str]]
+    """The role of a field: ``password`` (a hash that the host hashes on write: the admin never shows, lists, searches, sorts, filters, exports or accepts it) or ``secret`` (shown as ``*``, never read or written). Without the ``password`` mark a field shows its stored value."""
     fieldsets: NotRequired[Sequence[Fieldset]]
     """Named groups of fields, each with a title."""
     files: NotRequired[Mapping[str, str]]
@@ -223,7 +225,7 @@ class ResourceConfig(TypedDict):
     see: NotRequired[Mapping[str, str]]
     """Field permissions that show a field: the entry ``cost`` with the value ``"see_cost"`` shows the column ``cost`` only to a user who holds ``<label>.see_cost``. Without it the field leaves the list, detail, tabs, search, filters, sort, export, labels, inlines and the response. A filter, sort or write on it is an error."""
     set_password: NotRequired[bool]
-    """Enable the built-in password action on the active auth user resource."""
+    """Enable the built-in password action on the user model resource."""
     title: NotRequired[str]
     """The name in the navigation and the page heading (the model name, spaced, by default)."""
     update: NotRequired[Callable[..., Any]]

@@ -901,6 +901,7 @@ export class Admin {
       ...(config.see === undefined ? {} : { see: config.see }),
       ...(config.change === undefined ? {} : { change: config.change }),
       ...(config.actions === undefined ? {} : { actions: actionsJson(model, cls, config.actions, (d) => this.#fnEntry(fns, d.fn, top, () => actionFunction(cls, config, d, this.#inlineModels()), true)) }),
+      ...(config.fieldRoles === undefined ? {} : { field_roles: { ...config.fieldRoles } }),
       ...(config.setPassword === undefined ? {} : { set_password: config.setPassword }),
       ...(config.bulkDelete === undefined ? {} : { bulk_delete: config.bulkDelete }),
       ...(config.count === undefined ? {} : { count: config.count }),

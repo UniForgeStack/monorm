@@ -48,7 +48,7 @@ async function world(provider: (typeof PROVIDERS)[number], run: (w: World) => Pr
     await models["User"].objects.using(db).insertMany([{ username: "ann", email: "ann@example.com", password: makePassword("pw") }]);
     await models["Role"].objects.using(db).insertMany([{ name: "editor" }]);
     const site = new Admin(registry);
-    site.register(models["User"]);
+    site.register(models["User"], { fieldRoles: { password: "password" } });
     await site.syncPermissions(db);
     // A permission that no admin option names must not reach the role form.
     await models["Permission"].objects.using(db).insertMany([{ label: "other", codename: "x", name: "Can x" }]);
@@ -133,5 +133,25 @@ for (const provider of PROVIDERS) {
     const exported = await client.get(`${API}/export/auth.User`);
     assert.equal(exported.status, 200, exported.text);
     assert.ok(exported.text.includes("ann") && !exported.text.replaceAll("set_password", "").includes("password") && !exported.text.includes(hashText));
+  }));
+}
+
+for (const provider of PROVIDERS) {
+  test(`a user page without the password mark shows the hash and a secret role shows a star (${provider})`, () => world(provider, async ({ site, db, models }) => {
+    const registry = (site as unknown as { registry: Registry }).registry;
+    const user = await models["User"].objects.using(db).filter(models["User"].username.eq("ann")).first();
+    const hashText = String(user.password);
+    const plain = new Admin(registry);
+    plain.register(models["User"]);
+    assert.ok((await plain.testClient(db, { user: SU }).get(`${API}/resources/auth.User/${user.id}`)).text.includes(hashText));
+    const starred = new Admin(registry);
+    starred.register(models["User"], { fieldRoles: { password: "secret" }, list: { columns: ["username", "password"] } });
+    for (const uri of [`${API}/resources/auth.User`, `${API}/resources/auth.User/${user.id}`]) {
+      const reply = await starred.testClient(db, { user: SU }).get(uri);
+      assert.ok(reply.status === 200 && reply.text.includes('"*"') && !reply.text.includes(hashText), reply.text);
+    }
+    const bad = new Admin(registry);
+    bad.register(models["User"], { fieldRoles: { password: "hidden" } });
+    assert.throws(() => bad.testClient(db, { user: SU }));
   }));
 }

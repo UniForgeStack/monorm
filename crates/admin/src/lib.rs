@@ -32,6 +32,7 @@ pub mod packages;
 pub mod permissions;
 pub mod relations;
 pub mod revoke;
+pub mod roles;
 pub mod routes;
 pub mod scope;
 pub mod security;

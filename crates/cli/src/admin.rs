@@ -284,7 +284,7 @@ fn generated_module(schema: &Path, app_module: bool) -> String {
 }
 
 fn ts_set_password(r: &Reg) -> &'static str {
-    if r.set_password { ", { setPassword: true }" } else { "" }
+    if r.set_password { ", { setPassword: true, fieldRoles: { password: \"password\" } }" } else { "" }
 }
 
 fn module_text(lang: Lang, request: &Request, source: &str, regs: &[Reg], app_module: bool) -> String {
@@ -307,7 +307,7 @@ fn module_text(lang: Lang, request: &Request, source: &str, regs: &[Reg], app_mo
             let lines: String = imports.iter().map(|(from, names)| format!("from {from} import {}\n", names.join(", "))).collect();
             let mut out = format!("\"\"\"The admin of this project: `monorm admin` imports `admin` from here.\"\"\"\n\nfrom monorm.admin import Admin\n{lines}\nadmin = Admin()\n");
             for r in regs {
-                let config = if r.set_password { ", {\"set_password\": True}" } else { "" };
+                let config = if r.set_password { ", {\"set_password\": True, \"field_roles\": {\"password\": \"password\"}}" } else { "" };
                 out.push_str(&format!("admin.register({}{config})\n", r.name()));
             }
             out
