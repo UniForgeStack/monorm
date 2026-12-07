@@ -1,5 +1,5 @@
 // The `banners` resource option: one host call per detail read, the banners in the detail body, one danger banner on a failure.
-import { writeSettings } from "./project.js";
+import { restoreWorkingDirectory, writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +8,8 @@ import { test } from "node:test";
 
 import { Admin, AdminConfigError } from "../src/admin.js";
 import { connect, load, Registry, type Database } from "../src/index.js";
+
+restoreWorkingDirectory();
 
 const API = "/admin/api/resources/main.Note";
 const ROOT = { key: 1, is_superuser: true };

@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Admin } from "../src/admin.js";
-import { writeSettings } from "./project.js";
+import { restoreWorkingDirectory, writeSettings } from "./project.js";
 import { connect, load, loads, QueryError, Registry, SchemaError, func } from "../src/index.js";
 import { ProtoError, protoCodec } from "monorm/extensions/proto";
 import type * as pgEs from "./proto/es/models.js";
@@ -21,6 +21,8 @@ import { Plain, Served } from "./proto/custom/thing.js";
 import * as noteModule from "./proto/gen/acme/note_pb.js";
 import { install as installProto } from "monorm/extensions/proto/model";
 import { scratch } from "./scratch.js";
+
+restoreWorkingDirectory();
 
 const FIXTURES = join(import.meta.dirname, "..", "..", "test", "proto");
 const CLI = fileURLToPath(new URL("../src/cli.js", import.meta.url));

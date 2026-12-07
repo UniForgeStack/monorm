@@ -39,24 +39,31 @@ test("admin init writes the module and the settings and the schema still checks"
   assert.match(first.out, /next: makemigrations, migrate/);
   const module = readFileSync(join(dir, "admin.ts"), "utf8");
   assert.ok(module.includes('import { Book } from "./models.js"') && module.includes("admin.register(Book);"), module);
-  assert.equal(readFileSync(join(dir, "monorm.toml"), "utf8"), APPS.replace("[apps]\n", '[apps]\nadmin = "app:admin"\n') + '\n[admin]\napp = "./admin.ts:admin"\n');
+  // `[apps]` lists no identity app: init adds the installed one and prints the line
+  assert.ok(module.includes("new Admin(undefined, { identity: IDENTITY });") && module.includes('import { IDENTITY } from "monorm/auth";'), module);
+  assert.ok(first.out.includes('added `auth = "app:auth"` to `[apps]`'), first.out);
+  assert.equal(
+    readFileSync(join(dir, "monorm.toml"), "utf8"),
+    'user_model = "auth.User"\n\n[apps]\nauth = "app:auth"\nadmin = "app:admin"\nmain = "schema.prisma"\n\n[admin]\napp = "./admin.ts:admin"\n',
+  );
   assert.equal(readFileSync(join(dir, "schema.prisma"), "utf8"), SCHEMA);
   const check = cli(["check"], dir);
   assert.equal(check.code, 0, check.err);
-  assert.match(check.out, /ok \(4 models\)/);
+  assert.match(check.out, /ok \(10 models\)/);
   const again = cli(["admin", "init", "--models", "./models.js"], dir);
   assert.equal(again.code, 2);
   assert.match(again.err, /already have an admin section/);
 });
 
+const USER = 'user_model = "auth.User"\n';
 const TABLE = 'main = "schema.prisma"\nauth = "app:auth"\nadmin = "app:admin"\n';
 
 test("admin init without apps writes the apps table in each settings file", () => {
   const shapes: Record<string, [string | null, string, string, string]> = {
-    none: [null, "", "monorm.toml", `[apps]\n${TABLE}\n[admin]\napp = "./admin.ts:admin"\n`],
-    toml: ["monorm.toml", 'url_env = "X"\n', "monorm.toml", `url_env = "X"\n\n[apps]\n${TABLE}\n[admin]\napp = "./admin.ts:admin"\n`],
-    "empty-table": ["monorm.toml", "[apps]\n", "monorm.toml", `[apps]\n${TABLE}\n[admin]\napp = "./admin.ts:admin"\n`],
-    pyproject: ["pyproject.toml", "[tool.monorm]\n", "pyproject.toml", `[tool.monorm]\n\n[tool.monorm.apps]\n${TABLE}\n[tool.monorm.admin]\napp = "./admin.ts:admin"\n`],
+    none: [null, "", "monorm.toml", `${USER}\n[apps]\n${TABLE}\n[admin]\napp = "./admin.ts:admin"\n`],
+    toml: ["monorm.toml", 'url_env = "X"\n', "monorm.toml", `${USER}url_env = "X"\n\n[apps]\n${TABLE}\n[admin]\napp = "./admin.ts:admin"\n`],
+    "empty-table": ["monorm.toml", "[apps]\n", "monorm.toml", `${USER}\n[apps]\n${TABLE}\n[admin]\napp = "./admin.ts:admin"\n`],
+    pyproject: ["pyproject.toml", "[tool.monorm]\n", "pyproject.toml", `[tool.monorm]\n${USER}\n[tool.monorm.apps]\n${TABLE}\n[tool.monorm.admin]\napp = "./admin.ts:admin"\n`],
   };
   for (const [name, [file, text, written, expected]] of Object.entries(shapes)) {
     const dir = mkdtempSync(join(tmpdir(), "monorm-admin-init-"));
@@ -80,16 +87,18 @@ test("admin init without apps writes the apps table in each settings file", () =
   const value = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).monorm;
   assert.deepEqual(value.apps, { main: "schema.prisma", auth: "app:auth", admin: "app:admin" });
   assert.deepEqual(value.admin, { app: "./admin.ts:admin" });
+  assert.equal(value.userModel, "auth.User");
 });
 
-test("admin init registers the installed apps with the user set password", () => {
+test("admin init registers the installed apps with the config that the identity app ships", () => {
   const dir = mkdtempSync(join(tmpdir(), "monorm-admin-init-"));
   writeFileSync(join(dir, "schema.prisma"), SCHEMA);
   const run = cli(["admin", "init"], dir);
   assert.equal(run.code, 0, run.err);
   const module = readFileSync(join(dir, "admin.ts"), "utf8");
   assert.ok(module.includes("admin.register(models.Book);"), module);
-  assert.ok(module.includes('admin.register(models["auth.User"], { setPassword: true, fieldRoles: { password: "password" } });'), module);
+  assert.ok(module.includes('import { IDENTITY } from "monorm/auth";\n') && module.includes("new Admin(undefined, { identity: IDENTITY });"), module);
+  assert.ok(module.includes('admin.register(models["auth.User"], { fieldRoles: { password: "password" }, setPassword: true });'), module);
   // the roles, permissions and the audit log are built in; the admin app's own tables are no page
   assert.ok(!/\bRole\b/.test(module) && !module.includes("Session") && !module.includes("admin.Session"), module);
   const loaded = cli(["generate", "typescript", "-o", "models.ts"], dir);
@@ -106,7 +115,7 @@ test("admin init aliases a model that two apps name", () => {
   assert.equal(run.code, 0, run.err);
   const module = readFileSync(join(dir, "admin.ts"), "utf8");
   assert.ok(module.includes('import { User as auth_User } from "./monorm_apps/auth.js";\n'), module);
-  assert.ok(module.includes('admin.register(auth_User, { setPassword: true, fieldRoles: { password: "password" } });') && module.includes("admin.register(User);"), module);
+  assert.ok(module.includes('admin.register(auth_User, { fieldRoles: { password: "password" }, setPassword: true });') && module.includes("admin.register(User);"), module);
 });
 
 test("admin init without apps refuses a project with a history", () => {
@@ -129,4 +138,17 @@ test("admin init without apps refuses a project with a history", () => {
   mkdirSync(join(empty, "migrations"));
   writeFileSync(join(empty, "schema.prisma"), SCHEMA);
   assert.equal(cli(["admin", "init"], empty).code, 0);
+});
+
+test("admin init refuses two apps that ship a snippet", () => {
+  const dir = mkdtempSync(join(tmpdir(), "monorm-admin-init-"));
+  writeFileSync(join(dir, "schema.prisma"), SCHEMA);
+  mkdirSync(join(dir, "other"));
+  writeFileSync(join(dir, "other/schema.prisma"), 'app settings {\n  label = "other"\n}\nmodel Thing {\n  id Int @id\n}\n');
+  writeFileSync(join(dir, "other/admin-init.json"), JSON.stringify({ label: "other", user_model: "other.Thing" }));
+  const run = cli(["admin", "init", "--app", `other=${join(dir, "other/schema.prisma")}`], dir);
+  assert.equal(run.code, 2);
+  assert.match(run.err, /more than one installed app ships `admin-init.json`/);
+  assert.ok(run.err.includes("auth") && run.err.includes("other"), run.err);
+  assert.ok(!existsSync(join(dir, "admin.ts")));
 });

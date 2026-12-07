@@ -1,5 +1,5 @@
 // Admin plain writes: create, change and delete, the 409 and 422 answers, the read-only reason and the audit row, on PostgreSQL and SQLite.
-import { writeSettings } from "./project.js";
+import { restoreWorkingDirectory, writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +11,8 @@ import { querySet } from "../src/admin-write.js";
 import { native } from "../src/native.js";
 import { hasExtension } from "./artifact-caps.js";
 import { allowWrites, connect, Duration, load, param, Registry, type Database } from "../src/index.js";
+
+restoreWorkingDirectory();
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 const PROVIDERS = ["sqlite", "postgres"] as const;

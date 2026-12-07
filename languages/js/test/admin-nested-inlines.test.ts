@@ -1,5 +1,5 @@
 // Admin nested inlines: the page of an inline holds inlines, so a record shows a tree of rows. Build refusals, metadata, detail read, permissions and the nested write, on PostgreSQL and SQLite.
-import { writeSettings } from "./project.js";
+import { restoreWorkingDirectory, writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +11,8 @@ import { Admin, AdminConfigError, inline, type InlineDef, type ResourceConfig } 
 import type { InlineChanges } from "../src/admin-write.js";
 import { ValidationError } from "../src/errors.js";
 import { connect, load, Registry, type Database } from "../src/index.js";
+
+restoreWorkingDirectory();
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 const PROVIDERS = ["sqlite", "postgres"] as const;

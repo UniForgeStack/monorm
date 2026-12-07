@@ -404,12 +404,12 @@ pub fn schema_path(argv: &[String]) -> PathBuf {
 
 /// The installed packages that `[apps]` names (`app:<package>`) for a command line, in label order.
 /// The Python and Node hosts find their schema files, as they do for any installed app; a wrong `[apps]` gives none, and the command reports it.
-pub fn app_packages(argv: &[String], host: Host) -> Vec<String> {
+pub fn app_packages(argv: &[String]) -> Vec<String> {
     let Ok(args) = Args::parse(argv) else { return vec![] };
     let apps = settings().ok().and_then(|s| s.apps().ok()).unwrap_or_default();
-    // `admin init` in a project with no `[apps]` installs `auth` and `admin`: the host finds their schema files too.
-    if apps.is_empty() && args.positional.first().map(String::as_str) == Some("admin") && args.arg(0) == Some("init") {
-        return admin::default_packages(args.opt(&["--lang"]), host);
+    // `admin init` installs the admin app and the app that ships an identity: the host finds the schema files of all installed apps (`*`).
+    if args.positional.first().map(String::as_str) == Some("admin") && args.arg(0) == Some("init") {
+        return admin::default_packages();
     }
     if args.opt(&["--schema"]).is_some() { return vec![] }
     apps.into_iter().filter_map(|a| match a.source { monorm_core::settings::AppSource::Installed(package) => Some(package), _ => None }).collect()
@@ -497,8 +497,9 @@ async fn command(argv: &[String], host: Host, commands: &[Command]) -> Result<i3
         }
         let migrations = migrations_dir(&args, &settings)?;
         let request = admin::Request { lang: args.opt(&["--lang"]), models: args.opt(&["--models"]), schema: &schema, migrations: &migrations };
-        return admin::init(&request, host, |added| {
-            let mut installed = args.installed()?;
+        let mut installed = args.installed()?;
+        let found = installed.apps.clone();
+        return admin::init(&request, host, &found, |added| {
             if let Some(apps) = added {
                 installed.project = apps.to_vec();
                 installed.settings_dir = Some(PathBuf::from("."));

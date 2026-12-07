@@ -91,8 +91,13 @@ admin_probe() { # name, then the command that starts the server (the project is 
 }
 (
   cd "$WORK/py-app"
+  # `admin init` adds the installed auth app, which provides the identity; the dev checkout names its module `languages.python.monorm_auth`
+  export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+  printf '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "db/schema.prisma"\n' > monorm.toml
   "$PYTHON" -m monorm admin init --models db.schema > "$WORK/py-admin-init.out"
   grep -q "admin:admin" monorm.toml
+  grep -q 'added `auth = "app:monorm-auth"`' "$WORK/py-admin-init.out"
+  grep -q 'user_model = "auth.User"' monorm.toml
   "$PYTHON" -m monorm generate > /dev/null
   "$PYTHON" -m monorm makemigrations > /dev/null
   "$PYTHON" -m monorm migrate --url "sqlite://$WORK/py-admin.db" > /dev/null
@@ -100,8 +105,10 @@ admin_probe() { # name, then the command that starts the server (the project is 
 )
 (
   cd "$WORK/ts-app"
+  printf '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "db/schema.prisma"\n' > monorm.toml
   node "$JS/dist/src/cli.js" admin init > "$WORK/ts-admin-init.out"
   grep -q "./admin.ts:admin" monorm.toml
+  grep -q 'added `auth = "app:auth"`' "$WORK/ts-admin-init.out"
   node "$JS/dist/src/cli.js" makemigrations > /dev/null
   node "$JS/dist/src/cli.js" migrate --url "sqlite://$WORK/ts-admin.db" > /dev/null
   admin_probe ts-admin node "$JS/dist/src/cli.js" admin

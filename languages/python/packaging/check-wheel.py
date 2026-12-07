@@ -27,7 +27,7 @@ with ZipFile(wheel) as archive:
         own = [n for n in libraries if n.startswith(f"{module}/")]
         assert len(own) == 1 and "/" not in own[0][len(module) + 1 :], (module, own)
     assert len(libraries) == 1 + len(MODULES), libraries
-    assert "monorm_auth/schema.prisma" in names and "monorm_auth/py.typed" in names
+    assert "monorm_auth/schema.prisma" in names and "monorm_auth/admin-init.json" in names and "monorm_auth/py.typed" in names
     assert "monorm_admin/schema.prisma" in names and "monorm_admin/py.typed" in names
     # the logical history that each package ships beside its schema
     assert "monorm_auth/migrations/0001_initial.json" in names and "monorm_admin/migrations/0001_initial.json" in names

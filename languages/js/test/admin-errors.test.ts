@@ -1,6 +1,6 @@
 /** The code of an admin error and its class: `AdminConfigError` for the site config, `AdminSettingsError` for the settings. */
 
-import { writeSettings } from "./project.js";
+import { restoreWorkingDirectory, writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +10,8 @@ import { test } from "node:test";
 import { Admin, AdminConfigError, AdminSettingsError } from "../src/admin.js";
 import { IDENTITY } from "../src/auth/index.js";
 import { connect, load, Registry, type Database } from "../src/index.js";
+
+restoreWorkingDirectory();
 
 const SECRET = "s".repeat(40);
 

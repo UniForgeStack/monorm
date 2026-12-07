@@ -48,3 +48,8 @@ export function bundledApp(name: string): string | undefined {
   const file = bundled().apps?.[name];
   return file !== undefined && existsSync(join(packageRoot, file)) ? realpathSync(join(packageRoot, file)) : undefined;
 }
+
+/** The names of the bundled apps. */
+export function bundledAppNames(): string[] {
+  return Object.keys(bundled().apps ?? {}).filter((name) => bundledApp(name) !== undefined);
+}

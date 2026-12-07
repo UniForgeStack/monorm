@@ -1,6 +1,6 @@
 /** Field permissions `see` and `change`: a hidden field leaves every path, through `admin.testClient`, on PostgreSQL and SQLite. */
 
-import { writeSettings } from "./project.js";
+import { restoreWorkingDirectory, writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,6 +13,8 @@ import { Admin, AdminConfigError, inline } from "../src/admin.js";
 import { UserMethods, UserQueries, makePassword } from "../src/auth/index.js";
 import { hasExtension } from "./artifact-caps.js";
 import { connect, load, Registry, useModelMethods, useQuerySet, type Database } from "../src/index.js";
+
+restoreWorkingDirectory();
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 const PROVIDERS = ["sqlite", "postgres"] as const;

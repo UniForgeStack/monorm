@@ -2,6 +2,14 @@
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { afterEach } from "node:test";
+
+const HOME = process.cwd();
+
+/** Call once at the top of a test file that uses `writeSettings`: a test removes its directory in a `finally`, so leave it before the next test reads the working directory (Bun runs every file in one process, and a hook binds to the file that registers it). */
+export function restoreWorkingDirectory(): void {
+  afterEach(() => process.chdir(HOME));
+}
 
 /** Also makes `dir` the working directory, because the admin reads `user_model` there. */
 export function writeSettings(dir: string, apps: readonly string[] = ["auth", "admin"]): string {

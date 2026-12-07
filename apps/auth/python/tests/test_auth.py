@@ -26,6 +26,12 @@ def test_the_schema_copies_of_both_packages_match_the_source() -> None:
     assert APP.joinpath("../../languages/js/auth/schema.prisma").read_text() == source
 
 
+def test_the_admin_init_snippet_copies_of_both_packages_match_the_source() -> None:
+    source = APP.joinpath("admin-init.json").read_text()
+    assert APP.joinpath("python/monorm_auth/admin-init.json").read_text() == source
+    assert APP.joinpath("../../languages/js/auth/admin-init.json").read_text() == source
+
+
 def test_the_history_copies_of_both_packages_match() -> None:
     history = APP.joinpath("python/monorm_auth/migrations/0001_initial.json").read_text()
     assert APP.joinpath("../../languages/js/auth/migrations/0001_initial.json").read_text() == history

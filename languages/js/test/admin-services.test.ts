@@ -1,5 +1,5 @@
 // Admin writes through the bridge: host behavior, the protected opt-in, services, `ctx`, inputs and `log`, on PostgreSQL and SQLite.
-import { writeSettings } from "./project.js";
+import { restoreWorkingDirectory, writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +10,8 @@ import { Admin, AdminConfigError, Context, input, log, type ResourceConfig } fro
 import { connect, load, param, registerFieldAdapter, Registry, type Database } from "../src/index.js";
 import { DoesNotExist, ValidationError, VersionConflict } from "../src/errors.js";
 import { allowWrites } from "../src/index.js";
+
+restoreWorkingDirectory();
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 const PROVIDERS = ["sqlite", "postgres"] as const;

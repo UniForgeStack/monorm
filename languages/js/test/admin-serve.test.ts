@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -19,8 +19,9 @@ function cli(args: string[], cwd: string, url = ""): { code: number; out: string
   return { code: r.status ?? -1, out: r.stdout, err: r.stderr };
 }
 
-const INSTALLED = '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "schema.prisma"\nadmin = "app:admin"\n';
-const WITH_AUTH = 'user_model = "auth.User"\n' + INSTALLED + 'auth = "app:auth"\n';
+// `[apps]` lists the app that provides the identity, as `admin init` needs it
+const WITHOUT_AUTH = '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "schema.prisma"\nadmin = "app:admin"\n';
+const INSTALLED = 'user_model = "auth.User"\n' + WITHOUT_AUTH + 'auth = "app:auth"\n';
 
 function project(migrate = true, apps = INSTALLED): { dir: string; url: string } {
   const dir = mkdtempSync(join(tmpdir(), "monorm-admin-serve-"));
@@ -100,8 +101,8 @@ test("monorm admin exits 2 without a long enough secret", async () => {
 test("the base path of the settings file wins over the option of the object", async () => {
   const { dir, url } = project();
   const source = readFileSync(join(dir, "admin.ts"), "utf8");
-  assert.ok(source.includes("new Admin()"));
-  writeFileSync(join(dir, "admin.ts"), source.replace("new Admin()", 'new Admin({ basePath: "/object" })'));
+  assert.ok(source.includes("new Admin(undefined, { identity: IDENTITY })"));
+  writeFileSync(join(dir, "admin.ts"), source.replace("new Admin(undefined, { identity: IDENTITY })", 'new Admin(undefined, { identity: IDENTITY, basePath: "/object" })'));
   writeFileSync(join(dir, "monorm.toml"), INSTALLED + '\n[admin]\napp = "./admin.ts:admin"\nbase_path = "/bundler/admin"\n');
   const run = start(dir, url);
   const base = await run.listening();
@@ -124,19 +125,19 @@ test("the switcher table of the settings file reaches the admin and merges with 
   const env = { SWITCHER_TEST_COMMIT: "0123456789abcdef" };
   writeFileSync(join(dir, "monorm.toml"), SWITCHER_TOML);
   // the file sets the services and the commit, the code sets another build key: no clash, the server starts
-  writeFileSync(join(dir, "admin.ts"), source.replace("new Admin()", 'new Admin(undefined, { switcher: { build: { tree: "fedcba9876543210" } } })'));
+  writeFileSync(join(dir, "admin.ts"), source.replace("new Admin(undefined, { identity: IDENTITY })", 'new Admin(undefined, { identity: IDENTITY, switcher: { build: { tree: "fedcba9876543210" } } })'));
   let run = start(dir, url, env);
   assert.equal((await get(`${await run.listening()}/readyz`)).status, 200);
   run.child.kill("SIGTERM");
   assert.equal(await run.ended, 0, run.stderr());
   // the same key in the code and in the file is an error that names it
-  writeFileSync(join(dir, "admin.ts"), source.replace("new Admin()", 'new Admin(undefined, { switcher: { current: "ops" } })'));
+  writeFileSync(join(dir, "admin.ts"), source.replace("new Admin(undefined, { identity: IDENTITY })", 'new Admin(undefined, { identity: IDENTITY, switcher: { current: "ops" } })'));
   run = start(dir, url, env);
   assert.notEqual(await run.ended, 0);
   assert.ok(run.stderr().includes("switcher.current") && run.stderr().includes("set it in one place"), run.stderr());
   // the error path of a build key follows the spelling of the host
   writeFileSync(join(dir, "monorm.toml"), SWITCHER_TOML + 'built_at = "t1"\n');
-  writeFileSync(join(dir, "admin.ts"), source.replace("new Admin()", 'new Admin(undefined, { switcher: { build: { builtAt: "t2" } } })'));
+  writeFileSync(join(dir, "admin.ts"), source.replace("new Admin(undefined, { identity: IDENTITY })", 'new Admin(undefined, { identity: IDENTITY, switcher: { build: { builtAt: "t2" } } })'));
   run = start(dir, url, env);
   assert.notEqual(await run.ended, 0);
   assert.ok(run.stderr().includes("switcher.build.builtAt is set"), run.stderr());
@@ -201,7 +202,7 @@ test("two processes run side by side on one database", async () => {
 });
 
 test("monorm admin sync permissions creates the names and a second run creates none", () => {
-  const { dir, url } = project(true, WITH_AUTH);
+  const { dir, url } = project(true, INSTALLED);
   const first = cli(["admin", "sync-permissions"], dir, url);
   assert.equal(first.code, 0, first.err);
   assert.match(first.out, /permissions: 13 created, 0 stale/);
@@ -211,16 +212,28 @@ test("monorm admin sync permissions creates the names and a second run creates n
 });
 
 test("monorm admin sync permissions names a schema without auth models", () => {
-  const { dir, url } = project();
+  // `admin init` adds the installed auth app: take it out again, with what it generated
+  const { dir, url } = project(false, WITHOUT_AUTH);
+  const keep = (text: string, drop: RegExp): string =>
+    text
+      .split("\n")
+      .filter((line) => !drop.test(line))
+      .join("\n");
+  writeFileSync(join(dir, "monorm.toml"), keep(readFileSync(join(dir, "monorm.toml"), "utf8"), /^(auth = |user_model)/));
+  const module = readFileSync(join(dir, "admin.ts"), "utf8").replace("new Admin(undefined, { identity: IDENTITY })", "new Admin()");
+  writeFileSync(join(dir, "admin.ts"), keep(module, /IDENTITY|User/));
+  rmSync(join(dir, "migrations"), { recursive: true });
+  assert.equal(cli(["makemigrations"], dir).code, 0);
+  assert.equal(cli(["migrate", "--url", url], dir).code, 0);
   const r = cli(["admin", "sync-permissions"], dir, url);
   assert.equal(r.code, 2, r.err);
   assert.match(r.err, /no auth model Permission/);
 });
 
 test("monorm admin sync permissions seeds the roles of the admin and a second run adds none", () => {
-  const { dir, url } = project(true, WITH_AUTH);
+  const { dir, url } = project(true, INSTALLED);
   const file = join(dir, "admin.ts");
-  writeFileSync(file, readFileSync(file, "utf8").replace("new Admin()", 'new Admin(undefined, { roles: { reader: ["admin.access", "admin.read_*", "auth.read_*"] } })'));
+  writeFileSync(file, readFileSync(file, "utf8").replace("new Admin(undefined, { identity: IDENTITY })", 'new Admin(undefined, { identity: IDENTITY, roles: { reader: ["admin.access", "admin.read_*", "auth.read_*"] } })'));
   const first = cli(["admin", "sync-permissions"], dir, url);
   assert.equal(first.code, 0, first.err);
   assert.match(first.out, /roles: 1 created, 6 grants added/);

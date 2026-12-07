@@ -1,5 +1,5 @@
 // Admin inlines: a to-many relation edited in place on the page of its parent, through the bridge, on PostgreSQL and SQLite.
-import { writeSettings } from "./project.js";
+import { restoreWorkingDirectory, writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +9,8 @@ import { test } from "node:test";
 import { Admin, AdminConfigError, inline, type ResourceConfig } from "../src/admin.js";
 import { connect, load, registerFieldAdapter, Registry, type Database } from "../src/index.js";
 import { ValidationError } from "../src/errors.js";
+
+restoreWorkingDirectory();
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 const PROVIDERS = ["sqlite", "postgres"] as const;

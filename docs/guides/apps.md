@@ -125,7 +125,7 @@ app settings {
 - Package authors choose a distinct label, for example `acme_billing`, not `billing`.
 - The package ships its migrations folder. The project applies it unchanged, on any database.
   `makemigrations` warns before it writes a file into a package folder.
-- `monorm admin init` in a project with no `[apps]` writes the table with the schema app, `auth` and `admin`.
+- `monorm admin init` in a project with no `[apps]` writes the table with the schema app, the installed app that ships `admin-init.json` (the auth app), and `admin`.
   It then registers the models of every installed app in the admin module (see [the admin](../apps/admin.md#start-the-admin)).
 
 ## A shared base in an installed app

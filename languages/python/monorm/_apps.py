@@ -41,5 +41,9 @@ def _schema_of(name: str) -> Path | None:
 
 def resolve_apps(packages: Iterable[str] = ()) -> dict[str, str]:
     """``{package: schema file}`` of each installed package that ``[apps]`` names.
+    The name ``*`` stands for every installed app (``monorm admin init`` looks through them for the snippet that wires an app in).
     A package that is not installed is left out: the schema loader reports it."""
-    return {name: str(found) for name in packages if (found := _schema_of(name)) is not None}
+    names: list[str] = []
+    for name in packages:
+        names += sorted({e.name for e in importlib.metadata.entry_points(group="monorm.apps")}) if name == "*" else [name]
+    return {name: str(found) for name in dict.fromkeys(names) if (found := _schema_of(name)) is not None}

@@ -1,6 +1,6 @@
 // Admin actions: the placements, the query set, appliesTo, the second confirmation, bulk delete, the results and the grouped audit,
 // through the bridge on PostgreSQL and SQLite.
-import { writeSettings } from "./project.js";
+import { restoreWorkingDirectory, writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +11,8 @@ import { action, Admin, AdminConfigError, Context, download, input, message, red
 import { allowWrites, connect, load, param, Registry, type Database } from "../src/index.js";
 import { and, Expression } from "../src/expr.js";
 import { DoesNotExist, ValidationError, VersionConflict } from "../src/errors.js";
+
+restoreWorkingDirectory();
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 const PROVIDERS = ["sqlite", "postgres"] as const;

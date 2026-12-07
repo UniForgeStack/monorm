@@ -1,5 +1,5 @@
 // Edit in the list (`list.editable`): the host dispatch of one save of many rows, on PostgreSQL and SQLite.
-import { writeSettings } from "./project.js";
+import { restoreWorkingDirectory, writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +10,8 @@ import { Admin, AdminConfigError, type ResourceConfig } from "../src/admin.js";
 import { connect, load, registerFieldAdapter, Registry, type Database } from "../src/index.js";
 import { ValidationError } from "../src/errors.js";
 import { hasExtension } from "./artifact-caps.js";
+
+restoreWorkingDirectory();
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 const PROVIDERS = ["sqlite", "postgres"] as const;

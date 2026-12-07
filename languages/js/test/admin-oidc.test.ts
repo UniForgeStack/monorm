@@ -1,6 +1,6 @@
 /** OIDC single sign-on of the admin: the authorization-code flow against a fake provider, roles from the claim, the audit rows. */
 
-import { writeSettings } from "./project.js";
+import { restoreWorkingDirectory, writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
 import { createServer, type Server } from "node:http";
@@ -13,6 +13,8 @@ import { test } from "node:test";
 import { Admin, type AdminResponse, type AdminTestClient } from "../src/admin.js";
 import { IDENTITY, UserMethods, UserQueries, makePassword } from "../src/auth/index.js";
 import { connect, load, Registry, useModelMethods, useQuerySet, type Database } from "../src/index.js";
+
+restoreWorkingDirectory();
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 const SECRET = "s".repeat(40);

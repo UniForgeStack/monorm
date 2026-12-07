@@ -1823,7 +1823,7 @@ fn cli_schema(argv: Vec<String>) -> PathBuf {
 #[cfg(feature = "cli")]
 #[pyfunction]
 fn cli_app_packages(argv: Vec<String>) -> Vec<String> {
-    monorm_cli::app_packages(&argv, monorm_cli::Host::Python)
+    monorm_cli::app_packages(&argv)
 }
 
 /// For `python -m monorm migrate`: `(schema, dir, url, target, allow_destructive)` as the CLI resolves them,

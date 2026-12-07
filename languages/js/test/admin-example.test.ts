@@ -1,7 +1,7 @@
 /** The example extension package (`examples/admin-package/rating.mjs`): one widget, one detail tab, one route and one action,
  * plugged in with `install(admin, model)`, through `admin.testClient` on PostgreSQL and SQLite. */
 
-import { writeSettings } from "./project.js";
+import { restoreWorkingDirectory, writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +12,8 @@ import { pathToFileURL } from "node:url";
 import { Admin } from "../src/admin.js";
 import { UserMethods, UserQueries, makePassword } from "../src/auth/index.js";
 import { connect, load, Registry, useModelMethods, useQuerySet, type Database } from "../src/index.js";
+
+restoreWorkingDirectory();
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 const PROVIDERS = ["sqlite", "postgres"] as const;

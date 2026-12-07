@@ -1,5 +1,5 @@
 // Frame and embed configuration and requests on SQLite and PostgreSQL.
-import { writeSettings } from "./project.js";
+import { restoreWorkingDirectory, writeSettings } from "./project.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +9,8 @@ import { test } from "node:test";
 import { Admin, AdminConfigError, type AdminOptions, type EmbedConfig, type FrameConfig, type ResourceConfig } from "../src/admin.js";
 import { IDENTITY } from "../src/auth/index.js";
 import { connect, load, Registry, type Database } from "../src/index.js";
+
+restoreWorkingDirectory();
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
 const BASE = "/back/admin";

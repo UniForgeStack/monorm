@@ -28,9 +28,11 @@ See [Start the admin](#start-the-admin) for every setting.
    ```
 
 2. Add the admin scaffold.
-   `admin init` writes `admin.py` (Python) or `admin.ts` (TypeScript), the `[admin]` settings, and the admin app in `[apps]`.
+   `admin init` writes `admin.py` (Python) or `admin.ts` (TypeScript), the `[admin]` settings, the admin app in `[apps]`, and the `user_model` setting.
    When the settings have no `[apps]`, it writes the table too: the schema app, `auth` and `admin` (see [apps](../guides/apps.md#installed-apps-packages)).
-   The auth app must be installed, so that a user can sign in with a password (see [the auth app](auth.md#install-and-import)).
+   When `[apps]` does not list the installed identity app, `admin init` adds it (`auth = "app:monorm-auth"`; TypeScript `auth = "app:auth"`) and prints the line, so that a user can sign in with a password (see [the auth app](auth.md#install-and-import)).
+   `monorm init` writes `[apps]` with the schema app only.
+   Without an installed identity app, `admin init` writes `Admin()` and `monorm admin` does not start.
 
    ```sh
    python -m monorm admin init      # TypeScript: npx monorm admin init
@@ -69,7 +71,7 @@ See [Start the admin](#start-the-admin) for every setting.
    ```
 
 `admin init` registers every concrete model of the schema app and of the installed apps, and each resource allows all four operations (`read`, `create`, `update` and `delete`).
-The one config is `User` of the auth app: it has `set_password` on and the `password` field role on its hash field, and it has no create, because `create_user` makes users.
+The one config comes from the identity app: the auth app ships `User` with `set_password` on and the `password` field role on its hash field (see [the identity app snippet](#the-identity-app-snippet)).
 A field with the role `password` is never shown, listed, searched, sorted, filtered, exported or accepted; a new password goes through the `set_password` action.
 A `register` config without the `password` role shows the stored hash of a user model: mark the hash field on every page of a user model (see [Field roles](#field-roles)).
 Add `allow: ["read"]` to a `register` config to make a resource read-only.
@@ -1330,6 +1332,8 @@ With `user_model` set, it also gets `Permission`, `Role` and `UserRole`.
 The audit page exists when the schema has the `AdminLogEntry` model.
 The role pages derive the permission model, the role model and the join model from the `permissions` and `roles` relations of the user model.
 The user model needs both relations, and the role model needs a `permissions` relation.
+The pages also use the field names of the auth app: `name` of the role, `label` and `codename` of the permission, and `username` of the user model.
+A user model that extends `AbstractUser` has all of them.
 A `register` call for one of them keeps its settings, except that the audit page stays read-only and its bulk delete stays off.
 They follow the permission strategy of the site, so each has its own names (`admin.read_role` and `admin.manage_role` in `page`).
 - `Role` holds the role name and a `permissions` picker.
@@ -2387,14 +2391,28 @@ Give the probes of the pod the root paths `/healthz` and `/readyz`, not the base
 
 ## Start the admin
 
-`monorm admin init` writes three things: the `[admin]` settings, an admin module, and the admin app in `[apps]` of the settings file.
-The module has `admin = Admin()` and registers every concrete model that is not a view, with no config.
+`monorm admin init` writes four things: the `[admin]` settings, an admin module, the admin app in `[apps]` of the settings file, and `user_model`.
+The module has `admin = Admin(identity=...)` and registers every concrete model that is not a view.
 It registers the models of the installed apps too, but not the tables of the admin app.
-`User` of the auth app has `set_password` on, and the roles, the permissions and the audit log are built in.
+The command also writes `user_model` to the settings file, unless the file sets it already.
+The command names no app.
+The identity, the user model and the config of the user resource come from the snippet `admin-init.json` of the installed app that provides the identity.
+The roles, the permissions and the audit log are built in.
 When two apps name a model alike, the module registers the installed one as `<label>_<Model>`.
 The command refuses to run when the settings already have an `admin` section or when the admin module exists.
-When the settings have no `[apps]`, the command writes the table with the schema app, `auth` and `admin`; the packages must be installed, and the command names the one it cannot find.
+When the settings have no `[apps]`, the command writes the table with the schema app, the app that ships a snippet, and `admin`; the packages must be installed, and the command names the one it cannot find.
+When the settings have `[apps]` without the identity app, the command adds the installed one under its label and prints the added line.
+When `[apps]` already uses that label for another app, the command stops: list the identity app under another label.
+When no installed app ships a snippet, the module has `Admin()`, and the command prints a note; `monorm admin` does not start until you add `identity` to `Admin(...)`.
+When two installed apps ship a snippet, the command stops: list the one to use in `[apps]`.
 It leaves the schema files unchanged.
+
+### The identity app snippet
+
+The file `admin-init.json` lies beside the `schema.prisma` of an app.
+`admin init` copies it and does not run it.
+The members are `label`, `user_model` (the identity of the user model), `identity` (per language: the `import` line and the `name` to pass to `Admin`) and `register` (the config of each model, in the shape of `register`).
+The auth app ships this file for `auth.User`.
 
 ```
 python -m monorm admin init [--models MODULE]

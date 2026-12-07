@@ -332,7 +332,7 @@ export async function startProject({ frame = false, embed = false } = {}) {
     // Album: its Track rows as an inline that saves with the album.
     .replace("admin.register(Album)", 'admin.register(Album, {"inlines": [inline(Track)]})')
     .replace("admin.register(Offer)", 'admin.register(Offer, {"inlines": [inline(OfferTier, label="Tiers", collapsed=True, page={"inlines": [inline(Reward, label="Rewards", collapsed=True)]})]})')
-    .replace("admin = Admin()", `admin = Admin(${options.join(", ")})`)
+    .replace("admin = Admin(identity=IDENTITY)", `admin = Admin(${["identity=IDENTITY", ...options].join(", ")})`)
     .replace("from monorm.admin import Admin, inline\n", "from monorm.admin import Admin, inline, action, message\n")
     .replace("admin.register(Ticket)", TICKET)
     .replace("admin.register(Movie)", "import sys\nsys.path.insert(0, str(__import__('pathlib').Path(__file__).parent / 'package'))\nfrom rating import install\n\ninstall(admin, Movie)")

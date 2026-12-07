@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -12,14 +13,16 @@ import pytest
 from monorm.__main__ import main as cli
 
 SECRET = "s" * 40
-INSTALLED = '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "schema.prisma"\nadmin = "app:monorm-admin"\n\n'
-SETTINGS = '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "schema.prisma"\n'
+INSTALLED = 'user_model = "auth.User"\n\n[database]\nprovider = "sqlite"\n\n[apps]\nmain = "schema.prisma"\nauth = "app:monorm-auth"\nadmin = "app:monorm-admin"\n\n'
+# `[apps]` lists the app that provides the identity, as `admin init` needs it
+SETTINGS = '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "schema.prisma"\nauth = "app:monorm-auth"\n'
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 SCHEMA = 'model Book {\n  id    BigInt @id @default(autoincrement())\n  title String\n\n  @@map("books")\n}\n'
 
 
-def project(tmp_path, monkeypatch, migrate=True):
+def project(tmp_path, monkeypatch, migrate=True, settings=SETTINGS):
     (tmp_path / "schema.prisma").write_text(SCHEMA)
-    (tmp_path / "monorm.toml").write_text(SETTINGS)
+    (tmp_path / "monorm.toml").write_text(settings)
     monkeypatch.chdir(tmp_path)
     assert cli(["admin", "init"]) == 0
     assert cli(["generate"]) == 0
@@ -31,7 +34,7 @@ def project(tmp_path, monkeypatch, migrate=True):
 
 
 def start(tmp_path, url, **env):
-    environ = {**os.environ, "MONORM_ADMIN_PORT": "0", "MONORM_DATABASE_URL": url or "", "MONORM_ADMIN_SECRET": SECRET, **env}
+    environ = {**os.environ, "MONORM_ADMIN_PORT": "0", "MONORM_DATABASE_URL": url or "", "MONORM_ADMIN_SECRET": SECRET, "PYTHONPATH": ROOT, **env}
     return subprocess.Popen([sys.executable, "-m", "monorm", "admin"], cwd=tmp_path, env=environ, stderr=subprocess.PIPE, text=True)
 
 
@@ -86,7 +89,7 @@ def test_monorm_admin_exits_2_without_a_long_enough_secret(tmp_path, monkeypatch
         code, err = run_to_end(start(tmp_path, url, MONORM_ADMIN_SECRET=secret))
         assert code == 2 and "MONORM_ADMIN_SECRET" in err, err
     environ = {k: v for k, v in os.environ.items() if k != "MONORM_ADMIN_SECRET"}
-    proc = subprocess.Popen([sys.executable, "-m", "monorm", "admin"], cwd=tmp_path, env={**environ, "MONORM_DATABASE_URL": url}, stderr=subprocess.PIPE, text=True)
+    proc = subprocess.Popen([sys.executable, "-m", "monorm", "admin"], cwd=tmp_path, env={**environ, "MONORM_DATABASE_URL": url, "PYTHONPATH": ROOT}, stderr=subprocess.PIPE, text=True)
     code, err = run_to_end(proc)
     assert code == 2 and "MONORM_ADMIN_SECRET" in err, err
 
@@ -131,8 +134,8 @@ def test_the_setup_hook_connects_the_database_instead_of_the_environment(tmp_pat
 def test_the_base_path_of_the_settings_file_wins_over_the_option_of_the_object(tmp_path, monkeypatch):
     url = project(tmp_path, monkeypatch)
     source = (tmp_path / "admin.py").read_text()
-    assert "admin = Admin()" in source
-    (tmp_path / "admin.py").write_text(source.replace("admin = Admin()", 'admin = Admin(base_path="/object")'))
+    assert "admin = Admin(identity=IDENTITY)" in source
+    (tmp_path / "admin.py").write_text(source.replace("admin = Admin(identity=IDENTITY)", 'admin = Admin(identity=IDENTITY, base_path="/object")'))
     (tmp_path / "monorm.toml").write_text(INSTALLED + '[admin]\napp = "admin:admin"\nbase_path = "/bundler/admin"\n')
     proc = start(tmp_path, url)
     try:
@@ -158,7 +161,7 @@ def test_the_switcher_table_of_the_settings_file_reaches_the_admin_and_merges_wi
     source = (tmp_path / "admin.py").read_text()
     (tmp_path / "monorm.toml").write_text(SWITCHER_TOML)
     # the file sets the services and the commit, the code sets another build key: no clash, the server starts
-    (tmp_path / "admin.py").write_text(source.replace("admin = Admin()", 'admin = Admin(switcher={"build": {"tree": "fedcba9876543210"}})'))
+    (tmp_path / "admin.py").write_text(source.replace("admin = Admin(identity=IDENTITY)", 'admin = Admin(identity=IDENTITY, switcher={"build": {"tree": "fedcba9876543210"}})'))
     proc = start(tmp_path, url, SWITCHER_TEST_COMMIT="0123456789abcdef")
     try:
         assert get(f"{listening(proc)}/readyz")[0] == 200
@@ -166,13 +169,13 @@ def test_the_switcher_table_of_the_settings_file_reaches_the_admin_and_merges_wi
         proc.send_signal(signal.SIGTERM)
     assert run_to_end(proc)[0] == 0
     # the same key in the code and in the file is an error that names it
-    (tmp_path / "admin.py").write_text(source.replace("admin = Admin()", 'admin = Admin(switcher={"current": "ops"})'))
+    (tmp_path / "admin.py").write_text(source.replace("admin = Admin(identity=IDENTITY)", 'admin = Admin(identity=IDENTITY, switcher={"current": "ops"})'))
     proc = start(tmp_path, url, SWITCHER_TEST_COMMIT="0123456789abcdef")
     code, err = run_to_end(proc)
     assert code != 0 and "switcher.current" in err and "set it in one place" in err, err
     # the error path of a build key follows the spelling of the host
     (tmp_path / "monorm.toml").write_text(SWITCHER_TOML + 'built_at = "t1"\n')
-    (tmp_path / "admin.py").write_text(source.replace("admin = Admin()", 'admin = Admin(switcher={"build": {"built_at": "t2"}})'))
+    (tmp_path / "admin.py").write_text(source.replace("admin = Admin(identity=IDENTITY)", 'admin = Admin(identity=IDENTITY, switcher={"build": {"built_at": "t2"}})'))
     proc = start(tmp_path, url, SWITCHER_TEST_COMMIT="0123456789abcdef")
     code, err = run_to_end(proc)
     assert code != 0 and "switcher.build.built_at is set" in err, err
@@ -198,8 +201,6 @@ def test_two_processes_run_side_by_side_on_one_database(tmp_path, monkeypatch):
     assert run_to_end(first)[0] == 0 and run_to_end(second)[0] == 0
 
 
-AUTH_SETTINGS = SETTINGS + 'auth = "app:monorm-auth"\n'
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 
 def sync_permissions(tmp_path, url):
@@ -210,7 +211,7 @@ def sync_permissions(tmp_path, url):
 
 def test_monorm_admin_sync_permissions_creates_the_names_and_a_second_run_creates_none(tmp_path, monkeypatch):
     (tmp_path / "schema.prisma").write_text(SCHEMA)
-    (tmp_path / "monorm.toml").write_text(AUTH_SETTINGS)
+    (tmp_path / "monorm.toml").write_text(SETTINGS)
     monkeypatch.chdir(tmp_path)
     for command in (["admin", "init"], ["generate"], ["makemigrations"]):
         assert cli(command) == 0
@@ -224,21 +225,30 @@ def test_monorm_admin_sync_permissions_creates_the_names_and_a_second_run_create
 
 
 def test_monorm_admin_sync_permissions_names_a_schema_without_auth_models(tmp_path, monkeypatch):
-    url = project(tmp_path, monkeypatch)
+    # `admin init` adds the installed auth app: take it out again, with what it generated
+    url = project(tmp_path, monkeypatch, migrate=False)
+    settings = tmp_path / "monorm.toml"
+    settings.write_text("".join(l for l in settings.read_text().splitlines(keepends=True) if not l.startswith(("auth = ", "user_model"))))
+    module = tmp_path / "admin.py"
+    module.write_text("".join(l for l in module.read_text().replace("Admin(identity=IDENTITY)", "Admin()").splitlines(keepends=True) if "IDENTITY" not in l and "User" not in l))
+    shutil.rmtree(tmp_path / "migrations")
+    shutil.rmtree(tmp_path / "monorm_apps")
+    for command in (["generate"], ["makemigrations"], ["migrate", "--url", url]):
+        assert cli(command) == 0
     code, out, err = sync_permissions(tmp_path, url)
     assert code == 2 and "no auth model Permission" in err, err
 
 
 def test_monorm_admin_sync_permissions_seeds_the_roles_of_the_admin_and_a_second_run_adds_none(tmp_path, monkeypatch):
     (tmp_path / "schema.prisma").write_text(SCHEMA)
-    (tmp_path / "monorm.toml").write_text(AUTH_SETTINGS)
+    (tmp_path / "monorm.toml").write_text(SETTINGS)
     monkeypatch.chdir(tmp_path)
     for command in (["admin", "init"], ["generate"], ["makemigrations"]):
         assert cli(command) == 0
     url = f"sqlite://{tmp_path}/admin.db"
     assert cli(["migrate", "--url", url]) == 0
     module = (tmp_path / "admin.py").read_text()
-    (tmp_path / "admin.py").write_text(module.replace("admin = Admin()", 'admin = Admin(roles={"reader": ["admin.access", "admin.read_*", "auth.read_*"]})'))
+    (tmp_path / "admin.py").write_text(module.replace("admin = Admin(identity=IDENTITY)", 'admin = Admin(identity=IDENTITY, roles={"reader": ["admin.access", "admin.read_*", "auth.read_*"]})'))
     code, out, err = sync_permissions(tmp_path, url)
     assert code == 0 and "roles: 1 created, 6 grants added" in out, (out, err)
     code, out, err = sync_permissions(tmp_path, url)

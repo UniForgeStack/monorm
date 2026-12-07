@@ -86,6 +86,8 @@ model Account {
 
 `Account` gets its own join models, `AccountRole` and `AccountPermission`.
 The model `User` of the app stays in the schema, and nothing uses it.
+Name the model in the `user_model` setting (`user_model = "Account"`): the admin identity and the role pages read it.
+Without the setting, they use `auth.User`.
 The registry cannot tell which model you chose, so pass the model to `authenticate`:
 `authenticate(username, password, model=Account)` in Python, and `authenticate(username, password, { model: Account })` in TypeScript.
 
@@ -128,6 +130,9 @@ The auth app provides the identity of the admin: `monorm_auth.identity.IDENTITY`
 Pass it to the admin: `Admin(identity=IDENTITY)` or `new Admin(registry, { identity: IDENTITY })`.
 It implements the five functions of the admin contract: login, the user at a session renewal, password change, `set_password` and single sign-on.
 See [Host functions and the binding](admin.md#host-functions-and-the-binding).
+The package ships `admin-init.json` beside `schema.prisma`.
+`monorm admin init` copies it: it writes `user_model = "auth.User"`, `Admin(identity=IDENTITY)` and the `User` resource with `set_password` and the `password` field role (see [the identity app snippet](admin.md#the-identity-app-snippet)).
+A project that lists `[apps]` must list the auth app, so that `admin init` finds the snippet.
 
 ## Password rules
 

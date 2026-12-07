@@ -29,23 +29,27 @@ def test_admin_init_writes_the_module_and_the_settings_and_the_schema_still_chec
     assert "next: makemigrations, migrate" in out
     module = (tmp_path / "admin.py").read_text()
     assert "from books import Book" in module and "admin.register(Book)" in module
-    assert (tmp_path / "monorm.toml").read_text() == APPS.replace("[apps]\n", '[apps]\nadmin = "app:monorm-admin"\n') + '\n[admin]\napp = "admin:admin"\n'
+    # `[apps]` lists no identity app: init adds the installed one and prints the line
+    assert "admin = Admin(identity=IDENTITY)\n" in module and "from monorm_auth.identity import IDENTITY" in module
+    assert 'added `auth = "app:monorm-auth"` to `[apps]`' in out
+    assert (tmp_path / "monorm.toml").read_text() == f'{USER}\n[apps]\nauth = "app:monorm-auth"\nadmin = "app:monorm-admin"\nmain = "schema.prisma"\n\n[admin]\napp = "admin:admin"\n'
     assert (tmp_path / "schema.prisma").read_text() == SCHEMA
     assert cli(["check"]) == 0
-    assert "ok (4 models)" in capfd.readouterr().out
+    assert "ok (10 models)" in capfd.readouterr().out
     assert cli(["admin", "init", "--models", "books"]) == 2
     assert "already have an admin section" in capfd.readouterr().err
 
 
+USER = 'user_model = "auth.User"\n'
 TABLE = 'main = "schema.prisma"\nauth = "app:monorm-auth"\nadmin = "app:monorm-admin"\n'
 
 
 def test_admin_init_without_apps_writes_the_apps_table_in_each_settings_file(tmp_path, capfd, monkeypatch):
     shapes = {
-        "none": (None, "", "monorm.toml", f"[apps]\n{TABLE}\n[admin]\napp = \"admin:admin\"\n"),
-        "toml": ("monorm.toml", 'url_env = "X"\n', "monorm.toml", f'url_env = "X"\n\n[apps]\n{TABLE}\n[admin]\napp = "admin:admin"\n'),
-        "empty-table": ("monorm.toml", "[apps]\n", "monorm.toml", f'[apps]\n{TABLE}\n[admin]\napp = "admin:admin"\n'),
-        "pyproject": ("pyproject.toml", "[tool.monorm]\n", "pyproject.toml", f'[tool.monorm]\n\n[tool.monorm.apps]\n{TABLE}\n[tool.monorm.admin]\napp = "admin:admin"\n'),
+        "none": (None, "", "monorm.toml", f"{USER}\n[apps]\n{TABLE}\n[admin]\napp = \"admin:admin\"\n"),
+        "toml": ("monorm.toml", 'url_env = "X"\n', "monorm.toml", f'{USER}url_env = "X"\n\n[apps]\n{TABLE}\n[admin]\napp = "admin:admin"\n'),
+        "empty-table": ("monorm.toml", "[apps]\n", "monorm.toml", f'{USER}\n[apps]\n{TABLE}\n[admin]\napp = "admin:admin"\n'),
+        "pyproject": ("pyproject.toml", "[tool.monorm]\n", "pyproject.toml", f'[tool.monorm]\n{USER}\n[tool.monorm.apps]\n{TABLE}\n[tool.monorm.admin]\napp = "admin:admin"\n'),
     }
     for name, (file, text, written, expected) in shapes.items():
         root = tmp_path / name
@@ -70,16 +74,17 @@ def test_admin_init_without_apps_writes_the_apps_table_in_each_settings_file(tmp
     assert cli(["admin", "init"]) == 0
     value = json.loads((root / "package.json").read_text())["monorm"]
     assert value["apps"] == {"main": "schema.prisma", "auth": "app:monorm-auth", "admin": "app:monorm-admin"}
-    assert value["admin"] == {"app": "admin:admin"}
+    assert value["admin"] == {"app": "admin:admin"} and value["userModel"] == "auth.User"
 
 
-def test_admin_init_registers_the_installed_apps_with_the_user_set_password(tmp_path, capfd, monkeypatch):
+def test_admin_init_registers_the_installed_apps_with_the_config_that_the_identity_app_ships(tmp_path, capfd, monkeypatch):
     (tmp_path / "schema.prisma").write_text(SCHEMA)
     monkeypatch.chdir(tmp_path)
     assert cli(["admin", "init"]) == 0
     module = (tmp_path / "admin.py").read_text()
     assert "from schema import Book\n" in module and "from monorm_apps.auth import User\n" in module
-    assert 'admin.register(User, {"set_password": True, "field_roles": {"password": "password"}})' in module and "admin.register(Book)\n" in module
+    assert "from monorm_auth.identity import IDENTITY\n" in module and "admin = Admin(identity=IDENTITY)\n" in module
+    assert 'admin.register(User, {"field_roles": {"password": "password"}, "set_password": True})' in module and "admin.register(Book)\n" in module
     # the roles, permissions and the audit log are built in; the admin app's own tables are no page
     assert "Role" not in module and "Session" not in module and "monorm_apps.admin" not in module
     capfd.readouterr()
@@ -94,7 +99,7 @@ def test_admin_init_aliases_a_model_that_two_apps_name(tmp_path, monkeypatch):
     assert cli(["admin", "init"]) == 0
     module = (tmp_path / "admin.py").read_text()
     assert "from monorm_apps.auth import User as auth_User\n" in module
-    assert 'admin.register(auth_User, {"set_password": True, "field_roles": {"password": "password"}})' in module and "admin.register(User)\n" in module
+    assert 'admin.register(auth_User, {"field_roles": {"password": "password"}, "set_password": True})' in module and "admin.register(User)\n" in module
 
 
 def test_admin_init_without_apps_refuses_a_project_with_a_history(tmp_path, capfd, monkeypatch):
@@ -115,3 +120,15 @@ def test_admin_init_without_apps_refuses_a_project_with_a_history(tmp_path, capf
     (empty / "schema.prisma").write_text(SCHEMA)
     monkeypatch.chdir(empty)
     assert cli(["admin", "init"]) == 0
+
+
+def test_admin_init_refuses_two_apps_that_ship_a_snippet(tmp_path, capfd, monkeypatch):
+    (tmp_path / "schema.prisma").write_text(SCHEMA)
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other/schema.prisma").write_text('app settings {\n  label = "other"\n}\nmodel Thing {\n  id Int @id\n}\n')
+    (tmp_path / "other/admin-init.json").write_text(json.dumps({"label": "other", "user_model": "other.Thing"}))
+    monkeypatch.chdir(tmp_path)
+    assert cli(["admin", "init", "--app", f"other={tmp_path / 'other/schema.prisma'}"]) == 2
+    err = capfd.readouterr().err
+    assert "more than one installed app ships `admin-init.json`" in err and "monorm-auth" in err and "other" in err
+    assert not (tmp_path / "admin.py").exists()

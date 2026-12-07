@@ -1,0 +1,11 @@
+{
+  "label": "auth",
+  "user_model": "auth.User",
+  "identity": {
+    "python": { "import": "from monorm_auth.identity import IDENTITY", "name": "IDENTITY" },
+    "typescript": { "import": "import { IDENTITY } from \"monorm/auth\";", "name": "IDENTITY" }
+  },
+  "register": {
+    "User": { "set_password": true, "field_roles": { "password": "password" } }
+  }
+}
