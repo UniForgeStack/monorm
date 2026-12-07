@@ -8,7 +8,6 @@
  */
 
 import { AdminConfigError, AdminSettingsError, type Admin } from "./admin.js";
-import { loadPasswordRules } from "./admin-host.js";
 import { connect, getDatabase, type Database } from "./db.js";
 import { NotConnected } from "./errors.js";
 import { loadSpec as load } from "./load-spec.js";
@@ -72,11 +71,12 @@ async function serve(settingsJson: string, settings: Settings): Promise<number> 
   };
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);
-  await loadPasswordRules().catch((e) => {
-    throw new AdminSettingsError(e instanceof Error ? e.message : String(e));
-  });
   const { admin, database } = await open(settings);
   try {
+    if (admin.identity === undefined) throw new AdminSettingsError("the admin needs an identity: pass new Admin(registry, { identity })");
+    await admin.identity.check?.().catch((e) => {
+      throw new AdminSettingsError(e instanceof Error ? e.message : String(e));
+    });
     const server = await admin.serve(database, settingsJson, process.env.MONORM_ADMIN_SECRET ?? null);
     stopServer = () => void server.stop().catch(() => undefined);
     if (stopped) stopServer();

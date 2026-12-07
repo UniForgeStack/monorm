@@ -19,7 +19,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { HOST, hostDispatch, type HostFunction } from "./admin-host.js";
+import { hostDispatch, type HostFunction } from "./admin-host.js";
 import * as grants from "./admin-permissions.js";
 import { Reply, routeHost, Stream, type RouteFunction, type RouteRequest } from "./admin-routes.js";
 import { action, actionDef, actionFunction, Context, download, InputDef, input, log, message, redirect, refresh, serviceFunction, viewHost, writerHost, type ActionDef, type ActionFunction, type AdminFieldView, type ActionOptions, type ActionResult, type InlineChanges } from "./admin-write.js";
@@ -116,6 +116,17 @@ export interface FileStorage {
   open(reference: any): AsyncIterable<Uint8Array>;
 }
 
+/**
+ * The identity provider of an admin: who may sign in and how a password is checked and changed.
+ * `functions` maps the names `identity.authenticate`, `identity.user`, `identity.change_password`, `identity.set_password` and `identity.sso_login` to async functions of `(database, args)`: `identity.authenticate` gives the user of `{username, password}` or `null`,
+ * `identity.user` reads a user again at a session renewal, `identity.change_password` and `identity.set_password` store a password,
+ * and `identity.sso_login` finds or creates the user of a single sign-on login. `check` runs when the server starts and rejects for a wrong setting of the provider.
+ */
+export interface AdminIdentity {
+  readonly functions: Readonly<Record<string, HostFunction>>;
+  readonly check?: () => Promise<void>;
+}
+
 /** `page`: `<label>.read_<resource>` and `<label>.manage_<resource>` (the default); `model`: `add_`, `change_`, `delete_`, `view_`; `access`: only `admin.access`. */
 export type PermissionStrategy = "page" | "model" | "access";
 
@@ -124,12 +135,14 @@ function frameJson({ sameOrigin, ...frame }: FrameConfig): Record<string, unknow
 }
 
 export interface AdminOptions {
+  /** The `AdminIdentity` that signs users in (an auth package exports one); login, a password change and `setPassword` need it. */
+  readonly identity?: AdminIdentity;
   /** The URL path of the whole admin (`/admin` by default), for a gateway that passes the full path. The API prefix is `<basePath>/api` unless `prefix` sets another one under it. */
   readonly basePath?: string;
   /** The API prefix; it must sit under the base path. */
   readonly prefix?: string;
   readonly permissions?: PermissionStrategy;
-  /** Role name to pattern grants (`{ support: ["orders.*", "-shops.see_credential"] }`) that `seedRoles` writes to the auth tables. */
+  /** Role name to pattern grants (`{ support: ["orders.*", "-shops.see_credential"] }`) that `seedRoles` writes to the permission tables. */
   readonly roles?: Readonly<Record<string, readonly string[]>>;
   /** The name, logo, colors, header links and environment label of the UI. */
   readonly brand?: BrandConfig;
@@ -582,7 +595,7 @@ export class AdminTestClient {
     private readonly database: Database,
     user: AdminUser | null,
     login: LoginOptions | null = null,
-    private readonly host: Readonly<Record<string, HostFunction>> = HOST,
+    private readonly host: Readonly<Record<string, HostFunction>> = {},
   ) {
     if (login !== null && user !== null) throw new TypeError("testClient takes `user` (no login) or `secret` (login), not both");
     this.#user = user === null ? null : JSON.stringify(user);
@@ -784,6 +797,8 @@ export class Admin {
   readonly #embeds: Readonly<Record<string, EmbedConfig>> | undefined;
   readonly #builder: NativeAdminConfigBuilder;
   readonly #storage: FileStorage | undefined;
+  /** @internal */
+  readonly identity: AdminIdentity | undefined;
   readonly #routes = new Map<string, { method: string; path: string; fn: RouteFunction; permission: string | undefined }>();
   #fns = new Fns();
   #planned: { schema: unknown; site: NativeAdminSite } | null = null;
@@ -793,6 +808,7 @@ export class Admin {
     options: AdminOptions = {},
   ) {
     this.#storage = options.storage;
+    this.identity = options.identity;
     this.basePath = options.basePath ?? DEFAULT_BASE_PATH;
     this.prefix = options.prefix;
     this.#strategy = options.permissions ?? "page";
@@ -859,6 +875,7 @@ export class Admin {
       resources,
       ...(this.#storage === undefined ? {} : { storage: true }),
       ...(userModel === null ? {} : { user_model: userModel }),
+      ...(this.identity === undefined ? {} : { identity: Object.keys(this.identity.functions).sort() }),
       ...(this.#widgets === undefined ? {} : { widgets: this.#widgets }),
       ...(this.#groups.length === 0 ? {} : { groups: this.#groups }),
       ...(this.#groupIcons === undefined || Object.keys(this.#groupIcons).length === 0 ? {} : { group_icons: this.#groupIcons }),
@@ -963,7 +980,7 @@ export class Admin {
 
   /** The host functions: login, the functions of the config under the names that Rust gave them, and the writes, services, actions, files and routes. */
   #host(handles: Readonly<Record<string, string>>): Record<string, HostFunction> {
-    const host: Record<string, HostFunction> = { ...HOST, ...this.#fns.host(handles) };
+    const host: Record<string, HostFunction> = { ...this.identity?.functions, ...this.#fns.host(handles) };
     const models = this.#inlineModels();
     host["admin.write"] = writerHost(this.#resources, models);
     host["admin.view"] = viewHost(new Map([...models, ...[...this.#resources.values()].map(({ model }) => [model._meta.label, model] as const)]));
@@ -1014,7 +1031,7 @@ export class Admin {
     return [...this.#site(this.registry).permissions];
   }
 
-  /** Creates the names of `permissions` that the auth tables lack and reports the stale ones. It deletes nothing. */
+  /** Creates the names of `permissions` that the permission tables lack and reports the stale ones. It deletes nothing. */
   async syncPermissions(database: Database): Promise<SyncReport> {
     const site = this.#site(database.registry);
     try {
@@ -1024,7 +1041,7 @@ export class Admin {
     }
   }
 
-  /** Writes the pattern grants of `roles` to the auth tables. A second run changes nothing; no role or grant is removed. Run `syncPermissions` first. */
+  /** Writes the pattern grants of `roles` to the permission tables. A second run changes nothing; no role or grant is removed. Run `syncPermissions` first. */
   async seedRoles(database: Database): Promise<RoleSeedReport> {
     const site = this.#site(database.registry);
     try {
@@ -1039,6 +1056,7 @@ export class Admin {
     const { secret, settings, ip } = options;
     if (secret === undefined && (settings !== undefined || ip !== undefined)) throw new TypeError("testClient takes `settings` and `ip` only with `secret`");
     const login = secret === undefined ? null : { secret, ...(settings === undefined ? {} : { settings }), ...(ip === undefined ? {} : { ip }) };
+    if (secret !== undefined && this.identity === undefined) throw new AdminSettingsError("a login needs an identity: pass new Admin(registry, { identity })", "settings.identity");
     const site = this.#site(database.registry);
     return new AdminTestClient(site, database, options.user ?? null, login, this.#host(site.handles));
   }

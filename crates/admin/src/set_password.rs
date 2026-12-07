@@ -1,4 +1,4 @@
-//! The built-in password action on the auth user resource.
+//! The built-in password action on the user resource.
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -18,7 +18,7 @@ use crate::{key, revoke};
 use crate::site_config::{InputConfig};
 
 pub(crate) const NAME: &str = "set_password";
-const SET_PASSWORD: &str = "auth.set_password";
+pub(crate) const SET_PASSWORD: &str = "identity.set_password";
 
 pub(crate) fn action(can: Option<Value>) -> Action {
     Action {
@@ -114,7 +114,7 @@ pub(crate) async fn run(s: &State_, scope: Scoped, call: Call<'_>) -> Response {
             reject(
                 StatusCode::FORBIDDEN,
                 "ReadOnly",
-                "this action needs an auth host",
+                "this action needs an identity host",
             ),
         )
         .await;

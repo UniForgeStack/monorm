@@ -195,7 +195,7 @@ fn route(state: &Mutex<IdpState>, issuer: &str, key: &EcdsaKeyPair, rogue: &Ecds
 
 // ---------------------------------------------------------------- the host
 
-/// A host with one inactive user, `off@example.com`. `auth.sso_login` finds or creates the user by `(issuer, subject)`
+/// A host with one inactive user, `off@example.com`. `identity.sso_login` finds or creates the user by `(issuer, subject)`
 /// and sets the roles to the claim: the part of the real host that the admin service relies on.
 #[derive(Default)]
 struct Host {
@@ -213,7 +213,7 @@ impl Host {
 
 impl HostBridge for Host {
     fn call(&self, name: &str, payload: Value, _ctx: CallContext) -> BoxFuture<Result<Value, BridgeError>> {
-        let result = if name != "auth.sso_login" {
+        let result = if name != "identity.sso_login" {
             Err(BridgeError::Bridge(format!("no host function {name}")))
         } else {
             self.calls.lock().unwrap().push(payload.clone());

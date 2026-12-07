@@ -1,5 +1,5 @@
 //! Login, logout, the session and the password change. The password check is the host's: the
-//! `auth.authenticate` and `auth.change_password` functions of the auth app, called over the bridge.
+//! `identity.authenticate` and `identity.change_password` functions of the identity provider, called over the bridge.
 //! This module never hashes or compares a password.
 
 use std::net::{IpAddr, SocketAddr};
@@ -23,11 +23,14 @@ use crate::service::{ErrorNote, RequestId};
 use crate::site::Site;
 
 /// The host function that checks a username and a password: `{username, password}` gives the user or null.
-pub const AUTHENTICATE: &str = "auth.authenticate";
+pub const AUTHENTICATE: &str = "identity.authenticate";
 /// The host function that changes a password: `{key, old_password, new_password}` gives `{changed, reason?}`.
-pub const CHANGE_PASSWORD: &str = "auth.change_password";
+pub const CHANGE_PASSWORD: &str = "identity.change_password";
 /// The host function that reads a user again at a session renewal: `{key}` gives the user or null.
-pub const USER: &str = "auth.user";
+pub const USER: &str = "identity.user";
+
+/// The five host functions of an identity provider: the names an `Admin(identity=...)` may give.
+pub const IDENTITY_FUNCTIONS: [&str; 5] = [AUTHENTICATE, CHANGE_PASSWORD, USER, crate::oidc::SSO_LOGIN, crate::set_password::SET_PASSWORD];
 
 const MAX_USERNAME: usize = 150;
 pub(crate) const MAX_PASSWORD: usize = 1024;

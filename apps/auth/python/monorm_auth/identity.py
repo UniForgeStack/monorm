@@ -1,7 +1,7 @@
-"""The host functions of the admin service: login, the user read at a session renewal, and password change through the auth app.
+"""The identity of the admin: login, the user read at a session renewal, password change and single sign-on, through the auth app.
 
-Each function takes ``(database, args)`` and runs in ``Database.bind_request``, so it sees the
-transaction of the request. The Rust service never hashes or compares a password.
+Pass ``IDENTITY`` to ``Admin(identity=...)``. Each function takes ``(database, args)`` and runs in
+``Database.bind_request``, so it sees the transaction of the request. The admin never hashes or compares a password.
 """
 
 from __future__ import annotations
@@ -9,14 +9,14 @@ from __future__ import annotations
 import functools
 import os
 import secrets
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-from monorm_auth import authenticate, validate_password
-from monorm_auth.password import PasswordRule, load_rules
-from monorm_auth.permissions import _active_model
+from monorm import _native
+from monorm.admin import AdminIdentity
 
-if TYPE_CHECKING:
-    from .model import Registry
+from .auth import authenticate
+from .password import PasswordRule, load_rules, validate_password
+from .permissions import _active_model
 
 
 @functools.lru_cache(maxsize=1)
@@ -27,6 +27,27 @@ def _rules(directory: str) -> list[PasswordRule]:
 def load_password_rules() -> list[PasswordRule]:
     """Loads `[auth] password_rules` once per process, so a wrong setting fails at start and a custom rule keeps its state."""
     return _rules(os.getcwd())
+
+
+def check() -> None:
+    load_password_rules()
+
+
+@functools.lru_cache(maxsize=1)
+def _user_identity(directory: str) -> tuple[str, str]:
+    """The app label and the model name of the `user_model` setting, `auth.User` when it is unset."""
+    app, _, name = (_native.user_model_setting(directory) or "auth.User").partition(".")
+    return app, name
+
+
+def _user_model(registry: Any) -> Any:
+    app, name = _user_identity(os.getcwd())
+    return _active_model(name, registry, app)
+
+
+async def _user_by_key(database: Any, key: Any) -> Any:
+    user_model = _user_model(database._registry)
+    return await user_model.objects.using(database).filter(user_model.id == key).first()
 
 
 def _user_json(user: Any) -> dict[str, Any]:
@@ -42,8 +63,7 @@ def _user_json(user: Any) -> dict[str, Any]:
 
 
 async def read_user(database: Any, args: dict[str, Any]) -> dict[str, Any] | None:
-    user_model = _active_model("User", database._registry)
-    user = await user_model.objects.using(database).filter(user_model.id == args["key"]).first()
+    user = await _user_by_key(database, args["key"])
     return None if user is None else _user_json(user)
 
 
@@ -53,8 +73,7 @@ async def authenticate_user(database: Any, args: dict[str, Any]) -> dict[str, An
 
 
 async def change_password(database: Any, args: dict[str, Any]) -> dict[str, Any]:
-    user_model = _active_model("User", database._registry)
-    user = await user_model.objects.using(database).filter(user_model.id == args["key"]).first()
+    user = await _user_by_key(database, args["key"])
     if user is None or not user.is_active:
         return {"changed": False, "reason": "the user cannot change the password"}
     if not user.check_password(args["old_password"]):
@@ -63,8 +82,7 @@ async def change_password(database: Any, args: dict[str, Any]) -> dict[str, Any]
 
 
 async def set_password(database: Any, args: dict[str, Any]) -> dict[str, Any]:
-    user_model = _active_model("User", database._registry)
-    user = await user_model.objects.using(database).filter(user_model.id == args["key"]).first()
+    user = await _user_by_key(database, args["key"])
     if user is None:
         return {"changed": False, "reason": "no such user"}
     return await _store_password(user, args["new_password"])
@@ -91,9 +109,10 @@ async def sso_login(database: Any, args: dict[str, Any]) -> dict[str, Any]:
     A new user gets a random unusable password marker, so only the single sign-on reaches the account.
     """
     registry = database._registry
-    user_model = _active_model("User", registry)
+    app, name = _user_identity(os.getcwd())
+    user_model = _active_model(name, registry, app)
     role_model = _active_model("Role", registry)
-    join = _active_model(f"{user_model.__name__}Role", registry, user_model._meta.label.rpartition(".")[0])
+    join = _active_model(f"{name}Role", registry, app)
     users = user_model.objects.using(database)
     user = await users.filter(user_model.username == args["username"]).first()
     created = user is None
@@ -106,19 +125,24 @@ async def sso_login(database: Any, args: dict[str, Any]) -> dict[str, Any]:
         return {"user": _user_json(user), "created": False}
     names = list(dict.fromkeys(args.get("roles") or []))
     wanted = {r.id for r in await role_model.objects.using(database).filter(role_model.name.in_(names))} if names else set()
-    held = join.objects.using(database).filter(join.user_id == user.id)
+    owner = f"{name.lower()}_id"  # the join names its user column after the lower-case model name
+    held = join.objects.using(database).filter(getattr(join, owner) == user.id)
     current = {j.role_id for j in await held}
     if current - wanted:
         await held.filter(join.role_id.in_(sorted(current - wanted))).delete()
     if wanted - current:
-        await join.objects.using(database).insert_many([{"user_id": user.id, "role_id": r} for r in sorted(wanted - current)])
+        await join.objects.using(database).insert_many([{owner: user.id, "role_id": r} for r in sorted(wanted - current)])
     return {"user": _user_json(user), "created": created}
 
 
-HOST = {
-    "auth.authenticate": authenticate_user,
-    "auth.user": read_user,
-    "auth.change_password": change_password,
-    "auth.set_password": set_password,
-    "auth.sso_login": sso_login,
-}
+IDENTITY = AdminIdentity(
+    functions={
+        "identity.authenticate": authenticate_user,
+        "identity.user": read_user,
+        "identity.change_password": change_password,
+        "identity.set_password": set_password,
+        "identity.sso_login": sso_login,
+    },
+    check=check,
+)
+"""The identity provider of the auth app. ``check`` loads ``[auth] password_rules`` so that a wrong setting fails at start."""

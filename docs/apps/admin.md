@@ -1690,7 +1690,7 @@ The cookie holds an HMAC of the hash, never the hash.
 
 Without `set_password`, a change shows at the next renewal.
 A site that registers a resource with `set_password: true` checks the user and the password hash on every authenticated request, so a changed password ends a session at its next request.
-This costs one short transaction and one `auth.user` host call for each request, for every user of the site.
+This costs one short transaction and one `identity.user` host call for each request, for every user of the site.
 `admin init` registers `User` with `set_password` on, so a site that `admin init` made pays this cost.
 
 So a change shows at the next renewal, not at once.
@@ -2094,8 +2094,41 @@ The tests run it through the test client on SQLite and PostgreSQL, and the [brow
 
 ### Host functions and the binding
 
-The login runs `auth.authenticate`, and a password change runs `auth.change_password`.
-Each is an async function of `(database, args)`, and it must use the `database` that it gets.
+The admin signs users in through an identity provider that you pass to it:
+
+```python
+from monorm.admin import Admin
+from monorm_auth.identity import IDENTITY
+
+admin = Admin(identity=IDENTITY)
+```
+
+```ts
+import { Admin } from "monorm/admin";
+import { IDENTITY } from "monorm/auth";
+
+export const admin = new Admin(undefined, { identity: IDENTITY });
+```
+
+The provider is an `AdminIdentity` (`functions`, and an optional `check`).
+The admin takes no provider by itself: it does not search the installed packages.
+The auth app exports `IDENTITY`; another package can export its own.
+`functions` maps these names to async functions of `(database, args)`:
+
+| Name | Call |
+| --- | --- |
+| `identity.authenticate` | The login: `{username, password}` gives the user or `None`. |
+| `identity.user` | The user again, at a session renewal. |
+| `identity.change_password` | The password change of the signed-in user. |
+| `identity.set_password` | The `set_password` action on another user. |
+| `identity.sso_login` | The single sign-on: finds or makes the user of a verified ID token. |
+
+Another name is an `AdminConfigError` (`config.invalid_identity`).
+A site with `set_password` and no identity is `config.missing_identity`.
+`monorm admin` and a test client with a `secret` need the identity, and without it they stop with `settings.identity`.
+The `check` function runs once at the start of `monorm admin` and raises for a wrong setting of the provider (for example a bad password rule file).
+
+Each function must use the `database` that it gets.
 The service runs it inside `Database.bind_request` (Python) or `db.bindRequest` (Node), so it sees the transaction of the request.
 A statement on another handle waits for a connection of its own.
 

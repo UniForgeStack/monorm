@@ -7,6 +7,7 @@ import pytest
 import monorm
 from _settings import load_project
 from monorm import admin
+from monorm_auth.identity import IDENTITY
 from monorm_auth import UserMethods, UserQueries, make_password
 
 PG_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
@@ -35,7 +36,7 @@ async def world(request, tmp_path):
             {"username": "off", "email": "off@example.com", "password": make_password("pw"), "is_active": False},
         ]
     )
-    yield admin.Admin(registry), db, models
+    yield admin.Admin(registry, identity=IDENTITY), db, models
     await db.drop_tables()
     await db.close()
 

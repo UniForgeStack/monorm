@@ -13,9 +13,9 @@ import { native } from "./native.js";
 
 /** What `Admin.syncPermissions` did. */
 export interface SyncReport {
-  /** Names that the call added to the auth tables. */
+  /** Names that the call added to the permission tables. */
   readonly created: number;
-  /** Names in the auth tables, under a label of this site, that the strategy no longer lists. Reported, never deleted. */
+  /** Names in the permission tables, under a label of this site, that the strategy no longer lists. Reported, never deleted. */
   readonly stale: readonly string[];
 }
 
@@ -37,7 +37,7 @@ export interface PermissionStore {
 
 async function store(): Promise<PermissionStore> {
   const file = adminPermissionsProvider();
-  if (file === undefined) throw new Error('no package provides the permission tables: install one that names an "adminPermissions" file in the "monorm" key of its package.json (the auth app does)');
+  if (file === undefined) throw new Error('no package provides the permission tables: install one that names an "adminPermissions" file in the "monorm" key of its package.json (the package that owns them does)');
   return ((await import(pathToFileURL(file).href)) as { store: PermissionStore }).store;
 }
 

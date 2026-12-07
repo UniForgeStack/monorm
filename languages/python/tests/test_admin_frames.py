@@ -8,6 +8,7 @@ import pytest
 import monorm
 from _settings import load_project
 from monorm import admin
+from monorm_auth.identity import IDENTITY
 
 from test_admin_field_permissions import grant
 
@@ -78,7 +79,7 @@ def embed(**extra):
 
 def build(world, options=None, resource=None):
     registry, models, _ = world
-    site = admin.Admin(registry, base_path=BASE, **(options or {}))
+    site = admin.Admin(registry, base_path=BASE, identity=IDENTITY, **(options or {}))
     site.register(models["FrameItem"], {
         "see": {"secret": "see_secret"},
         "fieldsets": [{"name": "health_info", "title": "Health", "fields": ["title", "secret"]}],

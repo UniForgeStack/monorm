@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { Admin, AdminConfigError, Reply, Stream, type RouteFunction } from "../src/admin.js";
-import { UserMethods, UserQueries, makePassword } from "../src/auth/index.js";
+import { IDENTITY, UserMethods, UserQueries, makePassword } from "../src/auth/index.js";
 import { connect, load, Registry, useModelMethods, useQuerySet, type Database } from "../src/index.js";
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
@@ -84,7 +84,7 @@ async function audit(db: Database, models: Record<string, Loose>): Promise<[stri
 }
 
 async function build({ registry, db, models }: World, ...routes: RouteSpec[]): Promise<Admin> {
-  const site = new Admin(registry);
+  const site = new Admin(registry, { identity: IDENTITY });
   site.register(models["Role"]);
   for (const [method, path, fn, permission] of routes) site.route(method, path, fn, permission === null ? {} : { permission });
   await site.syncPermissions(db);

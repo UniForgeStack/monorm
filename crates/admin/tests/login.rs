@@ -51,7 +51,7 @@ impl Host {
 impl HostBridge for Host {
     fn call(&self, name: &str, payload: Value, _ctx: CallContext) -> BoxFuture<Result<Value, BridgeError>> {
         let result = match name {
-            "auth.authenticate" => {
+            "identity.authenticate" => {
                 self.authenticate_calls.fetch_add(1, Ordering::SeqCst);
                 let right = payload["password"] == json!(self.password.lock().unwrap().clone());
                 Ok(match (payload["username"].as_str(), right) {
@@ -60,7 +60,7 @@ impl HostBridge for Host {
                     _ => Value::Null,
                 })
             }
-            "auth.user" => {
+            "identity.user" => {
                 self.user_calls.fetch_add(1, Ordering::SeqCst);
                 if self.fail_user.load(Ordering::SeqCst) {
                     Err(BridgeError::Host { kind: "ValueError".into(), message: "boom".into() })
@@ -68,7 +68,7 @@ impl HostBridge for Host {
                     Ok(if payload["key"] == json!(1) { self.ann() } else { Value::Null })
                 }
             }
-            "auth.change_password" => {
+            "identity.change_password" => {
                 let mut current = self.password.lock().unwrap();
                 if payload["old_password"] == json!(current.clone()) && payload["new_password"] == json!("odd") {
                     let errors = json!([{"code": 42, "message": "A custom rule.", "params": {}}, {"code": "custom", "message": "A custom rule.", "params": {}}]);

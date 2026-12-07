@@ -1,4 +1,5 @@
 export { authenticate } from "./auth.js";
+export { IDENTITY } from "./identity.js";
 export { checkPassword, makePassword, needsUpdate } from "./hashers.js";
 export { UserMethods } from "./methods.js";
 export { modelPermissionNames, syncPermissions } from "./permissions.js";

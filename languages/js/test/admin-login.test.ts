@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { action, Admin, type AdminResponse, type AdminTestClient } from "../src/admin.js";
-import { UserMethods, UserQueries, makePassword } from "../src/auth/index.js";
+import { IDENTITY, UserMethods, UserQueries, makePassword } from "../src/auth/index.js";
 import { connect, load, Registry, useModelMethods, useQuerySet, type Database } from "../src/index.js";
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
@@ -52,7 +52,7 @@ async function world(provider: (typeof PROVIDERS)[number], run: (w: World) => Pr
       { username: "ann", email: "ann@example.com", password, isSuperuser: true },
       { username: "off", email: "off@example.com", password, isActive: false },
     ]);
-    await run({ site: new Admin(registry), db, models });
+    await run({ site: new Admin(registry, { identity: IDENTITY }), db, models });
   } finally {
     await db.dropTables();
     await db.close();

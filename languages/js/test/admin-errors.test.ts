@@ -8,13 +8,14 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { Admin, AdminConfigError, AdminSettingsError } from "../src/admin.js";
+import { IDENTITY } from "../src/auth/index.js";
 import { connect, load, Registry, type Database } from "../src/index.js";
 
 const SECRET = "s".repeat(40);
 
 type Loose = any;
 
-async function world(run: (site: Admin, db: Database, models: Record<string, Loose>) => Promise<void>): Promise<void> {
+async function world(run: (site: Admin, db: Database, models: Record<string, Loose>, registry: Registry) => Promise<void>): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "monorm-admin-errors-"));
   writeFileSync(join(dir, "package.json"), "{}");
   writeFileSync(join(dir, "schema.prisma"), ``);
@@ -23,7 +24,7 @@ async function world(run: (site: Admin, db: Database, models: Record<string, Loo
   const db = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();
-    await run(new Admin(registry), db, models);
+    await run(new Admin(registry, { identity: IDENTITY }), db, models, registry);
   } finally {
     await db.close();
     rmSync(dir, { recursive: true, force: true });
@@ -49,5 +50,30 @@ test("a settings key that does not exist has its own code", () => world(async (s
   await assert.rejects(
     () => site.testClient(db, { secret: SECRET, settings: { nope: 1 } }).get("/admin/api/me"),
     (e: unknown) => e instanceof AdminSettingsError && e.code === "settings.unknown_key",
+  );
+}));
+
+test("a login client without an identity raises a settings error", () => world(async (_site, db, _models, registry) => {
+  const bare = new Admin(registry);
+  assert.throws(
+    () => bare.testClient(db, { secret: SECRET }),
+    (e: unknown) => e instanceof AdminSettingsError && e.code === "settings.identity" && e.message.includes("identity"),
+  );
+}));
+
+test("setPassword without an identity raises a config error", () => world(async (_site, db, models, registry) => {
+  const bare = new Admin(registry);
+  bare.register(models["User"], { setPassword: true });
+  await assert.rejects(
+    async () => bare.testClient(db, { user: { key: 1, username: "ann", is_superuser: true } }).get("/admin/api/me"),
+    (e: unknown) => e instanceof AdminConfigError && e.code === "config.missing_identity" && e.message.includes("setPassword needs an identity"),
+  );
+}));
+
+test("an identity function with a foreign name raises a config error", () => world(async (_site, _db, _models, registry) => {
+  const bare = new Admin(registry, { identity: { functions: { "auth.user": async () => null } } });
+  assert.throws(
+    () => bare.check(),
+    (e: unknown) => e instanceof AdminConfigError && e.code === "config.invalid_identity" && e.message.includes("identity has no function \"auth.user\""),
   );
 }));

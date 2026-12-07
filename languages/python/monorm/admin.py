@@ -27,7 +27,6 @@ from typing import TYPE_CHECKING, Any, Literal, Mapping, Sequence, cast
 
 from . import _native
 from . import _admin_permissions
-from ._admin_host import HOST as _HOST
 from . import _admin_routes
 from ._admin_routes import Reply, RouteFunction, RouteRequest, Stream
 from ._duration import format_duration
@@ -43,9 +42,23 @@ if TYPE_CHECKING:
     from .db import Database
     from .model import Registry
 
-__all__ = ["Admin", "AdminFieldView", "AdminConfigError", "AdminSettingsError", "AdminResponse", "AdminTestClient", "AggregateColumn", "BadgeColour", "BrandConfig", "BrandLink", "ThemeConfig", "ActionDef", "ComputedColumn", "Context", "DateHierarchy", "EmbedConfig", "Fieldset", "FrameConfig", "InlineDef", "ListConfig", "NamedChoice", "NamedFilter", "PackageTabConfig", "PermissionStore", "RelationConfig", "Reply", "ResourceConfig", "RoleSeedReport", "RouteRequest", "SectionConfig", "Stream", "SwitcherBuild", "SwitcherConfig", "SwitcherService", "SyncReport", "action", "check", "download", "inline", "input", "log", "message", "redirect", "refresh", "register", "test_client", "threaded", "url"]
+__all__ = ["Admin", "AdminFieldView", "AdminIdentity", "AdminConfigError", "AdminSettingsError", "AdminResponse", "AdminTestClient", "AggregateColumn", "BadgeColour", "BrandConfig", "BrandLink", "ThemeConfig", "ActionDef", "ComputedColumn", "Context", "DateHierarchy", "EmbedConfig", "Fieldset", "FrameConfig", "InlineDef", "ListConfig", "NamedChoice", "NamedFilter", "PackageTabConfig", "PermissionStore", "RelationConfig", "Reply", "ResourceConfig", "RoleSeedReport", "RouteRequest", "SectionConfig", "Stream", "SwitcherBuild", "SwitcherConfig", "SwitcherService", "SyncReport", "action", "check", "download", "inline", "input", "log", "message", "redirect", "refresh", "register", "test_client", "threaded", "url"]
 
 DEFAULT_BASE_PATH = "/admin"
+
+
+@dataclass(frozen=True)
+class AdminIdentity:
+    """The identity provider of an admin: who may sign in and how a password is checked and changed.
+
+    ``functions`` maps the names ``identity.authenticate``, ``identity.user``, ``identity.change_password``, ``identity.set_password`` and ``identity.sso_login`` to async functions of ``(database, args)``:
+    ``identity.authenticate`` gives the user of ``{username, password}`` or ``None``, ``identity.user`` reads a user again at a session renewal,
+    ``identity.change_password`` and ``identity.set_password`` store a password, and ``identity.sso_login`` finds or creates the user of a single sign-on login.
+    ``check`` runs when the server starts and raises ``RuntimeError`` or ``ValueError`` for a wrong setting of the provider.
+    """
+
+    functions: Mapping[str, Callable[[Any, dict[str, Any]], Awaitable[Any]]]
+    check: Callable[[], None] = lambda: None
 
 
 class AdminConfigError(ValueError):
@@ -540,7 +553,7 @@ class AdminTestClient:
         if secret is None and settings is not None:
             raise ValueError("test_client takes `settings` only with `secret`")
         self._site = site
-        self._host = dict(host) if host is not None else dict(_HOST)
+        self._host = dict(host or {})
         self._database = database
         self._user = None if user is None else json.dumps(user)
         self._secret = secret
@@ -715,7 +728,7 @@ class Admin:
     ``permissions`` is the strategy: ``"page"`` (``<label>.read_<resource>`` and ``<label>.manage_<resource>``, the default),
     ``"model"`` (``add_``, ``change_``, ``delete_`` and ``view_``) or ``"access"`` (only ``admin.access``).
     The label of the names is the app label of the model (``admin`` for a model with no app); no setting changes it. ``roles`` maps a role name to pattern grants
-    (``{"support": ["orders.*", "-shops.see_credential"]}``) that ``seed_roles`` writes to the auth tables.
+    (``{"support": ["orders.*", "-shops.see_credential"]}``) that ``seed_roles`` writes to the permission tables.
     ``brand`` sets the name, logo, colors, header links and environment label of the UI. ``theme`` sets the title, the logo and the
     brand colour in one small dict (``{"title": "Acme", "logo": "/static/acme.svg", "color": "#0a7d5a"}``); it must not repeat a ``brand`` value. ``groups`` is the order of the
     navigation groups; a resource names one of them with ``group`` and may set an ``icon`` (a lucide name), and ``group_icons`` maps a group to its icon.
@@ -724,6 +737,7 @@ class Admin:
     ``statement_timeout`` is the time limit in seconds of each request's database statements (15 by default, 0 for none).
     The admin ignores tenancy: a read default that reads a ``scope`` value is off in every admin read, so staff see the rows of all tenants.
     ``storage`` is the ``monorm_file_storage.Registry`` that holds the files of the ``files`` fields of the resources.
+    ``identity`` is the :class:`AdminIdentity` that signs users in (for example the one that an auth package provides); login, a password change and ``set_password`` need it.
     ``base_path`` is the URL path of the whole admin (``/admin`` by default), for a gateway that passes the full path.
     The API prefix is ``<base_path>/api`` unless ``prefix`` sets another one under the base path.
     """
@@ -747,8 +761,10 @@ class Admin:
         embeds: Mapping[str, EmbedConfig] | None = None,
         statement_timeout: float = 15.0,
         storage: Any = None,
+        identity: AdminIdentity | None = None,
     ) -> None:
         self._storage = storage
+        self._identity = identity
         self._registry = registry
         self.prefix = prefix
         self.base_path = base_path
@@ -929,6 +945,8 @@ class Admin:
         user_model = _native.user_model_setting(os.getcwd())
         if user_model is not None:
             out["user_model"] = user_model
+        if self._identity is not None:
+            out["identity"] = sorted(self._identity.functions)
         if self.prefix is not None:
             out["prefix"] = self.prefix
         if self._widgets is not None:
@@ -953,7 +971,7 @@ class Admin:
         """The host functions: login, the functions of the config under the names that Rust gave them, and the writes, services, actions, files and routes."""
         if handles is None:
             handles = self._site(self._registry).handles
-        host: dict[str, Any] = dict(_HOST)
+        host: dict[str, Any] = dict(self._identity.functions) if self._identity is not None else {}
         host.update(self._fns.host(handles))
         models = self._inline_models()
         host["admin.write"] = writer_host(self._resources, models)
@@ -1000,7 +1018,7 @@ class Admin:
         return list(self._site(self._registry).permissions)
 
     async def sync_permissions(self, database: Database | None = None) -> SyncReport:
-        """Creates the names of :attr:`permissions` that the auth tables lack and reports the stale ones. It deletes nothing."""
+        """Creates the names of :attr:`permissions` that the permission tables lack and reports the stale ones. It deletes nothing."""
         from .db import resolve
 
         db = resolve(database)
@@ -1011,7 +1029,7 @@ class Admin:
             raise _admin_error(e) from None
 
     async def seed_roles(self, database: Database | None = None) -> RoleSeedReport:
-        """Writes the pattern grants of ``roles`` to the auth tables. A second run changes nothing; no role or grant is removed.
+        """Writes the pattern grants of ``roles`` to the permission tables. A second run changes nothing; no role or grant is removed.
 
         Run :meth:`sync_permissions` first: a pattern grants only names that exist in the tables.
         """
@@ -1039,6 +1057,8 @@ class Admin:
         A wrong secret or setting raises :class:`AdminSettingsError` (a ``ValueError``) at the first request."""
         from .db import resolve
 
+        if secret is not None and self._identity is None:
+            raise AdminSettingsError("a login needs an identity: pass Admin(identity=...)", "settings.identity")
         db = resolve(database)
         site = self._site(db._registry)
         return AdminTestClient(site, db, user, secret=secret, settings=settings, ip=ip, host=self._host(site.handles))

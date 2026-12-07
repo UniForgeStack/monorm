@@ -9,6 +9,7 @@ from fake_idp import CLIENT_ID, FakeIdp
 import monorm
 from _settings import load_project
 from monorm import admin
+from monorm_auth.identity import IDENTITY
 from monorm_auth import UserMethods, UserQueries, make_password
 
 PG_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
@@ -37,7 +38,7 @@ async def world(request, tmp_path):
         ]
     )
     await models["auth.Role"].objects.using(db).insert_many([{"name": "editor"}, {"name": "auditor"}])
-    yield admin.Admin(registry), db, models
+    yield admin.Admin(registry, identity=IDENTITY), db, models
     await db.drop_tables()
     await db.close()
 

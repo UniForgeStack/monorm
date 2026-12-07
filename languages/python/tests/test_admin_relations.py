@@ -8,6 +8,7 @@ import monorm
 from _settings import load_project
 from artifact_caps import has_extension
 from monorm import admin
+from monorm_auth.identity import IDENTITY
 from monorm_auth import UserMethods, UserQueries, make_password
 
 PG_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
@@ -70,7 +71,7 @@ class World:
         self.registry, self.models, self.db = registry, models, db
 
     def site(self, book=None, author=None, **options):
-        site = admin.Admin(self.registry, **options)
+        site = admin.Admin(self.registry, identity=IDENTITY, **options)
         a, t, b = self.models["RAuthor"], self.models["RTag"], self.models["RBook"]
         site.register(a, {"list": {"columns": [a.name], "order": [a.id], "search": [a.name]}, **(author or {})})
         site.register(t, {"list": {"columns": [t.name], "order": [t.id], "search": [t.name]}})

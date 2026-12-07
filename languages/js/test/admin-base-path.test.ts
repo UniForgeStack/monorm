@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { Admin, AdminConfigError, type AdminOptions } from "../src/admin.js";
-import { UserMethods, UserQueries, makePassword } from "../src/auth/index.js";
+import { IDENTITY, UserMethods, UserQueries, makePassword } from "../src/auth/index.js";
 import { connect, load, Registry, useModelMethods, useQuerySet, type Database } from "../src/index.js";
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
@@ -57,7 +57,7 @@ async function world(provider: (typeof PROVIDERS)[number], run: (w: World) => Pr
 }
 
 function siteAt({ registry, models }: World, options: AdminOptions): Admin {
-  const site = new Admin(registry, options);
+  const site = new Admin(registry, { identity: IDENTITY, ...options });
   site.register(models["Role"]);
   return site;
 }

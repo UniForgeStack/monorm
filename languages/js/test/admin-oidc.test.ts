@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { Admin, type AdminResponse, type AdminTestClient } from "../src/admin.js";
-import { UserMethods, UserQueries, makePassword } from "../src/auth/index.js";
+import { IDENTITY, UserMethods, UserQueries, makePassword } from "../src/auth/index.js";
 import { connect, load, Registry, useModelMethods, useQuerySet, type Database } from "../src/index.js";
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
@@ -151,7 +151,7 @@ async function world(provider: (typeof PROVIDERS)[number], run: (w: World, idp: 
       { username: "off@example.com", email: "off@example.com", password, isActive: false },
     ]);
     await models["Role"].objects.using(db).insertMany([{ name: "editor" }, { name: "auditor" }]);
-    await run({ site: new Admin(registry), db, models }, idp);
+    await run({ site: new Admin(registry, { identity: IDENTITY }), db, models }, idp);
   } finally {
     await idp.stop();
     await db.dropTables();

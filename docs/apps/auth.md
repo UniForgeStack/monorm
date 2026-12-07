@@ -122,6 +122,13 @@ It writes the new hash when the old hash needs an update.
 For an unknown username it still computes one hash, so the time does not show whether the user exists.
 It does not change `last_login`.
 
+## Admin identity
+
+The auth app provides the identity of the admin: `monorm_auth.identity.IDENTITY` (Python) and `IDENTITY` from `monorm/auth` (TypeScript).
+Pass it to the admin: `Admin(identity=IDENTITY)` or `new Admin(registry, { identity: IDENTITY })`.
+It implements the five functions of the admin contract: login, the user at a session renewal, password change, `set_password` and single sign-on.
+See [Host functions and the binding](admin.md#host-functions-and-the-binding).
+
 ## Password rules
 
 `validate_password(password, user=None)` (TypeScript: `validatePassword(password, user)`) checks a new password against a list of rules.

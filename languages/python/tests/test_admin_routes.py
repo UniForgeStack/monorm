@@ -8,6 +8,7 @@ import pytest
 import monorm
 from _settings import load_project
 from monorm import admin
+from monorm_auth.identity import IDENTITY
 from monorm_auth import UserMethods, UserQueries, make_password
 
 PG_URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
@@ -70,7 +71,7 @@ async def report(ctx, request):
 
 async def build(world, *routes):
     registry, db, models = world
-    site = admin.Admin(registry)
+    site = admin.Admin(registry, identity=IDENTITY)
     site.register(models["auth.Role"])
     for method, path, fn, permission in routes:
         site.route(method, path, fn, permission=permission)

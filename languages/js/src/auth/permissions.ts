@@ -15,14 +15,14 @@ export function splitPerm(perm: string): [label: string, codename: string] {
 }
 
 /**
- * The model class for the auth model `name`: the model that overrides it, else `auth.<name>`.
+ * The model class for the model `name` of the app `app`: the model that overrides it, else `<app>.<name>`.
  * The app does not depend on the package of the extension that overrides models, so it reads `model_overrides` itself.
  *
  * @internal
  */
-export function activeModel(name: string, registry: Registry = defaultRegistry): AnyModel {
+export function activeModel(name: string, registry: Registry = defaultRegistry, app = "auth"): AnyModel {
   const overrides = (behaviorValue("model_overrides", registry) ?? {}) as Readonly<Record<string, string>>;
-  const identity = `auth.${name}`;
+  const identity = `${app}.${name}`;
   return registry.get(Object.hasOwn(overrides, identity) ? overrides[identity]! : identity).model as AnyModel;
 }
 

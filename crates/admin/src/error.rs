@@ -34,6 +34,8 @@ pub mod code {
     pub const FRAME: &str = "config.frame";
     pub const PATH: &str = "config.path";
     pub const ROLE_GRANT: &str = "config.role_grant";
+    pub const INVALID_IDENTITY: &str = "config.invalid_identity";
+    pub const MISSING_IDENTITY: &str = "config.missing_identity";
     /// The `settings` class: the `[admin]` settings and the secret.
     pub const SETTINGS: &str = "settings";
     pub const SETTINGS_FILE: &str = "settings.file";

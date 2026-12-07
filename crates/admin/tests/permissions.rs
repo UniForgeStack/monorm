@@ -267,7 +267,7 @@ async fn a_site_without_the_user_model_setting_has_no_role_pages_and_no_set_pass
     let (_, body) = get(&site, driver, "/admin/api/resources", json!({"is_superuser": true})).await;
     let names: Vec<&str> = body["resources"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["Note", "admin.AdminLogEntry"]);
-    let err = Site::build(schema, &json!({"resources": [{"model": "auth.User", "set_password": true}]}).to_string()).err().expect("set_password needs the setting");
+    let err = Site::build(schema, &json!({"identity": ["identity.set_password"], "resources": [{"model": "auth.User", "set_password": true}]}).to_string()).err().expect("set_password needs the setting");
     assert!(err.to_string().contains("set_password needs the user model"), "{err}");
 }
 
@@ -279,6 +279,20 @@ fn a_user_model_that_is_no_concrete_model_of_the_schema_is_an_error() {
 
 #[test]
 fn set_password_on_another_model_than_the_user_model_is_an_error() {
-    let err = common::build_with_user(schema(), json!({"resources": [{"model": "Note", "set_password": true}]})).err().expect("set_password on Note");
+    let err = common::build_with_user(schema(), json!({"identity": ["identity.set_password"], "resources": [{"model": "Note", "set_password": true}]})).err().expect("set_password on Note");
     assert!(err.to_string().contains("set_password needs the user model"), "{err}");
+}
+
+#[test]
+fn set_password_without_an_identity_is_an_error_with_its_own_code() {
+    let err = common::build_with_user(schema(), json!({"resources": [{"model": "auth.User", "set_password": true}]})).err().expect("set_password needs an identity");
+    assert_eq!(err.code, "config.missing_identity", "{err}");
+    assert!(err.to_string().contains("set_password needs an identity"), "{err}");
+}
+
+#[test]
+fn an_identity_function_outside_the_five_names_is_an_error_with_its_own_code() {
+    let err = common::build_with_user(schema(), json!({"identity": ["identity.user", "auth.user"], "resources": []})).err().expect("a foreign name");
+    assert_eq!(err.code, "config.invalid_identity", "{err}");
+    assert!(err.to_string().contains("identity has no function \"auth.user\""), "{err}");
 }

@@ -154,13 +154,13 @@ async fn serve(listener: TcpListener, idp: Arc<Idp>) {
     }
 }
 
-/// The host: `auth.sso_login` makes a user of the verified identity.
+/// The host: `identity.sso_login` makes a user of the verified identity.
 struct Host;
 
 impl HostBridge for Host {
     fn call(&self, name: &str, payload: Value, _ctx: CallContext) -> BoxFuture<Result<Value, BridgeError>> {
         let result = match name {
-            "auth.sso_login" => Ok(json!({"user": {"key": 7, "username": payload["username"], "is_active": true, "is_superuser": false}, "created": true})),
+            "identity.sso_login" => Ok(json!({"user": {"key": 7, "username": payload["username"], "is_active": true, "is_superuser": false}, "created": true})),
             other => Err(BridgeError::Bridge(format!("no host function {other}"))),
         };
         Box::pin(async move { result })

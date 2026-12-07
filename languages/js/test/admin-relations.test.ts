@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { Operator } from "opendal";
 
 import { Admin, AdminConfigError, type AdminOptions, type AdminResponse, type ResourceConfig } from "../src/admin.js";
-import { UserMethods, UserQueries, makePassword } from "../src/auth/index.js";
+import { IDENTITY, UserMethods, UserQueries, makePassword } from "../src/auth/index.js";
 import { connect, load, Registry, useModelMethods, useQuerySet, type Database } from "../src/index.js";
 import { hasExtension } from "./artifact-caps.js";
 
@@ -99,7 +99,7 @@ async function world(provider: (typeof PROVIDERS)[number], run: (w: World) => Pr
 }
 
 function siteOf(w: World, book: ResourceConfig = {}, author: ResourceConfig = {}, options: AdminOptions = {}): Admin {
-  const site = new Admin(w.registry, options);
+  const site = new Admin(w.registry, { identity: IDENTITY, ...options });
   const { RAuthor: a, RTag: t, RBook: b } = w.models;
   site.register(a, { list: { columns: [a.name], order: [a.id], search: [a.name] }, ...author } as never);
   site.register(t, { list: { columns: [t.name], order: [t.id], search: [t.name] } } as never);

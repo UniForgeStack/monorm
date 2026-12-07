@@ -3,7 +3,7 @@
 //! `<base>/auth/start` redirects the browser to the provider. The state, the nonce and the PKCE verifier wait in a
 //! signed cookie that only `<base>/auth/` sees. `<base>/auth/callback` checks the state, trades the code for an ID token
 //! at the token endpoint, verifies the token (signature, issuer, audience, expiry, nonce, `hd`) and asks the host
-//! (`auth.sso_login`) to find or create the user and set the role membership from the roles claim.
+//! (`identity.sso_login`) to find or create the user and set the role membership from the roles claim.
 //! The audit row, the user and the role membership commit in one transaction.
 //!
 //! The provider is read from its discovery document, over `reqwest` (rustls, system-free root store, no redirect, a time
@@ -37,7 +37,7 @@ use crate::site::Site;
 
 /// The host function that finds or creates the user of a verified ID token and sets the roles:
 /// `{issuer, subject, username, email, roles}` gives `{user, created}`; `user` is null when the host refuses the login.
-pub const SSO_LOGIN: &str = "auth.sso_login";
+pub const SSO_LOGIN: &str = "identity.sso_login";
 
 /// A login flow ends this many seconds after its start.
 const FLOW_SECS: i64 = 10 * 60;

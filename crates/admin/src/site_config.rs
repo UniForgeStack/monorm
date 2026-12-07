@@ -466,6 +466,9 @@ pub struct Config {
     /// permission store and `set_password` find the user model only through it.
     #[schemars(extend("x-monorm-internal" = true))]
     pub user_model: Option<String>,
+    /// The names of the host functions of the identity provider, supplied by the binding. `set_password` needs one, and a name outside the five is an error.
+    #[schemars(extend("x-monorm-internal" = true))]
+    pub identity: Option<Vec<String>>,
     /// The path under which the UI and the API live, `/admin` by default.
     pub base_path: Option<String>,
     /// The path prefix of every API route: `<base_path>/api` by default, and always under `base_path`.

@@ -770,6 +770,9 @@ impl Site {
             None => None,
             Some(name) => Some(schema.model_idx(name).ok().filter(|&i| concrete(schema.model(i))).ok_or_else(|| Fault::new(code::UNKNOWN_MODEL, format!("user_model: {name:?} is not a concrete model of the schema")))?),
         };
+        if let Some(name) = config.identity.iter().flatten().find(|n| !crate::auth::IDENTITY_FUNCTIONS.contains(&n.as_str())) {
+            return err_code(code::INVALID_IDENTITY, format!("identity has no function {name:?}: the names are {}", crate::auth::IDENTITY_FUNCTIONS.join(", ")));
+        }
         let added = builtin::apply(&schema, user, &mut configs);
         let roles = Roles::build(&schema, &configs)?;
         // The form never carries the password hash, so a user page that needs it cannot create: `create_user` makes users.
@@ -793,6 +796,9 @@ impl Site {
             let idx = schema.model_idx(&c.model).expect("checked above, or a model of the schema");
             if !c.files.is_empty() && !config.storage {
                 return err_code_in(&c.model, code::INVALID_VALUE, "files needs a file storage registry: pass `storage` to Admin".to_string());
+            }
+            if c.set_password && config.identity.is_none() {
+                return err_code(code::MISSING_IDENTITY, format!("{}: \u{1}set_password\u{2} needs an identity: pass `identity` to Admin", c.model));
             }
             if c.set_password && user != Some(idx) {
                 return invalid(format!("{}: \u{1}set_password\u{2} needs the user model: set `user_model` to this model", c.model));

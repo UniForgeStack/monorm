@@ -1,7 +1,7 @@
 //! Permissions: the names of a site strategy, the grants of one user (loaded once per request),
 //! and the metadata that a user may see.
 //!
-//! The names live in code and the grants in the auth tables (`Permission`, `Role`, and the join
+//! The names live in code and the grants in the permission tables (`Permission`, `Role`, and the join
 //! models of `User`). Deny by default: an unknown user, an inactive user and a user with no
 //! grant get nothing. An active superuser has every name, but `allow=` still limits a resource.
 
@@ -392,7 +392,7 @@ fn bind_key(ty: ColType, key: &Json) -> Result<Value, String> {
     }
 }
 
-/// The names that locate the grants of a user in the auth tables.
+/// The names that locate the grants of a user in the permission tables.
 struct Plan {
     key_type: ColType,
     permission: Table,

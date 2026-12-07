@@ -83,19 +83,20 @@ async def _sync(config: dict[str, Any]) -> int:
 
 
 async def _serve(config: dict[str, Any]) -> int:
-    from ._admin_host import load_password_rules
-
     # Before the server logs `listening`: a SIGTERM sent on that line must not meet the default action.
     loop = asyncio.get_running_loop()
     stopping = asyncio.Event()
     for name in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(name, stopping.set)
-    try:
-        load_password_rules()
-    except (RuntimeError, ValueError) as e:
-        raise _SettingsError(str(e)) from None
     admin, db = await _open(config)
     try:
+        identity = admin._identity
+        if identity is None:
+            raise _SettingsError("the admin needs an identity: pass Admin(identity=...)")
+        try:
+            identity.check()
+        except (RuntimeError, ValueError) as e:
+            raise _SettingsError(str(e)) from None
         site = admin._site(db._registry)
         try:
             server = await site.serve(db._engine, json.dumps(config), db, admin._host(site.handles), os.environ.get("MONORM_ADMIN_SECRET"))

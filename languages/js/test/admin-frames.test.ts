@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { Admin, AdminConfigError, type AdminOptions, type EmbedConfig, type FrameConfig, type ResourceConfig } from "../src/admin.js";
+import { IDENTITY } from "../src/auth/index.js";
 import { connect, load, Registry, type Database } from "../src/index.js";
 
 const PG_URL = process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test";
@@ -88,7 +89,7 @@ function embed(extra: Partial<EmbedConfig> = {}): EmbedConfig {
 }
 
 function build({ registry, models }: World, options: AdminOptions = {}, resource: ResourceConfig = {}) {
-  const site = new Admin(registry, { basePath: BASE, ...options });
+  const site = new Admin(registry, { basePath: BASE, identity: IDENTITY, ...options });
   site.register(models["FrameItem"], {
     see: { secret: "see_secret" },
     fieldsets: [{ name: "health_info", title: "Health", fields: ["title", "secret"] }],
