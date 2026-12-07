@@ -1442,6 +1442,25 @@ await db.close()
 User.objects.using(other)              # run a query set on another database
 ```
 
+#### From sync code (scripts, management commands, task queues)
+
+The pool lives in the engine's own runtime, not in an asyncio event loop.
+So one `Database` serves every event loop and every thread of the process: connect once, then run each async unit of work with `asyncio.run()` or asgiref's `async_to_sync()`.
+
+```python
+db = asyncio.run(monorm.connect(url))   # once per process; the loop closes, the pool stays
+
+async def close_orders(ids: list[int]) -> int:
+    async with db.transaction():         # a transaction stays inside one coroutine
+        return await Order.objects.filter(Order.id.in_(ids)).update(status="closed")
+
+asyncio.run(close_orders([1, 2]))      # a script, or a sync task: each call may use a new loop
+async_to_sync(close_orders)([3])       # Django or Celery code that already uses asgiref
+```
+
+A transaction, `db.lock()` and a `scope()` hold their state in context variables, so each one must start and end inside one coroutine.
+`asyncio.run()` refuses to run inside a running loop: in async code, `await` instead.
+
 #### Behind a transaction pooler (PgBouncer)
 
 Add `pgbouncer=true` to a PostgreSQL URL (`postgres://user:pw@host:6432/db?pgbouncer=true`).
