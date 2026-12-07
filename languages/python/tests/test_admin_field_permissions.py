@@ -104,7 +104,7 @@ class World:
         self.registry, self.models, self.db = registry, models, db
 
     def site(self, save="row", files=False, **options):
-        if files:
+        if files and "storage" not in options:
             options["storage"] = Media.make()
         site = admin.Admin(self.registry, **options)
         p, n, s = self.models["FpProduct"], self.models["FpNote"], self.models["FpSupplier"]
@@ -384,6 +384,35 @@ async def test_a_file_field_that_the_user_cannot_see_takes_no_upload_and_gives_n
     assert (await c["ann"].get(path)).status == 404
     assert (await c["ann"].post(path, file=("evil.png", b"x", "image/png"))).status == 404
     assert (await c["bob"].get(path)).content == b"png-bytes", "the hidden upload changed nothing"
+
+
+@pytest.mark.skipif(not has_extension("monorm.file-storage"), reason="requires file-storage")
+async def test_the_admin_moves_file_bytes_through_any_storage_with_upload_and_open(world):
+    class Reference:
+        def __init__(self, key):
+            self.key = key
+
+        def to_dict(self):
+            return {"v": 1, "storage": "media", "key": self.key}
+
+    class Stub:
+        def __init__(self):
+            self.bytes, self.opened = {}, []
+
+        async def upload(self, storage, source, *, filename, content_type, max_size):
+            self.bytes["k1"] = source.read()
+            return Reference("k1")
+
+        async def open(self, reference):
+            self.opened.append((reference.storage, reference.key, reference.version))
+            yield self.bytes[reference.key]
+
+    stub = Stub()
+    c = await world.users(world.site(files=True, storage=stub))
+    path = f"{API}/files/main.FpSupplier/1/logo"
+    assert (await c["bob"].post(path, file=("logo.png", b"png-bytes", "image/png"))).status == 200
+    assert (await c["bob"].get(path)).content == b"png-bytes"
+    assert stub.opened == [("media", "k1", None)]
 
 
 async def test_the_audit_log_drops_the_values_of_a_field_the_reader_cannot_see(world):

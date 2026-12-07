@@ -19,11 +19,11 @@ import datetime
 import json
 import os
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from functools import partial
 from json import dumps as _dumps
-from typing import TYPE_CHECKING, Any, Literal, Mapping, Sequence, cast
+from typing import TYPE_CHECKING, Any, Literal, Mapping, Protocol, Sequence, cast
 
 from . import _native
 from . import _admin_permissions
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from .db import Database
     from .model import Registry
 
-__all__ = ["Admin", "AdminFieldView", "AdminIdentity", "AdminConfigError", "AdminSettingsError", "AdminResponse", "AdminTestClient", "AggregateColumn", "BadgeColour", "BrandConfig", "BrandLink", "ThemeConfig", "ActionDef", "ComputedColumn", "Context", "DateHierarchy", "EmbedConfig", "Fieldset", "FrameConfig", "InlineDef", "ListConfig", "NamedChoice", "NamedFilter", "PackageTabConfig", "PermissionStore", "RelationConfig", "Reply", "ResourceConfig", "RoleSeedReport", "RouteRequest", "SectionConfig", "Stream", "SwitcherBuild", "SwitcherConfig", "SwitcherService", "SyncReport", "action", "check", "download", "inline", "input", "log", "message", "redirect", "refresh", "register", "test_client", "threaded", "url"]
+__all__ = ["Admin", "AdminFieldView", "AdminIdentity", "AdminConfigError", "AdminSettingsError", "AdminResponse", "AdminTestClient", "FileStorage", "AggregateColumn", "BadgeColour", "BrandConfig", "BrandLink", "ThemeConfig", "ActionDef", "ComputedColumn", "Context", "DateHierarchy", "EmbedConfig", "Fieldset", "FrameConfig", "InlineDef", "ListConfig", "NamedChoice", "NamedFilter", "PackageTabConfig", "PermissionStore", "RelationConfig", "Reply", "ResourceConfig", "RoleSeedReport", "RouteRequest", "SectionConfig", "Stream", "SwitcherBuild", "SwitcherConfig", "SwitcherService", "SyncReport", "action", "check", "download", "inline", "input", "log", "message", "redirect", "refresh", "register", "test_client", "threaded", "url"]
 
 DEFAULT_BASE_PATH = "/admin"
 
@@ -467,10 +467,40 @@ def _files(name: str, value: Any) -> dict[str, str]:
     return dict(value)
 
 
+class FileStorage(Protocol):
+    """What the admin needs from the ``storage`` option: a registry that moves the bytes of the ``files`` fields."""
+
+    async def upload(self, storage: str, source: Any, *, filename: str | None, content_type: str | None, max_size: int | None) -> Any:
+        """Store the bytes and return a reference with a ``to_dict()`` method."""
+        ...
+
+    def open(self, reference: Any) -> AsyncIterator[bytes]:
+        """Yield the bytes of the file that the reference names (``storage``, ``key``, ``version`` attributes)."""
+        ...
+
+
+@dataclass(frozen=True)
+class StoredFile:
+    """The stored reference of a file field, with the attributes that ``FileStorage.open`` reads."""
+
+    storage: str
+    key: str
+    version: str | None = None
+    filename: str | None = None
+    content_type: str | None = None
+    size: int | None = None
+
+
+def _stored_file(value: Mapping[str, Any]) -> StoredFile:
+    """The reference of the wire form `{"v": 1, ...}`; another version or an unknown key is an error."""
+    fields = {k: v for k, v in value.items() if k != "v"}
+    if value.get("v") != 1 or not set(fields) <= set(StoredFile.__dataclass_fields__) or not fields.get("storage") or not fields.get("key"):
+        raise AdminConfigError("invalid storage reference")
+    return StoredFile(**fields)
+
+
 def _file_host(storage: Any, files: Mapping[tuple[str, str], str]) -> dict[str, Callable[[Any, dict[str, Any]], Awaitable[Any]]]:
     """The host functions ``file.store`` and ``file.fetch``: the core hands over a temporary file, the registry moves the bytes."""
-    from monorm_file_storage import Reference
-
     async def store(database: Any, args: dict[str, Any]) -> Any:
         name = files.get((args["model"], args["field"]))
         if name is None:
@@ -480,7 +510,7 @@ def _file_host(storage: Any, files: Mapping[tuple[str, str], str]) -> dict[str, 
         return reference.to_dict()
 
     async def fetch(database: Any, args: dict[str, Any]) -> Any:
-        reference = Reference.from_dict(args["reference"])
+        reference = _stored_file(args["reference"])
         with open(args["path"], "wb") as out:
             async for chunk in storage.open(reference):
                 out.write(chunk)
@@ -736,7 +766,7 @@ class Admin:
     or a type name (``"Text"``, ``"Status"``, a nested type) to a widget for every resource; a resource ``widgets`` entry wins at one level.
     ``statement_timeout`` is the time limit in seconds of each request's database statements (15 by default, 0 for none).
     The admin ignores tenancy: a read default that reads a ``scope`` value is off in every admin read, so staff see the rows of all tenants.
-    ``storage`` is the ``monorm_file_storage.Registry`` that holds the files of the ``files`` fields of the resources.
+    ``storage`` is a :class:`FileStorage` (for example a file storage registry) that holds the files of the ``files`` fields of the resources.
     ``identity`` is the :class:`AdminIdentity` that signs users in (for example the one that an auth package provides); login, a password change and ``set_password`` need it.
     ``base_path`` is the URL path of the whole admin (``/admin`` by default), for a gateway that passes the full path.
     The API prefix is ``<base_path>/api`` unless ``prefix`` sets another one under the base path.
@@ -760,7 +790,7 @@ class Admin:
         frame_cards: Sequence[FrameConfig] = (),
         embeds: Mapping[str, EmbedConfig] | None = None,
         statement_timeout: float = 15.0,
-        storage: Any = None,
+        storage: FileStorage | None = None,
         identity: AdminIdentity | None = None,
     ) -> None:
         self._storage = storage

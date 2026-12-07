@@ -110,7 +110,7 @@ export interface CanRules {
 /** `async (user) => condition`: the rows that this user sees, one call per request. A list of conditions means AND. */
 export type QuerysetFunction = (user: any) => Promise<unknown>;
 
-/** The file storage of the admin: a `Registry` of `@ufstack/monorm/extensions/file-storage`. */
+/** The file storage of the admin: a registry that moves the bytes of the `files` fields. */
 export interface FileStorage {
   upload(storage: string, source: AsyncIterable<Uint8Array>, options: { filename?: string; contentType?: string; maxSize?: number }): Promise<{ toJSON(): unknown }>;
   open(reference: any): AsyncIterable<Uint8Array>;
@@ -161,7 +161,7 @@ export interface AdminOptions {
   readonly embeds?: Readonly<Record<string, EmbedConfig>>;
   /** The time limit in seconds of each request's database statements (15 by default, 0 for none). */
   readonly statementTimeout?: number;
-  /** The `Registry` of the file storage (`extensions/file-storage`) that holds the files of the `files` fields. */
+  /** The file storage that holds the files of the `files` fields. */
   readonly storage?: FileStorage;
 }
 

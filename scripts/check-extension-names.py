@@ -24,8 +24,6 @@ MANIFESTS = ["extensions/*/monorm-extension.toml", "tests/outside-extension/mono
 ALLOWED = [
     # The removed core attribute names its replacement in the upgrade diagnostic.
     ("crates/core/src/dsl/lower.rs", "@@protected_write was removed; use @@write_rules.protect(layer: app)"),
-    # The Python admin names the package that holds the files of a `files` field; the message tells the user what to install.
-    ("languages/python/monorm/admin.py", "monorm_file_storage"),
     # `monorm.scope(...)` and `scope.<name>` are the runtime call and the filter variable of the host, not the extension.
     ("languages/python/monorm/db.py", "monorm_scope"),
     ("languages/python/monorm/db.py", "monorm.scope("),

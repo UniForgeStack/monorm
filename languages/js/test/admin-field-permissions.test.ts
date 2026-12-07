@@ -109,8 +109,8 @@ if (files) {
   (globalThis as Loose).__fileStorage = ((await import(specifier)) as Loose).Registry;
 }
 
-function siteOf(w: World, { save = "row", withFiles = false }: { save?: "row" | "with_parent"; withFiles?: boolean } = {}): Admin {
-  const storage = withFiles ? { storage: new (globalThis as Loose).__fileStorage(new Map([["media", new Operator("memory")]])) } : {};
+function siteOf(w: World, { save = "row", withFiles = false, storage: custom }: { save?: "row" | "with_parent"; withFiles?: boolean; storage?: Loose } = {}): Admin {
+  const storage = custom ? { storage: custom } : withFiles ? { storage: new (globalThis as Loose).__fileStorage(new Map([["media", new Operator("memory")]])) } : {};
   const site = new Admin(w.registry, storage as never);
   const p = w.models["FpProduct"];
   const s = w.models["FpSupplier"];
@@ -400,6 +400,28 @@ for (const provider of PROVIDERS) {
     assert.equal((await c.ann.get(path)).status, 404);
     assert.equal((await c.ann.post(path, { file: ["evil.png", "x", "image/png"] })).status, 404);
     assert.equal(Buffer.from((await c.bob.get(path)).content).toString(), "png-bytes", "the hidden upload changed nothing");
+  }));
+
+  test(`the admin moves file bytes through any storage with upload and open (${provider})`, { skip: !files }, () => world(provider, async (w) => {
+    const bytes = new Map<string, Buffer>();
+    const opened: unknown[] = [];
+    const stub = {
+      async upload(_storage: string, source: AsyncIterable<Uint8Array>) {
+        const chunks: Buffer[] = [];
+        for await (const chunk of source) chunks.push(Buffer.from(chunk));
+        bytes.set("k1", Buffer.concat(chunks));
+        return { toJSON: () => ({ v: 1, storage: "media", key: "k1" }) };
+      },
+      async *open(reference: { storage: string; key: string }) {
+        opened.push([reference.storage, reference.key]);
+        yield bytes.get(reference.key)!;
+      },
+    };
+    const c = await users(w, siteOf(w, { withFiles: true, storage: stub }));
+    const path = `${API}/files/main.FpSupplier/1/logo`;
+    assert.equal((await c.bob.post(path, { file: ["logo.png", "png-bytes", "image/png"] })).status, 200);
+    assert.equal(Buffer.from((await c.bob.get(path)).content).toString(), "png-bytes");
+    assert.deepEqual(opened, [["media", "k1"]]);
   }));
 
   test(`the audit log drops the values of a field the reader cannot see (${provider})`, () => world(provider, async (w) => {
