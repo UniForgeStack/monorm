@@ -63,6 +63,12 @@ fn default_url_env() -> String {
 
 const KEYS: [&str; 13] = ["app", "setup", "host", "port", "timeout", "db_settings", "idle_timeout", "session_timeout", "origins", "trusted_proxies", "base_path", "oidc", "switcher"];
 
+/// The `user_model` setting of the project in `dir`: the identity of the user model, or `None` when the project sets none.
+pub fn user_model(dir: &Path) -> Result<Option<String>, AdminError> {
+    let settings = Settings::load(dir).map_err(|e| st(code::SETTINGS_FILE, e))?;
+    settings.user_model().map_err(|e| st(code::SETTINGS_INVALID, e))
+}
+
 impl Config {
     /// Reads the settings of the project in `dir`. `env` reads one environment variable.
     pub fn load(dir: &Path, env: impl Fn(&str) -> Option<String>) -> Result<Config, AdminError> {

@@ -47,7 +47,7 @@ fn mine() -> Value {
 fn site(extra: Value) -> Arc<Site> {
     let mut resource = json!({"model": "Event", "list": {"columns": ["title"], "order": ["id"], "search": ["title"], "date_hierarchy": "at"}});
     resource.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-    Arc::new(Site::build(schema(), &json!({"resources": [resource]}).to_string()).unwrap())
+    Arc::new(common::build_with_user(schema(), json!({"resources": [resource]})).unwrap())
 }
 
 async fn get(site: &Arc<Site>, conn: &Arc<dyn Executor>, uri: &str, user: Value) -> (u16, Value, usize) {
@@ -139,7 +139,7 @@ fn site_with_list(list: Value) -> Arc<Site> {
 #[tokio::test]
 async fn a_resource_without_date_hierarchy_answers_404() {
     let conn = database().await;
-    let site = Arc::new(Site::build(schema(), &json!({"resources": [{"model": "Event", "list": {"columns": ["title"], "order": ["id"]}}]}).to_string()).unwrap());
+    let site = Arc::new(common::build_with_user(schema(), json!({"resources": [{"model": "Event", "list": {"columns": ["title"], "order": ["id"]}}]})).unwrap());
     assert_eq!(dates(&site, &conn, "").await.0, 404);
 }
 

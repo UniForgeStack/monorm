@@ -24,7 +24,7 @@ fn site(schema: &Arc<Schema>) -> Arc<Site> {
         {"model": "Product", "list": {"columns": ["name", "code", "cost"], "order": ["id"]}, "see": {"cost": "see_cost", "code": "see_code"}},
         {"model": "Note"},
     ]});
-    Arc::new(Site::build(schema.clone(), &config.to_string()).unwrap())
+    Arc::new(common::build_with_user(schema.clone(), config).unwrap())
 }
 
 /// Users 1 and 2 hold the page level only, 3 adds `see_cost`, 4 is a superuser.
@@ -138,7 +138,7 @@ async fn a_list_edit_drops_the_fields_the_user_may_not_change() {
     let config = json!({"resources": [
         {"model": "Product", "list": {"columns": ["name", "cost"], "editable": ["name", "cost"], "order": ["id"]}, "change": {"cost": "change_cost"}},
     ]});
-    let site = Arc::new(Site::build(schema.clone(), &config.to_string()).unwrap());
+    let site = Arc::new(common::build_with_user(schema.clone(), config).unwrap());
     let seed = [
         "INSERT INTO \"auth_user\" (id, username) VALUES (5, 'eve'), (6, 'fay')",
         "INSERT INTO \"auth_permission\" (id, label, codename, name) VALUES (4, 'admin', 'manage_product', 'd'), (5, 'admin', 'change_cost', 'e')",

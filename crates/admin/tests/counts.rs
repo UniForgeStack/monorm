@@ -60,7 +60,7 @@ async fn home(site: &Arc<Site>, conn: &Arc<dyn Driver>, user: Value) -> Value {
 async fn sqlite_counts_the_whole_table_exactly_with_no_estimate_mark() {
     let schema = schema(common::SQLITE);
     let conn = database(&schema, "sqlite://:memory:").await;
-    let site = Arc::new(Site::build(schema, &config(true).to_string()).unwrap());
+    let site = Arc::new(common::build_with_user(schema, config(true)).unwrap());
     let counts = home(&site, &conn, json!({"key": 1, "is_superuser": true})).await;
     assert_eq!(counts, json!({"Note": {"count": 3, "estimate": false}, "Order": {"count": 2, "estimate": false}, "Blank": {"count": 0, "estimate": false}}), "the queryset hides one note and the card ignores it; Tag did not opt in");
 }
@@ -70,7 +70,7 @@ async fn a_load_that_does_not_ask_for_the_counts_has_none_and_reads_no_table() {
     let schema = schema(common::SQLITE);
     // No migration ran: a count statement would fail on the missing tables, and the load must not run one.
     let conn: Arc<dyn Driver> = db::connect("sqlite://:memory:", 1).await.unwrap();
-    let site = Arc::new(Site::build(schema, &config(true).to_string()).unwrap());
+    let site = Arc::new(common::build_with_user(schema, config(true)).unwrap());
     for uri in ["/admin/api/resources", "/admin/api/site", "/admin/api/resources?counts=0"] {
         let body = load(&site, &conn, uri, json!({"key": 1, "is_superuser": true})).await;
         assert!(body.get("counts").is_none() && body["resources"].as_array().is_some_and(|r| !r.is_empty()), "{uri}: {body}");
@@ -81,7 +81,7 @@ async fn a_load_that_does_not_ask_for_the_counts_has_none_and_reads_no_table() {
 async fn a_resource_without_the_option_has_no_card() {
     let schema = schema(common::SQLITE);
     let conn = database(&schema, "sqlite://:memory:").await;
-    let site = Arc::new(Site::build(schema, &config(false).to_string()).unwrap());
+    let site = Arc::new(common::build_with_user(schema, config(false)).unwrap());
     assert_eq!(home(&site, &conn, json!({"key": 1, "is_superuser": true})).await, json!({}));
 }
 
@@ -89,7 +89,7 @@ async fn a_resource_without_the_option_has_no_card() {
 async fn a_user_without_the_view_permission_gets_no_card() {
     let schema = schema(common::SQLITE);
     let conn = database(&schema, "sqlite://:memory:").await;
-    let site = Arc::new(Site::build(schema, &config(true).to_string()).unwrap());
+    let site = Arc::new(common::build_with_user(schema, config(true)).unwrap());
     assert_eq!(home(&site, &conn, json!({"key": 1})).await, json!({"Note": {"count": 3, "estimate": false}}), "ann reads Note only");
     assert_eq!(home(&site, &conn, json!({"key": 2})).await, json!({"Order": {"count": 2, "estimate": false}}), "bob manages Order only");
 }
@@ -102,7 +102,7 @@ async fn postgres_gives_the_planner_estimate_after_analyze_and_no_number_before(
     };
     let schema = schema(common::PG);
     let conn = database(&schema, &url).await;
-    let site = Arc::new(Site::build(schema, &config(true).to_string()).unwrap());
+    let site = Arc::new(common::build_with_user(schema, config(true)).unwrap());
     let user = json!({"key": 1, "is_superuser": true});
     // One pooled connection, so the pending statistics of the inserts flush before ANALYZE and the numbers are exact.
     conn.batch("SELECT pg_stat_force_next_flush()".into()).await.unwrap();

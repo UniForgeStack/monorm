@@ -42,3 +42,12 @@ pub fn compile(source: &str, database: &str) -> Result<SchemaIr, String> {
     let _ = std::fs::remove_dir_all(&dir);
     out
 }
+
+/// `Site::build` for a site whose user model is `auth.User`: the config gets the `user_model` setting that the host reads.
+pub fn build_with_user(schema: std::sync::Arc<monorm_core::schema::Schema>, mut config: serde_json::Value) -> Result<monorm_admin::Site, monorm_admin::AdminError> {
+    // A schema with no `auth.User` (a plain test schema) has no user model.
+    if schema.model_idx("auth.User").is_ok() {
+        config.as_object_mut().expect("a config object").entry("user_model").or_insert_with(|| "auth.User".into());
+    }
+    monorm_admin::Site::build(schema, &config.to_string())
+}

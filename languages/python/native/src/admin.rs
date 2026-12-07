@@ -352,6 +352,12 @@ fn admin_settings(dir: &str) -> PyResult<String> {
     serde_json::to_string(&config).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
+/// The `user_model` setting of the project in `dir`, or `None`. Raises `ValueError` with the text of a wrong setting, and its `code`.
+#[pyfunction]
+fn user_model_setting(dir: &str) -> PyResult<Option<String>> {
+    monorm_admin::config::user_model(std::path::Path::new(dir)).map_err(admin_error)
+}
+
 /// Plans the resources: raises `ValueError` with the precise text of a wrong config, and its `code`.
 #[pyfunction]
 fn admin_site(schema: &Bound<'_, PySchema>, config_json: &str) -> PyResult<AdminSite> {
@@ -419,6 +425,7 @@ fn admin_log<'py>(py: Python<'py>, engine: &Engine, entry_json: String, tx: Opti
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(admin_site, m)?)?;
     m.add_function(wrap_pyfunction!(admin_settings, m)?)?;
+    m.add_function(wrap_pyfunction!(user_model_setting, m)?)?;
     m.add_function(wrap_pyfunction!(admin_role_grants, m)?)?;
     m.add_function(wrap_pyfunction!(admin_log, m)?)?;
     m.add_class::<AdminSite>()?;

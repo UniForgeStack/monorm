@@ -434,14 +434,14 @@ impl Plan {
     }
 }
 
-/// The user model is the model with a to-many `roles` and a to-many `permissions` through join models.
+/// The user model is the `user_model` setting: its to-many `roles` and `permissions` go through join models.
 fn plan(site: &Site) -> Result<Option<Plan>, String> {
     let schema = &site.schema;
     let has_both = |idx: usize| {
         let m = schema.model(idx);
         ["roles", "permissions"].iter().all(|n| matches!(m.relation(n), Ok((r, _)) if r.kind == RelKind::Many && r.through.is_some()))
     };
-    let user = schema.model_idx("auth.User").ok().filter(|&i| has_both(i)).or_else(|| (0..schema.models.len()).find(|&i| has_both(i)));
+    let user = site.user.filter(|&i| has_both(i));
     let Some(user) = user else {
         return Ok(None);
     };

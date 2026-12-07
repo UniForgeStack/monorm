@@ -1,6 +1,9 @@
-"""A `monorm.toml` text for a test project: a `[database]` table and, when given, an `[apps]` table."""
+"""A `monorm.toml` text for a test project: a `[database]` table and, when given, an `[apps]` table.
+
+`load_project` also makes the project directory the working directory (the `conftest.py` restores it), because the admin reads `user_model` there."""
 
 import json
+import os
 
 
 def _value(v):
@@ -9,8 +12,8 @@ def _value(v):
     return json.dumps(v)
 
 
-def settings_toml(database=None, apps=None):
-    text = ""
+def settings_toml(database=None, apps=None, user_model=None):
+    text = "" if user_model is None else f"user_model = {json.dumps(user_model)}\n"
     if database:
         text += "[database]\n" + "".join(f"{k} = {_value(v)}\n" for k, v in database.items())
     if apps:
@@ -32,5 +35,7 @@ def load_project(root, provider, schema="", *, apps=("auth", "admin"), **options
 
     entries = {"main": "schema.prisma"} | {label: INSTALLED[label] for label in apps}
     (root / "schema.prisma").write_text(schema)
-    (root / "monorm.toml").write_text(settings_toml({"provider": provider}, entries))
+    user_model = "auth.User" if "auth" in apps else None
+    (root / "monorm.toml").write_text(settings_toml({"provider": provider}, entries, user_model))
+    os.chdir(root)
     return plain(monorm.load(root / "monorm.toml", **options))

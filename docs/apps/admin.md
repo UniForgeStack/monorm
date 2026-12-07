@@ -1312,9 +1312,24 @@ The built-in audit page already removes the fields that the reader cannot see.
 
 ### Built-in resources: roles and the audit log
 
-A schema that imports the auth and admin apps gets up to four more resources on every site, after the registered ones: `AdminLogEntry`, `Permission`, `Role` and `UserRole`.
+The `user_model` setting names the user model, as `AUTH_USER_MODEL` does in Django:
+
+```toml
+user_model = "auth.User"
+```
+
+In `package.json` the key is `userModel`.
+The value is a model identity of the schema; any other value is a settings error.
+The admin finds the user model only through this setting.
+A site without it has no role pages, no `set_password` action and no grants from the tables of the user model.
+A name that is no concrete model of the schema is an `AdminConfigError` (`config.unknown_model`).
+The admin reads the setting from the working directory, as `monorm admin` and the auth app do.
+
+A schema that imports the admin app gets the audit resource `AdminLogEntry` on every site, after the registered ones.
+With `user_model` set, it also gets `Permission`, `Role` and `UserRole`.
 The audit page exists when the schema has the `AdminLogEntry` model.
-The role pages need the three auth models `Role`, `Permission` and `RolePermission`, and a user model with a `roles` relation that has a join model.
+The role pages derive the permission model, the role model and the join model from the `permissions` and `roles` relations of the user model.
+The user model needs both relations, and the role model needs a `permissions` relation.
 A `register` call for one of them keeps its settings, except that the audit page stays read-only and its bulk delete stays off.
 They follow the permission strategy of the site, so each has its own names (`admin.read_role` and `admin.manage_role` in `page`).
 - `Role` holds the role name and a `permissions` picker.
@@ -1702,7 +1717,7 @@ admin.register(User, { setPassword: true });
 The action is on the detail page, with a confirmation and two inputs: the new password and the same password again.
 The admin server runs the whole action.
 The host only checks the password rules and stores the hash.
-`admin.check()` rejects `set_password` on a resource that is not the auth `User` model.
+`admin.check()` rejects `set_password` on a resource that is not the `user_model` model.
 
 The checks run in this order:
 1. The user needs the `change` permission of the resource: `manage_<resource>` in the `page` strategy and `change_<resource>` in the `model` strategy.

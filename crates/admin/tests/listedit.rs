@@ -99,13 +99,13 @@ async fn world_on(schema: Arc<Schema>, resource: Value) -> World {
         conn.batch(step.sql).await.unwrap();
     }
     conn.batch("INSERT INTO \"Author\" (id, name) VALUES (7, 'Me'), (8, 'Other'); INSERT INTO \"Book\" (id, author_id, title, pages, note) VALUES (1, 7, 'One', 1, 'a'), (2, 7, 'Two', 2, 'b'), (3, 8, 'Three', 3, 'c'), (4, 7, 'Four', 4, 'd')".into()).await.unwrap();
-    let site = Arc::new(Site::build(schema, &json!({"resources": [{"model": "Author"}, resource]}).to_string()).unwrap());
+    let site = Arc::new(common::build_with_user(schema, json!({"resources": [{"model": "Author"}, resource]})).unwrap());
     let host = Arc::new(Host { seen: Mutex::new(Vec::new()), conn: conn.clone(), answer: Mutex::new(None) });
     World { site, conn, host }
 }
 
 fn build_error(resource: Value) -> String {
-    match Site::build(schema(), &json!({"resources": [{"model": "Author"}, resource]}).to_string()) {
+    match common::build_with_user(schema(), json!({"resources": [{"model": "Author"}, resource]})) {
         Ok(_) => String::from("built"),
         Err(e) => e.to_string(),
     }

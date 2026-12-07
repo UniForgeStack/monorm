@@ -386,9 +386,9 @@ async def test_a_missing_or_short_secret_is_a_value_error(world):
         await site.test_client(db, secret="short").get(ME)
 
 
-def test_set_password_needs_the_auth_user_model(world):
+def test_set_password_needs_the_user_model(world):
     site, _, models = world
-    with pytest.raises(admin.AdminConfigError, match="set_password.*needs the auth user model"):
+    with pytest.raises(admin.AdminConfigError, match="set_password.*needs the user model"):
         site.register(models["admin.AdminLogEntry"], {"set_password": True})
         site.check()
 

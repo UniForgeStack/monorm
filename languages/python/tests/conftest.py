@@ -9,6 +9,13 @@ from blog.models import Comment, Post, PostTag, Profile, Tag, User  # noqa: F401
 
 import monorm
 
+@pytest.fixture(autouse=True)
+def _restore_working_directory():
+    before = os.getcwd()
+    yield
+    os.chdir(before)
+
+
 DEFAULT_DATABASE_URL = "postgres://postgres:postgres@localhost/orm_test"
 
 

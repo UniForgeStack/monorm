@@ -86,7 +86,7 @@ async fn world_with(config: Value) -> World {
     ] {
         conn.batch(sql.into()).await.unwrap();
     }
-    let site = Arc::new(Site::build(schema, &config.to_string()).unwrap());
+    let site = Arc::new(common::build_with_user(schema, config).unwrap());
     let trace = Trace::new();
     let traced = wrap(conn.clone(), Some(&trace));
     World { site, conn, traced, trace, host: Arc::new(Host::default()) }
@@ -281,7 +281,7 @@ fn build(routes: Value, extra: Value) -> Result<Site, String> {
     for (k, v) in extra.as_object().unwrap() {
         config[k] = v.clone();
     }
-    Site::build(schema(), &config.to_string()).map_err(|e| e.message)
+    common::build_with_user(schema(), config).map_err(|e| e.message)
 }
 
 #[test]
@@ -309,7 +309,7 @@ fn a_route_under_a_second_label_is_allowed_when_a_resource_uses_it() {
     let source = format!("{}{ADMIN}", common::SHOP);
     let schema = Arc::new(dsl::check(common::compile(&source, common::SQLITE).unwrap()).unwrap().1);
     let config = json!({"routes": [{"method": "GET", "path": "a", "permission": "shop.sync"}], "resources": [{"model": "shop.Note"}]});
-    let site = Site::build(schema, &config.to_string()).unwrap_or_else(|e| panic!("{}", e.message));
+    let site = common::build_with_user(schema, config).unwrap_or_else(|e| panic!("{}", e.message));
     assert!(site.permission_names().contains(&"shop.sync".to_owned()));
 }
 
@@ -320,17 +320,17 @@ fn the_built_in_pages_sit_in_one_group_that_a_site_with_its_own_groups_need_not_
         let names: Vec<String> = site.resources.iter().filter(|r| r.group.as_deref() == Some("Users and access")).map(|r| r.name.clone()).collect();
         names
     };
-    let plain = Site::build(schema(), &json!({"resources": [{"model": "Note"}, {"model": "auth.User"}]}).to_string()).unwrap();
+    let plain = common::build_with_user(schema(), json!({"resources": [{"model": "Note"}, {"model": "auth.User"}]})).unwrap();
     let in_group = group_of(&plain);
     assert!(in_group.contains(&"admin.AdminLogEntry".to_owned()) && in_group.contains(&"auth.Role".to_owned()) && in_group.contains(&"auth.Permission".to_owned()) && in_group.contains(&"auth.User".to_owned()), "{in_group:?}");
     assert!(!in_group.contains(&"Note".to_owned()));
     let nav = plain.nav(&all);
     assert_eq!(nav[0]["group"], Value::Null);
     assert_eq!(nav[1]["group"], "Users and access");
-    let own = Site::build(schema(), &json!({"groups": ["Content"], "resources": [{"model": "Note", "group": "Content"}, {"model": "auth.User"}]}).to_string()).unwrap();
+    let own = common::build_with_user(schema(), json!({"groups": ["Content"], "resources": [{"model": "Note", "group": "Content"}, {"model": "auth.User"}]})).unwrap();
     let nav = own.nav(&all);
     assert_eq!((nav[0]["group"].as_str(), nav[1]["group"].as_str()), (Some("Content"), Some("Users and access")));
-    let moved = Site::build(schema(), &json!({"groups": ["Content"], "resources": [{"model": "Note", "group": "Content"}, {"model": "auth.Role", "group": "Content"}]}).to_string()).unwrap();
+    let moved = common::build_with_user(schema(), json!({"groups": ["Content"], "resources": [{"model": "Note", "group": "Content"}, {"model": "auth.Role", "group": "Content"}]})).unwrap();
     assert_eq!(moved.resource("auth.Role").unwrap().group.as_deref(), Some("Content"));
 }
 

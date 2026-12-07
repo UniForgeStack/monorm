@@ -462,9 +462,10 @@ pub struct Config {
     #[allow(dead_code)] // `Site::build` reads it before this parse; the field only lets the key through `deny_unknown_fields`.
     #[schemars(skip)]
     pub spelling: Option<Spelling>,
-    /// The table of the active auth user model, supplied by the binding.
+    /// The identity of the user model: the `user_model` setting, supplied by the binding. The pages of the roles and permissions, the
+    /// permission store and `set_password` find the user model only through it.
     #[schemars(extend("x-monorm-internal" = true))]
-    pub user_table: Option<String>,
+    pub user_model: Option<String>,
     /// The path under which the UI and the API live, `/admin` by default.
     pub base_path: Option<String>,
     /// The path prefix of every API route: `<base_path>/api` by default, and always under `base_path`.

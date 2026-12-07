@@ -19,7 +19,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { HOST, authUserTable, hostDispatch, type HostFunction } from "./admin-host.js";
+import { HOST, hostDispatch, type HostFunction } from "./admin-host.js";
 import * as grants from "./admin-permissions.js";
 import { Reply, routeHost, Stream, type RouteFunction, type RouteRequest } from "./admin-routes.js";
 import { action, actionDef, actionFunction, Context, download, InputDef, input, log, message, redirect, refresh, serviceFunction, viewHost, writerHost, type ActionDef, type ActionFunction, type AdminFieldView, type ActionOptions, type ActionResult, type InlineChanges } from "./admin-write.js";
@@ -851,13 +851,14 @@ export class Admin {
   #lateJson(registry: Registry): string {
     const fns = (this.#fns = new Fns());
     const resources = [...this.#resources].map(([model, { model: cls, config }]) => this.#resourceJson(model, cls, config, registry, fns));
+    const userModel = adminCall(() => native().userModelSetting(process.cwd()));
     return JSON.stringify({
       base_path: this.basePath,
       ...(this.prefix === undefined ? {} : { prefix: this.prefix }),
       permissions: this.#strategy,
       resources,
       ...(this.#storage === undefined ? {} : { storage: true }),
-      ...(resources.some((r) => r["set_password"]) ? { user_table: authUserTable(registry) } : {}),
+      ...(userModel === null ? {} : { user_model: userModel }),
       ...(this.#widgets === undefined ? {} : { widgets: this.#widgets }),
       ...(this.#groups.length === 0 ? {} : { groups: this.#groups }),
       ...(this.#groupIcons === undefined || Object.keys(this.#groupIcons).length === 0 ? {} : { group_icons: this.#groupIcons }),

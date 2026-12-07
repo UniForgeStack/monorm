@@ -41,16 +41,6 @@ def _user_json(user: Any) -> dict[str, Any]:
     }
 
 
-def auth_user_table(registry: Registry) -> str | None:
-    try:
-        user = _active_model("User", registry)
-    except LookupError:
-        return None
-    meta = user._meta
-    table = meta.table
-    return table if isinstance(table, str) and {"roles", "permissions"} <= meta.relations.keys() else None
-
-
 async def read_user(database: Any, args: dict[str, Any]) -> dict[str, Any] | None:
     user_model = _active_model("User", database._registry)
     user = await user_model.objects.using(database).filter(user_model.id == args["key"]).first()

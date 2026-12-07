@@ -697,6 +697,8 @@ pub struct Site {
     pub(crate) meta_builds: AtomicUsize,
     /// The roles of the fields (`password`, `secret`), read by every path to a field.
     pub(crate) roles: Roles,
+    /// The user model, by the `user_model` setting.
+    pub(crate) user: Option<usize>,
     /// The user views of the pages that bind fields: one for each page and set of granted names.
     pub(crate) views: Mutex<Views>,
 }
@@ -764,7 +766,11 @@ impl Site {
                 }
             }
         }
-        let added = builtin::apply(&schema, &mut configs);
+        let user = match config.user_model.as_deref() {
+            None => None,
+            Some(name) => Some(schema.model_idx(name).ok().filter(|&i| concrete(schema.model(i))).ok_or_else(|| Fault::new(code::UNKNOWN_MODEL, format!("user_model: {name:?} is not a concrete model of the schema")))?),
+        };
+        let added = builtin::apply(&schema, user, &mut configs);
         let roles = Roles::build(&schema, &configs)?;
         // The form never carries the password hash, so a user page that needs it cannot create: `create_user` makes users.
         for c in &mut configs {
@@ -788,8 +794,8 @@ impl Site {
             if !c.files.is_empty() && !config.storage {
                 return err_code_in(&c.model, code::INVALID_VALUE, "files needs a file storage registry: pass `storage` to Admin".to_string());
             }
-            if c.set_password && config.user_table.as_deref() != Some(schema.model(idx).ir.table.as_str()) {
-                return invalid(format!("{}: \u{1}set_password\u{2} needs the auth user model", c.model));
+            if c.set_password && user != Some(idx) {
+                return invalid(format!("{}: \u{1}set_password\u{2} needs the user model: set `user_model` to this model", c.model));
             }
             let mut built = resource(&schema, &roles, idx, c, strategy, &global, &mut warnings)?;
             built.frames = crate::frames::build(&c.frames, &origins, &base_path, Some((&schema, &roles, idx)))?;
@@ -895,7 +901,7 @@ impl Site {
             0 => None,
             ms => Some(Duration::from_millis(ms)),
         };
-        let mut site = Site { schema, base_path, prefix, strategy, resources, brand, groups, group_icons: config.group_icons.clone(), statement_timeout, export_idle_timeout, warnings, routes: Vec::new(), packages, ui_csp, frame_cards, embeds: BTreeMap::new(), meta_builds, roles, views: Mutex::new(Default::default()) };
+        let mut site = Site { schema, base_path, prefix, strategy, resources, brand, groups, group_icons: config.group_icons.clone(), statement_timeout, export_idle_timeout, warnings, routes: Vec::new(), packages, ui_csp, frame_cards, embeds: BTreeMap::new(), meta_builds, roles, user, views: Mutex::new(Default::default()) };
         site.embeds = crate::frames::build_embeds(&config.embeds, &site)?;
         site.routes = crate::routes::build(&config.routes, &site)?;
         if let Some(role) = added.role {

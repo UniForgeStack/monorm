@@ -353,6 +353,7 @@ interface Addon {
   };
   /** The `[admin]` settings of the project in `dir` as JSON; throws the text of a wrong setting. */
   adminSettings(dir: string): string;
+  userModelSetting(dir: string): string | null;
   /** One admin log row on `tx` (the connection when null); answers the id. */
   adminLog(engine: NativeEngine, entryJson: string, tx: NativeTransaction | null): Promise<number>;
   /** The names that the glob `patterns` of `role` select, in the order of `names`; throws the text of a wrong pattern. */

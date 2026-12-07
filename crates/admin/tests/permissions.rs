@@ -44,7 +44,7 @@ async fn database(schema: &Schema) -> Arc<dyn Driver> {
 }
 
 fn site(schema: &Arc<Schema>, config: Value) -> Arc<Site> {
-    Arc::new(Site::build(schema.clone(), &config.to_string()).unwrap())
+    Arc::new(common::build_with_user(schema.clone(), config).unwrap())
 }
 
 async fn get(site: &Arc<Site>, conn: Arc<dyn Executor>, uri: &str, user: Value) -> (u16, Value) {
@@ -88,7 +88,7 @@ async fn model_names_are_the_four_codenames_and_access_is_the_gate_only() {
 #[test]
 fn the_label_setting_is_an_error_because_the_app_label_decides() {
     let schema = shop_schema();
-    let build = |config: Value| Site::build(schema.clone(), &config.to_string()).err().expect("the config is wrong").to_string();
+    let build = |config: Value| common::build_with_user(schema.clone(), config).err().expect("the config is wrong").to_string();
     for config in [json!({"label": "staff", "resources": [{"model": "shop.Note"}]}), json!({"resources": [{"model": "shop.Note", "label": "staff"}]})] {
         let error = build(config);
         assert!(error.contains("label is not an option") && error.contains("label of the app of the model"), "{error}");
@@ -107,7 +107,7 @@ fn the_page_of_a_record_is_the_app_label_and_the_lower_case_model_name() {
 #[test]
 fn a_wrong_permission_config_is_rejected_with_the_model_name() {
     let schema = schema();
-    let build = |config: Value| Site::build(schema.clone(), &config.to_string()).err().unwrap().to_string();
+    let build = |config: Value| common::build_with_user(schema.clone(), config).err().unwrap().to_string();
     assert!(build(json!({"permissions": "role"})).contains("not \"page\", \"model\" or \"access\""));
     assert!(build(json!({"resources": [{"model": "Note", "allow": ["write"]}]})).contains("Note: allow has \"write\""));
     assert!(build(json!({"resources": [{"model": "Note", "perms": ["read"]}]})).contains("Note: perms must name read and manage"));
@@ -257,4 +257,28 @@ fn a_role_glob_that_matches_nothing_or_has_brackets_is_an_error_with_a_code() {
     assert_eq!(e.message, "role 'r': the pattern 'admin.[ar]*' has [ or ]; a glob here has only * and ?");
     let e = monorm_admin::permissions::role_grants(&strings(&["admin.*", "-orders.*"]), &names, "r").unwrap_err();
     assert!(e.message.contains("'-orders.*' matches no permission name"));
+}
+
+#[tokio::test]
+async fn a_site_without_the_user_model_setting_has_no_role_pages_and_no_set_password() {
+    let schema = schema();
+    let driver = database(&schema).await;
+    let site = Arc::new(Site::build(schema.clone(), &json!({"resources": [{"model": "Note"}]}).to_string()).unwrap());
+    let (_, body) = get(&site, driver, "/admin/api/resources", json!({"is_superuser": true})).await;
+    let names: Vec<&str> = body["resources"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Note", "admin.AdminLogEntry"]);
+    let err = Site::build(schema, &json!({"resources": [{"model": "auth.User", "set_password": true}]}).to_string()).err().expect("set_password needs the setting");
+    assert!(err.to_string().contains("set_password needs the user model"), "{err}");
+}
+
+#[test]
+fn a_user_model_that_is_no_concrete_model_of_the_schema_is_an_error() {
+    let err = Site::build(schema(), &json!({"user_model": "auth.Nobody"}).to_string()).err().expect("an unknown model");
+    assert!(err.to_string().contains("user_model") && err.to_string().contains("auth.Nobody"), "{err}");
+}
+
+#[test]
+fn set_password_on_another_model_than_the_user_model_is_an_error() {
+    let err = common::build_with_user(schema(), json!({"resources": [{"model": "Note", "set_password": true}]})).err().expect("set_password on Note");
+    assert!(err.to_string().contains("set_password needs the user model"), "{err}");
 }

@@ -8,7 +8,7 @@
 //!
 //! A `pyproject.toml` without `[tool.monorm]` and a `package.json` without `"monorm"` hold no settings,
 //! so the lookup goes on. The settings are a table of keys. The `monorm` command reads `database`, `apps`, `migrations`,
-//! `query_sets` and `model_methods` (`querySets` and `modelMethods` in `package.json`; the other spelling is an error, see [`Settings::reject_spelling`]);
+//! `query_sets`, `model_methods` and `user_model` (`querySets`, `modelMethods` and `userModel` in `package.json`; the other spelling is an error, see [`Settings::reject_spelling`]);
 //! every other key (for example the table of an app) belongs to its owner, which reads it with [`Settings::section`].
 
 use std::collections::BTreeMap;
@@ -341,6 +341,16 @@ impl Settings {
         }
     }
 
+    /// The `user_model` setting (`userModel` in `package.json`): the identity of the user model, for example `accounts.User`.
+    /// It is a plain model reference: the core checks the form, and the apps that need the user model read it.
+    pub fn user_model(&self) -> Result<Option<String>, String> {
+        let (key, other) = if self.source() == Some(Source::PackageJson) { ("userModel", "user_model") } else { ("user_model", "userModel") };
+        self.reject_spelling(other, key)?;
+        let Some(name) = self.string(key)? else { return Ok(None) };
+        let ok = !name.is_empty() && name.split('.').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        if ok { Ok(Some(name)) } else { Err(self.wrong(key, "must be a model name, for example `accounts.User`")) }
+    }
+
     /// Fails when `other` is set: it is the spelling of another file format, and this file spells the key `right`.
     pub fn reject_spelling(&self, other: &str, right: &str) -> Result<(), String> {
         match self.section(other) {
@@ -615,6 +625,24 @@ mod tests {
         assert_eq!(toml.string_table("query_sets").unwrap()["Post"], "blog.queries:PostQueries");
         let js = load(&[("package.json", "{\"monorm\": {\"querySets\": {\"Post\": \"./q.js#Post\"}}}")]).unwrap();
         assert_eq!(js.string_table("querySets").unwrap()["Post"], "./q.js#Post");
+    }
+
+    #[test]
+    fn the_user_model_reads_in_every_file_and_the_other_spelling_is_an_error() {
+        assert_eq!(load(&[("monorm.toml", "user_model = \"accounts.User\"\n")]).unwrap().user_model().unwrap().as_deref(), Some("accounts.User"));
+        assert_eq!(load(&[("pyproject.toml", "[tool.monorm]\nuser_model = \"Account\"\n")]).unwrap().user_model().unwrap().as_deref(), Some("Account"));
+        assert_eq!(load(&[("package.json", "{\"monorm\": {\"userModel\": \"accounts.User\"}}")]).unwrap().user_model().unwrap().as_deref(), Some("accounts.User"));
+        assert_eq!(load(&[("monorm.toml", "[database]\nprovider = \"sqlite\"\n")]).unwrap().user_model().unwrap(), None);
+        assert_eq!(
+            load(&[("monorm.toml", "userModel = \"accounts.User\"\n")]).unwrap().user_model().unwrap_err(),
+            "monorm.toml: `userModel` is not a setting; use `user_model`"
+        );
+        assert_eq!(
+            load(&[("package.json", "{\"monorm\": {\"user_model\": \"accounts.User\"}}")]).unwrap().user_model().unwrap_err(),
+            "package.json: `monorm.user_model` is not a setting; use `userModel`"
+        );
+        assert_eq!(load(&[("monorm.toml", "user_model = 3\n")]).unwrap().user_model().unwrap_err(), "monorm.toml: `user_model` must be a string");
+        assert_eq!(load(&[("monorm.toml", "user_model = \"accounts..User\"\n")]).unwrap().user_model().unwrap_err(), "monorm.toml: `user_model` must be a model name, for example `accounts.User`");
     }
 
     #[test]

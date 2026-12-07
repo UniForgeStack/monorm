@@ -57,7 +57,7 @@ fn schema() -> Arc<Schema> {
 }
 
 fn build(config: Value) -> Result<Site, String> {
-    Site::build(schema(), &config.to_string()).map_err(|e| e.to_string())
+    common::build_with_user(schema(), config).map_err(|e| e.to_string())
 }
 
 fn refused(config: Value, needle: &str) {
@@ -95,7 +95,7 @@ struct World {
 async fn world(config: Value) -> World {
     let schema = schema();
     let conn = database(&schema).await;
-    let site = Arc::new(Site::build(schema, &config.to_string()).unwrap());
+    let site = Arc::new(common::build_with_user(schema, config).unwrap());
     World { site, conn }
 }
 

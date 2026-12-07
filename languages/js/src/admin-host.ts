@@ -10,7 +10,6 @@ import { authenticate } from "./auth/auth.js";
 import { loadRules, type PasswordRule, validatePassword } from "./auth/password.js";
 import { activeModel } from "./auth/permissions.js";
 import type { Database } from "./db.js";
-import type { Registry } from "./model.js";
 import type { NativeHostDispatch } from "./native.js";
 
 let loaded: { directory: string; rules: Promise<PasswordRule[]> } | undefined;
@@ -39,15 +38,6 @@ function userJson(user: Record<string, any>): Record<string, unknown> {
     is_superuser: Boolean(user["isSuperuser"]),
     is_active: Boolean(user["isActive"]),
   };
-}
-
-export function authUserTable(registry: Registry): string | undefined {
-  try {
-    const model = activeModel("User", registry)._meta;
-    return model.relations.has("roles") && model.relations.has("permissions") ? model.table : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 async function storePassword(user: Record<string, any>, password: string): Promise<unknown> {

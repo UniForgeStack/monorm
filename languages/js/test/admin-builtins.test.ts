@@ -2,7 +2,7 @@
 
 import { writeSettings } from "./project.js";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -153,5 +153,26 @@ for (const provider of PROVIDERS) {
     const bad = new Admin(registry);
     bad.register(models["User"], { fieldRoles: { password: "hidden" } });
     assert.throws(() => bad.testClient(db, { user: SU }));
+  }));
+}
+
+for (const provider of PROVIDERS) {
+  test(`without the user model setting there are no role or permission pages (${provider})`, () => world(provider, async ({ site, db }) => {
+    const before = process.cwd();
+    const empty = mkdtempSync(join(tmpdir(), "monorm-admin-empty-"));
+    try {
+      process.chdir(empty);
+      const body = (await site.testClient(db, { user: SU }).get(`${API}/resources`)).json();
+      assert.deepEqual(body.resources.map((r: Loose) => r.name), ["auth.User", "admin.AdminLogEntry"]);
+    } finally {
+      process.chdir(before);
+      rmSync(empty, { recursive: true, force: true });
+    }
+  }));
+
+  test(`a user model that is no model of the schema is a config error (${provider})`, () => world(provider, async ({ site, db }) => {
+    const file = join(process.cwd(), "monorm.toml");
+    writeFileSync(file, readFileSync(file, "utf8").replace('"auth.User"', '"auth.Nobody"'));
+    assert.throws(() => site.testClient(db, { user: SU }), /user_model.*auth\.Nobody/);
   }));
 }

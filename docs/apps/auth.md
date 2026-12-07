@@ -53,6 +53,10 @@ The tables are `auth_user`, `auth_role`, `auth_permission`, `auth_role_permissio
 You can add fields in two ways.
 The methods, `with_perm` and the permission rules are the same in both ways.
 
+The admin finds the user model through the `user_model` setting (`userModel` in `package.json`), for example `user_model = "auth.User"`.
+Set it to the identity of your own user model, for example `"main.Account"`.
+See [the user model setting](admin.md#built-in-resources-roles-and-the-audit-log).
+
 ### Override `User`
 
 Add the fields that you need in a model that overrides `User`:

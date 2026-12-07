@@ -128,3 +128,19 @@ async def test_a_user_page_without_the_password_mark_shows_the_hash_and_a_secret
         bad = admin.Admin(world[0]._registry)
         bad.register(models["auth.User"], {"field_roles": {"password": "hidden"}})
         bad.test_client(db, user=SU)
+
+
+async def test_without_the_user_model_setting_there_are_no_role_or_permission_pages(world, tmp_path, monkeypatch):
+    site, db, _ = world
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.chdir(empty)
+    body = (await site.test_client(db, user=SU).get(f"{API}/resources")).json()
+    assert [r["name"] for r in body["resources"]] == ["auth.User", "admin.AdminLogEntry"]
+
+
+async def test_a_user_model_that_is_no_model_of_the_schema_is_a_config_error(world, tmp_path):
+    site, db, _ = world
+    (tmp_path / "monorm.toml").write_text((tmp_path / "monorm.toml").read_text().replace('"auth.User"', '"auth.Nobody"'))
+    with pytest.raises(admin.AdminConfigError, match="user_model.*auth.Nobody"):
+        site.test_client(db, user=SU)

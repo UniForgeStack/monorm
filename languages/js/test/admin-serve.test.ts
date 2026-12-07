@@ -20,7 +20,7 @@ function cli(args: string[], cwd: string, url = ""): { code: number; out: string
 }
 
 const INSTALLED = '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "schema.prisma"\nadmin = "app:admin"\n';
-const WITH_AUTH = INSTALLED + 'auth = "app:auth"\n';
+const WITH_AUTH = 'user_model = "auth.User"\n' + INSTALLED + 'auth = "app:auth"\n';
 
 function project(migrate = true, apps = INSTALLED): { dir: string; url: string } {
   const dir = mkdtempSync(join(tmpdir(), "monorm-admin-serve-"));

@@ -1,4 +1,4 @@
-//! The built-in resources on the auth and admin tables: roles with their permission names, the role membership of users,
+//! The built-in resources of the user model and the admin: roles with their permission names, the role membership of users,
 //! the permissions, and the read-only audit log. They follow the permission strategy of the site like every resource.
 
 use monorm_core::ir::RelKind;
@@ -37,8 +37,25 @@ fn position(configs: &mut Vec<ResourceConfig>, model: &str) -> usize {
     }
 }
 
+/// The models of the access pages, found from the user model: the role, the permission and the join model of `Role.permissions`.
+struct Access {
+    role: String,
+    permission: String,
+}
+
+fn access(schema: &Schema, user: usize) -> Option<Access> {
+    let um = schema.model(user);
+    let (_, role) = um.relation("roles").ok()?;
+    let (_, permission) = um.relation("permissions").ok()?;
+    let (through, _) = schema.model(role).relation("permissions").ok()?;
+    let join = through.through.as_ref()?;
+    let (role, permission) = (schema.model_label(role), schema.model_label(permission));
+    [&role, &permission, &join.model].iter().all(|n| has(schema, n)).then_some(Access { role, permission })
+}
+
 /// Adds the built-in resources that the schema has a model for, and sets what they need. A page that the config already has keeps its settings.
-pub(super) fn apply(schema: &Schema, configs: &mut Vec<ResourceConfig>) -> Added {
+/// The pages of the roles and permissions come from the user model (`user`): a site without one has none.
+pub(super) fn apply(schema: &Schema, user: Option<usize>, configs: &mut Vec<ResourceConfig>) -> Added {
     let mut added = Added::default();
     if has(schema, crate::tables::LOG) {
         let i = position(configs, crate::tables::LOG);
@@ -52,16 +69,15 @@ pub(super) fn apply(schema: &Schema, configs: &mut Vec<ResourceConfig>) -> Added
         }
         grouped(&mut configs[i]);
     }
-    if !(has(schema, "auth.Role") && has(schema, "auth.Permission") && has(schema, "auth.RolePermission")) {
-        return added;
-    }
-    let p = position(configs, "auth.Permission");
+    let Some(user) = user else { return added };
+    let Some(access) = access(schema, user) else { return added };
+    let p = position(configs, &access.permission);
     grouped(&mut configs[p]);
     if configs[p].list.search.is_none() {
         // `label` leads the unique index of the table, so it is the one search field that an index serves.
         configs[p].list.search = Some(vec!["label".to_owned()]);
     }
-    let r = position(configs, "auth.Role");
+    let r = position(configs, &access.role);
     grouped(&mut configs[r]);
     if configs[r].list.search.is_none() {
         configs[r].list.search = Some(vec!["name".to_owned()]);
@@ -70,44 +86,39 @@ pub(super) fn apply(schema: &Schema, configs: &mut Vec<ResourceConfig>) -> Added
         configs[r].relations.insert("permissions".to_owned(), crate::relations::picker("name", Some(json!({"t": "const", "value": true}))));
         added.role = Some(r);
     }
-    membership(schema, configs);
+    membership(schema, user, configs);
     added
 }
 
 /// The page of the join model of `User.roles`: a picker for the user and one for the role.
-fn membership(schema: &Schema, configs: &mut Vec<ResourceConfig>) {
-    let Some(role) = schema.model_idx("auth.Role").ok() else { return };
-    for m in &schema.models {
-        // `Permission.roles` has the same shape; only a model with a `username` is the user.
-        if !m.ir.fields.iter().any(|f| f.name == "username") {
-            continue;
+fn membership(schema: &Schema, user: usize, configs: &mut Vec<ResourceConfig>) {
+    let m = schema.model(user);
+    let Some(rel) = m.ir.relations.iter().find(|r| r.name == "roles" && r.kind == RelKind::Many && r.through.is_some()) else { return };
+    if !concrete(m) {
+        return;
+    }
+    let Some(through) = &rel.through else { return };
+    if !has(schema, &through.model) {
+        return;
+    }
+    let join = schema.model(schema.model_idx(&through.model).expect("checked by has"));
+    let picker_of = |field: &str| join.ir.relations.iter().find(|r| r.kind == RelKind::One && r.from == [field]).map(|r| r.name.clone());
+    let user_name = schema.model_label(user);
+    let join_name = schema.model_label(schema.model_idx(&through.model).expect("checked by has"));
+    let j = position(configs, &join_name);
+    grouped(&mut configs[j]);
+    if let Some(name) = picker_of(&through.target) {
+        configs[j].relations.entry(name).or_insert_with(|| crate::relations::picker("name", None));
+    }
+    let user_listed = configs.iter().any(|c| c.model == user_name);
+    let named = m.ir.fields.iter().any(|f| f.name == "username");
+    if let (Some(name), true, true) = (picker_of(&through.source), user_listed, named) {
+        let u = position(configs, &user_name);
+        grouped(&mut configs[u]);
+        if configs[u].list.search.is_none() {
+            configs[u].list.search = Some(vec!["username".to_owned()]);
         }
-        let Some(rel) = m.ir.relations.iter().find(|r| r.name == "roles" && r.kind == RelKind::Many && r.through.is_some()) else { continue };
-        if !matches!(m.relation("roles"), Ok((_, t)) if t == role) || !concrete(m) {
-            continue;
-        }
-        let Some(through) = &rel.through else { continue };
-        if !has(schema, &through.model) {
-            continue;
-        }
-        let join = schema.model(schema.model_idx(&through.model).expect("checked by has"));
-        let picker_of = |field: &str| join.ir.relations.iter().find(|r| r.kind == RelKind::One && r.from == [field]).map(|r| r.name.clone());
-        let user_name = schema.model_label(schema.model_idx(&m.ir.identity()).expect("a model of the schema"));
-        let join_name = schema.model_label(schema.model_idx(&through.model).expect("checked by has"));
-        let j = position(configs, &join_name);
-        grouped(&mut configs[j]);
-        if let Some(name) = picker_of(&through.target) {
-            configs[j].relations.entry(name).or_insert_with(|| crate::relations::picker("name", None));
-        }
-        let user_listed = configs.iter().any(|c| c.model == user_name);
-        if let (Some(name), true) = (picker_of(&through.source), user_listed) {
-            let u = position(configs, &user_name);
-            grouped(&mut configs[u]);
-            if configs[u].list.search.is_none() {
-                configs[u].list.search = Some(vec!["username".to_owned()]);
-            }
-            configs[j].relations.entry(name).or_insert_with(|| crate::relations::picker("username", None));
-        }
+        configs[j].relations.entry(name).or_insert_with(|| crate::relations::picker("username", None));
     }
 }
 

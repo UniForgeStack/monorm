@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, Literal, Mapping, Sequence, cast
 
 from . import _native
 from . import _admin_permissions
-from ._admin_host import HOST as _HOST, auth_user_table
+from ._admin_host import HOST as _HOST
 from . import _admin_routes
 from ._admin_routes import Reply, RouteFunction, RouteRequest, Stream
 from ._duration import format_duration
@@ -926,8 +926,9 @@ class Admin:
         self._fns = fns = _Fns()
         resources = [self._resource_json(name, model, config, fns) for name, (model, config) in self._resources.items()]
         out: dict[str, Any] = {"base_path": self.base_path, "permissions": self._strategy, "resources": resources}
-        if any(r.get("set_password") for r in resources):
-            out["user_table"] = auth_user_table(self._registry if registry is None else registry)
+        user_model = _native.user_model_setting(os.getcwd())
+        if user_model is not None:
+            out["user_model"] = user_model
         if self.prefix is not None:
             out["prefix"] = self.prefix
         if self._widgets is not None:

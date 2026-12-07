@@ -319,6 +319,12 @@ pub fn admin_settings(dir: String) -> napi::Result<String, String> {
     serde_json::to_string(&config).map_err(|e| napi::Error::new("settings.invalid_value".to_string(), e.to_string()))
 }
 
+/// The `user_model` setting of the project in `dir`, or `null`. Throws the text of a wrong setting, with its `code`.
+#[napi]
+pub fn user_model_setting(dir: String) -> napi::Result<Option<String>, String> {
+    monorm_admin::config::user_model(std::path::Path::new(&dir)).map_err(admin_error)
+}
+
 /// The names that the glob `patterns` of `role` select, in the order of `names`. Throws the text of a wrong pattern, with its `code`.
 #[napi]
 pub fn admin_role_grants(patterns: Vec<String>, names: Vec<String>, role: String) -> napi::Result<Vec<String>, String> {

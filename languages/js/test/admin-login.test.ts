@@ -370,9 +370,9 @@ for (const provider of PROVIDERS) {
 }
 
 for (const provider of PROVIDERS) {
-  test(`set password needs the auth user model (${provider})`, () => world(provider, async ({ site, models }) => {
+  test(`set password needs the user model (${provider})`, () => world(provider, async ({ site, models }) => {
     site.register(models["AdminLogEntry"], { setPassword: true });
-    assert.throws(() => site.check(), /setPassword.*needs the auth user model/);
+    assert.throws(() => site.check(), /setPassword.*needs the user model/);
   }));
 
   test(`set password action cannot replace the resource change rule (${provider})`, () => world(provider, async ({ site, models }) => {
