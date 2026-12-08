@@ -40,7 +40,6 @@
 //! (an invalid schema, a migration error, a database error, `makemigrations --check`
 //! finding changes, `drift` finding differences), 2 bad usage.
 
-mod admin;
 mod init;
 mod package_lock;
 
@@ -63,7 +62,7 @@ pub enum Host {
 }
 
 impl Host {
-    fn prog(self) -> &'static str {
+    pub fn prog(self) -> &'static str {
         match self {
             Host::Binary => "monorm",
             Host::Python => "python -m monorm",
@@ -81,7 +80,7 @@ impl Host {
     }
 }
 
-const COMMANDS: &str = "  init [dir] [--lang python|typescript] [--tool uv|pip|npm|pnpm|yarn|bun] [--db sqlite|postgresql] [--url URL] [--ext a,b|all] [--yes]\n                                           write a starter project; it asks for what no flag answers\n  admin init [--lang python|typescript] [--models MODULE]\n                                           write the admin settings, an admin module that registers every model, and the admin app in [apps]\n  identities [--rename Old=New] [--restore Model]\n                                           explicitly update frozen ContentType IDs\n  check [-o FILE]                          compile the schema and check the package lock
+const COMMANDS: &str = "  init [dir] [--lang python|typescript] [--tool uv|pip|npm|pnpm|yarn|bun] [--db sqlite|postgresql] [--url URL] [--ext a,b|all] [--yes]\n                                           write a starter project; it asks for what no flag answers\n  identities [--rename Old=New] [--restore Model]\n                                           explicitly update frozen ContentType IDs\n  check [-o FILE]                          compile the schema and check the package lock
   fmt --native                            convert supported SQL expressions offline
   compile [-o ir.json]                     print or write the compiled schema (JSON IR)
   generate [python|typescript|rust] [-o FILE] [--import MODULE] [--query-set Model=TARGET]... [--model-methods Model=TARGET]...
@@ -119,19 +118,82 @@ are not merged), else schema.prisma and migrations/.
 The database URL comes from --url, else from the environment variable that [database] url_env names
 (MONORM_DATABASE_URL when there is none).";
 
-/// A command that a package registers: the host (Python or Node) runs it, and the core CLI only lists it and names the host when it gets the command itself.
-/// `help` is the usage lines of the command, in the format of the built-in ones.
+/// A command that a package registers. `help` is the usage lines of the command, in the format of the built-in ones.
+/// With no `run`, the host (Python or Node) runs the command and the core CLI only lists it and names the host when it gets the command itself.
+/// With a `run`, the CLI calls it for a command line that the host did not run.
 #[derive(Clone, Copy, Debug)]
 pub struct Command {
     pub name: &'static str,
     pub help: &'static str,
+    pub run: Option<fn(&Context) -> Result<i32>>,
+    /// The first arguments after the command name that need every installed app: the host finds the schema files of all of them (`*`).
+    pub all_apps: &'static [&'static str],
 }
 
-/// The failure for a registered command that reached the CLI. The host runs a registered command before the CLI sees it,
-/// so the CLI gets it only from a host that did not run it.
-fn registered(commands: &[Command], name: &str, host: Host) -> Option<Failure> {
-    let c = commands.iter().find(|c| c.name == name)?;
-    Some(Failure::Setup(format!("`{} {}` runs through the host that registered it: start it from the host entry point", host.prog(), c.name)))
+impl Command {
+    pub const fn new(name: &'static str, help: &'static str) -> Self {
+        Command { name, help, run: None, all_apps: &[] }
+    }
+
+    pub const fn with_run(self, run: fn(&Context) -> Result<i32>) -> Self {
+        Command { run: Some(run), ..self }
+    }
+
+    pub const fn with_all_apps(self, all_apps: &'static [&'static str]) -> Self {
+        Command { all_apps, ..self }
+    }
+}
+
+/// What a registered command reads from the command line, the settings and the project.
+pub struct Context<'a> {
+    host: Host,
+    command: &'a str,
+    args: &'a Args,
+    schema: &'a Path,
+}
+
+impl Context<'_> {
+    pub fn host(&self) -> Host {
+        self.host
+    }
+
+    /// The first argument after the command name.
+    pub fn sub(&self) -> Option<&str> {
+        self.args.arg(0)
+    }
+
+    pub fn opt(&self, names: &[&str]) -> Option<&str> {
+        self.args.opt(names)
+    }
+
+    /// Only these options (besides the global ones) and at most `max` arguments after the command name.
+    pub fn allow(&self, options: &[&str], max: usize) -> Result<()> {
+        self.args.allow(self.command, options, max)
+    }
+
+    /// The schema file of the project, as the other commands resolve it.
+    pub fn schema(&self) -> &Path {
+        self.schema
+    }
+
+    pub fn migrations(&self) -> Result<PathBuf> {
+        migrations_dir(self.args, &settings()?)
+    }
+
+    /// The installed apps that the host found (`--app NAME=PATH`), by package name, with the path of their schema file.
+    pub fn installed_apps(&self) -> Result<std::collections::BTreeMap<String, PathBuf>> {
+        Ok(self.args.installed()?.apps)
+    }
+
+    /// Compiles the project. `apps` replaces the `[apps]` that the settings file holds, for a command that is about to write it.
+    pub fn load(&self, apps: Option<&[monorm_core::settings::AppEntry]>) -> Result<monorm_core::schema::Schema> {
+        let mut installed = self.args.installed()?;
+        if let Some(apps) = apps {
+            installed.project = apps.to_vec();
+            installed.settings_dir = Some(PathBuf::from("."));
+        }
+        load_with(self.schema, &installed).map(|(_, compiled)| compiled)
+    }
 }
 
 fn usage(host: Host, commands: &[Command]) -> String {
@@ -140,7 +202,7 @@ fn usage(host: Host, commands: &[Command]) -> String {
 }
 
 #[derive(Debug)]
-enum Failure {
+pub enum Failure {
     /// Bad arguments: exit 2 with the usage.
     Usage(String),
     /// Exit 2 without the usage.
@@ -155,9 +217,9 @@ impl From<monorm_engine::Error> for Failure {
     }
 }
 
-type Result<T> = std::result::Result<T, Failure>;
+pub type Result<T> = std::result::Result<T, Failure>;
 
-fn failed(e: impl std::fmt::Display) -> Failure {
+pub fn failed(e: impl std::fmt::Display) -> Failure {
     Failure::Failed(e.to_string())
 }
 
@@ -364,7 +426,7 @@ fn print_warnings(project: &dsl::CompiledProject) {
     }
 }
 
-fn write(path: &Path, text: &str) -> Result<()> {
+pub fn write(path: &Path, text: &str) -> Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| failed(format!("{}: {e}", parent.display())))?;
     }
@@ -405,11 +467,16 @@ pub fn schema_path(argv: &[String]) -> PathBuf {
 /// The installed packages that `[apps]` names (`app:<package>`) for a command line, in label order.
 /// The Python and Node hosts find their schema files, as they do for any installed app; a wrong `[apps]` gives none, and the command reports it.
 pub fn app_packages(argv: &[String]) -> Vec<String> {
+    app_packages_with(argv, &[])
+}
+
+/// [`app_packages`] with the commands that the packages of the build register: a command that names `all_apps` gets every installed app (`*`).
+pub fn app_packages_with(argv: &[String], commands: &[Command]) -> Vec<String> {
     let Ok(args) = Args::parse(argv) else { return vec![] };
     let apps = settings().ok().and_then(|s| s.apps().ok()).unwrap_or_default();
-    // `admin init` installs the admin app and the app that ships an identity: the host finds the schema files of all installed apps (`*`).
-    if args.positional.first().map(String::as_str) == Some("admin") && args.arg(0) == Some("init") {
-        return admin::default_packages();
+    let all = commands.iter().any(|c| args.positional.first().map(String::as_str) == Some(c.name) && args.arg(0).is_some_and(|sub| c.all_apps.contains(&sub)));
+    if all {
+        return vec!["*".to_owned()];
     }
     if args.opt(&["--schema"]).is_some() { return vec![] }
     apps.into_iter().filter_map(|a| match a.source { monorm_core::settings::AppSource::Installed(package) => Some(package), _ => None }).collect()
@@ -490,22 +557,11 @@ async fn command(argv: &[String], host: Host, commands: &[Command]) -> Result<i3
     }
     let settings = settings()?;
     let schema = schema_file(&args, &settings)?;
-    if command == "admin" {
-        args.allow(command, &["--lang", "--models"], 1)?;
-        if args.arg(0) != Some("init") {
-            return Err(registered(commands, command, host).unwrap_or_else(|| admin::other(args.arg(0), host)));
-        }
-        let migrations = migrations_dir(&args, &settings)?;
-        let request = admin::Request { lang: args.opt(&["--lang"]), models: args.opt(&["--models"]), schema: &schema, migrations: &migrations };
-        let mut installed = args.installed()?;
-        let found = installed.apps.clone();
-        return admin::init(&request, host, &found, |added| {
-            if let Some(apps) = added {
-                installed.project = apps.to_vec();
-                installed.settings_dir = Some(PathBuf::from("."));
-            }
-            load_with(&schema, &installed).map(|(_, compiled)| compiled)
-        });
+    if let Some(registered) = commands.iter().find(|c| c.name == command) {
+        return match registered.run {
+            Some(run) => run(&Context { host, command, args: &args, schema: &schema }),
+            None => Err(Failure::Setup(format!("`{} {}` runs through the host that registered it: start it from the host entry point", host.prog(), registered.name))),
+        };
     }
     match command {
         "identities" => {
@@ -669,7 +725,7 @@ async fn command(argv: &[String], host: Host, commands: &[Command]) -> Result<i3
             }
             return database(command, &args, &settings, &schema).await;
         }
-        other => return Err(registered(commands, other, host).unwrap_or_else(|| Failure::Usage(format!("unknown command {other}")))),
+        other => return Err(Failure::Usage(format!("unknown command {other}"))),
     }
     Ok(0)
 }
@@ -933,7 +989,7 @@ fn module_paths(from: &Path, shared: &Path, module: &str) -> Result<(String, Str
 }
 
 /// The module file name of an installed app: a label such as `acme-blog` takes `_` for each character that is not valid in a name.
-fn module_stem(label: &str) -> String {
+pub fn module_stem(label: &str) -> String {
     label.chars().map(|c| if c == '_' || c.is_alphanumeric() { c } else { '_' }).collect()
 }
 
@@ -1267,7 +1323,7 @@ async fn database(command: &str, args: &Args, settings: &Settings, schema: &Path
 mod command_table_tests {
     use super::*;
 
-    const SAMPLE: Command = Command { name: "sample", help: "  sample [--flag]                          run the sample\n  sample other                             run the other" };
+    const SAMPLE: Command = Command::new("sample", "  sample [--flag]                          run the sample\n  sample other                             run the other");
 
     #[test]
     fn help_names_no_admin_and_lists_what_is_registered() {
@@ -1287,5 +1343,21 @@ mod command_table_tests {
             other => panic!("{other:?}"),
         }
         assert!(matches!(run(&[]), Err(Failure::Usage(m)) if m.contains("unknown command sample")));
+    }
+
+    #[test]
+    fn a_command_with_a_run_gets_the_command_line_and_names_the_arguments_that_need_every_app() {
+        fn run(cx: &Context) -> Result<i32> {
+            cx.allow(&["--lang"], 1)?;
+            Ok(if cx.sub() == Some("go") && cx.opt(&["--lang"]) == Some("python") { 7 } else { 0 })
+        }
+        const WITH_RUN: Command = Command::new("sample", "  sample go").with_run(run).with_all_apps(&["go"]);
+        let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let exec = |a: &[&str]| tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(command(&argv(a), Host::Node, &[WITH_RUN]));
+        assert!(matches!(exec(&["sample", "go", "--lang", "python"]), Ok(7)));
+        assert!(matches!(exec(&["sample", "go", "--models", "m"]), Err(Failure::Usage(m)) if m.contains("doesn't take --models")));
+        assert_eq!(app_packages_with(&argv(&["sample", "go"]), &[WITH_RUN]), vec!["*".to_owned()]);
+        assert!(app_packages_with(&argv(&["sample", "stop"]), &[WITH_RUN]).is_empty());
+        assert!(app_packages_with(&argv(&["sample", "go"]), &[]).is_empty());
     }
 }

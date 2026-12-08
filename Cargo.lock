@@ -1055,6 +1055,7 @@ dependencies = [
  "hmac",
  "http-body-util",
  "jsonwebtoken",
+ "monorm-cli",
  "monorm-core",
  "monorm-engine",
  "percent-encoding",

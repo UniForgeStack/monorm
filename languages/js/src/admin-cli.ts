@@ -87,7 +87,7 @@ async function serve(settingsJson: string, settings: Settings): Promise<number> 
   return 0;
 }
 
-/** The `admin` command of `"monorm": {"commands"}`: the exit code (0 after a clean stop, 2 for wrong settings or arguments, 1 otherwise), or `null` for `admin init`, which the core owns. */
+/** The `admin` command of `"monorm": {"commands"}`: the exit code (0 after a clean stop, 2 for wrong settings or arguments, 1 otherwise), or `null` for `admin init`, which the Rust command line runs (the admin crate registers it). */
 export async function run(args: readonly string[] = []): Promise<number | null> {
   if (args[0] === "init") return null;
   if (args.length > 1 || (args.length === 1 && args[0] !== "sync-permissions")) {

@@ -12,6 +12,7 @@ name = "monorm_admin"
 [dependencies]
 monorm-core = { path = "../core", default-features = false }
 monorm-engine = { path = "../engine", default-features = false }
+monorm-cli = { path = "../cli" }
 form_urlencoded = "1"
 percent-encoding = "2"
 url = "2"
@@ -47,3 +48,7 @@ sqlite = ["monorm-engine/sqlite"]
 [[bin]]
 name = "admin-schema"
 path = "src/bin/admin_schema.rs"
+
+[[bin]]
+name = "admin-cli"
+path = "src/bin/admin_cli.rs"

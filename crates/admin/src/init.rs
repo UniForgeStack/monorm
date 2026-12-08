@@ -6,16 +6,18 @@ use std::path::{Path, PathBuf};
 
 use monorm_core::settings::{AppEntry, AppSource, Settings, Source};
 
-use crate::{failed, Failure, Host, Result};
+use monorm_cli::{failed, module_stem, write, Command, Context, Failure, Host, Result};
+
+const HELP: &str = "  admin                                    serve the admin (through python -m monorm or npx monorm)\n  admin init [--lang python|typescript] [--models MODULE]\n                                           write the admin settings, an admin module that registers every model, and the admin app in [apps]\n  admin sync-permissions                   create the permission names of the admin strategy and seed the pattern-grant roles (through python -m monorm or npx monorm)";
 
 const STANDALONE: &str = "monorm admin runs through Python or Node, because the admin module and the setup hook are your code: use `python -m monorm admin` or `npx monorm admin`";
 
-/// What `monorm admin <sub>` needs from the command line.
-pub struct Request<'a> {
-    pub lang: Option<&'a str>,
-    pub models: Option<&'a str>,
-    pub schema: &'a Path,
-    pub migrations: &'a Path,
+/// What `admin init` needs from the command line.
+struct Request<'a> {
+    lang: Option<&'a str>,
+    models: Option<&'a str>,
+    schema: &'a Path,
+    migrations: &'a Path,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,11 +75,6 @@ impl Lang {
 /// The file that an installed app ships beside its schema file to say how `admin init` wires it: the label, the user model, the identity provider and the config of the models it registers.
 const SNIPPET: &str = "admin-init.json";
 
-/// The packages `admin init` needs from the host in a project with no `[apps]`: every installed app (`*`), so the host finds the schema file of each, and the snippets beside them.
-pub fn default_packages() -> Vec<String> {
-    vec!["*".to_owned()]
-}
-
 /// The import line and the name of an identity provider.
 struct Identity {
     import: String,
@@ -133,7 +130,7 @@ fn provider(snippets: Vec<Snippet>, on_disk: &[AppEntry]) -> Result<Option<Snipp
 }
 
 /// The failure of an admin command other than `init`.
-pub fn other(sub: Option<&str>, host: Host) -> Failure {
+fn other(sub: Option<&str>, host: Host) -> Failure {
     match sub {
         None if host == Host::Binary => Failure::Setup(STANDALONE.into()),
         // The host runs these before the CLI sees the command.
@@ -163,8 +160,23 @@ impl Reg<'_> {
     }
 }
 
+/// The `admin` command: `admin init` runs here; the host runs the others before the CLI sees them.
+pub(crate) fn command() -> Command {
+    Command::new("admin", HELP).with_run(run).with_all_apps(&["init"])
+}
+
+fn run(cx: &Context) -> Result<i32> {
+    cx.allow(&["--lang", "--models"], 1)?;
+    if cx.sub() != Some("init") {
+        return Err(other(cx.sub(), cx.host()));
+    }
+    let migrations = cx.migrations()?;
+    let request = Request { lang: cx.opt(&["--lang"]), models: cx.opt(&["--models"]), schema: cx.schema(), migrations: &migrations };
+    init(&request, cx.host(), &cx.installed_apps()?, |added| cx.load(added))
+}
+
 /// `load` compiles the schema (with the apps this command adds when the project has none); it runs after the checks that need no schema, so a second run fails first on what exists.
-pub fn init(request: &Request, host: Host, installed: &BTreeMap<String, PathBuf>, load: impl FnOnce(Option<&[AppEntry]>) -> Result<monorm_core::schema::Schema>) -> Result<i32> {
+fn init(request: &Request, host: Host, installed: &BTreeMap<String, PathBuf>, load: impl FnOnce(Option<&[AppEntry]>) -> Result<monorm_core::schema::Schema>) -> Result<i32> {
     let lang = Lang::parse(request, host)?;
     let settings = Settings::load(Path::new(".")).map_err(Failure::Setup)?;
     if settings.section("admin").is_some() {
@@ -232,7 +244,7 @@ pub fn init(request: &Request, host: Host, installed: &BTreeMap<String, PathBuf>
     let names: Vec<String> = regs.iter().map(|r| r.model.to_owned()).collect();
     for r in regs.iter_mut().filter(|r| !r.own) {
         if names.iter().filter(|n| *n == r.model).count() > 1 {
-            r.alias = Some(format!("{}_{}", crate::module_stem(r.label), r.model));
+            r.alias = Some(format!("{}_{}", module_stem(r.label), r.model));
         }
     }
     let user_model = match &provider {
@@ -243,8 +255,8 @@ pub fn init(request: &Request, host: Host, installed: &BTreeMap<String, PathBuf>
 
     // With `[apps]` the models come from the whole project, so the module loads the settings file, not one schema file.
     let source = settings_text.0.replace('\\', "/");
-    crate::write(module, &module_text(lang, request, &source, &regs, own.is_some(), provider.as_ref().and_then(|p| p.identity.as_ref())))?;
-    crate::write(Path::new(settings_text.0), &settings_text.1)?;
+    write(module, &module_text(lang, request, &source, &regs, own.is_some(), provider.as_ref().and_then(|p| p.identity.as_ref())))?;
+    write(Path::new(settings_text.0), &settings_text.1)?;
     println!("wrote {} and the admin settings and app in {}", module.display(), settings_text.0);
     if let Some(line) = added {
         println!("added `{line}` to `[apps]`: the identity app of the admin");
@@ -449,7 +461,7 @@ fn module_text(lang: Lang, request: &Request, source: &str, regs: &[Reg], app_mo
             let default = generated_module(request.schema, app_module);
             let module = module.unwrap_or(&default);
             // The models of an installed app live in `monorm_apps/<label>.py`, beside the settings file.
-            let imports = imports(&|r| if r.own { module.to_owned() } else { format!("monorm_apps.{}", crate::module_stem(r.label)) });
+            let imports = imports(&|r| if r.own { module.to_owned() } else { format!("monorm_apps.{}", module_stem(r.label)) });
             let lines: String = imports.iter().map(|(from, names)| format!("from {from} import {}\n", names.join(", "))).collect();
             let mut out = format!("\"\"\"The admin of this project: `monorm admin` imports `admin` from here.\"\"\"\n\nfrom monorm.admin import Admin\n{identity_import}{lines}\nadmin = Admin({})\n", identity.map(|i| format!("identity={}", i.name)).unwrap_or_default());
             for r in regs {

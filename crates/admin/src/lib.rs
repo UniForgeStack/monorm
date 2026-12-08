@@ -51,11 +51,12 @@ pub mod view;
 pub mod wire;
 pub mod write;
 
-/// The name of the admin command; the host binding registers it, and the command line names no admin.
-pub const COMMAND_NAME: &str = "admin";
-/// The usage lines of the admin command.
-pub const COMMAND_HELP: &str =
-    "  admin                                    serve the admin (through python -m monorm or npx monorm)\n  admin sync-permissions                   create the permission names of the admin strategy and seed the pattern-grant roles (through python -m monorm or npx monorm)";
+mod init;
+
+/// The `admin` command for the command line table. The host runs `admin` and `admin sync-permissions`; `admin init` runs in the CLI, from `init.rs`.
+pub fn command() -> monorm_cli::Command {
+    init::command()
+}
 
 pub use auth::AuthConfig;
 pub use builder::AdminConfigBuilder;

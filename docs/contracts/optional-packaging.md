@@ -53,7 +53,7 @@ The built-in `admin` command (`monorm admin`, `monorm admin sync-permissions`) u
 
 - Python: an entry point in the group `monorm.commands`. The name is the command and the value is `<module>:<function>`, for example `admin = "monorm._admin_cli:run"`.
   The function takes the arguments after the name (`list[str]`) and gives the exit code.
-  It gives `None` for arguments that the core command line owns (`admin init`), and the core command line then runs them.
+  It gives `None` for arguments that the Rust command line runs (`admin init`, which the admin crate registers in the command table), and the Rust command line then runs them.
 - Node: `"monorm": {"commands": {"<name>": "<file in the package>"}}` in the `package.json` of a package that is a direct dependency of the project.
   The file exports `run(args: string[])`, which gives the exit code or `null`, as in Python.
 - Two packages that register the same name are an error that names both. A malformed `"commands"` value stops every command with an error that names the file.

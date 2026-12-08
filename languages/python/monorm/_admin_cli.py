@@ -113,7 +113,7 @@ async def _serve(config: dict[str, Any]) -> int:
 
 
 def run(args: list[str]) -> int | None:
-    """The `monorm.commands` entry of `admin`: exit code (0 after a clean stop, 2 for wrong settings or arguments, 1 otherwise), or None for `admin init`, which the core owns."""
+    """The `monorm.commands` entry of `admin`: exit code (0 after a clean stop, 2 for wrong settings or arguments, 1 otherwise), or None for `admin init`, which the Rust command line runs (the admin crate registers it)."""
     if args[:1] == ["init"]:
         return None
     if args not in ([], ["sync-permissions"]):

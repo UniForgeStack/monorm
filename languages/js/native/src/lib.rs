@@ -2027,7 +2027,7 @@ pub fn compile_schema_staged(env: &Env, source: String, path: Option<String>, ex
 #[cfg(feature = "cli")]
 fn cli_commands() -> Vec<monorm_cli::Command> {
     #[cfg(feature = "admin")]
-    return vec![monorm_cli::Command { name: monorm_admin::COMMAND_NAME, help: monorm_admin::COMMAND_HELP }];
+    return vec![monorm_admin::command()];
     #[cfg(not(feature = "admin"))]
     return vec![];
 }
@@ -2051,7 +2051,7 @@ pub fn cli_schema(argv: Vec<String>) -> String {
 #[cfg(feature = "cli")]
 #[napi]
 pub fn cli_app_packages(argv: Vec<String>) -> Vec<String> {
-    monorm_cli::app_packages(&argv)
+    monorm_cli::app_packages_with(&argv, &cli_commands())
 }
 
 /// For `npx monorm migrate`: `[schema, dir, url, target, allowDestructive]` as the CLI resolves
