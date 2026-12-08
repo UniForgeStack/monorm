@@ -9,6 +9,7 @@ The extension names come from the same manifests as `check-extension-names.py`, 
 import importlib.util
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -18,15 +19,14 @@ ext = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ext)
 
 SUFFIXES = ext.SUFFIXES | {".tsx", ".js", ".mjs"}
-CORE_SET = [b for b in ext.SCANNED if b != "crates/admin"]
-ADMIN_SET = ["crates/admin/src", "crates/admin/ui/src", "apps/admin", "languages/python/native/src", "languages/js/native/src", "languages/python/monorm", "languages/js/src", "languages/js/admin", "crates/cli/src"]
+# One list of scanned folders: `is_admin_file` sends each file to the admin scan or to the core scan.
+ADMIN_FOLDERS = ["crates/admin/src", "crates/admin/ui/src", "apps/admin", "languages/js/admin"]
+SCAN = [*(b for b in ext.SCANNED if b != "crates/admin"), *ADMIN_FOLDERS]
 # Each entry is (file, text on the line, reason). A hit that holds the text in that file passes.
 ALLOWED = [
     # The native packaging seam: the one native library of each binding holds the admin as a Cargo feature.
     *[(f"languages/{lang}/native/Cargo.toml", needle, "native packaging seam: the `admin` feature and its dependency") for lang in ("python", "js") for needle in ("monorm-admin", "admin = [")],
     *[(f"languages/{lang}/native/src/lib.rs", needle, "native packaging seam: the `admin` feature gate and `admin::register`") for lang in ("python", "js") for needle in ('feature = "admin"', "monorm_admin::", "admin::register")],
-    # TEMPORARY: `monorm admin init` is still wired in the cli crate (a core crate); it leaves when the command table owns it.
-    ("crates/cli/src/lib.rs", "admin::", "temporary: the cli crate still hosts `admin init`"),
     # The stub of the one native module lists the admin functions that the native `admin` feature adds.
     ("languages/python/monorm/_native.pyi", "def admin_log(", "native packaging seam: the stub of the native admin functions"),
     # The core package metadata registers the permission commands that the auth app owns, until the app has its own package metadata.
@@ -35,36 +35,39 @@ ALLOWED = [
 ]
 
 
-def read_apps(root: Path) -> dict[str, dict[str, set[str]]]:
+@dataclass(frozen=True)
+class App:
+    label: str
+    models: frozenset[str]
+    packages: frozenset[str]
+
+
+def read_apps(root: Path) -> dict[str, App]:
     """Return, for each app folder, its label, its model names and its package names."""
-    apps: dict[str, dict[str, set[str]]] = {}
+    apps: dict[str, App] = {}
     for schema in sorted(root.glob("apps/*/schema.prisma")):
         text = schema.read_text()
         folder = schema.parent.name
         label = re.search(r'^\s*label\s*=\s*"([^"]+)"', text, re.M)
         packages = {f"monorm_{folder}", f"monorm-{folder}", f"monorm/{folder}"}
         packages |= {p.parent.name for p in (schema.parent / "python").glob("*/__init__.py")}
-        apps[folder] = {
-            "label": {label.group(1) if label else folder},
-            "models": set(re.findall(r"^model\s+(\w+)", text, re.M)),
-            "packages": packages,
-        }
+        apps[folder] = App(label.group(1) if label else folder, frozenset(re.findall(r"^model\s+(\w+)", text, re.M)), frozenset(packages))
     return apps
 
 
-def app_patterns(apps: dict[str, dict[str, set[str]]], skip: str | None = None) -> list[re.Pattern[str]]:
+def app_patterns(apps: dict[str, App], skip: str | None = None) -> list[re.Pattern[str]]:
     out: list[re.Pattern[str]] = []
     for folder, app in apps.items():
         if folder == skip:
             continue
-        out += [ext.word(p) for p in sorted(app["packages"])]
-        for label in app["label"]:
-            # `<label>.<Model>`; a bare `auth` does not match.
-            out.append(re.compile(rf"""(?<![A-Za-z0-9_.-]){re.escape(label)}\.(?:{'|'.join(map(re.escape, sorted(app['models']))) or '(?!)'})(?![A-Za-z0-9_])"""))
-            # The host-function prefix is a string such as "auth.verify": a quote, the label, a dot and a lower case name.
-            out.append(re.compile(rf"""["'`]{re.escape(label)}\.[a-z]"""))
-            # A relative import of the app folder.
-            out.append(re.compile(rf"""["']\.{{1,2}}/{re.escape(label)}[-./"']"""))
+        out += [ext.word(p) for p in sorted(app.packages)]
+        label = re.escape(app.label)
+        # `<label>.<Model>`; a bare `auth` does not match.
+        out.append(re.compile(rf"""(?<![A-Za-z0-9_.-]){label}\.(?:{'|'.join(map(re.escape, sorted(app.models))) or '(?!)'})(?![A-Za-z0-9_])"""))
+        # The host-function prefix is a string such as "auth.verify": a quote, the label, a dot and a lower case name.
+        out.append(re.compile(rf"""["'`]{label}\.[a-z]"""))
+        # A relative import of the app folder.
+        out.append(re.compile(rf"""["']\.{{1,2}}/{label}[-./"']"""))
     return out
 
 
@@ -90,7 +93,6 @@ def is_admin_file(relative: Path) -> bool:
     name = relative.name
     return (
         path.startswith(("crates/admin/", "apps/admin/", "languages/js/admin/"))
-        or path == "crates/cli/src/admin.rs"
         or (path in ("languages/python/native/src/admin.rs", "languages/js/native/src/admin.rs"))
         or (path.startswith("languages/python/monorm/") and (name == "admin.py" or name.startswith("_admin_")))
         or (path.startswith("languages/js/src/") and "/" not in path[len("languages/js/src/"):] and (name == "admin.ts" or name.startswith("admin-")))
@@ -105,39 +107,38 @@ def allowed(relative: Path, line: str) -> bool:
     return any(str(relative) == f and needle in line for f, needle, _ in ALLOWED)
 
 
-def scan(root: Path, apps: dict[str, dict[str, set[str]]], extension_names: set[str], extension_features: set[str]) -> tuple[list[str], list[str]]:
+def hits(relative: Path, text: str, patterns: list[re.Pattern[str]]) -> list[str]:
+    """The lines of `text` that match a pattern and that no allowlist entry covers."""
+    return [
+        f"{relative}:{number}: {line.strip()}"
+        for number, line in enumerate(text.splitlines(), 1)
+        if any(p.search(line) for p in patterns) and not allowed(relative, line)
+    ]
+
+
+def scan(root: Path, apps: dict[str, App], extension_names: set[str], extension_features: set[str]) -> tuple[list[str], list[str]]:
     """Return (core hits, admin hits)."""
     core_patterns = [*app_patterns(apps), *ADMIN_PATTERNS]
     admin_patterns = [*app_patterns(apps, skip="admin"), *(ext.word(n) for n in sorted(extension_names))]
-    feature_patterns = [ext.word(f) for f in sorted(extension_features)]
+    admin_features = [ext.word(f) for f in sorted(extension_features)]
     core: list[str] = []
     admin: list[str] = []
-    for relative, text in ext.sources(root, CORE_SET, suffixes=SUFFIXES):
-        if is_admin_file(relative) or is_app_file(relative) or str(relative) in ext.CATALOGS:
-            continue
-        for number, line in enumerate(text.splitlines(), 1):
-            if any(p.search(line) for p in core_patterns) and not allowed(relative, line):
-                core.append(f"{relative}:{number}: {line.strip()}")
-        if relative.name == "Cargo.toml":
-            for number, line in ext.feature_lines(text):
-                if re.match(r"\s*admin\s*=", line) and not allowed(relative, line):
-                    core.append(f"{relative}:{number}: {line.strip()}")
+    for relative, text in ext.sources(root, SCAN, suffixes=SUFFIXES):
+        if is_admin_file(relative):
+            admin += hits(relative, text, admin_patterns)
+            if relative.name == "Cargo.toml":
+                admin += [f"{relative}:{number}: {line.strip()}" for number, line in ext.feature_lines(text) if any(p.search(line) for p in admin_features)]
+        elif not is_app_file(relative) and str(relative) not in ext.CATALOGS:
+            core += hits(relative, text, core_patterns)
+            if relative.name == "Cargo.toml":
+                core += [
+                    f"{relative}:{number}: {line.strip()}" for number, line in ext.feature_lines(text)
+                    if re.match(r"\s*admin\s*=", line) and not allowed(relative, line)
+                ]
     for name in METADATA:
         path = root / name
         if path.is_file():
-            for number, line in enumerate(path.read_text().splitlines(), 1):
-                if METADATA_PATTERN.search(line) and not allowed(Path(name), line):
-                    core.append(f"{name}:{number}: {line.strip()}")
-    for relative, text in ext.sources(root, ADMIN_SET, suffixes=SUFFIXES):
-        if not is_admin_file(relative):
-            continue
-        for number, line in enumerate(text.splitlines(), 1):
-            if any(p.search(line) for p in admin_patterns) and not allowed(relative, line):
-                admin.append(f"{relative}:{number}: {line.strip()}")
-        if relative.name == "Cargo.toml":
-            for number, line in ext.feature_lines(text):
-                if any(p.search(line) for p in feature_patterns):
-                    admin.append(f"{relative}:{number}: {line.strip()}")
+            core += hits(Path(name), path.read_text(), [METADATA_PATTERN])
     return sorted(set(core)), sorted(set(admin))
 
 
