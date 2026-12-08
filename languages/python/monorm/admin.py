@@ -495,7 +495,7 @@ def _stored_file(value: Mapping[str, Any]) -> StoredFile:
     """The reference of the wire form `{"v": 1, ...}`; another version or an unknown key is an error."""
     fields = {k: v for k, v in value.items() if k != "v"}
     if value.get("v") != 1 or not set(fields) <= set(StoredFile.__dataclass_fields__) or not fields.get("storage") or not fields.get("key"):
-        raise AdminConfigError("invalid storage reference")
+        raise ValueError("invalid storage reference")
     return StoredFile(**fields)
 
 
