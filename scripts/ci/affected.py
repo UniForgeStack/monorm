@@ -90,7 +90,7 @@ RULES: list[tuple[str, set[str]]] = [
     # Scripts and their tests.
     (r"^scripts/(release/|check-glibc\.py$|tests/test_(check_glibc|release_versions|package_metadata)\.py$)", {"release-scripts", "python"}),
     (r"^scripts/rename/", {"names", "python"}),
-    (r"^scripts/(check-extension-names\.py|tests/test_check_extension_names\.py)$", {"packages", "python"}),
+    (r"^scripts/(check-(extension|app)-names\.py|tests/test_check_(extension|app)_names\.py)$", {"packages", "python"}),
     (
         r"^scripts/(check-extension-packages\.sh|check-assembled-[a-z-]+\.py|verify-reference-profile\.py"
         r"|tests/(test_extension_package\.py|builtin_copy\.py|[a-z]+_consumer\.[a-z]+))$",

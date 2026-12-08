@@ -177,7 +177,7 @@ export interface NativeQueryEvent {
 
 /** The resources of one schema and one admin config; it holds no connection. */
 export interface NativeAdminSite {
-  /** The permission names of the strategy, `admin.access` first. */
+  /** The permission names of the strategy, the access name first. */
   readonly permissions: string[];
   /** The labels of those names, the gate label first. */
   readonly labels: string[];

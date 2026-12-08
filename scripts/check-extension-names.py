@@ -38,6 +38,7 @@ CATALOGS = {"crates/cli/src/init.rs"}
 EDGE = "A-Za-z0-9_-"
 # The folders of an extension that hold its own code: Rust, and the Python and TypeScript packages.
 EXTENSION_SOURCES = ("src", "python", "typescript")
+SUFFIXES = {".rs", ".toml", ".py", ".pyi", ".ts", ".json"}
 TEST_MODULE = re.compile(r"#\[cfg\(test\)\]\s*mod\s")
 
 
@@ -84,31 +85,36 @@ def feature_lines(text: str):
             yield number, line
 
 
-def scan(root: Path, names: set[str], features: set[str]) -> list[str]:
-    full_patterns = [word(n) for n in sorted(names)]
-    feature_patterns = [word(f) for f in sorted(features)]
-    hits: list[str] = []
-    for base in SCANNED:
+def sources(root: Path, bases, skip=(), suffixes=SUFFIXES):
+    """Yield (relative path, text) of each scanned file. Tests, build output, and an inline `#[cfg(test)] mod` are left out."""
+    for base in bases:
         for path in sorted((root / base).rglob("*")):
             relative = path.relative_to(root)
-            if not path.is_file() or "tests" in relative.parts or path.name == "tests.rs" or str(relative) in CATALOGS:
+            if not path.is_file() or "tests" in relative.parts or path.name == "tests.rs" or str(relative) in skip:
                 continue
-            if "target" in relative.parts or path.suffix not in {".rs", ".toml", ".py", ".pyi", ".ts", ".json"} or {"node_modules", "__pycache__", "dist"} & set(relative.parts):
+            if "target" in relative.parts or path.suffix not in suffixes or {"node_modules", "__pycache__", "dist"} & set(relative.parts):
                 continue
             text = path.read_text(errors="replace")
             if path.suffix == ".rs":
                 # An inline test module is the last item of a file; a lone `#[cfg(test)]` item is not cut.
                 text = TEST_MODULE.split(text, 1)[0]
-            lines = list(enumerate(text.splitlines(), 1))
-            for number, line in lines:
-                if any(p.search(line) for p in full_patterns) and not any(
-                    str(relative) == f and needle in line for f, needle in ALLOWED
-                ):
+            yield relative, text
+
+
+def scan(root: Path, names: set[str], features: set[str]) -> list[str]:
+    full_patterns = [word(n) for n in sorted(names)]
+    feature_patterns = [word(f) for f in sorted(features)]
+    hits: list[str] = []
+    for relative, text in sources(root, SCANNED, CATALOGS):
+        for number, line in enumerate(text.splitlines(), 1):
+            if any(p.search(line) for p in full_patterns) and not any(
+                str(relative) == f and needle in line for f, needle in ALLOWED
+            ):
+                hits.append(f"{relative}:{number}: {line.strip()}")
+        if relative.name == "Cargo.toml":
+            for number, line in feature_lines(text):
+                if any(p.search(line) for p in feature_patterns):
                     hits.append(f"{relative}:{number}: {line.strip()}")
-            if path.name == "Cargo.toml":
-                for number, line in feature_lines(text):
-                    if any(p.search(line) for p in feature_patterns):
-                        hits.append(f"{relative}:{number}: {line.strip()}")
     return sorted(set(hits))
 
 

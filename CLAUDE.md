@@ -44,6 +44,7 @@ scripts/check-init.sh  # needs the local `maturin develop` and `npm run assemble
 (cd crates/admin/ui && npm ci && npm test && npm run build && npm run size && test -z "$(git status --porcelain -- dist)")   # the pure-logic unit tests (display and dates), and the committed dist equals a fresh build (Node 24, as in CI)
 (cd crates/admin/ui/e2e && npm ci && npm run install-browser && npm test)   # the admin UI in a real browser (Playwright 1.65.0, Chromium): `python -m monorm admin` on SQLite, login, a list and a detail; needs the local `maturin develop` build
 python3 -m unittest scripts/tests/test_check_extension_names.py && python3 scripts/check-extension-names.py  # host crates name no extension
+python3 -m unittest scripts/tests/test_check_app_names.py && python3 scripts/check-app-names.py  # core names no admin or app, the admin names no app or extension
 cargo package -p monorm      # the crate that extension authors get from crates.io
 python3 scripts/rename/rename.py --check   # no old project name in the tree
 python3 -m unittest scripts/tests/test_package_metadata.py   # publish metadata of every package

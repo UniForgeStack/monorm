@@ -80,3 +80,7 @@ jobs:
         run: |
           python3 -m unittest scripts/tests/test_check_extension_names.py
           python3 scripts/check-extension-names.py
+      - name: Core names no admin or app, the admin names no app or extension
+        run: |
+          python3 -m unittest scripts/tests/test_check_app_names.py
+          python3 scripts/check-app-names.py

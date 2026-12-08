@@ -932,7 +932,7 @@ fn module_paths(from: &Path, shared: &Path, module: &str) -> Result<(String, Str
     Ok((relative.to_string_lossy().into_owned(), import))
 }
 
-/// The module file name of an installed app: a label such as `monorm-auth` takes `_` for each character that is not valid in a name.
+/// The module file name of an installed app: a label such as `acme-blog` takes `_` for each character that is not valid in a name.
 fn module_stem(label: &str) -> String {
     label.chars().map(|c| if c == '_' || c.is_alphanumeric() { c } else { '_' }).collect()
 }

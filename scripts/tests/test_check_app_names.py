@@ -1,0 +1,116 @@
+"""Run scripts/check-app-names.py on a fake tree and read its exit code and output."""
+
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "check-app-names.py"
+REPO = SCRIPT.parents[1]
+
+
+def run(root: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([sys.executable, str(SCRIPT), str(root)], capture_output=True, text=True)
+
+
+class CheckAppNamesTest(unittest.TestCase):
+    def tree(self, files: dict[str, str]) -> Path:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(root, ignore_errors=True))
+        base = {
+            "extensions/x/monorm-extension.toml": 'id = "acme.x"\nlibrary = "acme_x"\n[[attributes]]\nname = "x.tag"\n',
+            "apps/auth/schema.prisma": 'app settings {\n  label = "auth"\n}\nmodel User {\n  id Int @id\n}\n',
+            "apps/admin/schema.prisma": 'app settings {\n  label = "admin"\n}\nmodel AdminLogEntry {\n  id Int @id\n}\n',
+            "crates/core/src/lib.rs": "fn main() {}\n",
+            "crates/admin/src/lib.rs": "fn main() {}\n",
+        }
+        for name, text in {**base, **files}.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        return root
+
+    def test_a_clean_tree_passes(self):
+        result = run(self.tree({}))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("apps: admin, auth", result.stdout)
+
+    def test_the_real_tree_passes(self):
+        result = run(REPO)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_core_naming_an_app_model_fails(self):
+        result = run(self.tree({"crates/core/src/lib.rs": 'let m = "auth.User";\n'}))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("crates/core/src/lib.rs:1:", result.stdout)
+
+    def test_core_naming_an_app_package_fails(self):
+        for text in ("import monorm_auth\n", "import monorm_auth.hash\n", "# see monorm-auth\n"):
+            result = run(self.tree({"languages/python/monorm/db.py": text}))
+            self.assertEqual(result.returncode, 1, text)
+
+    def test_core_naming_a_host_function_string_fails(self):
+        result = run(self.tree({"languages/js/src/db.ts": 'const f = "auth.verify";\n'}))
+        self.assertEqual(result.returncode, 1)
+
+    def test_a_bare_auth_word_and_a_route_pass(self):
+        text = 'let route = "auth/start"; // PostgreSQL auth: trust\nlet auth = auth.clone();\n'
+        self.assertEqual(run(self.tree({"crates/core/src/lib.rs": text})).returncode, 0)
+
+    def test_core_naming_the_admin_fails(self):
+        for text in ("use monorm_admin::x;\n", "admin::register(m);\n", '#[cfg(feature = "admin")]\n', "AdminFieldView\n", "from ._admin_write import x\n", 'import "./admin.js";\n'):
+            result = run(self.tree({"crates/engine/src/lib.rs": text}))
+            self.assertEqual(result.returncode, 1, text)
+
+    def test_the_word_admin_alone_passes_in_core(self):
+        self.assertEqual(run(self.tree({"crates/core/src/lib.rs": "// the admin reads this\nlet administrator = 1;\n"})).returncode, 0)
+
+    def test_core_test_code_is_skipped(self):
+        files = {
+            "crates/core/tests/a.rs": 'let m = "auth.User";\n',
+            "crates/core/src/lib.rs": 'fn a() {}\n#[cfg(test)]\nmod tests {\n    fn t() { let m = "auth.User"; }\n}\n',
+        }
+        self.assertEqual(run(self.tree(files)).returncode, 0)
+
+    def test_admin_files_and_app_files_may_name_the_admin_and_the_apps(self):
+        files = {
+            "languages/python/monorm/admin.py": "import monorm_admin\n",
+            "languages/js/src/admin-host.ts": 'import "./admin.js";\n',
+            "languages/js/src/auth/methods.ts": 'const m = "auth.User";\n',
+            "apps/auth/python/monorm_auth/__init__.py": "import monorm_auth\n",
+        }
+        self.assertEqual(run(self.tree(files)).returncode, 0)
+
+    def test_the_admin_naming_an_app_fails(self):
+        for name, text in (
+            ("crates/admin/src/lib.rs", 'let m = "auth.User";\n'),
+            ("languages/python/monorm/_admin_host.py", "from monorm_auth import x\n"),
+            ("languages/js/src/admin-host.ts", 'const f = "auth.verify";\n'),
+            ("crates/admin/ui/src/App.tsx", 'const k = "monorm-auth";\n'),
+        ):
+            result = run(self.tree({name: text}))
+            self.assertEqual(result.returncode, 1, name)
+            self.assertIn(f"{name}:1:", result.stdout)
+
+    def test_the_admin_naming_an_extension_fails(self):
+        for name, text in (("crates/admin/src/lib.rs", "use acme_x::y;\n"), ("languages/js/src/admin.ts", 'import "acme.x";\n')):
+            self.assertEqual(run(self.tree({name: text})).returncode, 1, name)
+
+    def test_the_admin_naming_its_own_app_and_a_route_passes(self):
+        text = 'let m = "admin.AdminLogEntry";\nlet route = "auth/callback";\nlet auth = auth.clone();\n'
+        self.assertEqual(run(self.tree({"crates/admin/src/lib.rs": text})).returncode, 0)
+
+    def test_the_admin_registration_in_the_metadata_passes_only_in_its_listed_form(self):
+        self.assertEqual(run(self.tree({"pyproject.toml": 'auth = "monorm_auth.admin_permissions:store"\n'})).returncode, 0)
+        self.assertEqual(run(self.tree({"pyproject.toml": 'other = "adminPermissions"\n'})).returncode, 1)
+        self.assertEqual(run(self.tree({"languages/js/package.json": '{"monorm": {"adminPermissions": "x.js"}}\n'})).returncode, 0)
+
+    def test_the_native_admin_feature_fails_in_another_crate_and_passes_in_the_seam(self):
+        self.assertEqual(run(self.tree({"crates/engine/Cargo.toml": '[features]\nadmin = []\n'})).returncode, 1)
+        self.assertEqual(run(self.tree({"languages/js/native/Cargo.toml": '[features]\nadmin = ["dep:monorm-admin"]\n'})).returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
