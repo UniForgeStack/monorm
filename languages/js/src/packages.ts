@@ -99,7 +99,9 @@ export function importRuntime(id: string, schema?: string): Readonly<Record<stri
   if (pkg === undefined) throw new SchemaError(`extension ${id}: runtime package is not installed`);
   const parent = join(pkg.root, "package.json");
   // Resolve with import conditions so generated imports and synchronous loading share class identities.
-  const conditions = new Set(["node", "import", ...("Bun" in globalThis ? ["bun"] : ["module-sync"])]);
+  const bun = process.versions["bun"];
+  // Bun applies `module-sync` from 1.5.0.
+  const conditions = new Set(["node", "import", ...(bun ? ["bun"] : []), ...(bun && /^1\.[0-4]\./.test(bun) ? [] : ["module-sync"])]);
   const target = moduleResolve(pkg.name, pathToFileURL(parent), conditions);
   return createRequire(parent)(fileURLToPath(target)) as Readonly<Record<string, unknown>>;
 }
