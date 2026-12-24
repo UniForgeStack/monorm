@@ -1989,7 +1989,8 @@ mod failure_tests {
                 )
                 .await
                 .unwrap();
-            let db = PgDriver::connect_with_types(&flagged(&test_url()), 1, vec!["\"monorm_pgb_role\"".into(), "\"monorm_pgb_role\"[]".into(), "monorm_pgb_missing".into()])
+            let url = format!("{}&application_name=monorm_pgb_no_prepared", flagged(&test_url()));
+            let db = PgDriver::connect_with_types(&url, 1, vec!["\"monorm_pgb_role\"".into(), "\"monorm_pgb_role\"[]".into(), "monorm_pgb_missing".into()])
                 .await
                 .unwrap();
             let none = || async {
@@ -2034,8 +2035,12 @@ mod failure_tests {
             let e = db.copy_in("monorm_pgb".into(), vec!["id".into(), "role".into(), "name".into()], dup).await.unwrap_err();
             assert_eq!(e.kind, ErrorKind::Integrity);
             none().await;
-            let status = db.query_text("SELECT count(*) FROM pg_stat_activity WHERE state LIKE 'idle in transaction%' AND datname = current_database()".into()).await.unwrap();
-            assert_eq!(status[0][0].as_deref(), Some("0"));
+            // Only the sessions of `db`: other tests hold transactions in the same database.
+            let status = direct
+                .query_text("SELECT count(*) > 0, count(*) FILTER (WHERE state LIKE 'idle in transaction%') FROM pg_stat_activity WHERE application_name = 'monorm_pgb_no_prepared' AND datname = current_database()".into())
+                .await
+                .unwrap();
+            assert_eq!((status[0][0].as_deref(), status[0][1].as_deref()), (Some("t"), Some("0")));
 
             // The warm-up cached the client's lookup statement and then deallocated it, as a pooler
             // would. A type the schema did not list needs a lookup, so it fails with a clear error

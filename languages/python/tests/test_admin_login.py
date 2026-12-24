@@ -260,7 +260,8 @@ async def test_logout_ends_the_session_even_for_a_copy_of_the_cookie(world):
     assert (await client.get(ME)).status == 401, "the revoked session stays revoked in this process"
 
 
-RENEWS = {"idle_timeout": 4}  # a session is checked again every second (a quarter of the idle time)
+# A session is checked again after 60 s (a quarter of the idle time, at most 60), so no real time of a test reaches it.
+RENEWS = {"idle_timeout": 240}
 
 
 async def change_ann(db, models, **values):
@@ -275,7 +276,7 @@ async def test_a_deactivated_user_loses_the_session_at_the_next_renewal(world):
     await client.login("ann", "pw")
     await change_ann(db, models, is_active=False)
     assert (await client.get(ME)).status == 200, "the change shows at the renewal, not before"
-    client.advance_clock(2)
+    client.advance_clock(61)
     assert (await client.get(ME)).status == 401
     assert (await client.get(ME)).status == 401
 
@@ -285,7 +286,7 @@ async def test_a_demoted_superuser_loses_the_session_at_the_next_renewal(world):
     client = site.test_client(db, secret=SECRET, settings=RENEWS)
     await client.login("ann", "pw")
     await change_ann(db, models, is_superuser=False)
-    client.advance_clock(2)
+    client.advance_clock(61)
     assert (await client.get(ME)).status == 401
 
 
@@ -294,7 +295,7 @@ async def test_a_password_changed_outside_the_service_ends_the_session_at_the_ne
     client = site.test_client(db, secret=SECRET, settings=RENEWS)
     await client.login("ann", "pw")
     await change_ann(db, models, password=make_password("changed-elsewhere"))
-    client.advance_clock(2)
+    client.advance_clock(61)
     assert (await client.get(ME)).status == 401
 
 
@@ -307,7 +308,7 @@ async def test_a_logout_in_one_client_ends_the_copy_of_the_cookie_in_another_cli
     assert (await second.get(ME)).status == 200
     assert (await first.logout()).status == 200
     assert (await second.get(ME)).status == 200, "the second client learns of the logout at its next renewal"
-    second.advance_clock(2)
+    second.advance_clock(61)
     assert (await second.get(ME)).status == 401
 
 
@@ -325,8 +326,8 @@ async def test_a_password_change_ends_the_other_sessions_and_keeps_the_changed_o
     client.cookies.update(old)
     assert (await client.get(ME)).status == 401, "the old cookie is dead at once"
     await client.login("ann", "new-password")
-    client.advance_clock(2)
-    elsewhere.advance_clock(2)
+    client.advance_clock(61)
+    elsewhere.advance_clock(61)
     assert (await client.get(ME)).status == 200, "the new session knows the new hash"
     assert (await elsewhere.get(ME)).status == 401
 

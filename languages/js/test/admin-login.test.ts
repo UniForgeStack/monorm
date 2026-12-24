@@ -253,7 +253,8 @@ for (const provider of PROVIDERS) {
     assert.equal((await client.get(ME)).status, 401, "the revoked session stays revoked in this process");
   }));
 
-  const RENEWS = { idle_timeout: 4 }; // a session is checked again every second (a quarter of the idle time)
+  // A session is checked again after 60 s (a quarter of the idle time, at most 60), so no real time of a test reaches it.
+  const RENEWS = { idle_timeout: 240 };
 
   const changeAnn = async ({ db, models }: World, values: Record<string, unknown>): Promise<void> => {
     const User = models["User"];
@@ -266,7 +267,7 @@ for (const provider of PROVIDERS) {
     await client.login("ann", "pw");
     await changeAnn(w, { isActive: false });
     assert.equal((await client.get(ME)).status, 200, "the change shows at the renewal, not before");
-    client.advanceClock(2);
+    client.advanceClock(61);
     assert.equal((await client.get(ME)).status, 401);
     assert.equal((await client.get(ME)).status, 401);
   }));
@@ -275,7 +276,7 @@ for (const provider of PROVIDERS) {
     const client = w.site.testClient(w.db, { secret: SECRET, settings: RENEWS });
     await client.login("ann", "pw");
     await changeAnn(w, { isSuperuser: false });
-    client.advanceClock(2);
+    client.advanceClock(61);
     assert.equal((await client.get(ME)).status, 401);
   }));
 
@@ -283,7 +284,7 @@ for (const provider of PROVIDERS) {
     const client = w.site.testClient(w.db, { secret: SECRET, settings: RENEWS });
     await client.login("ann", "pw");
     await changeAnn(w, { password: makePassword("changed-elsewhere") });
-    client.advanceClock(2);
+    client.advanceClock(61);
     assert.equal((await client.get(ME)).status, 401);
   }));
 
@@ -295,7 +296,7 @@ for (const provider of PROVIDERS) {
     assert.equal((await second.get(ME)).status, 200);
     assert.equal((await first.logout()).status, 200);
     assert.equal((await second.get(ME)).status, 200, "the second client learns of the logout at its next renewal");
-    second.advanceClock(2);
+    second.advanceClock(61);
     assert.equal((await second.get(ME)).status, 401);
   }));
 
@@ -312,8 +313,8 @@ for (const provider of PROVIDERS) {
     for (const [k, v] of old) client.cookies.set(k, v);
     assert.equal((await client.get(ME)).status, 401, "the old cookie is dead at once");
     await client.login("ann", "new-password");
-    client.advanceClock(2);
-    elsewhere.advanceClock(2);
+    client.advanceClock(61);
+    elsewhere.advanceClock(61);
     assert.equal((await client.get(ME)).status, 200, "the new session knows the new hash");
     assert.equal((await elsewhere.get(ME)).status, 401);
   }));

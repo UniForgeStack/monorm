@@ -6,7 +6,10 @@ import { test, type TestContext } from "node:test";
 import { boundMeta } from "../../src/ext.js";
 
 import { UserMethods, UserQueries, authenticate, checkPassword, makePassword, modelPermissionNames, needsUpdate, syncPermissions } from "../../src/auth/index.js";
+import { restoreWorkingDirectory } from "../project.js";
 import { Auth, PACKAGE, PROVIDERS, VARIANTS, makeAuth, type Provider, type Rows } from "./support.js";
+
+restoreWorkingDirectory();
 
 const django = (raw: string): string => `pbkdf2_sha256$600000$salt$${pbkdf2Sync(raw, "salt", 600000, 32, "sha256").toString("base64")}`;
 
