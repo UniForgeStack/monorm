@@ -30,16 +30,17 @@ pub(crate) mod expr_arg;
 mod lower;
 pub(crate) use lower::{is_native_slot, Hiding};
 mod render;
-mod syntax;
+use schema_syntax as syntax;
 
 use std::path::{Path, PathBuf};
 
 use crate::ir::SchemaIr;
+use crate::model_ref::Identity as _;
 use crate::schema::Schema;
 use crate::settings;
 
 pub(crate) use lower::reads_row;
-pub use syntax::Pos;
+pub use schema_syntax::Pos;
 
 /// Compiles schema source. `origin` is the file it came from: error messages name it
 /// and `import` paths resolve against its directory.

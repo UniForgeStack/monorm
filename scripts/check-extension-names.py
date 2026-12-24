@@ -13,6 +13,7 @@ SCANNED = [
     "crates/core",
     "crates/engine",
     "crates/contracts",
+    "crates/syntax",
     "crates/cli",
     "crates/admin",
     "languages/python/native",

@@ -6,9 +6,25 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use schema_syntax::{EnumDecl, ModelDecl};
+
 /// The identity of the model `name` that the app `app` owns.
 pub fn identity(app: &str, name: &str) -> String {
     crate::ir::model_identity(app, name)
+}
+
+/// The identity of a declaration.
+pub(crate) trait Identity {
+    /// `label.Name`, the key of the declaration in the lowering.
+    fn identity(&self) -> String;
+}
+
+impl Identity for ModelDecl {
+    fn identity(&self) -> String { identity(&self.app, &self.name) }
+}
+
+impl Identity for EnumDecl {
+    fn identity(&self) -> String { identity(&self.app, &self.name) }
 }
 
 /// The names that each app declares, for one kind of name (models, or enums and types).

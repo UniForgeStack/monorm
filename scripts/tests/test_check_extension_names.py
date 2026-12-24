@@ -53,6 +53,11 @@ class CheckExtensionNamesTest(unittest.TestCase):
             self.assertEqual(result.returncode, 1, path)
             self.assertIn(f"{path}:1:", result.stdout)
 
+    def test_the_syntax_crate_is_scanned(self) -> None:
+        result = run(self.tree({"crates/syntax/src/lib.rs": 'const ID: &str = "acme.x";\n'}))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("crates/syntax/src/lib.rs:1:", result.stdout)
+
     def test_binding_test_folders_and_dependencies_are_not_scanned(self) -> None:
         root = self.tree({
             "languages/js/src/tests/a.ts": 'const a = "acme.x";\n',

@@ -376,16 +376,6 @@ pub struct EnumDecl {
     pub blocks: Vec<Attr>,
 }
 
-impl ModelDecl {
-    /// `label.Name`, the key of the model in the lowering.
-    pub fn identity(&self) -> String { crate::model_ref::identity(&self.app, &self.name) }
-}
-
-impl EnumDecl {
-    /// `label.Name`, the key of the enum in the lowering.
-    pub fn identity(&self) -> String { crate::model_ref::identity(&self.app, &self.name) }
-}
-
 pub type Props = Vec<(String, Pos, Value)>;
 
 #[derive(Debug, Default)]
@@ -1005,7 +995,7 @@ pub fn parse_expression(text: &str) -> Result<(Pos, Value)> {
 }
 
 /// Start each imported file in a distinct source-map line range.
-pub(super) fn parse_at(source: &str, line: u32) -> Result<Vec<Item>> {
+pub fn parse_at(source: &str, line: u32) -> Result<Vec<Item>> {
     Parser::new(source, line)?.file()
 }
 

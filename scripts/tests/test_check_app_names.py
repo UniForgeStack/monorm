@@ -25,6 +25,7 @@ class CheckAppNamesTest(unittest.TestCase):
             "apps/admin/schema.prisma": 'app settings {\n  label = "admin"\n}\nmodel AdminLogEntry {\n  id Int @id\n}\n',
             "crates/core/src/lib.rs": "fn main() {}\n",
             "crates/admin/src/lib.rs": "fn main() {}\n",
+            "crates/syntax/Cargo.toml": '[package]\nname = "schema-syntax"\n',
         }
         for name, text in {**base, **files}.items():
             path = root / name
@@ -110,6 +111,38 @@ class CheckAppNamesTest(unittest.TestCase):
     def test_the_native_admin_feature_fails_in_another_crate_and_passes_in_the_seam(self):
         self.assertEqual(run(self.tree({"crates/engine/Cargo.toml": '[features]\nadmin = []\n'})).returncode, 1)
         self.assertEqual(run(self.tree({"languages/js/native/Cargo.toml": '[features]\nadmin = ["dep:monorm-admin"]\n'})).returncode, 0)
+
+    def test_the_syntax_crate_naming_monorm_fails_in_tests_too(self):
+        for name, text in (
+            ("crates/syntax/src/lib.rs", "// MonOrm schema\n"),
+            ("crates/syntax/src/lib.rs", '#[cfg(test)]\nmod t { const P: &str = "monorm"; }\n'),
+            ("crates/syntax/tests/a.rs", "use monorm_core::ir;\n"),
+            ("crates/syntax/Cargo.toml", '[package]\nrepository = "https://example.com/monorm"\n'),
+        ):
+            result = run(self.tree({name: text}))
+            self.assertEqual(result.returncode, 1, text)
+            self.assertIn(f"{name}:", result.stdout)
+
+    def test_the_syntax_crate_with_a_path_dependency_fails(self):
+        for table in ("dependencies", "dev-dependencies", "build-dependencies", "target.'cfg(unix)'.dependencies"):
+            result = run(self.tree({"crates/syntax/Cargo.toml": f'[{table}]\nx = {{ path = "../x" }}\n'}))
+            self.assertEqual(result.returncode, 1, table)
+            self.assertIn("path dependency x", result.stdout)
+        clean = '[dependencies]\nserde = { version = "1" }\n'
+        self.assertEqual(run(self.tree({"crates/syntax/Cargo.toml": clean})).returncode, 0)
+
+    def test_a_path_dependency_from_the_workspace_fails(self):
+        files = {"Cargo.toml": '[workspace.dependencies]\nx = { path = "x" }\n', "crates/syntax/Cargo.toml": "[dependencies]\nx = { workspace = true }\n"}
+        self.assertEqual(run(self.tree(files)).returncode, 1)
+
+    def test_a_target_folder_below_the_sources_is_scanned(self):
+        self.assertEqual(run(self.tree({"crates/syntax/src/target/a.rs": "// monorm\n"})).returncode, 1)
+        self.assertEqual(run(self.tree({"crates/syntax/target/a.rs": "// monorm\n"})).returncode, 0)
+
+    def test_a_missing_syntax_crate_fails(self):
+        root = self.tree({})
+        (root / "crates/syntax/Cargo.toml").unlink()
+        self.assertEqual(run(root).returncode, 1)
 
 
 if __name__ == "__main__":

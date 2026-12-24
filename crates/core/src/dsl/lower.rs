@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::expr::{Context, Diagnostic, Span};
+use crate::model_ref::Identity as _;
 use super::syntax::{err, Args, Attr, EnumDecl, Item, Member, ModelDecl, Path, Pos, Props, Result, TypeRef, Value};
 use crate::behavior::ArgumentKind;
 use crate::ext::{ExtensionDef, TypeDef};

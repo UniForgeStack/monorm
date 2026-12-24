@@ -119,7 +119,7 @@ class PlanTest(unittest.TestCase):
         self.assertIn("every group", reason)
 
     def test_engine_contracts_and_lockfile_select_every_group(self) -> None:
-        for path in ["crates/engine/src/a.rs", "crates/contracts/src/a.rs", "Cargo.lock", "Cargo.toml", "pyproject.toml"]:
+        for path in ["crates/engine/src/a.rs", "crates/contracts/src/a.rs", "crates/syntax/src/lib.rs", "Cargo.lock", "Cargo.toml", "pyproject.toml"]:
             self.assertGreaterEqual(plan(path), affected.BASE_GROUPS, path)
 
     def test_pgbouncer_job_runs_for_the_engine_and_its_config_only(self) -> None:

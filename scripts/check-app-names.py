@@ -1,6 +1,7 @@
 """Fail when the dependency direction breaks by name (owner rule 2026-12-05, `DECISIONS.md` dependency-direction).
 
 The core names no admin, no app and no extension; the admin names no app and no extension.
+The syntax crate also serves a tool outside this project: it names no MonOrm and has no path dependency.
 Usage: python3 scripts/check-app-names.py [ROOT]
 The app names come from `apps/*/schema.prisma` and the package folders of each app, so a new app needs no edit here.
 The extension names come from the same manifests as `check-extension-names.py`, which also owns the core-to-extension rule.
@@ -9,6 +10,7 @@ The extension names come from the same manifests as `check-extension-names.py`, 
 import importlib.util
 import re
 import sys
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -142,6 +144,32 @@ def scan(root: Path, apps: dict[str, App], extension_names: set[str], extension_
     return sorted(set(core)), sorted(set(admin))
 
 
+def scan_syntax(root: Path) -> list[str]:
+    """Return each line of the syntax crate, tests included, that names MonOrm, and each path dependency."""
+    crate = root / "crates/syntax"
+    if not (crate / "Cargo.toml").is_file():
+        return ["crates/syntax/Cargo.toml: not found"]
+    workspace = root / "Cargo.toml"
+    shared = tomllib.loads(workspace.read_text()).get("workspace", {}).get("dependencies", {}) if workspace.is_file() else {}
+    out: list[str] = []
+    for path in sorted(crate.rglob("*")):
+        relative = path.relative_to(root)
+        if not path.is_file() or path.relative_to(crate).parts[0] == "target":
+            continue
+        text = path.read_text(errors="replace")
+        out += [f"{relative}:{number}: {line.strip()}" for number, line in enumerate(text.splitlines(), 1) if "monorm" in line.lower()]
+        if path.name == "Cargo.toml":
+            manifest = tomllib.loads(text)
+            for table in (manifest, *manifest.get("target", {}).values()):
+                for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
+                    for name, spec in table.get(kind, {}).items():
+                        if isinstance(spec, dict) and spec.get("workspace"):
+                            spec = shared.get(name)
+                        if isinstance(spec, dict) and "path" in spec:
+                            out.append(f"{relative}: path dependency {name}")
+    return out
+
+
 def main() -> int:
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent
     apps = read_apps(root)
@@ -159,7 +187,12 @@ def main() -> int:
         print(hit)
     if admin:
         print(f"error: {len(admin)} admin line(s) name an app or an extension")
-    return 1 if core or admin else 0
+    syntax = scan_syntax(root)
+    for hit in syntax:
+        print(hit)
+    if syntax:
+        print(f"error: {len(syntax)} syntax crate line(s) name MonOrm or add a path dependency")
+    return 1 if core or admin or syntax else 0
 
 
 if __name__ == "__main__":

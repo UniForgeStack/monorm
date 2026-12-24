@@ -38,14 +38,14 @@ BASE_GROUPS = {
 EVERY = set(BASE_GROUPS)  # a rule that selects every group
 
 # The first rule that matches a path wins. A rule is (regex over the repo-relative path, groups).
-# The groups come from what each test reads: crates/core, crates/engine and crates/contracts sit under
+# The groups come from what each test reads: crates/core, crates/engine, crates/contracts and crates/syntax sit under
 # every binding and every extension, the wheel and the npm package hold all extensions, and
 # pytest collects languages/python/tests and scripts/tests.
 RULES: list[tuple[str, set[str]]] = [
     # Anything that changes how CI itself works runs everything.
     (r"^\.github/(workflows|actions)/", EVERY),
     (r"^scripts/ci/", EVERY),
-    (r"^(crates/(core|engine|contracts)/|Cargo\.(lock|toml)$|pyproject\.toml$|uv\.lock$)", EVERY),
+    (r"^(crates/(core|engine|contracts|syntax)/|Cargo\.(lock|toml)$|pyproject\.toml$|uv\.lock$)", EVERY),
     # `documented_schemas_parse` (crates/core) compiles the `prisma` blocks of these two files.
     # Both language runners scan every Markdown file under docs/ for `run` fences, so these files can hold an example too.
     (r"^docs/schema/", {"docs", "rust", "python", "node"}),

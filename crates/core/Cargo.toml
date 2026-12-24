@@ -10,6 +10,7 @@ name = "monorm_core"
 
 [dependencies]
 monorm = { path = "../contracts" }
+schema-syntax = { path = "../syntax" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"

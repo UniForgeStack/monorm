@@ -25,7 +25,8 @@ crate `monorm-cli`) uses the same crate and needs no Python.
 
 | Path | What |
 |---|---|
-| `crates/core/src/dsl/` | parser (`syntax.rs`) and lowering to the IR (`lower.rs`) |
+| `crates/syntax/` | lexer, syntax tree and expression parser |
+| `crates/core/src/dsl/` | lowering to the IR (`lower.rs`) |
 | `crates/core/src/ext.rs`, `crates/core/extensions/postgres/*.toml` | extension files and the catalog built from them |
 | `crates/core/src/migrate/` | logical state, operations, replay, differ, lowering, PostgreSQL / SQLite renderers, migration files |
 | `crates/core/src/codegen/python.rs`, `typescript.rs` | `schema.py` / `schema.pyi` and `schema.ts` generators |
