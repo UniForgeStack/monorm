@@ -4,7 +4,7 @@ use std::fmt;
 
 use schema_syntax::quoted;
 
-use crate::{Scalar, Value};
+use crate::{expr, Scalar, Value};
 
 /// The kind of an issue. Its text form is stable, so that a host can translate by code and parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,11 +27,13 @@ pub enum Code {
     Pattern,
     /// The value has too many levels of objects and lists; nothing else of it is checked. `max`: the limit.
     Depth,
+    /// The value does not pass a `@check` or `@@check`. `expression`: the text of the schema; `fields`: the names that it uses.
+    Check,
 }
 
 impl Code {
-    pub const ALL: [Code; 9] =
-        [Code::Required, Code::NullNotAllowed, Code::Type, Code::NotAccepted, Code::Discriminator, Code::Length, Code::Range, Code::Pattern, Code::Depth];
+    pub const ALL: [Code; 10] =
+        [Code::Required, Code::NullNotAllowed, Code::Type, Code::NotAccepted, Code::Discriminator, Code::Length, Code::Range, Code::Pattern, Code::Depth, Code::Check];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -44,6 +46,7 @@ impl Code {
             Code::Range => "range",
             Code::Pattern => "pattern",
             Code::Depth => "depth",
+            Code::Check => "check",
         }
     }
 }
@@ -109,6 +112,11 @@ impl Issue {
         };
         let accepted = accepted.iter().cloned().map(Value::String).collect();
         Self::new(code, vec![("accepted", Value::List(accepted))], message)
+    }
+
+    pub(crate) fn check(check: &expr::Check) -> Self {
+        let fields = check.names.iter().cloned().map(Value::String).collect();
+        Self::new(Code::Check, vec![("expression", Value::String(check.expression.clone())), ("fields", Value::List(fields))], check.message.clone())
     }
 
     pub(crate) fn depth(max: usize) -> Self {

@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 
+use chrono::DateTime;
 use schema_syntax::{err, quoted, Attr, EnumDecl, Item, Member, ModelDecl, Pos, Result, UnionDecl, UnionMember, Value};
 
-use crate::{rules, Discriminator, Field, FieldType, Rules, Scalar, Schema, TypeDecl, TypeId, TypeKind, TOOL};
+use crate::expr::{self, Check};
+use crate::{rules, Discriminator, Field, FieldDefault, FieldType, Rules, Scalar, Schema, TypeDecl, TypeId, TypeKind, TOOL};
 
 /// A scalar of the schema language that names a database type.
 const DATABASE_SCALAR: &str = "Unsupported";
@@ -11,6 +13,7 @@ const DATABASE_SCALAR: &str = "Unsupported";
 pub fn parse(source: &str) -> Result<Schema> {
     let items = schema_syntax::parse(source)?;
     let names = Names::of(&items)?;
+    let lines: Vec<_> = source.lines().collect();
     let types = items.iter().map(|item| names.resolve(item)).collect::<Result<_>>()?;
     let mut schema = Schema { types };
     // A default reads the values of an enum, and a discriminator reads the fields of the members.
@@ -23,6 +26,7 @@ pub fn parse(source: &str) -> Result<Schema> {
                 for (field, (rules, default)) in fields.iter_mut().zip(read) {
                     (field.rules, field.default) = (rules, default);
                 }
+                schema.types[i].checks = checks(&schema, &lines, t, i)?;
             }
             Item::Union(u) => {
                 let selected = discriminator(&schema, u, &schema.types[i].kind)?;
@@ -80,14 +84,14 @@ impl<'a> Names<'a> {
             Item::Union(u) => (u.pos, &u.name, self.union(u)?),
             _ => unreachable!("`Names::of` refuses each other item"),
         };
-        Ok(TypeDecl { pos, name: name.clone(), kind })
+        Ok(TypeDecl { pos, name: name.clone(), kind, checks: vec![] })
     }
 
     fn object(&self, t: &ModelDecl) -> Result<TypeKind> {
         if let Some((pos, name)) = t.spreads.first() {
             return err(*pos, format!("type {}: the spread `...{name}` is not supported yet", t.name));
         }
-        refuse_blocks(&format!("type {}", t.name), &t.blocks)?;
+        refuse_blocks(&format!("type {}", t.name), t.blocks.iter().filter(|b| b.name != "check"))?;
         let mut first = HashMap::new();
         let mut fields = vec![];
         for m in &t.members {
@@ -180,8 +184,35 @@ pub(crate) fn refuse_attribute<T>(owner: &str, a: &Attr) -> Result<T> {
     err(a.pos, format!("{owner}: `@{}` is not supported yet", a.name))
 }
 
-fn refuse_blocks(owner: &str, blocks: &[Attr]) -> Result<()> {
-    match blocks.first() {
+/// The checks of an object type in the order in which they run.
+fn checks(schema: &Schema, lines: &[&str], t: &ModelDecl, index: usize) -> Result<Vec<Check>> {
+    let TypeKind::Object(fields) = &schema.types[index].kind else { return Ok(vec![]) };
+    let is_check = |a: &&Attr| a.name == "check";
+    let mut out = vec![];
+    for (i, m) in t.members.iter().enumerate() {
+        let owner = format!("{}.{}", t.name, m.name);
+        for a in m.attrs.iter().filter(is_check) {
+            let check = expr::read(schema, lines, &owner, &t.name, fields, Some(i), a)?;
+            if let (Some(FieldDefault::Value(value)), true) = (&fields[i].default, check.is_static(i)) {
+                let mut values = vec![None; fields.len()];
+                values[i] = Some(value.clone());
+                // The check has no `now()`, so the time does not matter.
+                if !check.passes(&values, DateTime::UNIX_EPOCH) {
+                    let at = m.attrs.iter().find(|a| a.name == "default").and_then(|a| a.args.positional.first()).map_or(a.pos, |(pos, _)| *pos);
+                    return err(at, format!("{owner}: the default does not pass `@check`: {}", check.message));
+                }
+            }
+            out.push(check);
+        }
+    }
+    for a in t.blocks.iter().filter(is_check) {
+        out.push(expr::read(schema, lines, &format!("type {}", t.name), &t.name, fields, None, a)?);
+    }
+    Ok(out)
+}
+
+fn refuse_blocks<'a>(owner: &str, mut blocks: impl Iterator<Item = &'a Attr>) -> Result<()> {
+    match blocks.next() {
         Some(b) => err(b.pos, format!("{owner}: `@@{}` is not supported yet", b.name)),
         None => Ok(()),
     }
@@ -195,7 +226,7 @@ fn declare<'a>(first: &mut HashMap<&'a str, Pos>, name: &'a str, pos: Pos, owner
 }
 
 fn enum_values(e: &EnumDecl) -> Result<TypeKind> {
-    refuse_blocks(&format!("enum {}", e.name), &e.blocks)?;
+    refuse_blocks(&format!("enum {}", e.name), e.blocks.iter())?;
     if e.values.is_empty() {
         return err(e.pos, format!("enum {} has no values", e.name));
     }

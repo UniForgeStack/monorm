@@ -12,16 +12,16 @@
 //! | `Decimal` | a string of digits such as `"-12.50"` with no exponent, or a whole number in 64 bits (with or without a sign). JSON with a fraction is a binary float before the check, so it has no exact digits |
 //! | `Boolean` | `true` or `false` |
 //! | `String` | a string |
-//! | `DateTime` | a string, RFC 3339 with an offset; the value is in UTC, in the years 0 to 9999; second 60 is an error |
-//! | `Date` | a string `YYYY-MM-DD`; a date with a time is an error |
-//! | `Time` | a string `HH:MM:SS[.ffffff]`; an offset is an error |
+//! | `DateTime` | a string, RFC 3339 with an offset; the value is in UTC, in the years 1 to 9999, cut to microseconds; second 60 is an error |
+//! | `Date` | a string `YYYY-MM-DD`, in the years 1 to 9999; a date with a time is an error |
+//! | `Time` | a string `HH:MM:SS[.ffffff]`, cut to microseconds; an offset is an error |
 //! | `Uuid` | a string of 36 characters with hyphens, in upper or lower case; the value is in lower case |
 //! | `Duration` | a string `[-][D ]HH:MM:SS[.ffffff]`, or ISO 8601 with hours, minutes and seconds (`PT1H30M`) |
 //! | `Bytes` | a string, standard base64 with padding |
 //! | `Json` | anything, kept as it is; `null` only with `?` |
 //!
 //! For each field the check reads the key, the default, the type and then the rules.
-//! `null` skips the rules. A key that the type does not have is dropped.
+//! `null` skips the rules, but not a check. A key that the type does not have is dropped.
 //!
 //! | Rule | Type of the field |
 //! |---|---|
@@ -31,8 +31,26 @@
 //! | `@default(value)` | a literal, an enum value, `[]`, or `now()` for a `DateTime` and a `Date`; it fills an absent key only. A `Json` field and a field with an object type take none |
 //!
 //! `@length` and `@range` take one side by name: `@length(max: 40)`.
+//!
+//! `@check(expression, "message")` on a field and `@@check(expression, "message")` on an object type compare the fields of one object.
+//! The message is optional. A type can have more than one check. They run after all its fields: each `@check` in the order of the fields,
+//! then each `@@check`. A check does not run when a field that it names has an error. An unknown result passes, as in SQL.
+//!
+//! | Part | Meaning |
+//! |---|---|
+//! | operand | a field of the same type, a literal, `null` or a call |
+//! | `\|`, `&`, `~` | or, and, not, with three values; the right side does not run when the left side decides |
+//! | `==`, `!=`, `<`, `<=`, `>`, `>=` | two values of one type, or two numbers by their exact values; text by code point. `== null` and `!= null` take each field, and a list, an object, `Json` and `Bytes` take nothing else. A `Boolean`, an enum and a type of literals have no order |
+//! | `+`, `-`, `*`, `/` | numbers: whole with no limit, `Decimal` (a quotient has up to 100 digits), and `Float` when one side is a `Float`. Whole / whole cuts to a whole number. A division by zero, or a `Float` that is not finite, makes the check fail |
+//! | `lower(x)`, `upper(x)`, `char_length(x)`, `abs(x)`, `coalesce(x, ...)`, `now()` | `now()` is one instant for the whole checked value, and `@default(now())` gives the same one |
+//! | `x.in_([...])`, `x.not_in([...])`, `x.between(low, high)` | as in SQL; both ends are included |
+//! | `x.contains(y)`, `x.icontains(y)`, `x.startswith(y)`, `x.endswith(y)` | parts of a text; `icontains` ignores case |
+//!
+//! A literal takes the type of the other side: an enum value is a name (`role == admin`), and a date, a time, a UUID, a duration or a `Decimal` can be a string.
+//! A number with a fraction is a `Decimal` next to a `Decimal`, and a `Float` elsewhere: `price == count * 0.1` calculates with `Float`.
 
 mod check;
+mod expr;
 mod issue;
 mod resolve;
 mod rules;
@@ -109,6 +127,8 @@ pub struct TypeDecl {
     pub pos: Pos,
     pub name: String,
     pub kind: TypeKind,
+    /// The checks of an object type, in the order in which they run.
+    pub(crate) checks: Vec<expr::Check>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

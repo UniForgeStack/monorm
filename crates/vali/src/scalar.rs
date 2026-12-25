@@ -2,7 +2,7 @@
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use bigdecimal::BigDecimal;
-use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Timelike, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, SubsecRound, Timelike, Utc};
 use serde_json::Value as Json;
 
 use crate::{Scalar, Value};
@@ -54,10 +54,15 @@ pub(crate) fn decimal(text: &str) -> Option<BigDecimal> {
     text.parse().ok()
 }
 
-/// `chrono` also reads a Unicode minus sign and second 60, and UTC can move the year out of four digits.
+/// `chrono` also reads a Unicode minus sign and second 60, and UTC can move the year out of 1 to 9999.
 fn date_time(text: &str) -> Option<DateTime<Utc>> {
     let at = DateTime::parse_from_rfc3339(text).ok()?.with_timezone(&Utc);
-    (text.is_ascii() && at.nanosecond() < 1_000_000_000 && (0..=9999).contains(&at.year())).then_some(at)
+    (text.is_ascii() && at.nanosecond() < 1_000_000_000 && (1..=9999).contains(&at.year())).then(|| cut(at))
+}
+
+/// The microseconds of the time; the rest is cut.
+pub(crate) fn cut(at: DateTime<Utc>) -> DateTime<Utc> {
+    at.trunc_subsecs(6)
 }
 
 /// The shape is checked here, because `chrono` also reads `2024-1-5`.
@@ -66,15 +71,20 @@ fn date(text: &str) -> Option<NaiveDate> {
     if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
         return None;
     }
-    NaiveDate::from_ymd_opt(number(&b[..4])? as i32, number(&b[5..7])?, number(&b[8..])?)
+    let year = number(&b[..4])?;
+    if year == 0 {
+        return None;
+    }
+    NaiveDate::from_ymd_opt(year as i32, number(&b[5..7])?, number(&b[8..])?)
 }
 
 fn time(text: &str) -> Option<NaiveTime> {
     let (clock, fraction) = text.split_once('.').unwrap_or((text, "0"));
     let b = clock.as_bytes();
-    if b.len() != 8 || b[2] != b':' || b[5] != b':' {
+    if b.len() != 8 || b[2] != b':' || b[5] != b':' || !all_digits(fraction) {
         return None;
     }
+    let fraction = &fraction[..fraction.len().min(6)];
     NaiveTime::from_hms_micro_opt(number(&b[..2])?, number(&b[3..5])?, number(&b[6..])?, micros(fraction)?)
 }
 

@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value as Json;
 
-use crate::{scalar, Code, Field, FieldType, Issue, PathPart, Schema, TypeId, TypeKind, Value};
+use crate::{expr, scalar, Code, Field, FieldType, Issue, PathPart, Schema, TypeId, TypeKind, Value};
 
 /// The most levels of objects and lists in a checked value. The checked value itself is level 1.
 /// The limit covers a key that the type does not have, and the content of a `Json` field.
@@ -12,7 +12,7 @@ pub const MAX_DEPTH: usize = 128;
 /// How to check a value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Options {
-    /// Check only types, `null`, required keys and unions, and skip the rules of the fields.
+    /// Check only types, `null`, required keys and unions, and skip the rules of the fields and the checks.
     pub shape_only: bool,
 }
 
@@ -27,7 +27,7 @@ impl Schema {
             dismantle(input);
             return Err(vec![Issue::depth(MAX_DEPTH)]);
         }
-        let mut check = Check { schema: self, options, now, path: vec![], issues: vec![] };
+        let mut check = Check { schema: self, options, now: scalar::cut(now), path: vec![], issues: vec![] };
         let value = if input.is_null() { check.wrong(Issue::null_not_allowed()) } else { check.declared(id, input) };
         match value {
             Ok(value) if check.issues.is_empty() => Ok(value),
@@ -104,8 +104,9 @@ impl<'a> Check<'a> {
     }
 
     fn declared(&mut self, id: TypeId, input: Json) -> Checked {
-        match &self.schema.get(id).kind {
-            TypeKind::Object(fields) => self.object(fields, input),
+        let target = self.schema.get(id);
+        match &target.kind {
+            TypeKind::Object(fields) => self.object(fields, &target.checks, input),
             TypeKind::Enum(accepted) | TypeKind::Literals(accepted) => self.one_of(accepted, input),
             TypeKind::Union { members, discriminator } => {
                 let Json::Object(keys) = &input else { return self.wrong(Issue::object()) };
@@ -126,16 +127,28 @@ impl<'a> Check<'a> {
         }
     }
 
-    fn object(&mut self, fields: &'a [Field], input: Json) -> Checked {
+    fn object(&mut self, fields: &'a [Field], checks: &'a [expr::Check], input: Json) -> Checked {
         let Json::Object(mut keys) = input else { return self.wrong(Issue::object()) };
-        let mut out = Vec::with_capacity(fields.len());
+        // `None` for a field with an issue, at the field or below it.
+        let mut values = Vec::with_capacity(fields.len());
         for field in fields {
             let input = keys.remove(&field.name);
-            if let Ok(value) = self.at(Step::Key(&field.name), |c| c.field(field, input)) {
-                out.push((field.name.clone(), value));
+            let before = self.issues.len();
+            let value = self.at(Step::Key(&field.name), |c| c.field(field, input));
+            values.push(value.ok().filter(|_| self.issues.len() == before));
+        }
+        if !self.options.shape_only {
+            for check in checks {
+                if check.can_run(&values) && !check.passes(&values, self.now) {
+                    match check.field {
+                        Some(i) => self.at(Step::Key(&fields[i].name), |c| c.report(Issue::check(check))),
+                        None => self.report(Issue::check(check)),
+                    }
+                }
             }
         }
-        if out.len() == fields.len() { Ok(Value::Object(out)) } else { Err(Fault::Below) }
+        let out: Option<Vec<_>> = fields.iter().zip(values).map(|(field, value)| Some((field.name.clone(), value?))).collect();
+        out.map(Value::Object).ok_or(Fault::Below)
     }
 
     fn field(&mut self, field: &'a Field, input: Option<Json>) -> Checked {

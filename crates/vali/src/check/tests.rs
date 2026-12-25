@@ -117,14 +117,14 @@ fn each_scalar_reads_its_json_form_only() {
         ("String", &[("\"\"", "\"\""), ("\"é\"", "\"é\"")], &["1", "true", "[]", "{}"]),
         (
             "DateTime",
-            &[("\"2026-01-31T09:30:00Z\"", "DateTime 2026-01-31T09:30:00Z"), ("\"2026-01-31T01:30:00.25+02:00\"", "DateTime 2026-01-30T23:30:00.250Z")],
-            &["\"2026-01-31T09:30:00\"", "\"2026-01-31\"", "\"2026-02-30T09:30:00Z\"", "\"2026-01-31T12:34:60Z\"", "\"2026-01-31T09:30:00−01:00\"", "\"0000-01-01T00:00:00+23:59\"", "\"9999-12-31T23:59:59-01:00\"", "1769851800"],
+            &[("\"2026-01-31T09:30:00Z\"", "DateTime 2026-01-31T09:30:00Z"), ("\"2026-01-31T01:30:00.25+02:00\"", "DateTime 2026-01-30T23:30:00.250Z"), ("\"2026-01-31T09:30:00.1234569Z\"", "DateTime 2026-01-31T09:30:00.123456Z"), ("\"0001-01-01T00:00:00Z\"", "DateTime 0001-01-01T00:00:00Z")],
+            &["\"2026-01-31T09:30:00\"", "\"2026-01-31\"", "\"2026-02-30T09:30:00Z\"", "\"2026-01-31T12:34:60Z\"", "\"2026-01-31T09:30:00−01:00\"", "\"0000-12-31T23:59:59Z\"", "\"0001-01-01T00:00:00+00:01\"", "\"9999-12-31T23:59:59-01:00\"", "1769851800"],
         ),
-        ("Date", &[("\"2024-02-29\"", "Date 2024-02-29")], &["\"2026-02-29\"", "\"2024-1-5\"", "\"2024-01-05T00:00:00Z\"", "\"20240105\"", "\"+024-01-05\"", "\" 024-01-05\"", "20240105"]),
+        ("Date", &[("\"2024-02-29\"", "Date 2024-02-29"), ("\"0001-01-01\"", "Date 0001-01-01"), ("\"9999-12-31\"", "Date 9999-12-31")], &["\"0000-12-31\"", "\"2026-02-29\"", "\"2024-1-5\"", "\"2024-01-05T00:00:00Z\"", "\"20240105\"", "\"+024-01-05\"", "\" 024-01-05\"", "20240105"]),
         (
             "Time",
-            &[("\"09:30:00\"", "Time 09:30:00"), ("\"23:59:59.000001\"", "Time 23:59:59.000001"), ("\"09:30:00.5\"", "Time 09:30:00.500")],
-            &["\"1:2:3\"", "\"09:30\"", "\"24:00:00\"", "\"23:59:60\"", "\"09:30:00.\"", "\"09:30:00.1234567\"", "\"09:30:00Z\"", "\"09:30:00+01:00\"", "\"09:30:00.5+01\""],
+            &[("\"09:30:00\"", "Time 09:30:00"), ("\"23:59:59.000001\"", "Time 23:59:59.000001"), ("\"09:30:00.5\"", "Time 09:30:00.500"), ("\"09:30:00.1234569\"", "Time 09:30:00.123456")],
+            &["\"1:2:3\"", "\"09:30\"", "\"24:00:00\"", "\"23:59:60\"", "\"09:30:00.\"", "\"09:30:00.1234567x\"", "\"09:30:00Z\"", "\"09:30:00+01:00\"", "\"09:30:00.5+01\""],
         ),
         (
             "Uuid",
@@ -296,6 +296,9 @@ fn no_issue_holds_the_input() {
     let issues = run(&types, "A", &Json::Object(input).to_string(), Options::default()).unwrap_err();
     assert_eq!(issues.len(), 18);
     assert!(!format!("{issues:?}").contains("SECRET"), "{issues:?}");
+    let checked = run("type A {\n x String @check(x == \"a\")\n y Int\n @@check(y < 5)\n}", "A", r#"{"x": "SECRET", "y": 987654}"#, Options::default()).unwrap_err();
+    assert_eq!(checked.len(), 2);
+    assert!(!format!("{checked:?}").contains("SECRET") && !format!("{checked:?}").contains("987654"));
     let number = run("type A {\n x Int @range(max: 5)\n}", "A", r#"{"x": 987654}"#, Options::default()).unwrap_err();
     assert!(!format!("{number:?}").contains("987654"));
 }
@@ -303,11 +306,11 @@ fn no_issue_holds_the_input() {
 #[test]
 fn the_codes_are_stable() {
     let codes = Code::ALL.map(Code::as_str);
-    assert_eq!(codes, ["required", "null_not_allowed", "type", "not_accepted", "discriminator", "length", "range", "pattern", "depth"]);
+    assert_eq!(codes, ["required", "null_not_allowed", "type", "not_accepted", "discriminator", "length", "range", "pattern", "depth", "check"]);
     // A new code fails to compile here until it is in the list above.
     for code in Code::ALL {
         match code {
-            Code::Required | Code::NullNotAllowed | Code::Type | Code::NotAccepted | Code::Discriminator | Code::Length | Code::Range | Code::Pattern | Code::Depth => {}
+            Code::Required | Code::NullNotAllowed | Code::Type | Code::NotAccepted | Code::Discriminator | Code::Length | Code::Range | Code::Pattern | Code::Depth | Code::Check => {}
         }
     }
 }

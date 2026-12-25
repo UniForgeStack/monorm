@@ -187,7 +187,7 @@ fn an_attribute_a_spread_and_type_arguments_are_not_supported_yet() {
     check(&[
         ("type A {\n x Int @id\n}", "2:8: A.x: `@id` is not supported yet"),
         ("type A {\n x String @db.Text\n}", "2:11: A.x: `@db.Text` is not supported yet"),
-        ("type A {\n x \"a\" @check(\"a\")\n}", "2:8: A.x: `@check` is not supported yet"),
+        ("enum E {\n a\n @@check(a)\n}", "3:2: enum E: `@@check` is not supported yet"),
         ("type A {\n x Int\n @@map(\"a\")\n}", "3:2: type A: `@@map` is not supported yet"),
         ("enum E {\n a @map(\"b\")\n}", "2:4: E.a: `@map` is not supported yet"),
         ("enum E {\n a\n @@map(\"b\")\n}", "3:2: enum E: `@@map` is not supported yet"),
