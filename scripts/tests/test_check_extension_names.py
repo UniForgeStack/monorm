@@ -53,6 +53,9 @@ class CheckExtensionNamesTest(unittest.TestCase):
             self.assertEqual(result.returncode, 1, path)
             self.assertIn(f"{path}:1:", result.stdout)
 
+    def test_the_validator_crate_is_scanned(self) -> None:
+        self.assertEqual(run(self.tree({"crates/vali/src/lib.rs": 'const ID: &str = "acme.x";\n'})).returncode, 1)
+
     def test_the_syntax_crate_is_scanned(self) -> None:
         result = run(self.tree({"crates/syntax/src/lib.rs": 'const ID: &str = "acme.x";\n'}))
         self.assertEqual(result.returncode, 1)

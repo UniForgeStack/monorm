@@ -26,6 +26,7 @@ class CheckAppNamesTest(unittest.TestCase):
             "crates/core/src/lib.rs": "fn main() {}\n",
             "crates/admin/src/lib.rs": "fn main() {}\n",
             "crates/syntax/Cargo.toml": '[package]\nname = "schema-syntax"\n',
+            "crates/vali/Cargo.toml": '[dependencies]\nschema-syntax = { path = "../syntax" }\n',
         }
         for name, text in {**base, **files}.items():
             path = root / name
@@ -142,6 +143,23 @@ class CheckAppNamesTest(unittest.TestCase):
     def test_a_missing_syntax_crate_fails(self):
         root = self.tree({})
         (root / "crates/syntax/Cargo.toml").unlink()
+        self.assertEqual(run(root).returncode, 1)
+
+    def test_the_validator_crate_naming_monorm_fails(self):
+        for name, text in (("crates/vali/src/lib.rs", "// as MonOrm does\n"), ("crates/vali/src/resolve/tests.rs", 'const P: &str = "monorm";\n')):
+            result = run(self.tree({name: text}))
+            self.assertEqual(result.returncode, 1, text)
+            self.assertIn(f"{name}:1:", result.stdout)
+
+    def test_the_validator_crate_depends_on_the_syntax_crate_only(self):
+        for dependency in ('x = { path = "../x" }', 'schema-syntax = { path = "../x", package = "x" }'):
+            result = run(self.tree({"crates/vali/Cargo.toml": f"[dependencies]\n{dependency}\n"}))
+            self.assertEqual(result.returncode, 1, dependency)
+            self.assertIn("crates/vali/Cargo.toml: path dependency", result.stdout)
+
+    def test_a_missing_validator_crate_fails(self):
+        root = self.tree({})
+        (root / "crates/vali/Cargo.toml").unlink()
         self.assertEqual(run(root).returncode, 1)
 
 

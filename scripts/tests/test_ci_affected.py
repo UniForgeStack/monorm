@@ -122,6 +122,9 @@ class PlanTest(unittest.TestCase):
         for path in ["crates/engine/src/a.rs", "crates/contracts/src/a.rs", "crates/syntax/src/lib.rs", "Cargo.lock", "Cargo.toml", "pyproject.toml"]:
             self.assertGreaterEqual(plan(path), affected.BASE_GROUPS, path)
 
+    def test_the_validator_crate_selects_the_rust_and_name_checks(self) -> None:
+        self.assertEqual(plan("crates/vali/src/lib.rs"), {"rust", "names"})
+
     def test_pgbouncer_job_runs_for_the_engine_and_its_config_only(self) -> None:
         for path in ["crates/engine/src/db/postgres.rs", "crates/core/src/schema.rs", "scripts/ci/pgbouncer/pgbouncer.ini"]:
             self.assertIn("pgbouncer", plan(path), path)

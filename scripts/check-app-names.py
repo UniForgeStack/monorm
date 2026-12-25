@@ -1,7 +1,7 @@
 """Fail when the dependency direction breaks by name (owner rule 2026-12-05, `DECISIONS.md` dependency-direction).
 
 The core names no admin, no app and no extension; the admin names no app and no extension.
-The syntax crate also serves a tool outside this project: it names no MonOrm and has no path dependency.
+The neutral crates serve a tool outside this project: they name no MonOrm and have no path dependency except the listed ones.
 Usage: python3 scripts/check-app-names.py [ROOT]
 The app names come from `apps/*/schema.prisma` and the package folders of each app, so a new app needs no edit here.
 The extension names come from the same manifests as `check-extension-names.py`, which also owns the core-to-extension rule.
@@ -35,6 +35,9 @@ ALLOWED = [
     ("pyproject.toml", "admin_permissions", "registration of the monorm.admin_permissions entry point in the core package metadata"),
     ("languages/js/package.json", "adminPermissions", "registration of adminPermissions in the core package metadata"),
 ]
+
+# Each crate that names no MonOrm, with the path dependencies that it can have.
+NEUTRAL: dict[str, set[str]] = {"crates/syntax": set(), "crates/vali": {"schema-syntax"}}
 
 
 @dataclass(frozen=True)
@@ -144,11 +147,11 @@ def scan(root: Path, apps: dict[str, App], extension_names: set[str], extension_
     return sorted(set(core)), sorted(set(admin))
 
 
-def scan_syntax(root: Path) -> list[str]:
-    """Return each line of the syntax crate, tests included, that names MonOrm, and each path dependency."""
-    crate = root / "crates/syntax"
+def scan_neutral(root: Path, folder: str, dependencies: set[str]) -> list[str]:
+    """Return each line of the crate, tests included, that names MonOrm, and each path dependency outside `dependencies`."""
+    crate = root / folder
     if not (crate / "Cargo.toml").is_file():
-        return ["crates/syntax/Cargo.toml: not found"]
+        return [f"{folder}/Cargo.toml: not found"]
     workspace = root / "Cargo.toml"
     shared = tomllib.loads(workspace.read_text()).get("workspace", {}).get("dependencies", {}) if workspace.is_file() else {}
     out: list[str] = []
@@ -165,7 +168,7 @@ def scan_syntax(root: Path) -> list[str]:
                     for name, spec in table.get(kind, {}).items():
                         if isinstance(spec, dict) and spec.get("workspace"):
                             spec = shared.get(name)
-                        if isinstance(spec, dict) and "path" in spec:
+                        if isinstance(spec, dict) and "path" in spec and spec.get("package", name) not in dependencies:
                             out.append(f"{relative}: path dependency {name}")
     return out
 
@@ -187,12 +190,12 @@ def main() -> int:
         print(hit)
     if admin:
         print(f"error: {len(admin)} admin line(s) name an app or an extension")
-    syntax = scan_syntax(root)
-    for hit in syntax:
+    neutral = [hit for folder, dependencies in NEUTRAL.items() for hit in scan_neutral(root, folder, dependencies)]
+    for hit in neutral:
         print(hit)
-    if syntax:
-        print(f"error: {len(syntax)} syntax crate line(s) name MonOrm or add a path dependency")
-    return 1 if core or admin or syntax else 0
+    if neutral:
+        print(f"error: {len(neutral)} neutral crate line(s) name MonOrm or add a path dependency")
+    return 1 if core or admin or neutral else 0
 
 
 if __name__ == "__main__":

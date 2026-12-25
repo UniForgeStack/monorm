@@ -1,0 +1,9 @@
+[package]
+name = "vali"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Reads a file of types and gives the resolved type model of a validator."
+
+[dependencies]
+schema-syntax = { path = "../syntax" }
