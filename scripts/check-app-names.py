@@ -1,7 +1,7 @@
 """Fail when the dependency direction breaks by name (owner rule 2026-12-05, `DECISIONS.md` dependency-direction).
 
 The core names no admin, no app and no extension; the admin names no app and no extension.
-The neutral crates serve a tool outside this project: they name no MonOrm and have no path dependency except the listed ones.
+The neutral folders serve a tool outside this project: they name no MonOrm and have no path dependency except the listed ones.
 Usage: python3 scripts/check-app-names.py [ROOT]
 The app names come from `apps/*/schema.prisma` and the package folders of each app, so a new app needs no edit here.
 The extension names come from the same manifests as `check-extension-names.py`, which also owns the core-to-extension rule.
@@ -36,8 +36,11 @@ ALLOWED = [
     ("languages/js/package.json", "adminPermissions", "registration of adminPermissions in the core package metadata"),
 ]
 
-# Each crate that names no MonOrm, with the path dependencies that it can have.
-NEUTRAL: dict[str, set[str]] = {"crates/syntax": set(), "crates/vali": {"schema-syntax"}}
+# Each folder that names no MonOrm, with the path dependencies that its crates can have.
+NEUTRAL: dict[str, set[str]] = {"crates/syntax": set(), "crates/vali": {"schema-syntax"}, "packages/vali": {"vali"}}
+# Tools write these below a package folder.
+BUILT = {"__pycache__", ".mypy_cache", ".pytest_cache", "node_modules"}
+BUILT_SUFFIXES = {".so", ".pyd", ".node"}
 
 
 @dataclass(frozen=True)
@@ -148,17 +151,20 @@ def scan(root: Path, apps: dict[str, App], extension_names: set[str], extension_
 
 
 def scan_neutral(root: Path, folder: str, dependencies: set[str]) -> list[str]:
-    """Return each line of the crate, tests included, that names MonOrm, and each path dependency outside `dependencies`."""
-    crate = root / folder
-    if not (crate / "Cargo.toml").is_file():
-        return [f"{folder}/Cargo.toml: not found"]
+    """Return each line of the folder, tests included, that names MonOrm, and each path dependency outside `dependencies`."""
+    base = root / folder
+    files = [
+        path for path in sorted(base.rglob("*"))
+        if path.is_file() and path.suffix not in BUILT_SUFFIXES
+        and path.relative_to(base).parts[0] != "target" and not BUILT & set(path.relative_to(base).parts)
+    ]
+    if not any(path.name == "Cargo.toml" for path in files):
+        return [f"{folder}: no Cargo.toml found"]
     workspace = root / "Cargo.toml"
     shared = tomllib.loads(workspace.read_text()).get("workspace", {}).get("dependencies", {}) if workspace.is_file() else {}
     out: list[str] = []
-    for path in sorted(crate.rglob("*")):
+    for path in files:
         relative = path.relative_to(root)
-        if not path.is_file() or path.relative_to(crate).parts[0] == "target":
-            continue
         text = path.read_text(errors="replace")
         out += [f"{relative}:{number}: {line.strip()}" for number, line in enumerate(text.splitlines(), 1) if "monorm" in line.lower()]
         if path.name == "Cargo.toml":
@@ -194,7 +200,7 @@ def main() -> int:
     for hit in neutral:
         print(hit)
     if neutral:
-        print(f"error: {len(neutral)} neutral crate line(s) name MonOrm or add a path dependency")
+        print(f"error: {len(neutral)} neutral line(s) name MonOrm or add a path dependency")
     return 1 if core or admin or neutral else 0
 
 

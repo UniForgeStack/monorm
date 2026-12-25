@@ -70,7 +70,7 @@ jobs:
       - run: npm install
         working-directory: languages/js
       - run: cargo test -q
-      - run: cargo clippy -q -p schema-syntax -p vali -p monorm-core -p monorm-engine -p monorm-python -p monorm-node -p monorm -p monorm-extension-package
+      - run: cargo clippy -q -p schema-syntax -p vali -p vali-python -p monorm-core -p monorm-engine -p monorm-python -p monorm-node -p monorm -p monorm-extension-package
 
   python:
     needs: affected
@@ -247,8 +247,34 @@ jobs:
         run: |
           test "$(cargo test -q -p monorm-engine --lib behind_pooler -- --list | grep -c ': test')" = 2
 
+  vali:
+    needs: affected
+    if: contains(fromJSON(needs.affected.outputs.groups), 'vali')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: astral-sh/setup-uv@v6
+      # The oldest and the newest Python that the package supports.
+      - name: Build and test the package
+        working-directory: packages/vali/python
+        run: |
+          for version in 3.11 3.14; do
+            uv venv --python "$version" "$RUNNER_TEMP/$version"
+            . "$RUNNER_TEMP/$version/bin/activate"
+            uv pip install maturin pytest pytest-xdist mypy pyright
+            maturin develop
+            python -m pytest -q -n auto tests
+            mypy --strict vali tests
+            pyright vali
+          done
+
   checks-ok:
-    needs: [affected, rust, python, node, release-scripts, docs, test-twins, pgbouncer]
+    needs: [affected, rust, python, node, release-scripts, docs, test-twins, pgbouncer, vali]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

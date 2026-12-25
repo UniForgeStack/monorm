@@ -15,6 +15,7 @@ SCANNED = [
     "crates/contracts",
     "crates/syntax",
     "crates/vali",
+    "packages/vali",
     "crates/cli",
     "crates/admin",
     "languages/python/native",

@@ -33,6 +33,7 @@ BASE_GROUPS = {
     "docs",
     "test-twins",
     "pgbouncer",
+    "vali",
 }
 
 EVERY = set(BASE_GROUPS)  # a rule that selects every group
@@ -54,12 +55,15 @@ RULES: list[tuple[str, set[str]]] = [
     (r"^fixtures/docs/", {"docs", "python", "node"}),
     # `apps_guide` runs the upgrade guide in the CHANGELOG.
     (r"^CHANGELOG\.md$", {"docs", "release-scripts", "python"}),
+    # A test of the package runs the examples of its README.
+    (r"^packages/vali/README\.md$", {"docs", "vali"}),
     # Files that no test reads.
     (r"^scripts/tests/rename/", {"names", "python"}),
     (r"^(docs/|LICENSE$|.*\.md$)", {"docs"}),
     # Rust crates and the bindings.
-    # No binding and no other crate uses the validator.
-    (r"^crates/vali/", {"rust"}),
+    # Only the package of the validator uses the validator.
+    (r"^(crates/vali|packages/vali/python/native)/", {"rust", "vali"}),
+    (r"^packages/vali/", {"vali"}),
     (r"^crates/cli/", {"rust", "python", "node", "create-monorm", "packages"}),
     (r"^crates/admin/", {"rust", "python", "node", "packages"}),
     # `npm run assemble` builds and runs monorm-extension-package for each bundled extension.

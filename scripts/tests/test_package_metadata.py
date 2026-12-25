@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 # Private on purpose: never published. Everything else under version control is published.
-PRIVATE = {"monorm-admin-smoke", "monorm-admin-ui", "monorm-blog-example", "monorm-quickstart-example", "bench-compare-js", "monorm-internal-bench-js"}
+PRIVATE = {"monorm-admin-smoke", "monorm-admin-ui", "monorm-blog-example", "monorm-quickstart-example", "bench-compare-js", "monorm-internal-bench-js", "vali"}
 FIXTURES = ("scripts/tests/",)
 
 
@@ -40,6 +40,9 @@ class PackageMetadata(unittest.TestCase):
         for path in paths:
             project = tomllib.loads(path.read_text())["project"]
             where = path.relative_to(ROOT).as_posix()
+            if project["name"] in PRIVATE:
+                self.assertIn("Private :: Do Not Upload", project["classifiers"], where)
+                continue
             self.assertTrue(project["name"].startswith("monorm"), where)
             for field in ("description", "readme", "license", "authors", "urls"):
                 self.assertIn(field, project, f"{where}: {field}")

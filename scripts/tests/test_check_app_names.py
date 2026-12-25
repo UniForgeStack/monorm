@@ -27,6 +27,7 @@ class CheckAppNamesTest(unittest.TestCase):
             "crates/admin/src/lib.rs": "fn main() {}\n",
             "crates/syntax/Cargo.toml": '[package]\nname = "schema-syntax"\n',
             "crates/vali/Cargo.toml": '[dependencies]\nschema-syntax = { path = "../syntax" }\n',
+            "packages/vali/python/native/Cargo.toml": '[dependencies]\nvali = { path = "../../../../crates/vali" }\n',
         }
         for name, text in {**base, **files}.items():
             path = root / name
@@ -161,6 +162,22 @@ class CheckAppNamesTest(unittest.TestCase):
         root = self.tree({})
         (root / "crates/vali/Cargo.toml").unlink()
         self.assertEqual(run(root).returncode, 1)
+
+    def test_the_validator_package_names_no_monorm(self):
+        for name in ("README.md", "python/pyproject.toml", "python/vali/a.py", "python/tests/a.py", "python/native/src/lib.rs"):
+            result = run(self.tree({f"packages/vali/{name}": "MonOrm\n"}))
+            self.assertEqual(result.returncode, 1, name)
+            self.assertIn(f"packages/vali/{name}:1:", result.stdout)
+
+    def test_the_build_output_of_the_validator_package_is_not_scanned(self):
+        files = {f"packages/vali/python/{name}": "monorm\n" for name in ("vali/_native.so", "vali/__pycache__/a.pyc", ".mypy_cache/a.json")}
+        self.assertEqual(run(self.tree(files)).returncode, 0)
+
+    def test_the_validator_package_depends_on_the_validator_crate_only(self):
+        name = "packages/vali/python/native/Cargo.toml"
+        result = run(self.tree({name: '[dependencies]\nschema-syntax = { path = "../../../../crates/syntax" }\n'}))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"{name}: path dependency schema-syntax", result.stdout)
 
 
 if __name__ == "__main__":
