@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 
-import { Migrations, Migrator, Registry, connect, load, loads, type Database } from "../src/index.js";
+import { IntegrityError, Migrations, Migrator, Registry, connect, load, loads, type Database } from "../src/index.js";
 import { PACKAGE } from "./auth/support.js";
 import { DATABASE_URL } from "./helpers.js";
 import { appendOp } from "./planned.js";
@@ -342,6 +342,15 @@ class History {
     return (await this.db.fetchText(sql))[0]![0]!.split("_enum_check").length - 1;
   }
 
+  /** How many of the named check and the named index of the schema are in the database. */
+  async namedItems(): Promise<number> {
+    const names = "'pt_jobs_done', 'pt_jobs_open'";
+    const sql = this.dialect === "sqlite"
+      ? "SELECT (SELECT count(*) FROM sqlite_master WHERE name = 'pt_jobs_open') + (SELECT count(*) FROM sqlite_master WHERE name = 'pt_jobs' AND sql LIKE '%pt_jobs_done%')"
+      : `SELECT (SELECT count(*) FROM pg_constraint WHERE conname IN (${names})) + (SELECT count(*) FROM pg_indexes WHERE indexname IN (${names}))`;
+    return Number((await this.db.fetchText(sql))[0]![0]);
+  }
+
   async drift(): Promise<number> {
     return (await this.migrator.drift()).steps.length;
   }
@@ -395,6 +404,8 @@ for (const dialect of ["sqlite", "postgres"]) {
     assert.notEqual(await history.on(uncheckedEnum(), "off"), null);
     await history.migrator.upgrade();
     assert.equal(await history.enumChecks(), 0);
+    assert.equal(await history.namedItems(), 2);
+    assert.equal(await history.on(uncheckedEnum()), null);
     await history.db.execute("INSERT INTO pt_jobs (id, phase) VALUES (1, 'lost')");
     await history.on(uncheckedEnum({ flag: "" }), "on");
     assert.ok(history.warnings.some((w) => w.includes("fails if existing rows hold a value that is not a member")), String(history.warnings));
@@ -402,7 +413,8 @@ for (const dialect of ["sqlite", "postgres"]) {
     assert.equal(await history.enumChecks(), 0);
     await history.db.execute("UPDATE pt_jobs SET phase = 'done'");
     await history.migrator.upgrade();
-    assert.equal(await history.enumChecks(), 2);
+    assert.deepEqual([await history.enumChecks(), await history.namedItems()], [2, 2]);
+    assert.equal(await history.on(uncheckedEnum({ flag: "" })), null);
     assert.equal(await history.drift(), 0);
   }));
 }
@@ -418,3 +430,248 @@ test("a list of an enum with no check has no check (postgres)", () => withHistor
   assert.equal(await history.on(uncheckedEnum({ members: "open done late", tail })), null);
   assert.equal(await history.drift(), 0);
 }));
+
+const FACTS: Record<string, string[]> = {
+  sqlite: [
+    `SELECT 'column', m.name, c.name, c.type, c."notnull", c.dflt_value, c.pk, c.hidden FROM sqlite_master m, pragma_table_xinfo(m.name) c WHERE m.type = 'table'`,
+    `SELECT 'key', m.name, f."from", f."table", f."to", f.on_update, f.on_delete FROM sqlite_master m, pragma_foreign_key_list(m.name) f WHERE m.type = 'table'`,
+    `SELECT 'unique', m.name, i."unique", i.partial, (SELECT group_concat(x.name) FROM pragma_index_info(i.name) x) FROM sqlite_master m, pragma_index_list(m.name) i WHERE m.type = 'table'`,
+    "SELECT 'index', tbl_name, name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL",
+    "SELECT 'table', name, '', sql FROM sqlite_master WHERE type = 'table'",
+  ],
+  postgres: [
+    "SELECT 'column', table_name, column_name, data_type, is_nullable, column_default, generation_expression FROM information_schema.columns WHERE table_schema = 'public'",
+    "SELECT 'index', tablename, indexname, indexdef FROM pg_indexes WHERE schemaname = 'public'",
+    "SELECT 'constraint', conrelid::regclass::text, conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype <> 'n'",
+  ],
+};
+
+/** Two or more apps, each with its own history, and one database, driven from the command line. */
+class TwoApps {
+  private sources: string[] = [];
+  /** The flags of `migrate`. */
+  flags: string[] = [];
+  readonly dir = realpathSync(mkdtempSync(join(tmpdir(), "monorm-portable-")));
+  readonly url: string;
+
+  constructor(readonly dialect: string, readonly apps = "ab") {
+    this.url = dialect === "sqlite" ? `sqlite://${join(this.dir, "two.db")}` : PORTABLE_URL;
+    const provider = dialect === "sqlite" ? "sqlite" : "postgresql";
+    writeFileSync(join(this.dir, "monorm.toml"), `[database]\nprovider = "${provider}"\n\n[apps]\n${[...apps].map((a) => `${a} = "${a}/${a}.prisma"\n`).join("")}`);
+  }
+
+  ok(...args: string[]): string {
+    const done = spawnSync(process.execPath, [CLI, "--url", this.url, ...args], { cwd: this.dir, encoding: "utf8" });
+    assert.equal(done.status, 0, `${args}: ${done.stdout}${done.stderr}`);
+    return done.stdout;
+  }
+
+  files(): string[] {
+    return [...this.apps].flatMap((app) => {
+      const history = join(this.dir, app, "migrations");
+      return existsSync(history) ? readdirSync(history).filter((f) => f.endsWith(".json")).map((f) => `${app}/${f}`) : [];
+    });
+  }
+
+  /** Moves the database to the schemas and gives the new files; the files hold the whole change. */
+  on(...sources: string[]): string[] {
+    assert.equal(sources.length, this.apps.length);
+    this.sources = sources;
+    for (const [at, source] of sources.entries()) {
+      const app = this.apps[at]!;
+      mkdirSync(join(this.dir, app), { recursive: true });
+      writeFileSync(join(this.dir, app, `${app}.prisma`), source);
+    }
+    const before = this.files();
+    this.ok("makemigrations");
+    this.ok("migrate", ...this.flags);
+    assert.match(this.ok("drift"), /No drift/);
+    assert.match(this.ok("makemigrations"), /No changes\./);
+    return this.files().filter((f) => !before.includes(f));
+  }
+
+  /** The rows of all the statements. */
+  async sql(...statements: string[]): Promise<(string | null)[][]> {
+    const db = await connect(this.url, { maxConnections: 1, default: false, registry: registryOf("model X {\n  id Int @id\n}\n", this.dialect) });
+    try {
+      const rows = [];
+      for (const statement of statements) rows.push(...(await db.fetchText(statement)));
+      return rows;
+    } finally {
+      await db.close();
+    }
+  }
+
+  /** The columns, keys, indexes and checks of the database, without the order of the columns. */
+  async facts(): Promise<string[]> {
+    const rows = await this.sql(...FACTS[this.dialect]!);
+    return rows.map(([kind, table, ...rest]) => {
+      if (kind !== "table") return JSON.stringify([kind, table, ...rest]);
+      const names = new Set(rest[1]!.match(/CONSTRAINT "\w+"/g) ?? []);
+      const checks = rest[1]!.match(/CHECK \(.*?\)(?=,|\)$|\s*$| CONSTRAINT)/gs) ?? [];
+      return JSON.stringify([kind, table, ...[...names].sort(), ...checks.sort()]);
+    }).sort();
+  }
+
+  /** The migrated database equals a new one of the same schemas. Empties the PostgreSQL database, so it is the last step. */
+  async sameAsNew(): Promise<void> {
+    const migrated = await this.facts();
+    const fresh = await twoApps(this.dialect, this.apps);
+    fresh.on(...this.sources.map((source) => source.replace(RENAMED, "")));
+    assert.deepEqual(migrated, await fresh.facts());
+  }
+}
+
+async function twoApps(dialect: string, apps = "ab"): Promise<TwoApps> {
+  // `open` empties the PostgreSQL database
+  if (dialect !== "sqlite") await (await open(dialect, "", new Registry())).close();
+  return new TwoApps(dialect, apps);
+}
+
+const phaseOf = (app: string, members = "open done", flag = "") =>
+  `enum E${app} {\n${members.split(" ").map((m) => `  ${m}\n`).join("")}  @@storage(text${flag})\n}\n`;
+const jobOf = (app: string, body = "") => `model J${app} {\n  id Int @id\n  qty Int\n${body}\n}\n`;
+
+const newModel = (name: string, body: string) => `model ${name} {\n  id Int @id\n${body}\n}\n`;
+
+const OFF = ", check: false";
+const RENAMED = '  @@renamed_from("B1")\n';
+const DOUBLE = "  dbl Int @generated(qty * 2)\n  @@index([qty, dbl])";
+
+for (const dialect of ["sqlite", "postgres"]) {
+  // case: portable_migrations::a_generated_field_and_its_index_follow_the_enum_flags_of_two_apps
+  test(`a generated field and its index follow the enum flags of two apps (${dialect})`, async () => {
+    const apps = await twoApps(dialect);
+    apps.on(phaseOf("a") + jobOf("a"), phaseOf("b") + jobOf("b"));
+    // no expression names a member, so no file waits for another
+    assert.equal(apps.on(phaseOf("a", undefined, OFF) + jobOf("a", DOUBLE), phaseOf("b", undefined, OFF) + jobOf("b", DOUBLE)).length, 2);
+    await apps.sameAsNew();
+  });
+
+  // case: portable_migrations::a_generated_field_and_its_index_follow_a_relation_to_the_other_app
+  test(`a generated field and its index follow a relation to the other app (${dialect})`, async () => {
+    const apps = await twoApps(dialect);
+    apps.on(phaseOf("a") + jobOf("a"), phaseOf("b") + jobOf("b"));
+    const relation = "  nb_id Int?\n  nb Nb? @relation(fields: [nb_id], references: [id])";
+    const added = "model Nb {\n  id Int @id\n  qty Int\n  @@check(qty > 0)\n}\n";
+    assert.equal(apps.on(phaseOf("a", undefined, OFF) + jobOf("a", relation), phaseOf("b") + jobOf("b", DOUBLE) + added).length, 2);
+    await apps.sameAsNew();
+  });
+
+  // case: portable_migrations::the_items_of_a_field_move_with_it_to_a_second_file
+  test(`the items of a field move with it to a second file (${dialect})`, async () => {
+    const apps = await twoApps(dialect);
+    apps.on(jobOf("a"), jobOf("b"));
+    // each app gets a field of a new enum of the other app, so one of the two fields goes to a second file
+    const items = (app: string) => `  @@index([qty, kind])\n  @@check(kind != done, name: "kind_${app}")\n  @@unique([kind, qty])`;
+    const made = apps.on(
+      phaseOf("a") + jobOf("a", `  kind Eb @default(open)\n${items("a")}`),
+      phaseOf("b") + jobOf("b", `  kind Ea @default(open)\n${items("b")}`),
+    );
+    assert.equal(made.length, 3);
+    await apps.sameAsNew();
+  });
+
+  // case: portable_migrations::the_check_of_a_column_follows_the_enum_of_another_app
+  test(`the check of a column follows the enum of another app (${dialect})`, async () => {
+    const apps = await twoApps(dialect);
+    const b = jobOf("b", "  kind Ea @default(open)");
+    const takes = async (id: number, kind: string): Promise<boolean> => {
+      try {
+        await apps.sql(`INSERT INTO jb (id, qty, kind) VALUES (${id}, 1, '${kind}')`);
+        return true;
+      } catch (error) {
+        if (error instanceof IntegrityError) return false;
+        throw error;
+      }
+    };
+
+    apps.on(phaseOf("a"), b);
+    assert.equal(await takes(1, "late"), false);
+    apps.on(phaseOf("a", "open done late"), b);
+    assert.deepEqual([await takes(1, "late"), await takes(2, "lost")], [true, false]);
+    apps.on(phaseOf("a", "open done late", OFF), b);
+    assert.equal(await takes(2, "lost"), true);
+    apps.on(phaseOf("a", "open done late lost"), b);
+    assert.deepEqual([await takes(3, "lost"), await takes(4, "gone")], [true, false]);
+    await apps.sameAsNew();
+  });
+}
+
+// app `b` before, app `b` after, the insert before, the select after
+const FREED: Record<string, [string, (extra: string) => string, string, string]> = {
+  field: [jobOf("b", "  old Int?"), (extra) => jobOf("b", `  neu Int? @map("old")\n${extra}`), "INSERT INTO jb (id, qty, old) VALUES (1, 1, 7)", "SELECT old FROM jb"],
+  "two fields": [jobOf("b", "  old Int?\n  x Int?"), (extra) => jobOf("b", `  x2 Int? @map("old")\n${extra}`), "INSERT INTO jb (id, qty, old, x) VALUES (1, 1, 7, 8)", "SELECT old FROM jb"],
+  model: [
+    jobOf("b") + newModel("Gone", '  n Int?\n  @@map("t")'),
+    (extra) => jobOf("b", extra) + newModel("Fresh", '  n Int?\n  @@map("t")'),
+    "INSERT INTO t (id, n) VALUES (1, 7)",
+    "SELECT n FROM t",
+  ],
+};
+const NA = "  na_id Int?\n  na Na? @relation(fields: [na_id], references: [id])";
+
+for (const dialect of ["sqlite", "postgres"]) {
+  for (const together of [false, true]) {
+    // case: portable_migrations::a_changed_flag_of_an_enum_and_the_changes_of_other_apps_all_stay
+    test(`a changed flag of an enum and the changes of other apps all stay (${dialect}, ${together ? "together" : "alone"})`, async () => {
+      const apps = await twoApps(dialect, "abc");
+      const kind = "  kind Ea @default(open)";
+      const off = phaseOf("a", undefined, OFF);
+      apps.on(phaseOf("a"), jobOf("b", kind), jobOf("c"));
+      const [b, c] = [jobOf("b", `${kind}\n  other Ea?`), jobOf("c", "  k Ea?")];
+      if (!together) apps.on(off, jobOf("b", kind), jobOf("c"));
+      apps.on(off, b, c);
+      // a later change of the same app does not bring the check back
+      apps.on(off, b + newModel("Kb", "  n Int"), c);
+      await apps.sql("INSERT INTO jb (id, qty, kind, other) VALUES (1, 1, 'lost', 'lost')", "INSERT INTO jc (id, qty, k) VALUES (1, 1, 'lost')");
+      await apps.sameAsNew();
+    });
+  }
+
+  for (const [freed, [before, after, insert, select]] of Object.entries(FREED)) {
+    for (const cycle of ["enums", "relation"]) {
+      // case: portable_migrations::a_name_that_passes_to_a_new_object_stays_in_one_file
+      test(`a name that passes to a new object stays in one file (${dialect}, ${freed}, ${cycle})`, async () => {
+        const apps = await twoApps(dialect);
+        apps.on(jobOf("a"), before);
+        await apps.sql(insert);
+        // the field `x` goes
+        if (freed === "two fields") apps.flags = ["--allow-destructive"];
+        // each app needs a new object of the other app, so the change has three files
+        const made = cycle === "enums"
+          ? apps.on(phaseOf("a") + jobOf("a", "  kind Eb @default(open)"), phaseOf("b") + after("  kind Ea @default(open)"))
+          : apps.on(jobOf("a") + newModel("Na", "  kind Eb"), phaseOf("b") + after(NA));
+        assert.equal(made.length, 3);
+        assert.deepEqual(await apps.sql(select), [["7"]]);
+        await apps.sameAsNew();
+      });
+    }
+  }
+
+  for (const first of [true, false]) {
+    // case: portable_migrations::two_enums_and_two_models_of_two_apps_need_each_other
+    test(`two enums and two models of two apps need each other (${dialect}, ${first ? "first" : "later"})`, async () => {
+      const apps = await twoApps(dialect);
+      if (!first) apps.on(phaseOf("a", "open"), phaseOf("b", "open"));
+      // a model can point to itself too
+      const up = (model: string) => `  up_id Int?\n  up ${model}? @relation(fields: [up_id], references: [id])`;
+      apps.on(phaseOf("a") + newModel("P", "  e Eb\n  m_id Int?\n  m M? @relation(fields: [m_id], references: [id])\n" + up("P")), phaseOf("b") + newModel("M", "  k Ea\n" + up("M")));
+      await apps.sameAsNew();
+    });
+  }
+}
+
+for (const [change, dialect] of [["rename", "sqlite"], ["rename", "postgres"], ["unique field", "sqlite"]] as const) {
+  // case: portable_migrations::a_changed_enum_and_a_changed_model_that_a_new_model_of_the_same_app_needs
+  test(`a changed enum and a changed model that a new model of the same app needs (${dialect}, ${change})`, async () => {
+    const apps = await twoApps(dialect);
+    apps.on(phaseOf("a", "open"), newModel("B1", "  k Ea"));
+    await apps.sql("INSERT INTO b1 (id, k) VALUES (1, 'open')");
+    const a = phaseOf("a", "open done") + newModel("A2", "  b_id Int\n  b B5 @relation(fields: [b_id], references: [id])");
+    if (change === "rename") apps.on(a, newModel("B9", `  k Ea\n${RENAMED}`) + newModel("B5", "  b_id Int\n  b B9 @relation(fields: [b_id], references: [id])"));
+    else apps.on(a, newModel("B1", "  k Ea\n  code Int? @unique") + newModel("B5", "  code Int?\n  b B1? @relation(fields: [code], references: [code])"));
+    assert.deepEqual(await apps.sql(`SELECT k FROM ${change === "rename" ? "b9" : "b1"}`), [["open"]]);
+    await apps.sameAsNew();
+  });
+}

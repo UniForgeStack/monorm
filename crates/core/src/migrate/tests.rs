@@ -2983,6 +2983,61 @@ fn the_enum_check_flag_adds_and_drops_the_check() {
 }
 
 #[test]
+fn a_flip_of_the_enum_check_flag_changes_the_enum_alone_and_keeps_every_named_item() {
+    use crate::dialect::Dialect::{Postgres, Sqlite};
+    for dialect in [Sqlite, Postgres] {
+        let off = unchecked(TEXT_MEMBERS, "text", "");
+        let (on, off) = (compile_for(&off.replace(", check: false", ""), dialect).unwrap().1, compile_for(&off, dialect).unwrap().1);
+        for (from, to) in [(&on, &off), (&off, &on)] {
+            let ops = logical::diff(&from.state, &to.state, &logical::Hints::default());
+            assert!(matches!(ops.as_slice(), [logical::LOp::AlterEnum { .. }]), "{ops:?}");
+            let replayed = logical::replay(from.state.clone(), &ops);
+            assert_eq!(replayed, to.state);
+            assert_eq!(lowered_tables(&logical::Project { state: replayed, ..to.clone() }), lowered_tables(to));
+        }
+    }
+}
+
+#[test]
+fn an_edit_of_a_named_check_or_index_replays_to_the_new_item() {
+    use crate::dialect::Dialect::{Postgres, Sqlite};
+    let source = |n: u8| format!("model Task {{\n  id Int @id\n  @@check(id > {n}, name: \"id_ok\")\n  @@index([id], where: id > {n}, name: \"id_idx\")\n}}\n");
+    for dialect in [Sqlite, Postgres] {
+        let (a, b) = (compile_for(&source(1), dialect).unwrap().1, compile_for(&source(2), dialect).unwrap().1);
+        let ops = logical::diff(&a.state, &b.state, &logical::Hints::default());
+        assert_eq!(logical::replay(a.state, &ops), b.state, "{ops:?}");
+    }
+}
+
+#[test]
+fn an_edit_of_one_of_two_equal_attributes_replays_to_that_one() {
+    let filter = |name: &str, n: u8| json!({"model": "Task", "field": null, "attribute": "x.filter", "positional": [name, n]});
+    let state = |b: u8| logical::State { attributes: vec![filter("a", 1), filter("b", b)], ..Default::default() };
+    let (old, new) = (state(1), state(2));
+    let ops = logical::diff(&old, &new, &logical::Hints::default());
+    assert_eq!(logical::replay(old, &ops), new, "{ops:?}");
+}
+
+#[test]
+fn a_moved_expression_outside_the_models_changes_no_state() {
+    let state = |line: u8| {
+        let expression = json!({"model": "Task", "context": "Check", "pos": {"line": line, "col": 1, "len": 1}, "value": {"Num": "1"}});
+        logical::State { residue: [("behavior.storage".to_owned(), json!({"Task": {"check": format!("\u{2}{expression}")}}))].into(), ..Default::default() }
+    };
+    assert!(logical::diff(&state(1), &state(2), &logical::Hints::default()).is_empty());
+}
+
+#[test]
+fn an_enum_leaf_of_a_nested_type_follows_the_check_flag() {
+    use crate::dialect::Dialect::{Postgres, Sqlite};
+    let source = |flag: &str| format!("enum Status {{\n  OPEN\n  DONE\n  @@storage(text{flag})\n}}\ntype Info {{\n  status Status\n}}\nmodel Task {{\n  id Int @id\n  info Info @storage(columns)\n}}\n");
+    for dialect in [Sqlite, Postgres] {
+        let checks = |flag: &str| lowered_tables(&compile_for(&source(flag), dialect).unwrap().1).tables[0].checks.len();
+        assert_eq!((checks(""), checks(", check: false")), (1, 0));
+    }
+}
+
+#[test]
 fn a_partition_bound_keeps_the_stored_value_of_a_member_with_no_check() {
     use crate::dialect::Dialect::Postgres;
     let source = "enum Status {\n  OPEN @map(\"open_v\")\n  DONE\n  @@storage(text, check: false)\n}\nmodel Task {\n  id Int\n  status Status\n  @@id([id, status])\n  @@partition(list: [status])\n}\npartition task_open {\n  of = Task\n  values = [OPEN]\n}\npartition task_rest {\n  of = Task\n  default = true\n}\n";

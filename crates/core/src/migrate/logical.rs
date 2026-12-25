@@ -34,6 +34,9 @@ fn physical_table(m: &Value, prefixes: &BTreeMap<String, String>) -> String {
     format!("{}{table}", prefixes.get(split_identity(name).0).map_or("", String::as_str))
 }
 
+/// The table of a state model without the prefix of its app, as the names of one app compare.
+pub(super) fn state_table(m: &Value) -> String { physical_table(m, &BTreeMap::new()) }
+
 /// The behavior keys that the passes of the `storage` phase and later own, or that hold a runtime copy of the logical state.
 const BEHAVIOR_DERIVED: [&str; 6] = ["packages", "lowered_models", "schema_contract", "schema_contract_minor", "storage", "declarations"];
 /// The model keys that the logical state leaves out: runtime binding data, the rename hint and the label, which changes no SQL.
@@ -250,10 +253,12 @@ pub fn normalize(ir: &SchemaIr) -> Result<State, String> {
     sort_by_name(&mut models);
     let mut enums = take_list(&mut top, "enums");
     // A label changes no SQL, on the enum or on a member; neither does the comment of a member.
-    for e in enums.iter_mut().filter_map(Value::as_object_mut) {
+    for e in &mut enums {
+        let no_check = unchecked(e);
+        let Some(e) = e.as_object_mut() else { continue };
         e.remove("label");
         // With no check, the members are in no SQL. An expression or a default that names one holds its stored value.
-        if e.get(CHECK) == Some(&Value::Bool(false)) { e.insert("values".into(), Value::Array(vec![])); }
+        if no_check { e.insert("values".into(), Value::Array(vec![])); }
         for v in e.get_mut("values").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) { v.remove("label"); v.remove("comment"); }
     }
     sort_by_name(&mut enums);
@@ -459,6 +464,19 @@ fn foreign_fragment(state: &State, dialect: &str) -> Option<String> {
 
 /// The key of the check flag of an enum.
 const CHECK: &str = "check";
+
+pub(crate) fn enum_identity(e: &Value) -> String {
+    monorm::ir::model_identity(e.get("app").and_then(Value::as_str).unwrap_or(""), name_of(e))
+}
+
+/// Whether the payload of an `alter_enum` can turn the check on or off, which rewrites the expressions in the state.
+pub(super) fn sets_check(e: &Value) -> bool {
+    e.get(CHECK).is_some()
+}
+
+fn stored_members(e: &Value) -> BTreeMap<String, Value> {
+    list_of(e, "values").iter().map(|v| (name_of(v).to_owned(), v["value"].clone())).collect()
+}
 
 fn unchecked(e: &Value) -> bool {
     e.get(CHECK) == Some(&Value::Bool(false))
@@ -731,6 +749,12 @@ pub fn apply(state: &mut State, op: &LOp) {
         },
         LOp::CreateEnum { r#enum } | LOp::AlterEnum { r#enum } => {
             let mut e = r#enum.clone();
+            // An expression can be in another app, whose migration comes later, so it must stay complete when the members leave the state.
+            if let Some(old) = state.enums.iter().find(|x| enum_identity(x) == enum_identity(&e)).filter(|x| unchecked(x) != unchecked(&e)) {
+                let identity = enum_identity(&e);
+                let stored = if unchecked(&e) { stored_members(old) } else { BTreeMap::new() };
+                for v in state.models.iter_mut().chain(&mut state.attributes).chain(state.residue.values_mut()) { crate::dsl::carry_members(v, &identity, &stored); }
+            }
             if e.get(CHECK) == Some(&Value::Bool(true)) { e.as_object_mut().expect("an enum").remove(CHECK); }
             upsert(&mut state.enums, &e);
             sort_by_name(&mut state.enums);
@@ -1046,7 +1070,14 @@ pub fn diff(old: &State, new: &State, hints: &Hints) -> Vec<LOp> {
                     _ => at += 1,
                 }
             }
-            for v in added { push(&mut cur, if constraint { LOp::AddConstraint { model: name.to_owned(), constraint: v } } else { LOp::AddIndex { model: name.to_owned(), index: v } }); }
+            for v in added {
+                // The state holds one item of a name, so the old item leaves before the new one comes.
+                if let Some(at) = v.get("name").and_then(|n| removed.iter().position(|r| r.get("name") == Some(n))) {
+                    let old = removed.remove(at);
+                    push(&mut cur, if constraint { LOp::RemoveConstraint { model: name.to_owned(), constraint: old } } else { LOp::RemoveIndex { model: name.to_owned(), index: old } });
+                }
+                push(&mut cur, if constraint { LOp::AddConstraint { model: name.to_owned(), constraint: v } } else { LOp::AddIndex { model: name.to_owned(), index: v } });
+            }
             for v in removed { removals.push(if constraint { LOp::RemoveConstraint { model: name.to_owned(), constraint: v } } else { LOp::RemoveIndex { model: name.to_owned(), index: v } }); }
         }
         for (key, trigger) in [("triggers", true), ("policies", false)] {
@@ -1068,7 +1099,15 @@ pub fn diff(old: &State, new: &State, hints: &Hints) -> Vec<LOp> {
     for change in pair(&cur.attributes.clone(), &new.attributes, key) {
         match change {
             Change::Add(a) => push(&mut cur, LOp::AddAttribute(a)),
-            Change::Alter(_, b) => push(&mut cur, LOp::AlterAttribute(b)),
+            Change::Alter(a, b) => {
+                // An alter finds its target by model, field and attribute; a repeated attribute needs the exact one.
+                if cur.attributes.iter().filter(|x| attribute_key(x) == attribute_key(&a)).count() > 1 {
+                    push(&mut cur, LOp::RemoveAttribute(a));
+                    push(&mut cur, LOp::AddAttribute(b));
+                } else {
+                    push(&mut cur, LOp::AlterAttribute(b));
+                }
+            }
             Change::Remove(a) => removals.push(LOp::RemoveAttribute(a)),
         }
     }
@@ -1076,7 +1115,7 @@ pub fn diff(old: &State, new: &State, hints: &Hints) -> Vec<LOp> {
     if cur.identities != new.identities { push(&mut cur, LOp::SetIdentities { identities: new.identities.clone() }); }
     let keys: BTreeSet<&String> = cur.residue.keys().chain(new.residue.keys()).collect();
     for k in keys.into_iter().cloned().collect::<Vec<_>>() {
-        if cur.residue.get(&k) != new.residue.get(&k) { push(&mut cur, LOp::SetExtensionState { key: k.clone(), value: new.residue.get(&k).cloned() }); }
+        if cur.residue.get(&k).map(content) != new.residue.get(&k).map(content) { push(&mut cur, LOp::SetExtensionState { key: k.clone(), value: new.residue.get(&k).cloned() }); }
     }
     // Removals last, with the models that leave in the end.
     for op in removals { push(&mut cur, op); }

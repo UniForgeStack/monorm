@@ -1,6 +1,7 @@
 """One migration history applies on SQLite and on PostgreSQL: the files hold no dialect, the engine lowers them at apply time."""
 
 import json
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -284,7 +285,7 @@ async def test_placeholders_name_the_table_of_each_app_prefix(tmp_path, dialect,
 
 def unchecked_enum(members: str = "open done", flag: str = ", check: false", default: str = "open", varchar: int = 20, tail: str = "") -> str:
     """A schema whose enum stands above the expressions that name its members; `open` is stored as `open_v`."""
-    lines = "".join(f"  {m}{' @map(\"open_v\")' if m == 'open' else ''}\n" for m in members.split())
+    lines = "".join('  open @map("open_v")\n' if m == "open" else f"  {m}\n" for m in members.split())
     return f"""
 enum Phase {{
 {lines}  @@storage(text{flag})
@@ -340,6 +341,15 @@ class History:
         sql = "SELECT sql FROM sqlite_master WHERE name = 'pt_jobs'" if self.dialect == "sqlite" else "SELECT string_agg(conname, ' ') FROM pg_constraint WHERE conrelid = 'pt_jobs'::regclass"
         return (await self.db._fetch_text(sql))[0][0].count("_enum_check")
 
+    async def named_items(self):
+        """How many of the named check and the named index of the schema are in the database."""
+        names = "'pt_jobs_done', 'pt_jobs_open'"
+        if self.dialect == "sqlite":
+            sql = "SELECT (SELECT count(*) FROM sqlite_master WHERE name = 'pt_jobs_open') + (SELECT count(*) FROM sqlite_master WHERE name = 'pt_jobs' AND sql LIKE '%pt_jobs_done%')"
+        else:
+            sql = f"SELECT (SELECT count(*) FROM pg_constraint WHERE conname IN ({names})) + (SELECT count(*) FROM pg_indexes WHERE indexname IN ({names}))"
+        return int((await self.db._fetch_text(sql))[0][0])
+
 
 @pytest.fixture
 async def history(tmp_path, dialect):
@@ -388,6 +398,8 @@ async def test_the_check_of_an_enum_goes_and_comes_back(history):
     assert await history.on(unchecked_enum(), "off") is not None
     await history.migrator.upgrade()
     assert await history.enum_checks() == 0
+    assert await history.named_items() == 2
+    assert await history.on(unchecked_enum()) is None
     await history.db.execute("INSERT INTO pt_jobs (id, phase) VALUES (1, 'lost')")
     await history.on(unchecked_enum(flag=""), "on")
     assert any("fails if existing rows hold a value that is not a member" in w for w in history.warnings), history.warnings
@@ -396,7 +408,8 @@ async def test_the_check_of_an_enum_goes_and_comes_back(history):
     assert await history.enum_checks() == 0
     await history.db.execute("UPDATE pt_jobs SET phase = 'done'")
     await history.migrator.upgrade()
-    assert await history.enum_checks() == 2
+    assert (await history.enum_checks(), await history.named_items()) == (2, 2)
+    assert await history.on(unchecked_enum(flag="")) is None
     assert not await history.migrator.drift()
 
 
@@ -410,3 +423,238 @@ async def test_a_list_of_an_enum_with_no_check_has_no_check(history):
     assert (await history.jobs.first()).many == ["open_v", "lost"]
     assert await history.on(unchecked_enum("open done late", tail="  many Phase[] @default([open])")) is None
     assert not await history.migrator.drift()
+
+
+FACTS = {
+    "sqlite": [
+        "SELECT 'column', m.name, c.name, c.type, c.\"notnull\", c.dflt_value, c.pk, c.hidden FROM sqlite_master m, pragma_table_xinfo(m.name) c WHERE m.type = 'table'",
+        "SELECT 'key', m.name, f.\"from\", f.\"table\", f.\"to\", f.on_update, f.on_delete FROM sqlite_master m, pragma_foreign_key_list(m.name) f WHERE m.type = 'table'",
+        "SELECT 'unique', m.name, i.\"unique\", i.partial, (SELECT group_concat(x.name) FROM pragma_index_info(i.name) x) FROM sqlite_master m, pragma_index_list(m.name) i WHERE m.type = 'table'",
+        "SELECT 'index', tbl_name, name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL",
+        "SELECT 'table', name, '', sql FROM sqlite_master WHERE type = 'table'",
+    ],
+    "postgres": [
+        "SELECT 'column', table_name, column_name, data_type, is_nullable, column_default, generation_expression FROM information_schema.columns WHERE table_schema = 'public'",
+        "SELECT 'index', tablename, indexname, indexdef FROM pg_indexes WHERE schemaname = 'public'",
+        "SELECT 'constraint', conrelid::regclass::text, conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype <> 'n'",
+    ],
+}
+
+
+class TwoApps:
+    """Two or more apps, each with its own history, and one database, driven from the command line."""
+
+    def __init__(self, path, dialect, apps="ab"):
+        self.dir, self.dialect, self.apps = path, dialect, apps
+        self.url = f"sqlite://{path / 'two.db'}" if dialect == "sqlite" else PORTABLE_URL
+        provider = "sqlite" if dialect == "sqlite" else "postgresql"
+        (path / "monorm.toml").write_text(f'[database]\nprovider = "{provider}"\n\n[apps]\n' + "".join(f'{a} = "{a}/{a}.prisma"\n' for a in apps))
+
+    def run(self, *args):
+        return subprocess.run([sys.executable, "-m", "monorm", "--url", self.url, *args], capture_output=True, text=True, cwd=self.dir)
+
+    def ok(self, *args):
+        done = self.run(*args)
+        assert done.returncode == 0, f"{args}: {done.stdout}{done.stderr}"
+        return done.stdout
+
+    def files(self):
+        return sorted(str(p.relative_to(self.dir)) for p in self.dir.glob("*/migrations/*.json"))
+
+    def on(self, *sources, flags=()):
+        """Moves the database to the schemas and gives the new files; the files hold the whole change."""
+        self.sources = sources
+        for app, source in zip(self.apps, sources, strict=True):
+            (self.dir / app).mkdir(exist_ok=True)
+            (self.dir / app / f"{app}.prisma").write_text(source)
+        before = self.files()
+        self.ok("makemigrations")
+        self.ok("migrate", *flags)
+        assert "No drift" in self.ok("drift")
+        assert "No changes." in self.ok("makemigrations")
+        return [f for f in self.files() if f not in before]
+
+    async def sql(self, *statements):
+        """The rows of all the statements."""
+        db = await monorm.connect(self.url, max_connections=1, default=False, registry=registry("model X {\n  id Int @id\n}\n", self.dialect))
+        try:
+            return [row for statement in statements for row in await db._fetch_text(statement)]
+        finally:
+            await db.close()
+
+    async def facts(self):
+        """The columns, keys, indexes and checks of the database, without the order of the columns."""
+        found = []
+        for kind, table, *rest in await self.sql(*FACTS[self.dialect]):
+            if kind == "table":
+                rest = sorted(set(re.findall(r'CONSTRAINT "\w+"', rest[1]))) + sorted(re.findall(r"CHECK \(.*?\)(?=,|\)$|\s*$| CONSTRAINT)", rest[1], re.S))
+            found.append((kind, table, *rest))
+        return sorted(found, key=str)
+
+    async def same_as_new(self):
+        """The migrated database equals a new one of the same schemas. Empties the PostgreSQL database, so it is the last step."""
+        migrated = await self.facts()
+        path = self.dir / "new"
+        path.mkdir()
+        new = await apps_of(path, self.dialect, self.apps)
+        new.on(*(source.replace(RENAMED, "") for source in self.sources))
+        assert migrated == await new.facts()
+
+
+async def apps_of(path, dialect, apps="ab"):
+    if dialect != "sqlite":
+        await (await connect(dialect, Registry())).close()
+    return TwoApps(path, dialect, apps)
+
+
+@pytest.fixture
+async def two_apps(tmp_path, dialect):
+    return await apps_of(tmp_path, dialect)
+
+
+def phase(app: str, members: str = "open done", flag: str = "") -> str:
+    return f"enum E{app} {{\n" + "".join(f"  {m}\n" for m in members.split()) + f"  @@storage(text{flag})\n}}\n"
+
+
+def job(app: str, body: str = "") -> str:
+    return f"model J{app} {{\n  id Int @id\n  qty Int\n{body}\n}}\n"
+
+
+def new_model(name: str, body: str) -> str:
+    return f"model {name} {{\n  id Int @id\n{body}\n}}\n"
+
+
+OFF = ", check: false"
+RENAMED = '  @@renamed_from("B1")\n'
+DOUBLE = "  dbl Int @generated(qty * 2)\n  @@index([qty, dbl])"
+
+
+@pytest.mark.case("portable_migrations::a_generated_field_and_its_index_follow_the_enum_flags_of_two_apps")
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
+async def test_a_generated_field_and_its_index_follow_the_enum_flags_of_two_apps(two_apps):
+    two_apps.on(phase("a") + job("a"), phase("b") + job("b"))
+    # no expression names a member, so no file waits for another
+    assert len(two_apps.on(phase("a", flag=OFF) + job("a", DOUBLE), phase("b", flag=OFF) + job("b", DOUBLE))) == 2
+    await two_apps.same_as_new()
+
+
+@pytest.mark.case("portable_migrations::a_generated_field_and_its_index_follow_a_relation_to_the_other_app")
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
+async def test_a_generated_field_and_its_index_follow_a_relation_to_the_other_app(two_apps):
+    two_apps.on(phase("a") + job("a"), phase("b") + job("b"))
+    relation = "  nb_id Int?\n  nb Nb? @relation(fields: [nb_id], references: [id])"
+    new = "model Nb {\n  id Int @id\n  qty Int\n  @@check(qty > 0)\n}\n"
+    assert len(two_apps.on(phase("a", flag=OFF) + job("a", relation), phase("b") + job("b", DOUBLE) + new)) == 2
+    await two_apps.same_as_new()
+
+
+@pytest.mark.case("portable_migrations::the_items_of_a_field_move_with_it_to_a_second_file")
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
+async def test_the_items_of_a_field_move_with_it_to_a_second_file(two_apps):
+    two_apps.on(job("a"), job("b"))
+    # each app gets a field of a new enum of the other app, so one of the two fields goes to a second file
+    items = '  @@index([qty, kind])\n  @@check(kind != done, name: "kind_{0}")\n  @@unique([kind, qty])'
+    made = two_apps.on(phase("a") + job("a", "  kind Eb @default(open)\n" + items.format("a")), phase("b") + job("b", "  kind Ea @default(open)\n" + items.format("b")))
+    assert len(made) == 3
+    await two_apps.same_as_new()
+
+
+@pytest.mark.case("portable_migrations::the_check_of_a_column_follows_the_enum_of_another_app")
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
+async def test_the_check_of_a_column_follows_the_enum_of_another_app(two_apps):
+    b = job("b", "  kind Ea @default(open)")
+    insert = "INSERT INTO jb (id, qty, kind) VALUES ({}, 1, '{}')"
+
+    async def takes(id, kind):
+        try:
+            await two_apps.sql(insert.format(id, kind))
+            return True
+        except monorm.IntegrityError:
+            return False
+
+    two_apps.on(phase("a"), b)
+    assert not await takes(1, "late")
+    two_apps.on(phase("a", "open done late"), b)
+    assert (await takes(1, "late"), await takes(2, "lost")) == (True, False)
+    two_apps.on(phase("a", "open done late", OFF), b)
+    assert await takes(2, "lost")
+    two_apps.on(phase("a", "open done late lost"), b)
+    assert (await takes(3, "lost"), await takes(4, "gone")) == (True, False)
+    await two_apps.same_as_new()
+
+
+@pytest.mark.case("portable_migrations::a_changed_flag_of_an_enum_and_the_changes_of_other_apps_all_stay")
+@pytest.mark.parametrize("together", [False, True], ids=["alone", "together"])
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
+async def test_a_changed_flag_of_an_enum_and_the_changes_of_other_apps_all_stay(tmp_path, dialect, together):
+    apps = await apps_of(tmp_path, dialect, "abc")
+    kind = "  kind Ea @default(open)"
+    apps.on(phase("a"), job("b", kind), job("c"))
+    changed = (job("b", kind + "\n  other Ea?"), job("c", "  k Ea?"))
+    if not together:
+        apps.on(phase("a", flag=OFF), job("b", kind), job("c"))
+    apps.on(phase("a", flag=OFF), *changed)
+    # a later change of the same app does not bring the check back
+    apps.on(phase("a", flag=OFF), changed[0] + new_model("Kb", "  n Int"), changed[1])
+    await apps.sql("INSERT INTO jb (id, qty, kind, other) VALUES (1, 1, 'lost', 'lost')", "INSERT INTO jc (id, qty, k) VALUES (1, 1, 'lost')")
+    await apps.same_as_new()
+
+
+# app `b` before, app `b` after, the insert before, the select after
+FREED = {
+    "field": (job("b", "  old Int?"), job("b", '  neu Int? @map("old")\n{0}'), "INSERT INTO jb (id, qty, old) VALUES (1, 1, 7)", "SELECT old FROM jb"),
+    "two fields": (job("b", "  old Int?\n  x Int?"), job("b", '  x2 Int? @map("old")\n{0}'), "INSERT INTO jb (id, qty, old, x) VALUES (1, 1, 7, 8)", "SELECT old FROM jb"),
+    "model": (
+        job("b") + new_model("Gone", '  n Int?\n  @@map("t")'),
+        job("b", "{0}") + new_model("Fresh", '  n Int?\n  @@map("t")'),
+        "INSERT INTO t (id, n) VALUES (1, 7)",
+        "SELECT n FROM t",
+    ),
+}
+NA = "  na_id Int?\n  na Na? @relation(fields: [na_id], references: [id])"
+
+
+@pytest.mark.case("portable_migrations::a_name_that_passes_to_a_new_object_stays_in_one_file")
+@pytest.mark.parametrize("cycle", ["enums", "relation"])
+@pytest.mark.parametrize("freed", FREED)
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
+async def test_a_name_that_passes_to_a_new_object_stays_in_one_file(two_apps, freed, cycle):
+    before, after, insert, select = FREED[freed]
+    two_apps.on(job("a"), before)
+    await two_apps.sql(insert)
+    # the field `x` goes
+    flags = ["--allow-destructive"] if freed == "two fields" else []
+    # each app needs a new object of the other app, so the change has three files
+    if cycle == "enums":
+        made = two_apps.on(phase("a") + job("a", "  kind Eb @default(open)"), phase("b") + after.replace("{0}", "  kind Ea @default(open)"), flags=flags)
+    else:
+        made = two_apps.on(job("a") + new_model("Na", "  kind Eb"), phase("b") + after.replace("{0}", NA), flags=flags)
+    assert len(made) == 3
+    assert await two_apps.sql(select) == [("7",)]
+    await two_apps.same_as_new()
+
+
+@pytest.mark.case("portable_migrations::a_changed_enum_and_a_changed_model_that_a_new_model_of_the_same_app_needs")
+@pytest.mark.parametrize(("change", "dialect"), [("rename", "sqlite"), ("rename", "postgres"), ("unique field", "sqlite")])
+async def test_a_changed_enum_and_a_changed_model_that_a_new_model_of_the_same_app_needs(two_apps, change):
+    two_apps.on(phase("a", "open"), new_model("B1", "  k Ea"))
+    await two_apps.sql("INSERT INTO b1 (id, k) VALUES (1, 'open')")
+    a = phase("a", "open done") + new_model("A2", "  b_id Int\n  b B5 @relation(fields: [b_id], references: [id])")
+    if change == "rename":
+        two_apps.on(a, new_model("B9", "  k Ea\n" + RENAMED) + new_model("B5", "  b_id Int\n  b B9 @relation(fields: [b_id], references: [id])"))
+    else:
+        two_apps.on(a, new_model("B1", "  k Ea\n  code Int? @unique") + new_model("B5", "  code Int?\n  b B1? @relation(fields: [code], references: [code])"))
+    assert await two_apps.sql(f"SELECT k FROM {'b9' if change == 'rename' else 'b1'}") == [("open",)]
+    await two_apps.same_as_new()
+
+
+@pytest.mark.case("portable_migrations::two_enums_and_two_models_of_two_apps_need_each_other")
+@pytest.mark.parametrize("first", [True, False], ids=["first", "later"])
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
+async def test_two_enums_and_two_models_of_two_apps_need_each_other(two_apps, first):
+    if not first:
+        two_apps.on(phase("a", "open"), phase("b", "open"))
+    # a model can point to itself too
+    up = "  up_id Int?\n  up {0}? @relation(fields: [up_id], references: [id])"
+    two_apps.on(phase("a") + new_model("P", "  e Eb\n  m_id Int?\n  m M? @relation(fields: [m_id], references: [id])\n" + up.format("P")), phase("b") + new_model("M", "  k Ea\n" + up.format("M")))
+    await two_apps.same_as_new()

@@ -450,7 +450,8 @@ enum Channel {         // a text column with no CHECK
 
 - The database accepts each value of the column type, and MonOrm adds no check of its own at run time. Only the generated types limit a write.
 - A row can hold a value that is not a member, for example after you remove a member. It reads back as the plain value: a `str` or an `int` in Python, and the string or the number in TypeScript. The generated type does not show this.
-- These changes still need a migration: the `@default` of a field, the column type (`@db.VarChar(n)`), the storage, the flag, and the stored value of a member that a `@default`, a check, an index or a filter names.
+- These changes still need a migration: the `@default` of a field, the column type (`@db.VarChar(n)`), the storage and the flag.
+- A new stored value of a member also needs a migration when a `@default`, a check, an index or a filter names that member.
 - A change from `check: false` to a check adds the `CHECK`. It fails when a row holds a value that is not a member, and `makemigrations` prints a warning.
 - The build still checks that each member fits the column type and that a `@default` is a member.
 - `pull` cannot see an enum with no `CHECK`: the column becomes `String` or `Int`.
@@ -1381,7 +1382,7 @@ That is schema contract 5.19: `ModelIr.table_app` names the app of the base, and
 A file that changes an enum needs the files of the tables of other apps that use the enum, and a new column of the enum needs that file.
 The files form a graph. `migrate` applies a file after the file before it in its history and after its dependencies, in the order of the histories (the project history first), then of the files.
 A cycle is an error that names it.
-When two models of two apps point at each other, `makemigrations` writes the closing relation as an `add_field` in a second file of its history, so the graph has no cycle. The `create_model` of the split model and every object that it needs (an enum, for example) come before the `add_field`. A second run writes nothing.
+When two models of two apps point at each other, `makemigrations` writes the closing relation as an `add_field` in a second file of its history, so the graph has no cycle. The `create_model` of the split model and every object that it needs (an enum, for example) come before the `add_field`. Each index, constraint and check that needs a field of the second file goes with that field, and a new foreign key goes with the changes of its target model. The changes of a table that exists stay together in one file. The removal of another object goes to the second file only when a table changed there used the object, or when an operation there takes its name. A second run writes nothing.
 
 ```bash
 python -m monorm migrate [<app label>] [target]   # apply the pending files; with a label, only what that app needs

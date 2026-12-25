@@ -467,11 +467,100 @@ fn is_enum(value: &Value, name: &str) -> bool {
     bare == name || value.get("app").and_then(Value::as_str).is_some_and(|a| name.strip_prefix(a).and_then(|n| n.strip_prefix('.')) == Some(bare))
 }
 
+/// What the operations that move to a later file take from the earlier file.
+#[derive(Default)]
+struct Moved {
+    /// The objects that they create or rename.
+    created: Vec<Reference>,
+    /// The new names of the tables that they change: the operations of one table stay together.
+    tables: BTreeSet<String>,
+    /// The database names that they take or free.
+    names: BTreeSet<String>,
+    /// The old objects that the tables use.
+    uses: Vec<Reference>,
+    /// The fields that their old relations point to, by model.
+    targets: BTreeSet<(String, String)>,
+}
+
+impl Moved {
+    fn add(&mut self, op: &LOp, owners: &Owners) {
+        self.names.extend(owners.names(op));
+        match op {
+            LOp::CreateModel { model } => self.created.push(Reference::Model(logical::name_of(model).to_owned())),
+            LOp::RenameModel { to, .. } | LOp::MoveModel { to, .. } => self.created.push(Reference::Model(to.clone())),
+            LOp::CreateEnum { r#enum } => self.created.push(Reference::Enum(logical::enum_identity(r#enum))),
+            _ => {}
+        }
+        let Some(table) = table_of(op).filter(|t| !self.tables.contains(*t)) else { return };
+        self.tables.insert(table.to_owned());
+        let Some(old) = owners.old_model(table) else { return };
+        self.uses.extend(field_enums(old.get("fields")).chain(relation_targets(old.get("relations"))).chain(trigger_functions(old.get("triggers"))));
+        for r in old.get("relations").and_then(Value::as_array).into_iter().flatten() {
+            let to = r.get("to").map(|to| to.as_array().map_or(std::slice::from_ref(to), Vec::as_slice)).unwrap_or_default();
+            let Some(target) = r.get("target").and_then(Value::as_str) else { continue };
+            self.targets.extend(to.iter().filter_map(Value::as_str).map(|to| (owners.new_name(target).to_owned(), to.to_owned())));
+        }
+    }
+
+    /// Whether `op` must move too. A move of more than necessary is safe if the operations of a table stay together.
+    fn takes(&self, op: &LOp, owners: &Owners) -> bool {
+        // a new foreign key can need a moved field or key of an existing model
+        let needs = |r: &Reference| self.created.contains(r) || matches!(r, Reference::Model(name) if self.tables.contains(name) && owners.old_model(name).is_some());
+        if !self.names.is_disjoint(&owners.names(op)) || references(op).iter().any(needs) { return true; }
+        match op {
+            // the table must have its new name before the moved operations
+            LOp::CreateModel { .. } | LOp::RenameModel { .. } | LOp::MoveModel { .. } => false,
+            LOp::DeleteModel { name } => self.uses.contains(&Reference::Model(name.clone())),
+            // the operation has the name without the app
+            LOp::DeleteEnum { name } => self.uses.iter().any(|r| matches!(r, Reference::Enum(e) if e.rsplit('.').next() == Some(name))),
+            LOp::DeleteFunction { name } => self.uses.contains(&Reference::Function(name.clone())),
+            // no state tells which columns use an extension
+            LOp::DropExtension { .. } => true,
+            LOp::RemoveField { model, name } if self.targets.contains(&(model.clone(), name.clone())) => true,
+            LOp::RemoveConstraint { model, .. } if self.targets.iter().any(|(target, _)| target == model) => true,
+            _ => table_of(op).is_some_and(|t| self.tables.contains(t)),
+        }
+    }
+}
+
+/// The model whose table an operation changes.
+fn table_of(op: &LOp) -> Option<&str> {
+    match op {
+        LOp::SetExtensionState { key, .. } => logical::partitions_root(key),
+        other => other.model(),
+    }
+}
+
+/// What the files of a run must know about the check flag of an enum.
+#[derive(Default)]
+struct CheckFlag {
+    /// The members of every version.
+    members: BTreeSet<String>,
+    /// The histories with an existing file that can turn the check on or off.
+    flipped: BTreeSet<usize>,
+    /// Whether this run can turn the check on or off.
+    flips_now: bool,
+}
+
+impl CheckFlag {
+    /// `history` is the one of an existing file, or none for an operation of this run.
+    fn note(&mut self, history: Option<usize>, op: &LOp, value: &Value) {
+        self.members.extend(value.get("values").and_then(Value::as_array).into_iter().flatten().map(|v| logical::name_of(v).to_owned()));
+        if !matches!(op, LOp::AlterEnum { .. }) || !logical::sets_check(value) { return; }
+        match history {
+            Some(h) => { self.flipped.insert(h); }
+            None => self.flips_now = true,
+        }
+    }
+}
+
 /// Which history owns each object of a change.
 struct Owners<'a> {
     layout: &'a Layout,
     old: &'a State,
     new: &'a State,
+    /// The models that the run renames, from the old name to the new one.
+    renames: BTreeMap<String, String>,
 }
 
 impl Owners<'_> {
@@ -529,6 +618,38 @@ impl Owners<'_> {
         self.old.models.iter().chain(&self.new.models).filter(|m| names.contains(&Some(logical::name_of(m)))).flat_map(|m| field_enums(m.get("fields"))).collect()
     }
 
+    fn new_name<'n>(&'n self, old: &'n str) -> &'n str {
+        self.renames.get(old).map_or(old, String::as_str)
+    }
+
+    fn old_model(&self, new: &str) -> Option<&Value> {
+        self.old.models.iter().find(|m| self.new_name(logical::name_of(m)) == new)
+    }
+
+    /// The names of tables, enum types, indexes and constraints that an operation takes or frees.
+    fn names(&self, op: &LOp) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        let name = |v: &Value| v.get("name").and_then(Value::as_str).map(str::to_owned);
+        match op {
+            LOp::CreateModel { .. } | LOp::DeleteModel { .. } | LOp::RenameModel { .. } | LOp::MoveModel { .. } => {
+                let model = op.model().unwrap_or_default();
+                for m in self.new.models.iter().find(|m| logical::name_of(m) == model).into_iter().chain(self.old_model(model)) {
+                    out.insert(logical::state_table(m));
+                    out.extend(["indexes", "constraints"].iter().filter_map(|k| m.get(k)?.as_array()).flatten().filter_map(name));
+                }
+            }
+            LOp::AlterModel { name, set } if set.contains_key("table") => {
+                out.extend(self.new.models.iter().find(|m| logical::name_of(m) == name).into_iter().chain(self.old_model(name)).map(logical::state_table));
+            }
+            LOp::AddIndex { index: v, .. } | LOp::RemoveIndex { index: v, .. } | LOp::AddConstraint { constraint: v, .. } | LOp::RemoveConstraint { constraint: v, .. } => out.extend(name(v)),
+            LOp::RenameIndex { from, to, .. } | LOp::RenameConstraint { from, to, .. } => out.extend([from.clone(), to.clone()]),
+            LOp::CreateEnum { r#enum } | LOp::AlterEnum { r#enum } => out.extend(r#enum.get("db_name").and_then(Value::as_str).map(str::to_owned)),
+            LOp::DeleteEnum { name } => out.extend(self.old.enums.iter().find(|e| is_enum(e, name)).and_then(|e| e.get("db_name")).and_then(Value::as_str).map(str::to_owned)),
+            _ => {}
+        }
+        out
+    }
+
     /// The history that owns the object an operation changes.
     fn of_op(&self, op: &LOp) -> usize {
         match op {
@@ -556,20 +677,38 @@ pub struct Planned {
     pub file: MigrationFile,
 }
 
-/// An operation with the histories whose new objects it names.
+/// A new file: its history, and its place among the new files of that history.
+type Slot = (usize, usize);
+
+/// An operation with what it needs from the other histories.
+#[derive(Clone)]
 struct Item {
+    /// The place in the diff, and in the operations that a split of that one gives.
+    at: (usize, usize),
     op: Operation,
-    /// The histories (other than the owner) that this operation needs a new file of.
-    needs_new: BTreeSet<usize>,
     /// The histories (other than the owner) whose existing files it needs.
     needs_old: BTreeSet<usize>,
-    /// The references that point at each of those histories.
-    refs: Vec<(usize, Reference)>,
+    /// The objects of other histories that this run creates or changes before the operation can run.
+    waits_for: Vec<(usize, Reference)>,
 }
 
-/// A directed cycle among the histories of `edges` (`a -> b`: the file of `a` needs the file of `b`).
-fn find_cycle(edges: &BTreeMap<usize, BTreeSet<usize>>) -> Option<Vec<usize>> {
-    fn walk(n: usize, edges: &BTreeMap<usize, BTreeSet<usize>>, path: &mut Vec<usize>, done: &mut BTreeSet<usize>) -> Option<Vec<usize>> {
+/// The new file with the operation that gives a reference its new form.
+fn slot_of(files: &BTreeMap<Slot, Vec<Item>>, history: usize, r: &Reference) -> Option<Slot> {
+    let gives = |op: &LOp| match (op, r) {
+        (LOp::CreateModel { model }, Reference::Model(id)) => logical::name_of(model) == id,
+        (LOp::RenameModel { to, .. } | LOp::MoveModel { to, .. }, Reference::Model(id)) => to == id,
+        (LOp::CreateEnum { r#enum } | LOp::AlterEnum { r#enum }, Reference::Enum(name)) => is_enum(r#enum, name),
+        (LOp::CreateFunction { function } | LOp::AlterFunction { function }, Reference::Function(name)) => logical::name_of(function) == name,
+        _ => false,
+    };
+    let mut of_history = files.range((history, 0)..=(history, usize::MAX)).filter(|(_, list)| !list.is_empty());
+    let first = of_history.clone().next().map(|(slot, _)| *slot);
+    of_history.find(|(_, list)| list.iter().flat_map(|i| logical_ops(&i.op)).any(gives)).map(|(slot, _)| *slot).or(first)
+}
+
+/// A directed cycle among the new files of `edges` (`a -> b`: the file `a` needs the file `b`).
+fn find_cycle(edges: &BTreeMap<Slot, BTreeSet<Slot>>) -> Option<Vec<Slot>> {
+    fn walk(n: Slot, edges: &BTreeMap<Slot, BTreeSet<Slot>>, path: &mut Vec<Slot>, done: &mut BTreeSet<Slot>) -> Option<Vec<Slot>> {
         if let Some(at) = path.iter().position(|p| *p == n) { return Some(path[at..].to_vec()); }
         if done.contains(&n) { return None; }
         path.push(n);
@@ -586,7 +725,7 @@ fn find_cycle(edges: &BTreeMap<usize, BTreeSet<usize>>) -> Option<Vec<usize>> {
 
 /// The files of the next migration for the whole project: the operations of one diff against the replay of every history,
 /// each operation in the history that owns its object, with the dependencies between the new files and the old ones.
-/// A cycle between two new files splits: the foreign key that closes it goes into a second file of its history.
+/// A cycle between two new files splits: the operations that close it, and those that need their result, go into a later file of their history.
 pub fn next_in(layout: &Layout, project: &Project, opts: &MakeOptions) -> Result<Vec<Planned>> {
     if layout.is_single() {
         let (name, file) = files::next(&layout.histories[0].dir, project, opts)?;
@@ -598,91 +737,110 @@ pub fn next_in(layout: &Layout, project: &Project, opts: &MakeOptions) -> Result
     }
     let previous = graph.latest_state();
     let operations = super::generate(project, &previous, opts.online);
-    let owners = Owners { layout, old: &previous, new: &project.state };
+    let renames = operations.iter().flat_map(logical_ops).filter_map(|l| match l {
+        LOp::RenameModel { from, to } | LOp::MoveModel { from, to } => Some((from.clone(), to.clone())),
+        _ => None,
+    }).collect();
+    let owners = Owners { layout, old: &previous, new: &project.state, renames };
     // An enum that this run alters is new for the operations that name it: a column needs the CHECK of the new values.
     let altered: Vec<Value> = operations.iter().flat_map(logical_ops).filter_map(|l| match l {
         LOp::AlterEnum { r#enum } => Some(r#enum.clone()),
         _ => None,
     }).collect();
     let in_old_file = |r: &Reference| owners.exists_before(r) && !matches!(r, Reference::Enum(name) if altered.iter().any(|e| is_enum(e, name)));
-    let mut items: BTreeMap<usize, Vec<Item>> = BTreeMap::new();
-    for op in operations {
+    let mut flags: BTreeMap<String, CheckFlag> = BTreeMap::new();
+    let existing = graph.nodes.iter().flat_map(|n| n.file.operations.iter().map(|op| (Some(n.history), op)));
+    let mut note = |history: Option<usize>, op: &Operation| {
+        for l in logical_ops(op) {
+            if let LOp::CreateEnum { r#enum } | LOp::AlterEnum { r#enum } = l { flags.entry(logical::enum_identity(r#enum)).or_default().note(history, l, r#enum); }
+        }
+    };
+    existing.clone().for_each(|(history, op)| note(history, op));
+    operations.iter().for_each(|op| note(None, op));
+    let names_member = |op: &LOp, name: &str, flag: &CheckFlag| serde_json::to_value(op).is_ok_and(|v| crate::dsl::names_enum(&v, name, &flag.members));
+    // files[(h, 0)]: the operations of history h; a split moves operations to (h, 1) and up
+    let mut files: BTreeMap<Slot, Vec<Item>> = BTreeMap::new();
+    for (at, op) in operations.into_iter().enumerate() {
         let owner = owners.of_operation(&op);
-        let mut item = Item { op, needs_new: BTreeSet::new(), needs_old: BTreeSet::new(), refs: vec![] };
-        for l in logical_ops(&item.op) {
+        let mut needs_old = BTreeSet::new();
+        let mut waits_for = vec![];
+        for l in logical_ops(&op) {
             for r in references(l).into_iter().chain(owners.table_enums(l)) {
                 let to = owners.of_reference(&r);
-                if to == owner { continue; }
-                if in_old_file(&r) { item.needs_old.insert(to); } else { item.needs_new.insert(to); }
-                item.refs.push((to, r));
+                if in_old_file(&r) { needs_old.insert(to); } else { waits_for.push((to, r)); }
+            }
+            // An expression has the form that fits the check flag of its time, so each replay keeps the order of the two.
+            for (name, flag) in flags.iter().filter(|(name, f)| (f.flips_now || !f.flipped.is_empty()) && names_member(l, name, f)) {
+                needs_old.extend(&flag.flipped);
+                if flag.flips_now { waits_for.push((owners.of_reference(&Reference::Enum(name.clone())), Reference::Enum(name.clone()))); }
             }
             if let LOp::AlterEnum { r#enum } = l {
-                item.needs_old.extend(owners.enum_users(r#enum).into_iter().filter(|h| *h != owner));
+                needs_old.extend(owners.enum_users(r#enum));
+                if logical::sets_check(r#enum) {
+                    let name = logical::enum_identity(r#enum);
+                    needs_old.extend(existing.clone().filter(|(_, op)| logical_ops(op).iter().any(|o| names_member(o, &name, &flags[&name]))).filter_map(|(h, _)| h));
+                }
             }
         }
-        items.entry(owner).or_default().push(item);
+        needs_old.remove(&owner);
+        waits_for.retain(|(to, _)| *to != owner);
+        files.entry((owner, 0)).or_default().push(Item { at: (at, 0), op, needs_old, waits_for });
     }
-    // later[h]: the operations that move into a second file of history h
-    let mut later: BTreeMap<usize, Vec<Item>> = BTreeMap::new();
     let mut guard = 0;
     loop {
-        let edges: BTreeMap<usize, BTreeSet<usize>> = items.iter()
-            .map(|(h, list)| (*h, list.iter().flat_map(|i| i.needs_new.iter().copied()).filter(|g| items.contains_key(g)).collect())).collect();
+        let mut edges: BTreeMap<Slot, BTreeSet<Slot>> = files.iter()
+            .map(|(slot, list)| (*slot, list.iter().flat_map(|i| &i.waits_for).filter_map(|(g, r)| slot_of(&files, *g, r)).collect())).collect();
+        for (h, k) in files.keys().filter(|(_, k)| *k > 0) { edges.entry((*h, *k)).or_default().insert((*h, k - 1)); }
         let Some(cycle) = find_cycle(&edges) else { break };
         guard += 1;
         // Move out of the history of the cycle that has a foreign key to split: the last one by name keeps the first file.
-        // Prefer an edge that a split removes: a model that also needs an enum or a function of `g` would move as a whole and keep the edge.
-        let candidates: Vec<(usize, usize)> = (0..cycle.len()).rev().map(|k| (cycle[k], cycle[(k + 1) % cycle.len()])).filter(|(h, g)| edges[h].contains(g)).collect();
-        let breaks = |h: usize, g: usize| items[&h].iter().filter(|i| i.needs_new.contains(&g)).all(|i| match i.op.kind {
-            OpKind::Logical(LOp::CreateModel { .. }) => i.refs.iter().all(|(to, r)| *to != g || matches!(r, Reference::Model(_)) || in_old_file(r)),
-            _ => true,
-        });
-        let (h, g) = candidates.iter().copied().find(|(h, g)| breaks(*h, *g)).or_else(|| candidates.first().copied())
-            .ok_or("the migration dependencies of one run form a cycle")?;
-        let list = items.get_mut(&h).ok_or("a cycle names a history without operations")?;
-        let mut moved = vec![];
-        let mut kept = vec![];
-        let mut moved_models: Vec<String> = vec![];
-        for mut item in std::mem::take(list) {
-            if !item.needs_new.contains(&g) { kept.push(item); continue; }
-            match &mut item.op.kind {
-                OpKind::Logical(LOp::CreateModel { model }) => {
-                    let id = logical::name_of(model).to_owned();
-                    let mut split = vec![];
-                    if let Some(rels) = model.get_mut("relations").and_then(Value::as_array_mut) {
-                        let mut keep = vec![];
-                        for r in std::mem::take(rels) {
-                            let to_g = r.get("foreign_key").and_then(Value::as_bool).unwrap_or(false)
-                                && r.get("target").and_then(Value::as_str).is_some_and(|t| owners.of_model(t) == g && !owners.exists_before(&Reference::Model(t.to_owned())));
-                            if to_g { split.push(r) } else { keep.push(r) }
-                        }
-                        *rels = keep;
-                    }
-                    let mut adds = vec![];
-                    for r in split {
-                        let target = r.get("target").and_then(Value::as_str).unwrap_or("").to_owned();
-                        let add = Operation::logical(LOp::AddField { model: id.clone(), field: None, relation: Some(r) });
-                        adds.push(Item { op: add, needs_new: BTreeSet::from([g]), needs_old: BTreeSet::new(), refs: vec![(g, Reference::Model(target))] });
-                    }
-                    // what the model still names in `g` (an enum, a function) keeps its edge
-                    let rest: Vec<(usize, Reference)> = item.refs.iter().filter(|(to, r)| !(*to == g && matches!(r, Reference::Model(_)))).cloned().collect();
-                    item.needs_new = rest.iter().filter(|(to, r)| !in_old_file(r) && *to != h).map(|(to, _)| *to).collect();
-                    item.refs = rest;
-                    // the model comes before the foreign keys that add to it
-                    if item.needs_new.contains(&g) { moved_models.push(id); moved.push(item); } else { kept.push(item); }
-                    moved.extend(adds);
+        // Prefer an edge that a split removes: a model that also needs an enum or a function of `to` would move as a whole.
+        let mut candidates: Vec<(Slot, Slot)> = (0..cycle.len()).rev().map(|k| (cycle[k], cycle[(k + 1) % cycle.len()])).filter(|(from, to)| from.0 != to.0).collect();
+        let waits_on = |item: &Item, to: Slot| -> Vec<Reference> { item.waits_for.iter().filter(|(g, r)| slot_of(&files, *g, r) == Some(to)).map(|(_, r)| r.clone()).collect() };
+        let splits = |from: Slot, to: Slot| files[&from].iter().all(|i| !matches!(i.op.kind, OpKind::Logical(LOp::CreateModel { .. })) || waits_on(i, to).iter().all(|r| matches!(r, Reference::Model(_))));
+        let split = |(from, to): (Slot, Slot)| -> (Vec<Item>, Vec<Item>) {
+            let mut moved = vec![];
+            let mut kept = vec![];
+            for mut item in files[&from].iter().cloned() {
+                let waits = waits_on(&item, to);
+                if waits.is_empty() { kept.push(item); continue; }
+                let OpKind::Logical(LOp::CreateModel { model }) = &mut item.op.kind else { moved.push(item); continue };
+                if waits.iter().any(|r| !matches!(r, Reference::Model(_))) { moved.push(item); continue; }
+                // the model stays, and its foreign keys to the other file become operations of their own
+                let id = logical::name_of(model).to_owned();
+                let relations = model.get_mut("relations").and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default();
+                let (split, keep): (Vec<Value>, Vec<Value>) = relations.into_iter().partition(|r| relation_targets(Some(&Value::Array(vec![r.clone()]))).any(|t| waits.contains(&t)));
+                model["relations"] = Value::Array(keep);
+                for (n, r) in split.into_iter().enumerate() {
+                    let waits_for = relation_targets(Some(&Value::Array(vec![r.clone()]))).map(|t| (to.0, t)).collect();
+                    moved.push(Item { at: (item.at.0, n + 1), op: Operation::logical(LOp::AddField { model: id.clone(), field: None, relation: Some(r) }), needs_old: BTreeSet::new(), waits_for });
                 }
-                _ => moved.push(item),
+                item.waits_for.retain(|(_, r)| !waits.contains(r));
+                kept.push(item);
             }
-        }
-        // the partitions of a model that moved follow it
-        let (follow, kept): (Vec<Item>, Vec<Item>) = kept.into_iter().partition(|i| matches!(&i.op.kind, OpKind::Logical(LOp::SetExtensionState { key, .. }) if logical::partitions_root(key).is_some_and(|m| moved_models.iter().any(|x| x == m))));
-        moved.extend(follow);
-        *list = kept;
-        if moved.is_empty() || guard > 16 {
-            return Err(format!("the histories {} and {} need each other and the cycle cannot split; give the two apps one `migrations` folder", layout.histories[h].name, layout.histories[g].name));
-        }
-        later.entry(h).or_default().extend(moved);
+            // what needs the result of a moved operation moves with it
+            let mut taken = Moved::default();
+            let mut next = 0;
+            while next < moved.len() {
+                for i in &moved[next..] { logical_ops(&i.op).into_iter().for_each(|l| taken.add(l, &owners)); }
+                next = moved.len();
+                let (follow, stay): (Vec<Item>, Vec<Item>) = kept.into_iter().partition(|i| logical_ops(&i.op).into_iter().any(|l| taken.takes(l, &owners)));
+                moved.extend(follow);
+                kept = stay;
+            }
+            (kept, moved)
+        };
+        candidates.sort_by_key(|(from, to)| !splits(*from, *to));
+        let (first, to) = *candidates.first().ok_or("the migration dependencies of one run form a cycle")?;
+        // a file that moves as a whole keeps the cycle
+        let found = candidates.iter().map(|c| (c.0, split(*c))).find(|(_, (kept, moved))| !kept.is_empty() && !moved.is_empty());
+        let Some((from, (kept, moved))) = found.filter(|_| guard <= 64) else {
+            return Err(format!("the histories {} and {} need each other and the cycle cannot split; give the two apps one `migrations` folder", layout.histories[first.0].name, layout.histories[to.0].name));
+        };
+        files.insert(from, kept);
+        let later = files.entry((from.0, from.1 + 1)).or_default();
+        later.extend(moved);
+        later.sort_by_key(|i| i.at);
     }
     // names and keys
     let template = opts.template;
@@ -693,54 +851,33 @@ pub fn next_in(layout: &Layout, project: &Project, opts: &MakeOptions) -> Result
             None => list.iter().flat_map(|i| logical_ops(&i.op)).next().map_or_else(|| "manual".into(), |l| files::slug(&l.summary())),
         }
     };
-    let mut planned: Vec<(usize, String, Vec<Item>, bool)> = vec![];
-    for (h, list) in items {
-        let existing = files::list(&layout.histories[h].dir)?;
-        let mut key = template.next_key(&existing);
-        if !list.is_empty() {
-            let name = template.render(key, &name_of_first(&list, &existing));
-            planned.push((h, name, list, false));
-            key += 1;
-        }
-        if let Some(second) = later.remove(&h) {
-            let name = template.render(key, &name_of_first(&second, &[MigrationEntry { name: "x".into(), path: PathBuf::new() }]));
-            planned.push((h, name, second, true));
-        }
+    files.retain(|_, list| !list.is_empty());
+    let mut names: BTreeMap<Slot, String> = BTreeMap::new();
+    let mut key = 0;
+    for (slot, list) in &files {
+        let first = names.keys().next_back().is_none_or(|last| last.0 != slot.0);
+        let mut existing = files::list(&layout.histories[slot.0].dir)?;
+        if first { key = template.next_key(&existing); } else { key += 1; }
+        // only the first file of a history can be its initial one
+        if !first { existing.push(MigrationEntry { name: "x".into(), path: PathBuf::new() }); }
+        names.insert(*slot, template.render(key, &name_of_first(list, &existing)));
     }
-    for (h, second) in later {
-        // a history whose every operation moved
-        let existing = files::list(&layout.histories[h].dir)?;
-        let name = template.render(template.next_key(&existing), &name_of_first(&second, &existing));
-        planned.push((h, name, second, true));
-    }
-    // the file of a history that others wait for: its first file, or its only file when every operation moved to the second
-    let mut first_new: BTreeMap<usize, String> = BTreeMap::new();
-    for p in &planned { first_new.entry(p.0).or_insert_with(|| layout.histories[p.0].record(&p.1)); }
-    let project_new = planned.iter().find(|p| layout.histories[p.0].project && !p.3 && p.2.iter().any(|i| logical_ops(&i.op).iter().any(|l| matches!(l, LOp::CreateExtension { .. }))));
+    let record = |slot: &Slot| layout.histories[slot.0].record(&names[slot]);
+    let project_new = files.iter().find(|((h, k), list)| *k == 0 && layout.histories[*h].project && list.iter().flat_map(|i| logical_ops(&i.op)).any(|l| matches!(l, LOp::CreateExtension { .. }))).map(|(slot, _)| *slot);
     // the first file of a folder fixes the history name
-    let fresh: BTreeSet<usize> = planned.iter().map(|p| p.0).filter(|h| !layout.histories[*h].project && files::list(&layout.histories[*h].dir).is_ok_and(|l| l.is_empty())).collect();
+    let fresh: BTreeSet<usize> = files.keys().map(|s| s.0).filter(|h| !layout.histories[*h].project && files::list(&layout.histories[*h].dir).is_ok_and(|l| l.is_empty())).collect();
     let mut named = BTreeSet::new();
     let mut out = vec![];
-    for (h, name, list, _second) in &planned {
-        let mut deps: BTreeSet<String> = BTreeSet::new();
-        for item in list {
-            for g in &item.needs_old {
-                if let Some(i) = graph.latest_of(*g) { deps.insert(graph.nodes[i].record.clone()); }
-            }
-            for g in &item.needs_new {
-                match first_new.get(g) {
-                    Some(r) => { deps.insert(r.clone()); }
-                    None => { if let Some(i) = graph.latest_of(*g) { deps.insert(graph.nodes[i].record.clone()); } }
-                }
-            }
-        }
-        if let Some(p) = project_new {
-            if p.0 != *h { deps.insert(layout.histories[p.0].record(&p.1)); }
-        }
+    for (slot, list) in &files {
+        let h = slot.0;
+        let latest = |g: usize| graph.latest_of(g).map(|i| graph.nodes[i].record.clone());
+        let mut deps: BTreeSet<String> = list.iter().flat_map(|i| &i.needs_old).filter_map(|g| latest(*g)).collect();
+        deps.extend(list.iter().flat_map(|i| &i.waits_for).filter_map(|(g, r)| slot_of(&files, *g, r).map(|s| record(&s)).or_else(|| latest(*g))));
+        if let Some(p) = project_new.filter(|p| p.0 != h) { deps.insert(record(&p)); }
         let mut file = MigrationFile::new(list.iter().map(|i| i.op.clone()).collect());
         file.dependencies = deps.into_iter().collect();
-        if fresh.contains(h) && named.insert(*h) { file.history = Some(layout.histories[*h].name.clone()); }
-        out.push(Planned { history: *h, name: name.clone(), file });
+        if fresh.contains(&h) && named.insert(h) { file.history = Some(layout.histories[h].name.clone()); }
+        out.push(Planned { history: h, name: names[slot].clone(), file });
     }
     out.sort_by_key(|p| (p.history, p.name.clone()));
     Ok(out)
@@ -953,7 +1090,7 @@ mod tests {
             serde_json::json!({"name": "b.MyUser", "table_app": "a", "table": "user"}),
             serde_json::json!({"name": "b.Note", "table": "note"}),
         ], ..State::default() };
-        let owners = Owners { layout: &layout, old: &State::default(), new: &state };
+        let owners = Owners { layout: &layout, old: &State::default(), new: &state, renames: BTreeMap::new() };
         assert_eq!(owners.of_model("b.MyUser"), layout.of_label("a"));
         assert_eq!(owners.of_model("b.Note"), layout.of_label("b"));
         // an app whose only model is an override of a base in another app owns no history of its own
@@ -1010,6 +1147,403 @@ mod tests {
         // the enum file needs the old table, and the new table needs the enum file
         assert_eq!(second.iter().map(|(_, d)| d.clone()).collect::<Vec<_>>(), [vec![first[1].0.clone()], vec![second[0].0.clone()]]);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_flip_of_the_enum_check_flag_and_the_expressions_of_another_app_replay_in_the_order_of_their_files() {
+        use serde_json::json;
+        // a tie goes to `a`, so each app has the enum once
+        for (owner, user) in [("a", "b"), ("b", "a")] {
+            let root = temp();
+            let layout = two(&root);
+            let (phase, job) = (format!("{owner}.Phase"), format!("{user}.Job"));
+            let project = |off: bool, filters: &[&str]| {
+                let filter = |member: &&str| {
+                    let mut expression = json!({"text": format!("phase == {member}")});
+                    if off { expression["members"] = json!({&phase: {*member: member}}); }
+                    json!({"model": job, "field": null, "attribute": "x.filter", "positional": [{"$expression": expression}]})
+                };
+                let mut state = State {
+                    enums: vec![json!({"name": "Phase", "app": owner, "native": false, "values": [{"name": "open", "value": "open"}, {"name": "late", "value": "late"}]})],
+                    models: vec![json!({"name": job, "table": "job", "fields": [{"name": "phase", "column": "phase", "type": "enum", "enum": phase}], "checks": [], "relations": [], "indexes": [], "constraints": [], "triggers": [], "policies": []})],
+                    attributes: filters.iter().map(filter).collect(),
+                    ..State::default()
+                };
+                if off { state.enums[0] = json!({"name": "Phase", "app": owner, "native": false, "values": [], "check": false}); }
+                Project { state, ..Project::of_lowered(&crate::ir::SchemaIr::default()).unwrap() }
+            };
+            let steps: [(bool, &[&str]); 8] = [
+                (false, &["open"]), (true, &["open"]), (true, &["open", "late"]), (false, &["open", "late"]),
+                (false, &["late"]), (true, &["late", "open"]), (true, &[]), (false, &["late"]),
+            ];
+            for (step, (off, filters)) in steps.into_iter().enumerate() {
+                let project = project(off, filters);
+                assert!(!make_in(&layout, &project, &MakeOptions::default()).unwrap().is_empty());
+                let graph = layout.graph().unwrap();
+                let order: Vec<_> = graph.nodes.iter().map(|n| &n.record).collect();
+                assert_eq!(graph.latest_state(), project.state, "{owner}, step {step}: {order:?}");
+                assert_eq!(make_in(&layout, &project, &MakeOptions::default()).unwrap().len(), 0, "{owner}, step {step}");
+            }
+        }
+    }
+
+    fn an_enum(app: &str, name: &str, members: &[&str]) -> Value {
+        let values: Vec<Value> = members.iter().map(|m| serde_json::json!({"name": m, "value": m})).collect();
+        serde_json::json!({"name": name, "app": app, "db_name": name.to_lowercase(), "storage": "text", "values": values})
+    }
+
+    fn unchecked_enum(app: &str, name: &str) -> Value {
+        serde_json::json!({"name": name, "app": app, "db_name": name.to_lowercase(), "storage": "text", "values": [], "check": false})
+    }
+
+    fn a_field(name: &str, of: Option<&str>) -> Value {
+        match of {
+            Some(e) => serde_json::json!({"name": name, "column": format!("{name}_c"), "type": "text", "enum": e}),
+            None => serde_json::json!({"name": name, "column": format!("{name}_c"), "type": "int"}),
+        }
+    }
+
+    fn a_model(name: &str, fields: &[Value]) -> Value {
+        let table = name.replace('.', "_").to_lowercase();
+        serde_json::json!({"name": name, "table": table, "fields": fields, "relations": [], "indexes": [], "constraints": [], "triggers": [], "policies": []})
+    }
+
+    fn a_relation(name: &str, target: &str) -> Value {
+        serde_json::json!({"name": name, "kind": "one", "foreign_key": true, "from": "id", "to": "id", "target": target})
+    }
+
+    /// Moves the histories to the state and gives the new files by record; the files replay to the state and a second run writes nothing.
+    fn step(layout: &Layout, enums: Vec<Value>, models: Vec<Value>) -> BTreeMap<String, MigrationFile> {
+        step_to(layout, State { enums, models, ..State::default() })
+    }
+
+    fn step_to(layout: &Layout, mut state: State) -> BTreeMap<String, MigrationFile> {
+        for list in [&mut state.enums, &mut state.models] { list.sort_by_key(|v| logical::name_of(v).to_owned()); }
+        let mut project = Project { state, ..Project::of_lowered(&crate::ir::SchemaIr::default()).unwrap() };
+        project.hints.models.insert("a.Renamed".into(), "a.Other".into());
+        let made = make_in(layout, &project, &MakeOptions::default()).unwrap();
+        let graph = layout.graph().unwrap();
+        // a split changes the order of the items, which no diff reads
+        let sorted = |mut state: State| {
+            for m in &mut state.models { for list in ["indexes", "constraints"] { m[list].as_array_mut().unwrap().sort_by_key(Value::to_string); } }
+            state
+        };
+        assert_eq!(sorted(graph.latest_state()), sorted(project.state.clone()));
+        // a file sees only the files that it depends on, so each one finds what its operations name
+        for (at, node) in graph.nodes.iter().enumerate() {
+            let before = graph.state_before(at);
+            let created: BTreeSet<&str> = node.file.operations.iter().flat_map(logical_ops).filter_map(|l| match l { LOp::CreateModel { model } => Some(logical::name_of(model)), LOp::RenameModel { to, .. } => Some(to), _ => None }).collect();
+            for model in node.file.operations.iter().flat_map(logical_ops).filter(|l| !matches!(l, LOp::CreateModel { .. })).filter_map(LOp::model) {
+                assert!(created.contains(model) || before.models.iter().any(|m| logical::name_of(m) == model), "{} has no {model}", node.record);
+            }
+        }
+        assert_eq!(make_in(layout, &project, &MakeOptions::default()).unwrap().len(), 0);
+        made.into_iter().map(|(h, entry, file)| (layout.histories[h].record(&entry.name), file)).collect()
+    }
+
+    fn kinds(file: &MigrationFile) -> Vec<String> {
+        file.operations.iter().flat_map(logical_ops).map(|l| serde_json::to_value(l).unwrap().as_object().unwrap().keys().next().unwrap().clone()).collect()
+    }
+
+    fn needs(file: &MigrationFile, app: &str) -> bool {
+        file.dependencies.iter().any(|d| d.starts_with(&format!("{app}/")))
+    }
+
+    #[test]
+    fn the_operations_that_need_a_moved_field_move_with_it() {
+        use serde_json::json;
+        let layout = two(&temp());
+        let (qty, id) = (a_field("qty", None), a_field("id", None));
+        step(&layout, vec![], vec![a_model("a.Job", &[id.clone(), qty.clone()]), a_model("b.Job", &[id.clone(), qty.clone()])]);
+        let job = |app: &str, of: &str| {
+            let mut job = a_model(&format!("{app}.Job"), &[id.clone(), qty.clone(), a_field("kind", Some(of))]);
+            job["indexes"] = json!([{"columns": [{"field": "id"}, {"field": "qty"}]}, {"columns": [{"field": "id"}, {"field": "kind"}]}]);
+            job["constraints"] = json!([{"kind": "check", "name": "other", "expr": "qty_c > 0"}, {"kind": "check", "name": "raw", "expr": "kind_c <> 'x'"}]);
+            job
+        };
+        let made = step(&layout, vec![an_enum("a", "Ea", &["open"]), an_enum("b", "Eb", &["open"])], vec![job("a", "b.Eb"), job("b", "a.Ea")]);
+        assert_eq!(made.len(), 3);
+        let later = made.iter().find(|(name, _)| name.contains("/0003")).unwrap().1;
+        assert_eq!(kinds(later), ["add_field", "add_index", "add_index", "add_constraint", "add_constraint"]);
+        assert!(serde_json::to_string(&later.operations).unwrap().contains("kind_c <> 'x'"));
+    }
+
+    /// Two apps in a cycle that moves a new relation of `a.Job` to a second file of `a`; gives the kinds of the two files of `a`.
+    fn split_of_a(before: (Vec<Value>, Vec<Value>), after: (Vec<Value>, Vec<Value>)) -> [Vec<String>; 2] {
+        split_of(before, vec![], after)
+    }
+
+    /// The run also removes `functions`.
+    fn split_of(before: (Vec<Value>, Vec<Value>), functions: Vec<Value>, after: (Vec<Value>, Vec<Value>)) -> [Vec<String>; 2] {
+        let layout = two(&temp());
+        let id = a_field("id", None);
+        step_to(&layout, State { enums: before.0, models: before.1, functions, ..State::default() });
+        let (mut enums, mut models) = after;
+        enums.push(an_enum("a", "Ea", &["open"]));
+        models.push(a_model("b.New", &[id, a_field("kind", Some("a.Ea"))]));
+        let made = step(&layout, enums, models);
+        let of_a: Vec<_> = made.iter().filter(|(name, _)| name.starts_with("a/")).map(|(_, f)| kinds(f)).collect();
+        of_a.try_into().unwrap_or_else(|all| panic!("{all:?}"))
+    }
+
+    /// `model` with the relation that closes the cycle.
+    fn with_new(mut model: Value) -> Value {
+        model["relations"].as_array_mut().unwrap().push(a_relation("new", "b.New"));
+        model
+    }
+
+    fn with_relation(mut model: Value, target: &str) -> Value {
+        model["relations"] = serde_json::json!([a_relation("to", target)]);
+        model
+    }
+
+    fn at_table(mut model: Value, table: &str) -> Value {
+        model["table"] = table.into();
+        model["mapped"] = true.into();
+        model
+    }
+
+    #[test]
+    fn a_removal_stays_in_the_first_file_if_no_moved_operation_needs_it() {
+        let id = a_field("id", None);
+        let job = a_model("a.Job", std::slice::from_ref(&id));
+        let other = a_model("a.Other", &[id.clone(), a_field("old", None)]);
+        let [first, later] = split_of_a(
+            (vec![an_enum("a", "Unused", &["x"])], vec![job.clone(), other, a_model("a.Gone", std::slice::from_ref(&id))]),
+            (vec![], vec![with_new(job), a_model("a.Other", &[id])]),
+        );
+        assert_eq!(first, ["create_enum", "delete_enum", "remove_field", "delete_model"]);
+        assert_eq!(later, ["add_field"]);
+    }
+
+    #[test]
+    fn a_removed_field_and_the_field_that_takes_its_column_stay_in_one_file() {
+        let id = a_field("id", None);
+        let mut neu = a_field("neu", None);
+        neu["column"] = "old_c".into();
+        let [first, later] = split_of_a(
+            (vec![], vec![a_model("a.Job", &[id.clone(), a_field("old", None)])]),
+            (vec![], vec![with_new(a_model("a.Job", &[id, neu]))]),
+        );
+        assert_eq!(first, ["create_enum"]);
+        assert_eq!(later, ["add_field", "add_field", "remove_field"]);
+    }
+
+    #[test]
+    fn a_removed_object_that_a_moved_operation_uses_moves_with_it() {
+        use serde_json::json;
+        let id = a_field("id", None);
+        let plain = a_model("a.Job", std::slice::from_ref(&id));
+        let kind = a_model("a.Job", &[id.clone(), a_field("kind", Some("a.Unused"))]);
+        let mut related = plain.clone();
+        related["relations"] = json!([a_relation("gone", "a.Gone")]);
+        let mut to_code = a_relation("part", "a.Part");
+        to_code["to"] = "code".into();
+        let mut coded = plain.clone();
+        coded["relations"] = json!([to_code]);
+        let mut triggered = plain.clone();
+        triggered["triggers"] = json!([{"name": "t", "function": "f"}]);
+        let gone = a_model("a.Gone", std::slice::from_ref(&id));
+        let part = |fields: &[Value]| a_model("a.Part", fields);
+        let mut unique = part(&[id.clone(), a_field("code", None)]);
+        unique["constraints"] = json!([{"kind": "unique", "name": "part_code", "columns": ["code"]}]);
+        let function = json!({"name": "f", "body": "RETURN NEW;"});
+        let [other, renamed] = ["a.Other", "a.Renamed"].map(|name| move |mut m: Value| { m["name"] = name.into(); m["table"] = "a_other".into(); m });
+        let mut to_renamed = plain.clone();
+        to_renamed["relations"] = json!([a_relation("part", "a.Other")]);
+        to_renamed["relations"][0]["to"] = "code".into();
+        let mut pair = plain.clone();
+        pair["relations"] = json!([a_relation("part", "a.Part")]);
+        pair["relations"][0]["to"] = json!(["id", "code"]);
+        type Row = (&'static str, Vec<Value>, Vec<Value>, Vec<Value>, Vec<Value>);
+        let rows: [Row; 7] = [
+            ("delete_enum", vec![an_enum("a", "Unused", &["x"])], vec![], vec![kind], vec![]),
+            ("delete_function", vec![], vec![function], vec![triggered], vec![]),
+            ("delete_model", vec![], vec![], vec![related, gone], vec![]),
+            ("remove_field", vec![], vec![], vec![coded.clone(), part(&[id.clone(), a_field("code", None)])], vec![part(std::slice::from_ref(&id))]),
+            ("remove_constraint", vec![], vec![], vec![coded, unique], vec![part(&[id.clone(), a_field("code", None)])]),
+            ("remove_field", vec![], vec![], vec![pair, part(&[id.clone(), a_field("code", None)])], vec![part(std::slice::from_ref(&id))]),
+            ("remove_field", vec![], vec![], vec![to_renamed, other(part(&[id.clone(), a_field("code", None)]))], vec![renamed(part(std::slice::from_ref(&id)))]),
+        ];
+        for (kind, enums, functions, models, rest) in rows {
+            let [first, later] = split_of((enums, models), functions, (vec![], [vec![with_new(plain.clone())], rest].concat()));
+            assert!(first.iter().all(|k| k == "create_enum" || k == "rename_model"), "{kind}: {first:?}");
+            assert!(later.iter().any(|k| k == kind), "{kind}: {later:?}");
+        }
+        // the moved operations are on a renamed model
+        let kind = other(a_model("a.Other", &[id.clone(), a_field("kind", Some("a.Unused"))]));
+        let [first, later] = split_of_a((vec![an_enum("a", "Unused", &["x"])], vec![kind]), (vec![], vec![with_new(renamed(plain))]));
+        assert_eq!(first, ["rename_model", "create_enum"]);
+        assert_eq!(later, ["add_field", "delete_enum", "remove_field"]);
+    }
+
+    #[test]
+    fn a_split_new_model_stays_with_the_new_models_that_point_to_it() {
+        use serde_json::json;
+        let id = a_field("id", None);
+        let model = |name: &str, targets: &[&str]| {
+            let mut m = a_model(name, std::slice::from_ref(&id));
+            m["relations"] = json!(targets.iter().enumerate().map(|(n, t)| a_relation(&format!("to{n}"), t)).collect::<Vec<_>>());
+            m
+        };
+        let layout = two(&temp());
+        // each model points to the other app and to itself, and a third model of each app points to it
+        let made = step(&layout, vec![], vec![
+            model("a.A", &["b.B", "a.A"]), model("a.A2", &["a.A"]),
+            model("b.B", &["b.B", "a.A"]), model("b.B2", &["b.B"]),
+        ]);
+        let made: Vec<_> = made.values().map(kinds).collect();
+        assert_eq!(made, [vec!["create_model", "create_model"], vec!["create_model", "create_model"], vec!["add_field"]]);
+    }
+
+    #[test]
+    fn a_new_foreign_key_follows_the_moved_changes_of_its_target() {
+        use serde_json::json;
+        let id = a_field("id", None);
+        let kind = |name: &str| a_model(name, &[id.clone(), a_field("kind", Some("a.Ea"))]);
+        let mut coded = kind("b.Job");
+        coded["fields"].as_array_mut().unwrap().push(a_field("code", None));
+        coded["constraints"] = json!([{"kind": "unique", "name": "job_code", "columns": ["code"]}]);
+        let layout = two(&temp());
+        step(&layout, vec![an_enum("a", "Ea", &["open"])], vec![kind("b.Job")]);
+        let mut new = with_relation(a_model("b.New", std::slice::from_ref(&id)), "b.Job");
+        new["relations"][0]["to"] = "code".into();
+        let needs_new = with_relation(a_model("a.Needs", std::slice::from_ref(&id)), "b.New");
+        // `b.Job` waits for the enum, `b.New` for `b.Job` and `a.Needs` for `b.New`, so the file of `b` cannot split
+        let made = step(&layout, vec![an_enum("a", "Ea", &["open", "done"])], vec![coded, new, needs_new]);
+        let of = |app: &str| made.iter().filter(|(name, _)| name.starts_with(app)).map(|(_, f)| kinds(f)).collect::<Vec<_>>();
+        assert_eq!(of("a/"), [vec!["alter_enum", "create_model"], vec!["add_field"]]);
+        assert_eq!(of("b/"), [["add_field", "add_constraint", "create_model"]]);
+    }
+
+    #[test]
+    fn a_removed_extension_waits_for_the_last_file_of_the_project() {
+        use serde_json::json;
+        let layout = two(&temp());
+        let id = a_field("id", None);
+        let job = a_model("Job", &[id.clone(), a_field("x", None)]);
+        step_to(&layout, State { models: vec![job], extensions: vec![json!({"name": "citext"})], ..State::default() });
+        let models = vec![with_new(a_model("Job", std::slice::from_ref(&id))), a_model("b.New", &[id, a_field("kind", Some("Ep"))])];
+        let mut kind = an_enum("", "Ep", &["open"]);
+        kind.as_object_mut().unwrap().remove("app");
+        let made = step(&layout, vec![kind], models);
+        let of_project: Vec<_> = made.iter().filter(|(name, _)| !name.contains("b/")).map(|(_, f)| kinds(f)).collect();
+        assert_eq!(of_project, [vec!["create_enum"], vec!["add_field", "drop_extension", "remove_field"]]);
+    }
+
+    #[test]
+    fn a_new_or_renamed_model_that_another_app_needs_stays_in_the_first_file() {
+        let id = a_field("id", None);
+        for name in ["a.Fresh", "a.Renamed"] {
+            let layout = two(&temp());
+            step(&layout, vec![], vec![a_model("a.Other", std::slice::from_ref(&id))]);
+            let mut new = a_model("b.New", std::slice::from_ref(&id));
+            new["relations"] = serde_json::json!([a_relation("back", name)]);
+            let mut model = with_new(a_model(name, std::slice::from_ref(&id)));
+            model["table"] = "a_other".into();
+            let made = step(&layout, vec![], vec![model, new]);
+            assert_eq!(made.values().map(kinds).filter(|k| k == &["add_field"]).count(), 1, "{name}");
+            assert_eq!(made.len(), 3, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_partitions_of_a_moved_model_move_with_it() {
+        use serde_json::json;
+        let layout = two(&temp());
+        let id = a_field("id", None);
+        let mut job = a_model("a.Job", std::slice::from_ref(&id));
+        job["indexes"] = json!([{"name": "ix", "columns": [{"field": "id"}]}]);
+        step(&layout, vec![], vec![job]);
+        let mut fresh = a_model("a.Fresh", std::slice::from_ref(&id));
+        fresh["indexes"] = json!([{"name": "ix", "columns": [{"field": "id"}]}]);
+        let models = vec![with_new(a_model("a.Job", std::slice::from_ref(&id))), fresh, a_model("b.New", &[id, a_field("kind", Some("a.Ea"))])];
+        let residue = BTreeMap::from([(logical::partitions_key("a.Fresh"), json!([{"of": "a.Fresh", "objects": {"name": "a.Part"}}]))]);
+        let made = step_to(&layout, State { enums: vec![an_enum("a", "Ea", &["open"])], models, residue, ..State::default() });
+        let of_a: Vec<_> = made.iter().filter(|(name, _)| name.starts_with("a/")).map(|(_, f)| kinds(f)).collect();
+        assert_eq!(of_a[0], ["create_enum"]);
+        assert!(of_a[1].iter().any(|k| k == "set_extension_state"), "{of_a:?}");
+    }
+
+    #[test]
+    fn the_operations_that_free_and_take_a_name_stay_in_one_file() {
+        use serde_json::json;
+        let model = |name: &str| a_model(name, &[a_field("id", None)]);
+        let indexed = |mut m: Value, name: &str| { m["indexes"] = json!([{"name": name, "columns": [{"field": "id"}]}]); m };
+        let unique = |mut m: Value, name: &str| { m["constraints"] = json!([{"kind": "unique", "name": name, "columns": ["id"]}]); m };
+        let to = |mut m: Value, target: &str| { m["relations"] = json!([a_relation("to", target)]); m };
+        let related = |m: Value| to(m, "a.Gone");
+        let an_enum_at = |name: &str, db_name: &str| { let mut e = an_enum("a", name, &["x"]); e["db_name"] = db_name.into(); e };
+        let (job, other, gone) = (model("a.Job"), model("a.Other"), model("a.Gone"));
+        let of_unused = a_model("a.Job", &[a_field("id", None), a_field("kind", Some("a.Unused"))]);
+        let of_taker = a_model("a.Fresh", &[a_field("id", None), a_field("kind", Some("a.Taker"))]);
+        // `a.Job` changes in the second file and frees the name; the operation that takes it is on another object
+        type State = (Vec<Value>, Vec<Value>);
+        let rows: [(&str, State, State, &[&str]); 14] = [
+            ("table of a new model", (vec![], vec![related(job.clone()), gone.clone()]), (vec![], vec![at_table(model("a.Fresh"), "a_gone")]), &["create_model"]),
+            ("table of an old model", (vec![], vec![related(job.clone()), gone.clone(), other.clone()]), (vec![], vec![at_table(other.clone(), "a_gone")]), &["alter_model"]),
+            ("table of a renamed model", (vec![], vec![related(job.clone()), gone.clone(), other.clone()]), (vec![], vec![at_table(indexed(model("a.Renamed"), "ix"), "a_gone")]), &["rename_model", "add_index"]),
+            ("index", (vec![], vec![indexed(job.clone(), "ix"), other.clone()]), (vec![], vec![indexed(other.clone(), "ix")]), &["add_index"]),
+            ("renamed index", (vec![], vec![indexed(job.clone(), "ix"), indexed(other.clone(), "iy")]), (vec![], vec![indexed(other.clone(), "ix")]), &["rename_index"]),
+            ("index of a deleted model", (vec![], vec![related(job.clone()), indexed(gone.clone(), "ix"), other.clone()]), (vec![], vec![indexed(other, "ix")]), &["add_index"]),
+            ("index of a new model", (vec![], vec![indexed(job.clone(), "ix")]), (vec![], vec![indexed(model("a.Fresh"), "ix")]), &["create_model"]),
+            ("constraint", (vec![], vec![unique(job.clone(), "uq"), model("a.Other")]), (vec![], vec![unique(model("a.Other"), "uq")]), &["add_constraint"]),
+            ("renamed constraint", (vec![], vec![unique(job.clone(), "uq"), unique(model("a.Other"), "ur")]), (vec![], vec![unique(model("a.Other"), "uq")]), &["rename_constraint"]),
+            ("constraint of a new model", (vec![], vec![unique(job.clone(), "uq")]), (vec![], vec![unique(model("a.Fresh"), "uq")]), &["create_model"]),
+            ("relation to the new model", (vec![], vec![related(job.clone()), gone.clone(), model("a.User")]), (vec![], vec![at_table(model("a.Fresh"), "a_gone"), to(model("a.User"), "a.Fresh")]), &["create_model"]),
+            ("relation to the renamed model", (vec![], vec![related(job.clone()), gone.clone(), model("a.Other"), model("a.User")]), (vec![], vec![at_table(model("a.Renamed"), "a_gone"), to(model("a.User"), "a.Renamed")]), &["rename_model"]),
+            ("new enum", (vec![an_enum("a", "Unused", &["x"])], vec![of_unused.clone()]), (vec![an_enum_at("Taker", "unused")], vec![of_taker]), &["create_enum", "create_model"]),
+            ("old enum", (vec![an_enum("a", "Unused", &["x"]), an_enum("a", "Taker", &["x"])], vec![of_unused]), (vec![an_enum_at("Taker", "unused")], vec![]), &["alter_enum"]),
+        ];
+        for (name, before, (enums, models), takers) in rows {
+            let [first, later] = split_of_a(before, (enums, [vec![with_new(job.clone())], models].concat()));
+            assert_eq!(first, ["create_enum"], "{name}");
+            assert!(takers.iter().all(|k| later.iter().any(|l| l == k)), "{name}: {later:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_waits_for_the_check_flag_of_an_enum_only_if_an_expression_names_a_member() {
+        use serde_json::json;
+        for (text, waits) in [("qty > 0", false), ("kind == open", true)] {
+            let layout = two(&temp());
+            let fields = [a_field("id", None), a_field("qty", None)];
+            step(&layout, vec![an_enum("a", "Ea", &["open", "late"])], vec![a_model("b.Job", &fields)]);
+            let mut job = a_model("b.Job", &fields);
+            let mut expression = json!({"text": text});
+            if waits { expression["members"] = json!({"a.Ea": {"open": "open"}}); }
+            job["indexes"] = json!([{"columns": [{"field": "qty"}], "where": {"$expression": expression}}]);
+            let made = step(&layout, vec![unchecked_enum("a", "Ea")], vec![job]);
+            assert_eq!(made.iter().filter(|(name, _)| name.starts_with("b/")).map(|(_, f)| needs(f, "a")).collect::<Vec<_>>(), [waits], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_changed_enum_waits_for_each_table_with_a_column_of_it_and_a_later_change_of_the_table_waits_for_the_enum() {
+        let layout = two(&temp());
+        let fields = [a_field("id", None), a_field("kind", Some("a.Ea"))];
+        step(&layout, vec![an_enum("a", "Ea", &["open"])], vec![a_model("b.Job", &fields)]);
+        let made = step(&layout, vec![an_enum("a", "Ea", &["open", "late"])], vec![a_model("b.Job", &fields)]);
+        assert_eq!(made.len(), 1);
+        assert!(made.values().all(|f| needs(f, "b")));
+        // a rebuild of the table writes its `CHECK` again
+        let more = [fields[0].clone(), fields[1].clone(), a_field("qty", None)];
+        let made = step(&layout, vec![an_enum("a", "Ea", &["open", "late"])], vec![a_model("b.Job", &more)]);
+        assert!(made.values().all(|f| f.dependencies.iter().any(|d| d.starts_with("a/0002"))));
+    }
+
+    #[test]
+    fn a_file_waits_for_the_later_file_that_creates_its_object() {
+        let root = temp();
+        let mut layout = two(&root);
+        layout.histories.push(History { name: "c".into(), dir: root.join("c"), labels: vec!["c".into()], shipped: false, project: false });
+        let job = |app: &str, of: &str| a_model(&format!("{app}.Job"), &[a_field("id", None), a_field("kind", Some(of))]);
+        let mut user = a_model("c.User", &[a_field("id", None)]);
+        user["relations"] = serde_json::json!([a_relation("ja", "a.Job"), a_relation("jb", "b.Job")]);
+        let made = step(&layout, vec![an_enum("a", "Ea", &["open"]), an_enum("b", "Eb", &["open"])], vec![job("a", "b.Eb"), job("b", "a.Ea"), user]);
+        let later = made.keys().find(|name| name.contains("/0002")).unwrap();
+        let of_c = made.iter().find(|(name, _)| name.starts_with("c/")).unwrap().1;
+        assert!(of_c.dependencies.contains(later), "{:?}", of_c.dependencies);
     }
 
     #[test]

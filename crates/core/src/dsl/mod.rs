@@ -29,7 +29,7 @@ pub mod native;
 pub(crate) mod expr_arg;
 mod lower;
 pub(crate) use expr_arg::KEY as EXPRESSION_KEY;
-pub(crate) use lower::{is_native_slot, native_slot, Hiding};
+pub(crate) use lower::{carry_members, is_native_slot, names_enum, native_slot, Hiding};
 mod render;
 use schema_syntax as syntax;
 

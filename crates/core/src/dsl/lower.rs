@@ -318,6 +318,64 @@ pub(crate) fn native_slot(text: &str) -> Option<serde_json::Value> {
     text.strip_prefix(PORTABLE).and_then(|json| serde_json::from_str(json).ok())
 }
 
+/// Whether a source expression names `member` as a bare name.
+fn names_bare(source: &serde_json::Value, member: &str) -> bool {
+    use serde_json::Value as Json;
+    match source {
+        Json::Object(o) => match (o.get("names").and_then(Json::as_array), o.get("text").and_then(Json::as_str)) {
+            (Some(path), _) => matches!(path.as_slice(), [one] if one == member),
+            (_, Some(text)) => text.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == member),
+            _ => o.values().any(|v| names_bare(v, member)),
+        },
+        Json::Array(list) => list.iter().any(|v| names_bare(v, member)),
+        _ => false,
+    }
+}
+
+/// Whether an expression in a state value or an operation payload names one of `members` of an enum, or carries the stored values of that enum.
+pub(crate) fn names_enum(value: &serde_json::Value, enum_name: &str, members: &std::collections::BTreeSet<String>) -> bool {
+    use serde_json::Value as Json;
+    let named = |expression: &Json| expression.get("members").is_some_and(|m| m.get(enum_name).is_some()) || members.iter().any(|m| names_bare(expression, m));
+    match value {
+        Json::String(text) => native_slot(text).is_some_and(|e| named(&e)),
+        Json::Array(list) => list.iter().any(|v| names_enum(v, enum_name, members)),
+        Json::Object(o) => match o.get(super::EXPRESSION_KEY) {
+            Some(expression) => named(expression),
+            None => o.values().any(|v| names_enum(v, enum_name, members)),
+        },
+        _ => false,
+    }
+}
+
+/// Records in each expression of `state` the stored values of the members of `enum_name` that it names; an empty `stored` removes them.
+/// It matches bare names, so a field with the name of a member also gets an entry, which no lowering reads.
+pub(crate) fn carry_members(state: &mut serde_json::Value, enum_name: &str, stored: &BTreeMap<String, serde_json::Value>) {
+    use serde_json::Value as Json;
+    let update = |members: &mut super::expr::Members, source: &Json| {
+        let named: BTreeMap<_, _> = stored.iter().filter(|(member, _)| names_bare(source, member)).map(|(m, v)| (m.clone(), v.clone())).collect();
+        if named.is_empty() { members.remove(enum_name); } else { members.insert(enum_name.to_owned(), named); }
+    };
+    match state {
+        Json::String(text) => {
+            let Some(source) = native_slot(text) else { return };
+            let Ok(mut e) = serde_json::from_value::<PendingExpr>(source.clone()) else { return };
+            update(&mut e.members, &source["value"]);
+            *text = format!("{PORTABLE}{}", serde_json::to_string(&e).expect("an expression serializes"));
+        }
+        Json::Array(list) => list.iter_mut().for_each(|v| carry_members(v, enum_name, stored)),
+        Json::Object(o) => match o.get_mut(super::EXPRESSION_KEY) {
+            Some(marker) => {
+                let mut members = marker.get("members").and_then(|m| serde_json::from_value(m.clone()).ok()).unwrap_or_default();
+                update(&mut members, marker);
+                let Some(marker) = marker.as_object_mut() else { return };
+                if members.is_empty() { marker.remove("members"); } else { marker.insert("members".into(), serde_json::json!(members)); }
+            }
+            None => o.values_mut().for_each(|v| carry_members(v, enum_name, stored)),
+        },
+        _ => {}
+    }
+}
+
 impl Pendings {
     /// The text that stands in the IR for the expression until `resolve_pending` replaces it.
     fn defer(&self, model: &str, context: Context, pos: Pos, value: &Value) -> String {
