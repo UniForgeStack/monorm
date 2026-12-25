@@ -11,6 +11,8 @@ fn generated_consumer_contracts() {
         include_str!(concat!(env!("OUT_DIR"), "/models.rs")),
     )
     .unwrap();
+    // Without the lock of the repo, `--offline` fails when the cached version of a dependency is yanked.
+    std::fs::copy(root.join("../../Cargo.lock"), dir.join("Cargo.lock")).unwrap();
     let prefix="#![allow(dead_code,unused_variables,unused_mut)]\nmod models;\nuse models::{User,Post,Database};\nuse monorm_client::{Loaded,Unloaded,Instance};\n";
     let cases=[
         ("reverse to one projection is nullable","async fn check(db:&Database) {let _:Vec<Option<String>>=models::ProjectionPerson::objects.select(models::ProjectionPerson::account_path().code()).require().using(db).scalars().await.unwrap();}",""),

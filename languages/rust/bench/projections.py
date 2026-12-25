@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import time
@@ -54,6 +55,8 @@ edition="2021"
 [dependencies]
 monorm-client={{path={json.dumps(str(ROOT / "languages/rust"))}}}
 """)
+        # Without the lock of the repo, `--offline` fails when the cached version of a dependency is yanked.
+        shutil.copy(ROOT / "Cargo.lock", project / "Cargo.lock")
         (project / "src/models.rs").write_text(generated.read_text())
         prefix = """#![allow(dead_code)]
 mod models;

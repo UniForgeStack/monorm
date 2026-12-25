@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import time
@@ -36,6 +37,8 @@ edition="2021"
 monorm-client={{path={json.dumps(str(ROOT / "languages/rust"))}}}
 tokio={{version="1",features=["rt-multi-thread","macros"]}}
 """)
+        # Without the lock of the repo, `--offline` fails when the cached version of a dependency is yanked.
+        shutil.copy(ROOT / "Cargo.lock", project / "Cargo.lock")
         (project / "src/main.rs").write_text("fn main() {}\n")
         run("cargo", "check", "--offline", "-q", cwd=project)
         run("cargo", "build", "--release", "--offline", "-q", cwd=project)
