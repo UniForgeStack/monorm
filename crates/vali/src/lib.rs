@@ -4,6 +4,7 @@
 //! [`json::write`] gives the JSON text of a typed value, which the strict mode reads to an equal value.
 //! It cuts a time to microseconds, writes a `Uuid` in lower case, and takes a `Json` that holds `null` as `null`.
 //! [`json::schema`] gives the JSON Schema of a type, and a list of the rules that the schema cannot say.
+//! [`settings`] reads the settings file, [`codegen`] writes the source code of a language, and [`cli`] is the commands of its package.
 //! A `Schema` is the compiled form: build it once, then share it between threads.
 //!
 //! In strict mode no text becomes a number, and no number becomes text. The input for each scalar in strict mode:
@@ -96,12 +97,15 @@
 //! An expression has at most 500 nested levels; the chain `a | b | c` has one level for each operator.
 
 mod check;
+pub mod cli;
+pub mod codegen;
 mod expr;
 mod issue;
 pub mod json;
 mod resolve;
 mod rules;
 mod scalar;
+pub mod settings;
 mod spread;
 mod tree;
 
@@ -162,6 +166,19 @@ pub enum Mode {
     #[default]
     Strict,
     Lax,
+}
+
+impl Mode {
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Mode::Strict, Mode::Lax].into_iter().find(|mode| mode.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Strict => "strict",
+            Mode::Lax => "lax",
+        }
+    }
 }
 
 /// What a type does with a key that is not one of its fields.

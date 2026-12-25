@@ -13,3 +13,4 @@ regex = "1"
 regex-syntax = "0.8"
 schema-syntax = { path = "../syntax" }
 serde_json = "1"
+toml = "0.8"

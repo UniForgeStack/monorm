@@ -2571,6 +2571,7 @@ dependencies = [
  "regex-syntax",
  "schema-syntax",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

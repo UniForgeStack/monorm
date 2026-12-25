@@ -1,0 +1,53 @@
+use super::*;
+use crate::parse;
+
+const SHOP: &str = include_str!("shop.vali.prisma");
+
+fn module(text: &str) -> String {
+    generate(&parse(text).unwrap(), text, Mode::Strict).unwrap()
+}
+
+fn refused(text: &str) -> String {
+    let e = generate(&parse(text).unwrap(), text, Mode::Strict).unwrap_err();
+    format!("{}:{} {}", e.pos.line, e.pos.col, e.msg)
+}
+
+#[test]
+fn the_module_of_a_schema_with_each_kind_of_type() {
+    assert_eq!(module(SHOP), include_str!("shop.py"));
+}
+
+#[test]
+fn the_mode_of_the_settings_is_in_the_module() {
+    let text = "type A {\n}\n";
+    assert!(generate(&parse(text).unwrap(), text, Mode::Lax).unwrap().contains("    mode=\"lax\",\n"));
+}
+
+#[test]
+fn a_string_of_python_gives_the_text_back() {
+    assert_eq!(string("a\"b\\c\nd\re\u{2028}é"), r#""a\"b\\c\nd\u000de\u2028é""#);
+    assert_eq!(block("a\"\"\"b\"c\\\n\r\n\"\""), "\"\"\"\\\na\\\"\\\"\\\"b\"c\\\\\n\\u000d\n\\\"\\\"\"\"\"");
+}
+
+#[test]
+fn a_name_that_breaks_the_module_is_an_error() {
+    for (text, message) in [
+        ("type A {\n  from Int\n}", "2:3 A.from: the name `from` is a keyword of Python; give the field another name and add `@alias(\"from\")`"),
+        ("type A {\n  self Int @alias(\"me\")\n}", "2:3 A.self: the name `self` is the first argument of each method in Python; give the field another name and add `@alias(\"me\")`"),
+        ("type A {\n  dump Int\n}", "2:3 A.dump: the name `dump` is a method of the generated class; give the field another name and add `@alias(\"dump\")`"),
+        ("type A {\n  __x Int\n}", "2:3 A.__x: the name `__x` starts with two underscores, which Python keeps for itself; give the field another name and add `@alias(\"__x\")`"),
+        ("type A {\n  größe Int\n}", "2:3 A.größe: the name `größe` has a letter that is not ASCII; give the field another name and add `@alias(\"größe\")`"),
+        ("type A {\n  B B\n}\ntype B {\n}", "2:3 A.B: the name `B` is also the name of a type; give the field another name and add `@alias(\"B\")`"),
+        ("type A {\n  _uuid Int\n}", "2:3 A._uuid: the name `_uuid` is used by the generated module; give the field another name and add `@alias(\"_uuid\")`"),
+        ("type None {\n}", "1:1 type `None`: the name is a keyword of Python; give the type another name"),
+        ("type str {\n}", "1:1 type `str`: the name is a type of Python; give the type another name"),
+        ("type Pet = \"a\" | \"b\"\ntype PetType {\n}", "2:1 type `PetType`: the generated object of the type `Pet` has this name; give one of them another name"),
+        ("enum E {\n  class\n}", "1:1 E.class: the name `class` is a keyword of Python; use a type of string literals for this value"),
+        ("enum E {\n  mro\n}", "1:1 E.mro: the name `mro` is not allowed in an enum of Python; use a type of string literals for this value"),
+        ("enum E {\n  _name_\n}", "1:1 E._name_: the name `_name_` is not allowed in an enum of Python; use a type of string literals for this value"),
+    ] {
+        assert_eq!(refused(text), message);
+    }
+    // Only a type that is not a class has a second object.
+    module("type Pet {\n}\ntype PetType {\n}");
+}

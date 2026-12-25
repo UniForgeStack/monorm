@@ -210,7 +210,7 @@ fn object_options(t: &ModelDecl) -> Result<(Extra, Option<Mode>)> {
                 (std::mem::replace(&mut extra, found).is_some(), found.is_some(), "`@@extra(forbid)` or `@@extra(ignore)`")
             }
             "mode" => {
-                let found = [("lax", Mode::Lax), ("strict", Mode::Strict)].into_iter().find(|(name, _)| *name == written).map(|(_, mode)| mode);
+                let found = Mode::from_name(written);
                 (std::mem::replace(&mut mode, found).is_some(), found.is_some(), "`@@mode(lax)` or `@@mode(strict)`")
             }
             _ => return refuse_block(&owner, b),

@@ -1,0 +1,42 @@
+// A "quoted" word, a \ and """three quotes""".
+enum Role {
+  admin
+  title
+  name
+}
+
+type Status = "active" | "on \"hold\""
+
+type Pet = Cat | Dog
+
+type Cat {
+  kind  "cat"
+  lives Int @default(9)
+}
+
+type Dog {
+  kind "dog"
+  str  String? @alias("class")
+  tags String[]
+}
+
+type Order {
+  id      Uuid
+  role    Role     @default(admin)
+  status  Status   @default("active")
+  pets    Pet[]
+  notes   String[] @default([])
+  note    String?  @optional
+  data    Json
+  price   Decimal  @default(1.50)
+  created DateTime @default(now())
+  day     Date     @default(now())
+  opens   Time     @default("09:30:00")
+  wait    Duration @default("PT1M")
+  photo   Bytes?
+  ratio   Float    @default(1)
+  sent    Boolean  @default(false)
+}
+
+type Empty {
+}
