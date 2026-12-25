@@ -2,7 +2,7 @@
 //! [`Schema::check`] reads a JSON value as one of the types and gives a typed [`Value`] or a list of [`Issue`]s.
 //! A `Schema` is the compiled form: build it once, then share it between threads.
 //!
-//! No text becomes a number, and no number becomes text. The JSON for each scalar:
+//! In strict mode no text becomes a number, and no number becomes text. The JSON for each scalar in strict mode:
 //!
 //! | Scalar | JSON |
 //! |---|---|
@@ -21,7 +21,43 @@
 //! | `Json` | anything, kept as it is; `null` only with `?` |
 //!
 //! For each field the check reads the key, the default, the type and then the rules.
-//! `null` skips the rules, but not a check. A key that the type does not have is dropped.
+//! `null` skips the rules, but not a check. A key that the type does not have is dropped, or it is an issue with `@@extra(forbid)`.
+//!
+//! # Lax mode
+//!
+//! Lax mode accepts all that strict mode accepts, with the same value, and also:
+//!
+//! | Scalar | More JSON in lax mode |
+//! |---|---|
+//! | `Int`, `BigInt` | a string of digits with an optional sign; a number with a zero fraction such as `1.0`, below 2^52 |
+//! | `Float` | a string that holds a JSON number |
+//! | `Decimal` | a number with a fraction, as its shortest text; a number with a zero fraction, below 2^52; a string with an exponent of at most 3 digits |
+//! | `Boolean` | the strings `true`, `false`, `1`, `0`, `yes`, `no`, `on`, `off` in any case; the numbers `1` and `0` |
+//! | `DateTime` | a space in place of the `T`; no offset, which means UTC |
+//! | `Date` | a date with a time that is midnight in UTC, in each form of a `DateTime` |
+//! | `Time` | `HH:MM` |
+//! | `Duration` | a number of seconds, with at most 6 digits after the point |
+//! | `Uuid` | 32 digits with no hyphens |
+//! | `Bytes` | the URL alphabet; no padding |
+//! | `String`, `Json`, an enum, a literal, a list, an object | nothing more |
+//!
+//! Lax mode removes the white space at both ends of a string before it reads one of the scalars, but not for a `String` or a `Json`.
+//! An empty string is not `null`.
+//!
+//! The first of these that is there gives the mode of a type: [`Options::mode`], `@@mode(lax)` or `@@mode(strict)`, the mode of the object around it, [`Schema::with_mode`].
+//! With none of them the mode is strict.
+//!
+//! # Shapes
+//!
+//! | Syntax | Meaning |
+//! |---|---|
+//! | `...Base` | copies the fields of an object type with their attributes, and each `@@check`, but not `@@extra` and `@@mode`. The copied fields come first. An own field takes the place of a copied one with its name, and the copied `@@check`s then read the own field. A copied check cannot read a field that its own type does not have |
+//! | `@optional` | the key can be absent, and then the value does not have the field. A check reads it as `null`. The key takes a `null` only with `?` |
+//! | `@alias("key")` | the key in the input and in the path of an issue; the value and the expressions use the name of the field |
+//! | `@trim`, `@lower` | change a `String`, or each item of a list, before the rules: first `@trim`, then `@lower` |
+//! | `@@extra(forbid)` | an issue for each key that is not a field, after the issues of the fields. `serde_json` sorts the keys of an object, so the issues are in that order. `@@extra(ignore)` is the default |
+//!
+//! # Rules
 //!
 //! | Rule | Type of the field |
 //! |---|---|
@@ -31,6 +67,8 @@
 //! | `@default(value)` | a literal, an enum value, `[]`, or `now()` for a `DateTime` and a `Date`; it fills an absent key only. A `Json` field and a field with an object type take none |
 //!
 //! `@length` and `@range` take one side by name: `@length(max: 40)`.
+//!
+//! # Checks
 //!
 //! `@check(expression, "message")` on a field and `@@check(expression, "message")` on an object type compare the fields of one object.
 //! The message is optional. A type can have more than one check. They run after all its fields: each `@check` in the order of the fields,
@@ -57,6 +95,7 @@ mod issue;
 mod resolve;
 mod rules;
 mod scalar;
+mod spread;
 
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
@@ -91,7 +130,7 @@ pub enum Value {
     Bytes(Vec<u8>),
     Json(serde_json::Value),
     List(Vec<Value>),
-    /// Each field of the type, in the order of the type.
+    /// By the name of the field, in the order of the type. A field with `@optional` whose key is absent is not there.
     Object(Vec<(String, Value)>),
 }
 
@@ -99,13 +138,38 @@ pub enum Value {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Schema {
     types: Vec<TypeDecl>,
+    /// For a type with no `@@mode` that has no object around it.
+    mode: Mode,
 }
 
 /// The key of a type in its `Schema`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TypeId(usize);
 
+/// How much input a scalar accepts; the crate docs have the table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Strict,
+    Lax,
+}
+
+/// What a type does with a key that is not one of its fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Extra {
+    /// Drop it.
+    #[default]
+    Ignore,
+    /// Report it.
+    Forbid,
+}
+
 impl Schema {
+    /// The schema with the mode of the host for each type that has no `@@mode`.
+    pub fn with_mode(self, mode: Mode) -> Self {
+        Schema { mode, ..self }
+    }
+
     pub fn types(&self) -> &[TypeDecl] {
         &self.types
     }
@@ -129,6 +193,10 @@ pub struct TypeDecl {
     pub pos: Pos,
     pub name: String,
     pub kind: TypeKind,
+    /// `@@extra` of an object type.
+    pub extra: Extra,
+    /// `@@mode` of an object type. With `None` it takes the mode of the object around it.
+    pub mode: Option<Mode>,
     /// The checks of an object type, in the order in which they run.
     pub(crate) checks: Vec<expr::Check>,
 }
@@ -151,6 +219,8 @@ pub enum TypeKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Discriminator {
     pub field: String,
+    /// The key in the input: the alias of the field, or its name.
+    pub key: String,
     /// The literal of each member, in the order of the members.
     pub literals: Vec<String>,
 }
@@ -159,11 +229,23 @@ pub struct Discriminator {
 pub struct Field {
     pub pos: Pos,
     pub name: String,
+    /// `@alias`: the key in the input, in place of the name.
+    pub alias: Option<String>,
     pub ty: FieldType,
     pub list: bool,
+    /// `?`: the value can be `null`.
+    pub nullable: bool,
+    /// `@optional`: the key can be absent.
     pub optional: bool,
     pub rules: Rules,
     pub default: Option<FieldDefault>,
+}
+
+impl Field {
+    /// The key in the input and in the path of an issue.
+    pub fn wire_name(&self) -> &str {
+        self.alias.as_ref().unwrap_or(&self.name)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

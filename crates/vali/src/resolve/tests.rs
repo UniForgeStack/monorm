@@ -40,13 +40,13 @@ fn a_file_gives_the_resolved_model() {
     assert_eq!(schema.find("Role").unwrap().kind, TypeKind::Enum(vec!["admin".into(), "guest".into()]));
     let TypeKind::Union { members, discriminator } = &schema.find("Pet").unwrap().kind else { panic!() };
     assert_eq!(members.iter().map(|id| schema.get(*id).name.as_str()).collect::<Vec<_>>(), ["Cat", "Dog"]);
-    assert_eq!(discriminator, &Some(Discriminator { field: "kind".into(), literals: vec!["cat".into(), "dog".into()] }));
+    assert_eq!(discriminator, &Some(Discriminator { field: "kind".into(), key: "kind".into(), literals: vec!["cat".into(), "dog".into()] }));
     let owner: Vec<_> = fields(&schema, "Owner").iter().map(|f| {
         let ty = match &f.ty {
             FieldType::Type(id) => schema.get(*id).name.clone(),
             other => format!("{other:?}"),
         };
-        (f.pos.line, f.name.as_str(), ty, f.list, f.optional)
+        (f.pos.line, f.name.as_str(), ty, f.list, f.nullable)
     }).collect();
     assert_eq!(owner, [
         (16, "pets", "Pet".into(), true, false),
@@ -74,12 +74,12 @@ fn a_recursive_type_refers_to_itself() {
 #[test]
 fn a_type_that_needs_itself_without_end_is_an_error() {
     check(&[
-        ("type A {\n a A\n}", "2:2: type A has no end: A.a needs A; make a field optional (`?`) or a list (`[]`)"),
-        ("type A {\n x Int\n b B\n}\ntype B {\n a A\n}", "3:2: type A has no end: A.b needs B, B.a needs A; make a field optional (`?`) or a list (`[]`)"),
+        ("type A {\n a A\n}", "2:2: type A has no end: A.a needs A; give a field `?` or `@optional`, or make it a list (`[]`)"),
+        ("type A {\n x Int\n b B\n}\ntype B {\n a A\n}", "3:2: type A has no end: A.b needs B, B.a needs A; give a field `?` or `@optional`, or make it a list (`[]`)"),
         // `A` only leads to the cycle.
-        ("type A {\n b B\n}\ntype B {\n b B\n}", "5:2: type B has no end: B.b needs B; make a field optional (`?`) or a list (`[]`)"),
-        ("type P = A\ntype A {\n p P\n}", "1:1: type P has no end: P needs A, A.p needs P; make a field optional (`?`) or a list (`[]`)"),
-        ("type P = A | B\ntype A {\n k \"a\"\n p P\n}\ntype B {\n k \"b\"\n p P\n}", "1:1: type P has no end: P needs A, A.p needs P; make a field optional (`?`) or a list (`[]`)"),
+        ("type A {\n b B\n}\ntype B {\n b B\n}", "5:2: type B has no end: B.b needs B; give a field `?` or `@optional`, or make it a list (`[]`)"),
+        ("type P = A\ntype A {\n p P\n}", "1:1: type P has no end: P needs A, A.p needs P; give a field `?` or `@optional`, or make it a list (`[]`)"),
+        ("type P = A | B\ntype A {\n k \"a\"\n p P\n}\ntype B {\n k \"b\"\n p P\n}", "1:1: type P has no end: P needs A, A.p needs P; give a field `?` or `@optional`, or make it a list (`[]`)"),
     ]);
     // One member of the union ends.
     parse("type A {\n k \"a\"\n p P\n}\ntype B {\n k \"b\"\n}\ntype P = A | B").unwrap();
@@ -134,7 +134,7 @@ fn a_union_without_a_discriminator_says_what_is_missing() {
     for (a, b, message) in [
         ("x Int", "x Int", "A has no field with a string literal, B has no field with a string literal"),
         ("k \"a\"", "x Int", "`k`: B has no field `k`"),
-        ("k \"a\"", "k \"b\"?", "`k`: B.k is optional"),
+        ("k \"a\"", "k \"b\"?", "`k`: B.k can be `null`"),
         ("k \"a\"", "k String", "`k`: B.k is not a string literal"),
         ("k \"a\"", "k L", "`k`: B.k is not a string literal"),
         ("k \"a\"", "k \"a\"", "`k`: B.k has the same literal as A.k"),
@@ -183,17 +183,17 @@ fn an_item_of_a_database_schema_is_an_error() {
 }
 
 #[test]
-fn an_attribute_a_spread_and_type_arguments_are_not_supported_yet() {
+fn an_attribute_with_no_use_and_type_arguments_are_errors() {
     check(&[
         ("type A {\n x Int @id\n}", "2:8: A.x: `@id` is not supported yet"),
         ("type A {\n x String @db.Text\n}", "2:11: A.x: `@db.Text` is not supported yet"),
-        ("enum E {\n a\n @@check(a)\n}", "3:2: enum E: `@@check` is not supported yet"),
+        ("enum E {\n a\n @@check(a)\n}", "3:2: enum E: `@@check` is only for an object type"),
         ("type A {\n x Int\n @@map(\"a\")\n}", "3:2: type A: `@@map` is not supported yet"),
         ("enum E {\n a @map(\"b\")\n}", "2:4: E.a: `@map` is not supported yet"),
         ("enum E {\n a\n @@map(\"b\")\n}", "3:2: enum E: `@@map` is not supported yet"),
-        ("type U = \"a\" @check(x)", "1:14: type U: `@check` is not supported yet"),
+        ("type U = \"a\" @check(x)", "1:14: type U: `@check` is only for a field of an object type"),
         ("type A {\n x \"a\" @discriminator(x)\n}", "2:8: A.x: `@discriminator` is only for a union of object types"),
-        ("type A {\n ...Base\n}", "2:2: type A: the spread `...Base` is not supported yet"),
+        ("type A {\n ...Base\n}", "2:2: type A: unknown type `Base`"),
         ("type A {\n x String(3)\n}", "2:10: A.x: arguments of the type `String` are not supported yet"),
         ("type A {\n x String()\n}", "2:10: A.x: arguments of the type `String` are not supported yet"),
     ]);

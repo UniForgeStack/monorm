@@ -1,13 +1,16 @@
 use std::collections::HashMap;
 
 use chrono::DateTime;
-use schema_syntax::{err, quoted, Attr, EnumDecl, Item, Member, ModelDecl, Pos, Result, UnionDecl, UnionMember, Value};
+use schema_syntax::{err, quoted, Attr, EnumDecl, Error, Item, Member, ModelDecl, Pos, Result, UnionDecl, UnionMember, Value};
 
 use crate::expr::{self, Check};
-use crate::{rules, Discriminator, Field, FieldDefault, FieldType, Rules, Scalar, Schema, TypeDecl, TypeId, TypeKind, TOOL};
+use crate::spread::{self, Shape};
+use crate::{rules, Discriminator, Extra, Field, FieldDefault, FieldType, Mode, Rules, Scalar, Schema, TypeDecl, TypeId, TypeKind, TOOL};
 
 /// A scalar of the schema language that names a database type.
 const DATABASE_SCALAR: &str = "Unsupported";
+
+const FIELD_ATTRIBUTES: [&str; 9] = ["length", "range", "pattern", "default", "check", "optional", "alias", "trim", "lower"];
 
 /// Read the text of one file.
 pub fn parse(source: &str) -> Result<Schema> {
@@ -15,26 +18,31 @@ pub fn parse(source: &str) -> Result<Schema> {
     let names = Names::of(&items)?;
     let lines: Vec<_> = source.lines().collect();
     let types = items.iter().map(|item| names.resolve(item)).collect::<Result<_>>()?;
-    let mut schema = Schema { types };
-    // A default reads the values of an enum, and a discriminator reads the fields of the members.
+    let mut schema = Schema { types, mode: Mode::default() };
+    let shapes = spread::shapes(&items, &names)?;
+    let mut own = vec![];
+    for item in &items {
+        let Item::Type(t) = item else {
+            own.push(vec![]);
+            continue;
+        };
+        let mut fields = names.fields(t)?;
+        for (field, m) in fields.iter_mut().zip(&t.members) {
+            rules::read(&schema, &format!("{}.{}", t.name, m.name), field, &m.attrs)?;
+        }
+        own.push(fields);
+    }
+    for shape in &shapes {
+        let fields: Vec<Field> = shape.fields.iter().map(|part| own[part.item][part.index].clone()).collect();
+        spread::refuse_shared_names(&items, shape, &fields)?;
+        schema.types[shape.item].checks = checks(&schema, &lines, &items, shape, &fields)?;
+        schema.types[shape.item].kind = TypeKind::Object(fields);
+    }
     for (i, item) in items.iter().enumerate() {
-        match item {
-            Item::Type(t) => {
-                let TypeKind::Object(fields) = &schema.types[i].kind else { unreachable!("`Names::resolve` gives an object for `Item::Type`") };
-                let read = fields.iter().zip(&t.members).map(|(f, m)| rules::read(&schema, &format!("{}.{}", t.name, f.name), f, &m.attrs)).collect::<Result<Vec<_>>>()?;
-                let TypeKind::Object(fields) = &mut schema.types[i].kind else { unreachable!() };
-                for (field, (rules, default)) in fields.iter_mut().zip(read) {
-                    (field.rules, field.default) = (rules, default);
-                }
-                schema.types[i].checks = checks(&schema, &lines, t, i)?;
-            }
-            Item::Union(u) => {
-                let selected = discriminator(&schema, u, &schema.types[i].kind)?;
-                if let TypeKind::Union { discriminator, .. } = &mut schema.types[i].kind {
-                    *discriminator = selected;
-                }
-            }
-            _ => {}
+        let Item::Union(u) = item else { continue };
+        let selected = discriminator(&schema, u, &schema.types[i].kind)?;
+        if let TypeKind::Union { discriminator, .. } = &mut schema.types[i].kind {
+            *discriminator = selected;
         }
     }
     check_ends(&schema)?;
@@ -42,14 +50,14 @@ pub fn parse(source: &str) -> Result<Schema> {
 }
 
 #[derive(Clone, Copy)]
-enum Declared {
+pub(crate) enum Declared {
     Object,
     Enum,
     Union,
 }
 
 /// The declared types by name. The key of a type is the index of its item.
-struct Names<'a>(HashMap<&'a str, (TypeId, Declared)>);
+pub(crate) struct Names<'a>(HashMap<&'a str, (TypeId, Declared)>);
 
 impl<'a> Names<'a> {
     fn of(items: &'a [Item]) -> Result<Self> {
@@ -77,30 +85,30 @@ impl<'a> Names<'a> {
         Ok(Names(names))
     }
 
+    /// The type without what needs the other types: the fields of an object type and the discriminator of a union.
     fn resolve(&self, item: &Item) -> Result<TypeDecl> {
+        let (mut extra, mut mode) = (Extra::default(), None);
         let (pos, name, kind) = match item {
-            Item::Type(t) => (t.pos, &t.name, self.object(t)?),
+            Item::Type(t) => {
+                (extra, mode) = object_options(t)?;
+                (t.pos, &t.name, TypeKind::Object(vec![]))
+            }
             Item::Enum(e) => (e.pos, &e.name, enum_values(e)?),
             Item::Union(u) => (u.pos, &u.name, self.union(u)?),
             _ => unreachable!("`Names::of` refuses each other item"),
         };
-        Ok(TypeDecl { pos, name: name.clone(), kind, checks: vec![] })
+        Ok(TypeDecl { pos, name: name.clone(), kind, extra, mode, checks: vec![] })
     }
 
-    fn object(&self, t: &ModelDecl) -> Result<TypeKind> {
-        if let Some((pos, name)) = t.spreads.first() {
-            return err(*pos, format!("type {}: the spread `...{name}` is not supported yet", t.name));
-        }
-        refuse_blocks(&format!("type {}", t.name), t.blocks.iter().filter(|b| b.name != "check"))?;
+    /// The own fields, without their attributes.
+    fn fields(&self, t: &ModelDecl) -> Result<Vec<Field>> {
         let mut first = HashMap::new();
-        let mut fields = vec![];
-        for m in &t.members {
+        t.members.iter().map(|m| {
             let owner = format!("{}.{}", t.name, m.name);
             declare(&mut first, &m.name, m.pos, &owner)?;
             let ty = self.field_type(&owner, m)?;
-            fields.push(Field { pos: m.pos, name: m.name.clone(), ty, list: m.ty.list, optional: m.ty.optional, rules: Rules::default(), default: None });
-        }
-        Ok(TypeKind::Object(fields))
+            Ok(Field { pos: m.pos, name: m.name.clone(), alias: None, ty, list: m.ty.list, nullable: m.ty.optional, optional: false, rules: Rules::default(), default: None })
+        }).collect()
     }
 
     fn field_type(&self, owner: &str, m: &Member) -> Result<FieldType> {
@@ -120,7 +128,7 @@ impl<'a> Names<'a> {
         Ok(ty)
     }
 
-    fn get(&self, owner: &str, pos: Pos, name: &str) -> Result<(TypeId, Declared)> {
+    pub fn get(&self, owner: &str, pos: Pos, name: &str) -> Result<(TypeId, Declared)> {
         if name == DATABASE_SCALAR {
             return err(pos, format!("{owner}: `{name}` is a database type and has no use in a {TOOL} file"));
         }
@@ -178,22 +186,59 @@ fn refuse_item<T>(pos: Pos, keyword: &str) -> Result<T> {
 
 /// The error for an attribute that has no use at its place.
 pub(crate) fn refuse_attribute<T>(owner: &str, a: &Attr) -> Result<T> {
-    if a.name == "discriminator" {
-        return err(a.pos, format!("{owner}: `@discriminator` is only for a union of object types"));
+    let name = a.name.as_str();
+    err(a.pos, match name {
+        "discriminator" => format!("{owner}: `@discriminator` is only for a union of object types"),
+        "extra" | "mode" => format!("{owner}: write `@@{name}` on its own line in an object type"),
+        _ if FIELD_ATTRIBUTES.contains(&name) => format!("{owner}: `@{name}` is only for a field of an object type"),
+        _ => format!("{owner}: `@{name}` is not supported yet"),
+    })
+}
+
+/// `@@extra` and `@@mode`.
+fn object_options(t: &ModelDecl) -> Result<(Extra, Option<Mode>)> {
+    let owner = format!("type {}", t.name);
+    let (mut extra, mut mode) = (None, None);
+    for b in t.blocks.iter().filter(|b| b.name != "check") {
+        let written = match (b.args.positional.as_slice(), b.args.named.as_slice()) {
+            ([(_, Value::Path(path, None))], []) if path.len() == 1 => path[0].as_str(),
+            _ => "",
+        };
+        let (is_repeated, is_known, form) = match b.name.as_str() {
+            "extra" => {
+                let found = [("forbid", Extra::Forbid), ("ignore", Extra::Ignore)].into_iter().find(|(name, _)| *name == written).map(|(_, extra)| extra);
+                (std::mem::replace(&mut extra, found).is_some(), found.is_some(), "`@@extra(forbid)` or `@@extra(ignore)`")
+            }
+            "mode" => {
+                let found = [("lax", Mode::Lax), ("strict", Mode::Strict)].into_iter().find(|(name, _)| *name == written).map(|(_, mode)| mode);
+                (std::mem::replace(&mut mode, found).is_some(), found.is_some(), "`@@mode(lax)` or `@@mode(strict)`")
+            }
+            _ => return refuse_block(&owner, b),
+        };
+        if is_repeated {
+            return err(b.pos, format!("{owner}: `@@{}` is written twice", b.name));
+        }
+        if !is_known {
+            return err(b.pos, format!("{owner}: write {form}"));
+        }
     }
-    err(a.pos, format!("{owner}: `@{}` is not supported yet", a.name))
+    Ok((extra.unwrap_or_default(), mode))
 }
 
 /// The checks of an object type in the order in which they run.
-fn checks(schema: &Schema, lines: &[&str], t: &ModelDecl, index: usize) -> Result<Vec<Check>> {
-    let TypeKind::Object(fields) = &schema.types[index].kind else { return Ok(vec![]) };
-    let is_check = |a: &&Attr| a.name == "check";
+fn checks(schema: &Schema, lines: &[&str], items: &[Item], shape: &Shape, fields: &[Field]) -> Result<Vec<Check>> {
+    let t = spread::object(items, shape.item);
     let mut out = vec![];
-    for (i, m) in t.members.iter().enumerate() {
+    for (i, part) in shape.fields.iter().enumerate() {
+        let m = spread::member(items, part);
         let owner = format!("{}.{}", t.name, m.name);
-        for a in m.attrs.iter().filter(is_check) {
-            let check = expr::read(schema, lines, &owner, &t.name, fields, Some(i), a)?;
-            if let (Some(FieldDefault::Value(value)), true) = (&fields[i].default, check.is_static(i)) {
+        for a in m.attrs.iter().filter(|a| a.name == "check") {
+            let check = match part.spread {
+                None => expr::read(schema, lines, &owner, &t.name, fields, Some(i), a)?,
+                Some(spread) => copied_check(schema, lines, t, (spread, part.item), fields, Some(i), a)?,
+            };
+            // The type that declares the field tests its default.
+            if let (None, Some(FieldDefault::Value(value)), true) = (part.spread, &fields[i].default, check.is_static(i)) {
                 let mut values = vec![None; fields.len()];
                 values[i] = Some(value.clone());
                 // The check has no `now()`, so the time does not matter.
@@ -205,17 +250,40 @@ fn checks(schema: &Schema, lines: &[&str], t: &ModelDecl, index: usize) -> Resul
             out.push(check);
         }
     }
-    for a in t.blocks.iter().filter(is_check) {
-        out.push(expr::read(schema, lines, &format!("type {}", t.name), &t.name, fields, None, a)?);
+    for part in &shape.checks {
+        let a = &spread::object(items, part.item).blocks[part.index];
+        out.push(match part.spread {
+            None => expr::read(schema, lines, &format!("type {}", t.name), &t.name, fields, None, a)?,
+            Some(spread) => copied_check(schema, lines, t, (spread, part.item), fields, None, a)?,
+        });
     }
     Ok(out)
 }
 
-fn refuse_blocks<'a>(owner: &str, mut blocks: impl Iterator<Item = &'a Attr>) -> Result<()> {
-    match blocks.next() {
-        Some(b) => err(b.pos, format!("{owner}: `@@{}` is not supported yet", b.name)),
-        None => Ok(()),
+/// Read a check of a base again, because the type can replace a field that it names.
+/// `origin` is the spread that copies the check and the type that declares it.
+fn copied_check(schema: &Schema, lines: &[&str], t: &ModelDecl, origin: (usize, usize), fields: &[Field], field: Option<usize>, a: &Attr) -> Result<Check> {
+    let (spread, declared_in) = origin;
+    let (pos, base) = &t.spreads[spread];
+    let sign = if field.is_some() { "@" } else { "@@" };
+    let expression = a.args.positional.first().map_or(String::new(), |(pos, _)| expr::source(lines, *pos));
+    let owner = format!("type {}: the spread `...{base}`: `{sign}check({expression})`", t.name);
+    let check = expr::read(schema, lines, &owner, &t.name, fields, field, a).map_err(|e| Error { pos: *pos, ..e })?;
+    // A name that was an enum value would silently become a field.
+    let TypeKind::Object(known) = &schema.types[declared_in].kind else { unreachable!("only an object type declares a check") };
+    match check.names.iter().find(|name| !known.iter().any(|f| f.name == **name)) {
+        Some(name) => err(*pos, format!("{owner}: `{name}` is an enum value there and a field of {}; rename the field", t.name)),
+        None => Ok(check),
     }
+}
+
+fn refuse_block<T>(owner: &str, b: &Attr) -> Result<T> {
+    let name = b.name.as_str();
+    err(b.pos, match name {
+        "check" | "extra" | "mode" => format!("{owner}: `@@{name}` is only for an object type"),
+        _ if FIELD_ATTRIBUTES.contains(&name) => format!("{owner}: `@{name}` is only for a field of an object type"),
+        _ => format!("{owner}: `@@{name}` is not supported yet"),
+    })
 }
 
 fn declare<'a>(first: &mut HashMap<&'a str, Pos>, name: &'a str, pos: Pos, owner: &str) -> Result<()> {
@@ -226,7 +294,9 @@ fn declare<'a>(first: &mut HashMap<&'a str, Pos>, name: &'a str, pos: Pos, owner
 }
 
 fn enum_values(e: &EnumDecl) -> Result<TypeKind> {
-    refuse_blocks(&format!("enum {}", e.name), e.blocks.iter())?;
+    if let Some(b) = e.blocks.first() {
+        return refuse_block(&format!("enum {}", e.name), b);
+    }
     if e.values.is_empty() {
         return err(e.pos, format!("enum {} has no values", e.name));
     }
@@ -309,6 +379,7 @@ fn discriminator(schema: &Schema, u: &UnionDecl, kind: &TypeKind) -> Result<Opti
 fn select_by(members: &[(&str, &[Field])], name: &str) -> std::result::Result<Discriminator, Vec<String>> {
     let mut seen: Vec<(&str, &str)> = vec![];
     let mut reasons = vec![];
+    let mut key: Option<(&str, &str)> = None;
     for (member, fields) in members {
         let Some(field) = fields.iter().find(|f| f.name == name) else {
             reasons.push(format!("{member} has no field `{name}`"));
@@ -318,15 +389,23 @@ fn select_by(members: &[(&str, &[Field])], name: &str) -> std::result::Result<Di
             reasons.push(format!("{member}.{name} is not a string literal"));
             continue;
         };
+        if field.nullable {
+            reasons.push(format!("{member}.{name} can be `null`"));
+        }
         if field.optional {
-            reasons.push(format!("{member}.{name} is optional"));
+            reasons.push(format!("{member}.{name} has `@optional`"));
+        }
+        match key {
+            Some((other, key)) if key != field.wire_name() => reasons.push(format!("{member}.{name} has the key {} and {other}.{name} has {}", quoted(field.wire_name()), quoted(key))),
+            _ => key = key.or(Some((member, field.wire_name()))),
         }
         if let Some((other, _)) = seen.iter().find(|(_, t)| t == text) {
             reasons.push(format!("{member}.{name} has the same literal as {other}.{name}"));
         }
         seen.push((member, text));
     }
-    if reasons.is_empty() { Ok(Discriminator { field: name.into(), literals: seen.iter().map(|(_, t)| (*t).into()).collect() }) } else { Err(reasons) }
+    let key = key.map_or(name, |(_, key)| key);
+    if reasons.is_empty() { Ok(Discriminator { field: name.into(), key: key.into(), literals: seen.iter().map(|(_, t)| (*t).into()).collect() }) } else { Err(reasons) }
 }
 
 /// Refuse a type whose value needs a value of the same type without end.
@@ -358,14 +437,14 @@ fn check_ends(schema: &Schema) -> Result<()> {
         at = next.0;
     };
     let steps: Vec<_> = path[start..].iter().map(|(.., step)| step.as_str()).collect();
-    err(path[start].1, format!("type {} has no end: {}; make a field optional (`?`) or a list (`[]`)", schema.types[at].name, steps.join(", ")))
+    err(path[start].1, format!("type {} has no end: {}; give a field `?` or `@optional`, or make it a list (`[]`)", schema.types[at].name, steps.join(", ")))
 }
 
 /// The first need of `t` that does not end: its position, its owner and the needed type.
 fn next_endless(t: &TypeDecl, ends: &[bool]) -> Option<(Pos, String, TypeId)> {
     match &t.kind {
         TypeKind::Object(fields) => fields.iter().find_map(|f| match f.ty {
-            FieldType::Type(id) if !f.list && !f.optional && !ends[id.0] => Some((f.pos, format!("{}.{}", t.name, f.name), id)),
+            FieldType::Type(id) if !f.list && !f.nullable && !f.optional && !ends[id.0] => Some((f.pos, format!("{}.{}", t.name, f.name), id)),
             _ => None,
         }),
         TypeKind::Union { members, .. } if members.iter().all(|id| !ends[id.0]) => Some((t.pos, t.name.clone(), members[0])),

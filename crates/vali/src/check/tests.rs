@@ -287,7 +287,7 @@ fn a_default_fills_an_absent_key() {
 
 #[test]
 fn the_shape_option_skips_the_rules_only() {
-    let shape = Options { shape_only: true };
+    let shape = Options { shape_only: true, ..Default::default() };
     let types = "type A {\n a String @length(min: 3)\n b Int[] @length(max: 1) @range(max: 1)\n c String @pattern(\"x\") @default(\"x\")\n}";
     assert_eq!(run(types, "A", r#"{"a": "", "b": [1, 2]}"#, shape).map(|v| show(&v)), Ok(r#"{a: "", b: [1, 2], c: "x"}"#.into()));
     let issues = run(types, "A", r#"{"b": null, "c": 1}"#, shape).unwrap_err();
@@ -315,11 +315,11 @@ fn no_issue_holds_the_input() {
 #[test]
 fn the_codes_are_stable() {
     let codes = Code::ALL.map(Code::as_str);
-    assert_eq!(codes, ["required", "null_not_allowed", "type", "not_accepted", "discriminator", "length", "range", "pattern", "depth", "check"]);
+    assert_eq!(codes, ["required", "null_not_allowed", "type", "not_accepted", "discriminator", "length", "range", "pattern", "depth", "check", "extra"]);
     // A new code fails to compile here until it is in the list above.
     for code in Code::ALL {
         match code {
-            Code::Required | Code::NullNotAllowed | Code::Type | Code::NotAccepted | Code::Discriminator | Code::Length | Code::Range | Code::Pattern | Code::Depth | Code::Check => {}
+            Code::Required | Code::NullNotAllowed | Code::Type | Code::NotAccepted | Code::Discriminator | Code::Length | Code::Range | Code::Pattern | Code::Depth | Code::Check | Code::Extra => {}
         }
     }
 }
@@ -380,4 +380,228 @@ fn a_wrong_default_is_a_build_error() {
     ] {
         assert_eq!(build_error(declaration), message, "{declaration}");
     }
+}
+
+fn lax(declaration: &str, json: &str) -> String {
+    field(&format!("{declaration}\n @@mode(lax)"), json)
+}
+
+#[test]
+fn an_optional_key_can_be_absent() {
+    let types = "type A {\n x Int @optional\n y Int? @optional\n z Int?\n @@check(x == null | x > 1, \"small\")\n}";
+    assert_eq!(good(types, "A", r#"{"z": 1}"#), "{z: 1}");
+    assert_eq!(good(types, "A", r#"{"x": 2, "y": null, "z": null}"#), "{x: 2, y: null, z: null}");
+    assert_eq!(bad(types, "A", r#"{"x": null}"#), ["x null_not_allowed {} must not be null", "z required {} is required"]);
+    assert_eq!(bad(types, "A", r#"{"x": 1, "z": 1}"#), [r#" check {expression: "x == null | x > 1", fields: ["x"]} small"#]);
+    // An end of a recursive type.
+    assert_eq!(good("type A {\n a A @optional\n}", "A", r#"{"a": {"a": {}}}"#), "{a: {a: {}}}");
+    // The check of an absent field runs, and reads a null.
+    assert_eq!(bad("type A {\n x Int @optional @check(x != null, \"needed\")\n}", "A", "{}"), [r#"x check {expression: "x != null", fields: ["x"]} needed"#]);
+    assert_eq!(good("type A {\n x Int @optional @check(x > 1)\n}", "A", "{}"), "{}");
+}
+
+#[test]
+fn an_alias_is_the_key_in_the_input_and_in_a_path() {
+    let types = "type B {\n at Int @alias(\"the_at\") @range(min: 1) @check(at < 9, \"big\")\n}\ntype A {\n items B[] @alias(\"rows\")\n @@extra(forbid)\n}";
+    assert_eq!(good(types, "A", r#"{"rows": [{"the_at": 1}]}"#), "{items: [{at: 1}]}");
+    let paths = |json| bad(types, "A", json).iter().map(|issue| issue.split(' ').take(2).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>();
+    assert_eq!(paths(r#"{"rows": [{"the_at": 0}, {"the_at": 9}, {"at": 1}]}"#), ["rows.0.the_at range", "rows.1.the_at check", "rows.2.the_at required"]);
+    assert_eq!(paths(r#"{"items": []}"#), ["rows required", "items extra"]);
+}
+
+#[test]
+fn an_alias_of_the_discriminator_selects_the_member() {
+    let types = "type Cat {\n kind \"cat\" @alias(\"type\")\n}\ntype Dog {\n kind \"dog\" @alias(\"type\")\n}\ntype Pet = Cat | Dog\ntype A {\n pet Pet\n}";
+    assert_eq!(good(types, "A", r#"{"pet": {"type": "dog"}}"#), r#"{pet: {kind: "dog"}}"#);
+    for json in [r#"{"pet": {"type": "cow"}}"#, r#"{"pet": {"kind": "dog"}}"#] {
+        assert!(bad(types, "A", json)[0].starts_with("pet.type discriminator "), "{json}");
+    }
+}
+
+#[test]
+fn a_type_can_forbid_an_extra_key() {
+    let types = "type B {\n y Int\n}\ntype A {\n x Int\n b B @optional\n @@extra(forbid)\n @@check(x > 1, \"small\")\n}\ntype C {\n x Int\n @@extra(ignore)\n}";
+    assert_eq!(bad(types, "A", r#"{"p": 1, "q": null, "x": "a"}"#)[1..], ["p extra {} is not a key of the type", "q extra {} is not a key of the type"]);
+    let codes = |json| bad(types, "A", json).iter().map(|issue| issue.split(' ').take(2).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>();
+    // After the fields and before a `@@check`.
+    assert_eq!(codes(r#"{"p": 1, "x": 0}"#), ["p extra", " check"]);
+    // The own keys only.
+    assert_eq!(good(types, "A", r#"{"b": {"y": 1, "z": 2}, "x": 2}"#), "{x: 2, b: {y: 1}}");
+    assert_eq!(good(types, "C", r#"{"p": 1, "x": 2}"#), "{x: 2}");
+    let shape = run(types, "A", r#"{"p": 1, "x": 0}"#, Options { shape_only: true, ..Default::default() });
+    assert_eq!(show_issues(&shape.unwrap_err()), ["p extra {} is not a key of the type"]);
+}
+
+#[test]
+fn trim_and_lower_run_before_the_rules() {
+    for (declaration, json, value) in [
+        ("String @trim", r#"" \u00a0 A b\u3000\n""#, r#""A b""#),
+        ("String @lower", r#"" \u00c9A ""#, "\" \u{e9}a \""),
+        ("String @lower @pattern(\"^[a-z]+$\") @trim @length(1, 2)", r#""  AB ""#, r#""ab""#),
+        ("String @trim @length(min: 1)", r#""  ""#, "length"),
+        ("String[] @trim @lower @length(max: 2) @pattern(\"^[a-z]$\")", r#"[" A", "b "]"#, r#"["a", "b"]"#),
+        ("String? @trim", "null", "null"),
+        ("String @trim @check(x == \"a\")", r#"" a ""#, r#""a""#),
+    ] {
+        assert_eq!(field(declaration, json), value, "{declaration}");
+    }
+    let shape = run("type A {\n x String @trim @lower\n}", "A", r#"{"x": " A "}"#, Options { shape_only: true, ..Default::default() });
+    assert_eq!(show(&shape.unwrap()), r#"{x: " A "}"#);
+}
+
+#[test]
+fn a_wrong_shape_attribute_is_a_build_error() {
+    for (declaration, message) in [
+        ("Int @optional(1)", "9:8: A.x: `@optional` takes no arguments"),
+        ("Int @optional @optional", "9:18: A.x: `@optional` is written twice"),
+        ("Int @optional @default(1)", "9:8: A.x: `@optional` has no use with `@default`, which already fills an absent key"),
+        ("Int @alias", "9:8: A.x: `@alias` takes one string that is not empty: `@alias(\"created_at\")`"),
+        ("Int @alias(\"\")", "9:8: A.x: `@alias` takes one string that is not empty: `@alias(\"created_at\")`"),
+        ("Int @alias(y)", "9:8: A.x: `@alias` takes one string that is not empty: `@alias(\"created_at\")`"),
+        ("Int @alias(\"a\") @alias(\"b\")", "9:20: A.x: `@alias` is written twice"),
+        ("Int @alias(\"y\")\n y Int", "9:8: A.x: the alias \"y\" is also the name of `y`"),
+        ("Int @alias(\"y\")\n y Int @alias(\"z\")", "9:8: A.x: the alias \"y\" is also the name of `y`"),
+        ("Int @alias(\"k\")\n y Int @alias(\"k\")", "10:8: A.y: the alias \"k\" is also the alias of `x`"),
+        ("Int @trim", "9:8: A.x: `@trim` is only for a `String` or a list of them"),
+        ("Role @lower", "9:9: A.x: `@lower` is only for a `String` or a list of them"),
+        ("String @trim(1)", "9:11: A.x: `@trim` takes no arguments"),
+        ("String @lower @lower", "9:18: A.x: `@lower` is written twice"),
+        ("String @trim @default(\" a\")", "9:26: A.x: `@trim` or `@lower` would change the default; write \"a\""),
+        ("String @default(\"A\") @lower", "9:20: A.x: `@trim` or `@lower` would change the default; write \"a\""),
+        ("Int @extra(forbid)", "9:8: A.x: write `@@extra` on its own line in an object type"),
+        ("Int @mode(lax)", "9:8: A.x: write `@@mode` on its own line in an object type"),
+        ("Int\n @@extra(drop)", "10:2: type A: write `@@extra(forbid)` or `@@extra(ignore)`"),
+        ("Int\n @@extra", "10:2: type A: write `@@extra(forbid)` or `@@extra(ignore)`"),
+        ("Int\n @@extra(forbid)\n @@extra(ignore)", "11:2: type A: `@@extra` is written twice"),
+        ("Int\n @@mode(\"lax\")", "10:2: type A: write `@@mode(lax)` or `@@mode(strict)`"),
+        ("Int\n @@mode(lax, strict)", "10:2: type A: write `@@mode(lax)` or `@@mode(strict)`"),
+        ("Int\n @@mode(lax)\n @@mode(lax)", "11:2: type A: `@@mode` is written twice"),
+        ("Int\n @@trim", "10:2: type A: `@trim` is only for a field of an object type"),
+    ] {
+        assert_eq!(build_error(declaration), message, "{declaration}");
+    }
+}
+
+/// Each cell of the mode table: the type, the JSON, and the value or the code in each mode.
+#[test]
+fn each_scalar_in_both_modes() {
+    for (ty, json, strict, in_lax) in [
+        ("Int", "5", "5", "5"),
+        ("Int", r#"" -5 ""#, "type", "-5"),
+        ("Int", r#""+5""#, "type", "5"),
+        ("Int", "1.0", "type", "1"),
+        ("Int", "1.5", "type", "type"),
+        ("Int", r#""1.0""#, "type", "type"),
+        ("Int", r#""""#, "type", "type"),
+        ("Int", r#""2147483648""#, "type", "type"),
+        ("Int", "2147483648.0", "type", "type"),
+        ("Int", "true", "type", "type"),
+        ("BigInt", r#""9223372036854775807""#, "type", "9223372036854775807"),
+        ("BigInt", "-1000000000000.0", "type", "-1000000000000"),
+        ("BigInt", "4503599627370496.0", "type", "type"),
+        ("Float", r#"" 1.5e2 ""#, "type", "150.0f"),
+        ("Float", r#""+1.5""#, "type", "type"),
+        ("Float", r#""NaN""#, "type", "type"),
+        ("Float", r#""1e999""#, "type", "type"),
+        ("Decimal", r#""1.50""#, "1.50m", "1.50m"),
+        ("Decimal", "0.1", "type", "0.1m"),
+        ("Decimal", "1.0", "type", "1.0m"),
+        ("Decimal", "9007199254740993.0", "type", "type"),
+        ("Decimal", "1e-7", "type", "0.0000001m"),
+        ("Decimal", "123456789012345678901234567890", "type", "type"),
+        ("Decimal", r#"" 1.5E+3 ""#, "type", "1500m"),
+        ("Decimal", r#""1e-999""#, "type", &format!("0.{}1m", "0".repeat(998))),
+        ("Decimal", r#""1e1000""#, "type", "type"),
+        ("Boolean", r#"" TRUE ""#, "type", "true"),
+        ("Boolean", r#""1""#, "type", "true"),
+        ("Boolean", r#""Yes""#, "type", "true"),
+        ("Boolean", r#""on""#, "type", "true"),
+        ("Boolean", r#""False""#, "type", "false"),
+        ("Boolean", r#""0""#, "type", "false"),
+        ("Boolean", r#""no""#, "type", "false"),
+        ("Boolean", r#""OFF""#, "type", "false"),
+        ("Boolean", r#""t""#, "type", "type"),
+        ("Boolean", "1", "type", "true"),
+        ("Boolean", "0", "type", "false"),
+        ("Boolean", "2", "type", "type"),
+        ("DateTime", r#""2026-01-31 10:00:00+01:00""#, "type", "DateTime 2026-01-31T09:00:00Z"),
+        ("DateTime", r#"" 2026-01-31T10:00:00 ""#, "type", "DateTime 2026-01-31T10:00:00Z"),
+        ("DateTime", r#""2026-01-31 10:00:00.5""#, "type", "DateTime 2026-01-31T10:00:00.500Z"),
+        ("DateTime", r#""2026-01-31""#, "type", "type"),
+        ("DateTime", "1", "type", "type"),
+        ("Date", r#""2026-01-31""#, "Date 2026-01-31", "Date 2026-01-31"),
+        ("Date", r#""2026-01-31T00:00:00Z""#, "type", "Date 2026-01-31"),
+        ("Date", r#""2026-01-31 02:00:00+02:00""#, "type", "Date 2026-01-31"),
+        ("Date", r#""2026-01-31T00:00:00+02:00""#, "type", "type"),
+        ("Date", r#""2026-01-31T00:00:00.0000001Z""#, "type", "type"),
+        ("Time", r#""10:30""#, "type", "Time 10:30:00"),
+        ("Date", r#"" 2026-01-31 ""#, "type", "Date 2026-01-31"),
+        ("Time", r#"" 10:30:01 ""#, "type", "Time 10:30:01"),
+        ("Time", r#""1:30""#, "type", "type"),
+        ("Duration", "90", "type", "Duration 90000000"),
+        ("Duration", "-1.5", "type", "Duration -1500000"),
+        ("Duration", "0.0000001", "type", "type"),
+        ("Duration", "1e300", "type", "type"),
+        ("Duration", r#"" 00:01:30 ""#, "Duration 90000000", "Duration 90000000"),
+        ("Duration", r#""90""#, "type", "type"),
+        ("Uuid", r#""A0EEBC999C0B4EF8BB6D6BB9BD380A11""#, "type", "Uuid a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
+        ("Uuid", r#"" a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 ""#, "type", "Uuid a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
+        ("Uuid", r#""A0EEBC999C0B4EF8BB6D6BB9BD380A1-""#, "type", "type"),
+        ("Bytes", r#""+/8=""#, "Bytes [251, 255]", "Bytes [251, 255]"),
+        ("Bytes", r#""-_8""#, "type", "Bytes [251, 255]"),
+        ("Bytes", r#""+/8""#, "type", "Bytes [251, 255]"),
+        ("Bytes", r#"" +/8= ""#, "type", "Bytes [251, 255]"),
+        ("Bytes", r#""+_8""#, "type", "type"),
+        ("String", r#"" a ""#, r#"" a ""#, r#"" a ""#),
+        ("String", "1", "type", "type"),
+        ("Json", r#"" 1 ""#, r#"Json " 1 ""#, r#"Json " 1 ""#),
+        ("\"a\"", r#"" a""#, "not_accepted", "not_accepted"),
+        ("Int[]", r#"["1"]"#, "type", "[1]"),
+        ("Int[]", r#""1""#, "type", "type"),
+        ("Int?", "null", "null", "null"),
+        ("Int?", r#""""#, "type", "type"),
+        ("Int", "null", "null_not_allowed", "null_not_allowed"),
+    ] {
+        assert_eq!(field(ty, json), strict, "strict {ty} {json}");
+        assert_eq!(lax(ty, json), in_lax, "lax {ty} {json}");
+    }
+    // A number next to the limit keeps its digits or is an error.
+    for n in (1u64 << 52) - 500..1 << 52 {
+        let value = lax("BigInt", &format!("{n}.0"));
+        assert!(value == n.to_string() || value == "type", "{n}: {value}");
+    }
+    let long = "1".repeat(1_001);
+    assert_eq!(lax("Decimal", &format!("\"{long}\"")), "type");
+    assert_eq!(lax("Decimal", &format!("\" {long} \"")), "type");
+    let types = "enum E {\n a\n}\ntype A {\n e E\n o O\n}\ntype O {\n s String\n}";
+    for mode in [Mode::Strict, Mode::Lax] {
+        let read = |json| run(types, "A", json, Options { mode: Some(mode), ..Default::default() });
+        assert_eq!(show(&read(r#"{"e": "a", "o": {"s": " "}}"#).unwrap()), r#"{e: "a", o: {s: " "}}"#);
+        assert_eq!(read(r#"{"e": " a", "o": "{}"}"#).unwrap_err().iter().map(|issue| issue.code).collect::<Vec<_>>(), [Code::NotAccepted, Code::Type]);
+    }
+}
+
+#[test]
+fn the_mode_comes_from_the_call_the_type_the_object_around_it_and_the_host() {
+    let types = "type Free {\n x Int\n}\ntype Strict {\n x Int\n f Free\n @@mode(strict)\n}\ntype Lax {\n x Int\n f Free\n s Strict @optional\n y Int\n @@mode(lax)\n}\ntype P {\n k \"p\"\n x Int\n}\ntype Q {\n k \"q\"\n x Int\n @@mode(strict)\n}\ntype U = P | Q\ntype Items {\n us U[]\n @@mode(lax)\n}";
+    let paths = |name: &str, json: &str, host: Mode, call: Option<Mode>| {
+        let schema = parse(types).unwrap().with_mode(host);
+        let options = Options { mode: call, ..Default::default() };
+        match schema.check(schema.id(name).unwrap(), serde_json::from_str(json).unwrap(), options) {
+            Ok(_) => vec![],
+            Err(issues) => show_issues(&issues).iter().map(|issue| issue.split(' ').next().unwrap().to_string()).collect(),
+        }
+    };
+    let none: [&str; 0] = [];
+    let (free, strict) = (r#"{"x": "1"}"#, r#"{"x": "1", "f": {"x": "1"}}"#);
+    let nested = r#"{"x": "1", "f": {"x": "1"}, "s": {"x": "1", "f": {"x": "1"}}, "y": "1"}"#;
+    assert_eq!(paths("Free", free, Mode::Strict, None), ["x"]);
+    assert_eq!(paths("Free", free, Mode::Lax, None), none);
+    assert_eq!(paths("Free", free, Mode::Lax, Some(Mode::Strict)), ["x"]);
+    assert_eq!(paths("Strict", strict, Mode::Lax, None), ["x", "f.x"]);
+    // `y` after a strict object is lax again.
+    assert_eq!(paths("Lax", nested, Mode::Strict, None), ["s.x", "s.f.x"]);
+    assert_eq!(paths("Lax", nested, Mode::Strict, Some(Mode::Lax)), none);
+    assert_eq!(paths("Lax", nested, Mode::Lax, Some(Mode::Strict)), ["x", "f.x", "s.x", "s.f.x", "y"]);
+    assert_eq!(paths("Items", r#"{"us": [{"k": "p", "x": "1"}, {"k": "q", "x": "1"}, {"k": "p", "x": "1"}]}"#, Mode::Strict, None), ["us.1.x"]);
 }

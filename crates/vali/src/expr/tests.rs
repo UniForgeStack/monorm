@@ -110,7 +110,7 @@ fn a_check_gives_an_issue_at_its_field_or_its_object() {
     let found = run_with(ORDER, "Order", both, Options::default()).unwrap_err();
     let text = |s: &str| Value::String(s.into());
     assert_eq!(found[0].parameters, [("expression", text("kind != \"gift\" | note != null")), ("fields", Value::List(vec![text("kind"), text("note")]))]);
-    assert!(run_with(ORDER, "Order", both, Options { shape_only: true }).is_ok());
+    assert!(run_with(ORDER, "Order", both, Options { shape_only: true, ..Default::default() }).is_ok());
 }
 
 #[test]

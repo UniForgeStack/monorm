@@ -29,11 +29,13 @@ pub enum Code {
     Depth,
     /// The value does not pass a `@check` or `@@check`. `expression`: the text of the schema; `fields`: the names that it uses.
     Check,
+    /// The type has `@@extra(forbid)` and no field with this key. No parameters.
+    Extra,
 }
 
 impl Code {
-    pub const ALL: [Code; 10] =
-        [Code::Required, Code::NullNotAllowed, Code::Type, Code::NotAccepted, Code::Discriminator, Code::Length, Code::Range, Code::Pattern, Code::Depth, Code::Check];
+    pub const ALL: [Code; 11] =
+        [Code::Required, Code::NullNotAllowed, Code::Type, Code::NotAccepted, Code::Discriminator, Code::Length, Code::Range, Code::Pattern, Code::Depth, Code::Check, Code::Extra];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -47,6 +49,7 @@ impl Code {
             Code::Pattern => "pattern",
             Code::Depth => "depth",
             Code::Check => "check",
+            Code::Extra => "extra",
         }
     }
 }
@@ -82,6 +85,10 @@ impl Issue {
 
     pub(crate) fn required() -> Self {
         Self::new(Code::Required, vec![], "is required")
+    }
+
+    pub(crate) fn extra() -> Self {
+        Self::new(Code::Extra, vec![], "is not a key of the type")
     }
 
     pub(crate) fn null_not_allowed() -> Self {

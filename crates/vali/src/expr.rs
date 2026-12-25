@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use schema_syntax::BinOp;
 
 use crate::Value;
-pub(crate) use build::read;
+pub(crate) use build::{read, source};
 pub(crate) use eval::order;
 
 /// One `@check` or `@@check`, compiled.

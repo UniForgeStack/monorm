@@ -1,9 +1,11 @@
 //! The check of one JSON value against one type.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use serde_json::Value as Json;
 
-use crate::{expr, scalar, Code, Field, FieldType, Issue, PathPart, Schema, TypeId, TypeKind, Value};
+use crate::{scalar, Code, Extra, Field, FieldType, Issue, Mode, PathPart, Schema, TypeDecl, TypeId, TypeKind, Value};
 
 /// The most levels of objects and lists in a checked value. The checked value itself is level 1.
 /// The limit covers a key that the type does not have, and the content of a `Json` field.
@@ -12,8 +14,10 @@ pub const MAX_DEPTH: usize = 128;
 /// How to check a value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Options {
-    /// Check only types, `null`, required keys and unions, and skip the rules of the fields and the checks.
+    /// Check only types, `null`, required and extra keys, and unions. Skip the rules of the fields, `@trim`, `@lower` and the checks.
     pub shape_only: bool,
+    /// The mode of each type, in place of `@@mode` and of the default of the schema.
+    pub mode: Option<Mode>,
 }
 
 impl Schema {
@@ -27,7 +31,7 @@ impl Schema {
             dismantle(input);
             return Err(vec![Issue::depth(MAX_DEPTH)]);
         }
-        let mut walker = Walker { schema: self, options, now: scalar::cut(now), path: vec![], issues: vec![] };
+        let mut walker = Walker { schema: self, options, now: scalar::cut(now), mode: options.mode.unwrap_or(self.mode), path: vec![], issues: vec![] };
         let value = if input.is_null() { walker.wrong(Issue::null_not_allowed()) } else { walker.declared(id, input) };
         match value {
             Ok(value) if walker.issues.is_empty() => Ok(value),
@@ -79,6 +83,8 @@ struct Walker<'a> {
     schema: &'a Schema,
     options: Options,
     now: DateTime<Utc>,
+    /// The mode of the object around the current part.
+    mode: Mode,
     path: Vec<Step<'a>>,
     issues: Vec<Issue>,
 }
@@ -107,15 +113,15 @@ impl<'a> Walker<'a> {
     fn declared(&mut self, id: TypeId, input: Json) -> Checked {
         let target = self.schema.get(id);
         match &target.kind {
-            TypeKind::Object(fields) => self.object(fields, &target.checks, input),
+            TypeKind::Object(fields) => self.object(target, fields, input),
             TypeKind::Enum(accepted) | TypeKind::Literals(accepted) => self.one_of(accepted, input),
             TypeKind::Union { members, discriminator } => {
                 let Json::Object(keys) = &input else { return self.wrong(Issue::object()) };
                 let Some(d) = discriminator else { return self.declared(members[0], input) };
-                let found = keys.get(&d.field).and_then(Json::as_str).and_then(|text| d.literals.iter().position(|l| l == text));
+                let found = keys.get(&d.key).and_then(Json::as_str).and_then(|text| d.literals.iter().position(|l| l == text));
                 match found {
                     Some(i) => self.declared(members[i], input),
-                    None => self.at(Step::Key(&d.field), |c| c.wrong(Issue::not_one_of(Code::Discriminator, &d.literals))),
+                    None => self.at(Step::Key(&d.key), |c| c.wrong(Issue::not_one_of(Code::Discriminator, &d.literals))),
                 }
             }
         }
@@ -128,27 +134,52 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn object(&mut self, fields: &'a [Field], checks: &'a [expr::Check], input: Json) -> Checked {
+    fn object(&mut self, target: &'a TypeDecl, fields: &'a [Field], input: Json) -> Checked {
+        let around = self.mode;
+        self.mode = self.options.mode.or(target.mode).unwrap_or(around);
+        let value = self.fields(target, fields, input);
+        self.mode = around;
+        value
+    }
+
+    fn fields(&mut self, target: &'a TypeDecl, fields: &'a [Field], input: Json) -> Checked {
         let Json::Object(mut keys) = input else { return self.wrong(Issue::object()) };
         // `None` for a field with an issue, at the field or below it.
         let mut values = Vec::with_capacity(fields.len());
-        for field in fields {
-            let input = keys.remove(&field.name);
+        let mut absent = vec![false; fields.len()];
+        let mut found = 0;
+        for (i, field) in fields.iter().enumerate() {
+            let input = keys.get_mut(field.wire_name()).map(Json::take);
+            found += usize::from(input.is_some());
+            if input.is_none() && field.optional {
+                absent[i] = true;
+                // A check reads it as null.
+                values.push(Some(Value::Null));
+                continue;
+            }
             let before = self.issues.len();
-            let value = self.at(Step::Key(&field.name), |c| c.field(field, input));
+            let value = self.at(Step::Key(field.wire_name()), |c| c.field(field, input));
             values.push(value.ok().filter(|_| self.issues.len() == before));
         }
+        if target.extra == Extra::Forbid && keys.len() > found {
+            let known: HashSet<_> = fields.iter().map(Field::wire_name).collect();
+            for (key, _) in keys.into_iter().filter(|(key, _)| !known.contains(key.as_str())) {
+                self.report(Issue::extra());
+                self.issues.last_mut().expect("`report` adds an issue").path.push(PathPart::Key(key));
+            }
+        }
         if !self.options.shape_only {
-            for check in checks {
+            for check in &target.checks {
                 if check.can_run(&values) && !check.passes(&values, self.now) {
                     match check.field {
-                        Some(i) => self.at(Step::Key(&fields[i].name), |c| c.report(Issue::check(check))),
+                        Some(i) => self.at(Step::Key(fields[i].wire_name()), |c| c.report(Issue::check(check))),
                         None => self.report(Issue::check(check)),
                     }
                 }
             }
         }
-        let out: Option<Vec<_>> = fields.iter().zip(values).map(|(field, value)| Some((field.name.clone(), value?))).collect();
+        let present = fields.iter().zip(values).zip(absent).filter(|(_, absent)| !absent);
+        let out: Option<Vec<_>> = present.map(|((field, value), _)| Some((field.name.clone(), value?))).collect();
         out.map(Value::Object).ok_or(Fault::Below)
     }
 
@@ -160,13 +191,14 @@ impl<'a> Walker<'a> {
             (None, None) => return self.wrong(Issue::required()),
         };
         if input.is_null() {
-            return if field.optional { Ok(Value::Null) } else { self.wrong(Issue::null_not_allowed()) };
+            return if field.nullable { Ok(Value::Null) } else { self.wrong(Issue::null_not_allowed()) };
         }
         if field.list {
             return self.list(field, input);
         }
-        let value = self.item(&field.ty, input)?;
+        let mut value = self.item(&field.ty, input)?;
         if !self.options.shape_only {
+            value = field.rules.clean(value);
             field.rules.of_value(&value).into_iter().for_each(|issue| self.report(issue));
         }
         Ok(value)
@@ -185,6 +217,7 @@ impl<'a> Walker<'a> {
             }
         }
         if !self.options.shape_only && fault != Some(Fault::Here) {
+            out = out.into_iter().map(|item| field.rules.clean(item)).collect();
             field.rules.of_count(count).into_iter().for_each(|issue| self.report(issue));
             for (i, value) in out.iter().enumerate() {
                 let issues = field.rules.of_item(value);
@@ -196,7 +229,7 @@ impl<'a> Walker<'a> {
 
     fn item(&mut self, ty: &'a FieldType, input: Json) -> Checked {
         match ty {
-            FieldType::Scalar(scalar) => match scalar::from_json(*scalar, input) {
+            FieldType::Scalar(scalar) => match scalar::read(*scalar, input, self.mode) {
                 Some(value) => Ok(value),
                 None => self.wrong(Issue::scalar(*scalar)),
             },

@@ -18,6 +18,10 @@ pub struct Rules {
     /// Values of the scalar of the field.
     pub range: Option<Bounds<Value>>,
     pub pattern: Option<Pattern>,
+    /// `@trim`: remove the white space at both ends of a `String`, before the other rules.
+    pub trim: bool,
+    /// `@lower`: write a `String` in lower case, after `trim` and before the other rules.
+    pub lower: bool,
 }
 
 /// One or both ends of a rule; both are included.
@@ -64,6 +68,20 @@ impl FieldDefault {
 }
 
 impl Rules {
+    /// The value after `@trim` and `@lower`.
+    pub(crate) fn clean(&self, value: Value) -> Value {
+        match value {
+            Value::String(text) if self.trim || self.lower => Value::String(self.clean_text(text)),
+            Value::List(items) if self.trim || self.lower => Value::List(items.into_iter().map(|item| self.clean(item)).collect()),
+            other => other,
+        }
+    }
+
+    fn clean_text(&self, text: String) -> String {
+        let text = if self.trim { text.trim().to_string() } else { text };
+        if self.lower { text.to_lowercase() } else { text }
+    }
+
     /// The issues of a field that is not a list.
     pub(crate) fn of_value(&self, value: &Value) -> Vec<Issue> {
         let length = self.length.as_ref().and_then(|bounds| match value {
@@ -132,10 +150,10 @@ fn shown(number: &Value) -> String {
     }
 }
 
-/// Read the attributes of a field.
-pub(crate) fn read(schema: &Schema, owner: &str, field: &Field, attrs: &[Attr]) -> Result<(Rules, Option<FieldDefault>)> {
+/// Read the attributes of a field into it.
+pub(crate) fn read(schema: &Schema, owner: &str, field: &mut Field, attrs: &[Attr]) -> Result<()> {
     let mut rules = Rules::default();
-    let mut written = None;
+    let (mut written, mut optional) = (None, None);
     for (i, a) in attrs.iter().enumerate() {
         let repeated = attrs[..i].iter().any(|b| b.name == a.name);
         match a.name.as_str() {
@@ -146,10 +164,30 @@ pub(crate) fn read(schema: &Schema, owner: &str, field: &Field, attrs: &[Attr]) 
             "range" => rules.range = Some(range(owner, field, a)?),
             "pattern" => rules.pattern = Some(pattern(owner, field, a)?),
             "default" => written = Some(default(schema, owner, field, a)?),
+            "trim" => rules.trim = text_flag(owner, field, a)?,
+            "lower" => rules.lower = text_flag(owner, field, a)?,
+            "alias" => field.alias = Some(alias(owner, a)?),
+            "optional" => {
+                flag(owner, a)?;
+                optional = Some(a.pos);
+            }
             _ => return refuse_attribute(owner, a),
         }
     }
-    let Some((pos, default)) = written else { return Ok((rules, None)) };
+    field.optional = optional.is_some();
+    let Some((pos, default)) = written else {
+        field.rules = rules;
+        return Ok(());
+    };
+    if let Some(pos) = optional {
+        return err(pos, format!("{owner}: `@optional` has no use with `@default`, which already fills an absent key"));
+    }
+    if let FieldDefault::Value(Value::String(text)) = &default {
+        let clean = rules.clean_text(text.clone());
+        if clean != *text {
+            return err(pos, format!("{owner}: `@trim` or `@lower` would change the default; write {}", quoted(&clean)));
+        }
+    }
     let issues = match &default {
         FieldDefault::Value(Value::List(items)) => rules.of_count(items.len()).into_iter().collect(),
         FieldDefault::Value(value) => rules.of_value(value),
@@ -157,7 +195,31 @@ pub(crate) fn read(schema: &Schema, owner: &str, field: &Field, attrs: &[Attr]) 
     };
     match issues.first() {
         Some(issue) => err(pos, format!("{owner}: the default does not pass `@{}`: it {}", issue.code, issue.message)),
-        None => Ok((rules, Some(default))),
+        None => {
+            (field.rules, field.default) = (rules, Some(default));
+            Ok(())
+        }
+    }
+}
+
+fn flag(owner: &str, a: &Attr) -> Result<bool> {
+    if a.args.positional.is_empty() && a.args.named.is_empty() {
+        return Ok(true);
+    }
+    err(a.pos, format!("{owner}: `@{}` takes no arguments", a.name))
+}
+
+fn text_flag(owner: &str, field: &Field, a: &Attr) -> Result<bool> {
+    if field.ty != FieldType::Scalar(Scalar::String) {
+        return err(a.pos, format!("{owner}: `@{}` is only for a `String` or a list of them", a.name));
+    }
+    flag(owner, a)
+}
+
+fn alias(owner: &str, a: &Attr) -> Result<String> {
+    match single(&a.args) {
+        Some((_, Literal::Str(text))) if !text.is_empty() => Ok(text.clone()),
+        _ => err(a.pos, format!("{owner}: `@alias` takes one string that is not empty: `@alias(\"created_at\")`")),
     }
 }
 

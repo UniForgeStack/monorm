@@ -56,6 +56,11 @@ fn wider<'a>(a: &Ty<'a>, b: &Ty<'a>) -> Ty<'a> {
     if rank(b) > rank(a) { b.clone() } else { a.clone() }
 }
 
+/// The text of the schema at a position.
+pub(crate) fn source(lines: &[&str], pos: Pos) -> String {
+    lines[pos.line as usize - 1].chars().skip(pos.col as usize - 1).take(pos.len as usize).collect()
+}
+
 /// Read a `@check` of the field with the index `field`, or a `@@check` for `None`.
 pub(crate) fn read(schema: &Schema, lines: &[&str], owner: &str, type_name: &str, fields: &[Field], field: Option<usize>, a: &Attr) -> Result<Check> {
     let sign = if field.is_some() { "@" } else { "@@" };
@@ -67,7 +72,7 @@ pub(crate) fn read(schema: &Schema, lines: &[&str], owner: &str, type_name: &str
     if is_deeper(&root.1, MAX_NESTING) {
         return err(root.0, format!("{owner}: the expression has more than {MAX_NESTING} nested levels; write more than one check"));
     }
-    let expression: String = lines[root.0.line as usize - 1].chars().skip(root.0.col as usize - 1).take(root.0.len as usize).collect();
+    let expression = source(lines, root.0);
     let message = match message {
         None => format!("must pass the check `{expression}`"),
         Some((_, Syntax::Str(text))) if !text.is_empty() => text.clone(),
