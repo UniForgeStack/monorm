@@ -1,5 +1,8 @@
 use super::*;
-use crate::parse;
+use crate::{json, parse};
+use bigdecimal::BigDecimal;
+use chrono::{NaiveDate, NaiveTime};
+use serde_json::Value as Json;
 
 const CAT: &str = "type Cat {\n kind \"cat\"\n name String @length(1, 40)\n lives Int @range(0, 9) @default(9)\n}\n";
 const PETS: &str = "type Cat {\n kind \"cat\"\n lives Int @range(0, 9)\n}\ntype Dog {\n kind \"dog\"\n name String @length(min: 1)\n}\ntype Pet = Cat | Dog\ntype Owner {\n pets Pet[] @length(1, 2)\n}\n";
@@ -7,7 +10,7 @@ const PETS: &str = "type Cat {\n kind \"cat\"\n lives Int @range(0, 9)\n}\ntype 
 fn run(types: &str, name: &str, json: &str, options: Options) -> Result<Value, Vec<Issue>> {
     let schema = parse(types).unwrap_or_else(|e| panic!("{types}: {}: {}", e.pos, e.msg));
     let now = "2026-01-31T23:30:00Z".parse().unwrap();
-    schema.check_at(schema.id(name).unwrap(), serde_json::from_str(json).unwrap(), options, now)
+    schema.check_at(schema.id(name).unwrap(), json::read(json.as_bytes()).unwrap(), options, now)
 }
 
 fn show(value: &Value) -> String {
@@ -25,7 +28,7 @@ fn show(value: &Value) -> String {
         Value::Uuid(text) => format!("Uuid {text}"),
         Value::Duration(micros) => format!("Duration {micros}"),
         Value::Bytes(bytes) => format!("Bytes {bytes:?}"),
-        Value::Json(json) => format!("Json {json}"),
+        Value::Json(json) => format!("Json {}", json.to_serde().unwrap()),
         Value::List(items) => format!("[{}]", items.iter().map(show).collect::<Vec<_>>().join(", ")),
         Value::Object(keys) => format!("{{{}}}", keys.iter().map(|(k, v)| format!("{k}: {}", show(v))).collect::<Vec<_>>().join(", ")),
     }
@@ -105,13 +108,13 @@ fn each_wrong_part_is_an_issue_in_the_order_of_the_type() {
 fn each_scalar_reads_its_json_form_only() {
     type Case = (&'static str, &'static [(&'static str, &'static str)], &'static [&'static str]);
     let cases: &[Case] = &[
-        ("Int", &[("2147483647", "2147483647"), ("-2147483648", "-2147483648")], &["2147483648", "-2147483649", "1.0", "1e2", "\"1\"", "true"]),
-        ("BigInt", &[("9223372036854775807", "9223372036854775807"), ("-9223372036854775808", "-9223372036854775808")], &["9223372036854775808", "1.0", "\"1\""]),
-        ("Float", &[("1", "1.0f"), ("1.5", "1.5f"), ("-1e3", "-1000.0f")], &["\"1.5\"", "\"NaN\"", "false"]),
+        ("Int", &[("2147483647", "2147483647"), ("-2147483648", "-2147483648"), ("-0", "0")], &["2147483648", "-2147483649", "1.0", "1e2", "\"1\"", "true"]),
+        ("BigInt", &[("9223372036854775807", "9223372036854775807"), ("-9223372036854775808", "-9223372036854775808"), ("-0", "0")], &["9223372036854775808", "1.0", "\"1\""]),
+        ("Float", &[("1", "1.0f"), ("1.5", "1.5f"), ("-1e3", "-1000.0f"), ("9007199254740993", "9007199254740992.0f"), ("1e-999", "0.0f")], &["1e999", "\"1.5\"", "\"NaN\"", "false"]),
         (
             "Decimal",
-            &[("\"1.50\"", "1.50m"), ("\"-0.10\"", "-0.10m"), ("\"12345678901234567890.123456789\"", "12345678901234567890.123456789m"), ("7", "7m"), ("18446744073709551615", "18446744073709551615m")],
-            &["1.5", "18446744073709551616", "\"1e2\"", "\"1.\"", "\".5\"", "\"+1\"", "\"NaN\"", "\"\"", "\"-\"", "true"],
+            &[("\"1.50\"", "1.50m"), ("\"-0.10\"", "-0.10m"), ("\"12345678901234567890.123456789\"", "12345678901234567890.123456789m"), ("7", "7m"), ("18446744073709551616", "18446744073709551616m"), ("1.50", "1.50m"), ("-0.1", "-0.1m"), ("1.5E+2", "150m")],
+            &["1e1000", "1e0001", "\"1e2\"", "\"1.\"", "\".5\"", "\"+1\"", "\"NaN\"", "\"\"", "\"-\"", "true"],
         ),
         ("Boolean", &[("true", "true"), ("false", "false")], &["1", "0", "\"true\""]),
         ("String", &[("\"\"", "\"\""), ("\"é\"", "\"é\"")], &["1", "true", "[]", "{}"]),
@@ -154,6 +157,11 @@ fn a_decimal_has_at_most_1000_digits() {
     assert!(field("Decimal", &text(500, 500)).ends_with('m'));
     for json in [text(500, 501), text(1_000_000, 1)] {
         assert_eq!(field("Decimal", &json), "type");
+        assert_eq!(field("Decimal", json.trim_matches('"')), "type");
+    }
+    // The limit is on the text without an exponent, so the text of each value is again a value.
+    for (json, is_good) in [("1e999", true), ("12e999", false), ("1e-999", true), ("1.5e-999", false), ("0e999", true), ("0.0e-999", false)] {
+        assert_eq!(field("Decimal", json) != "type", is_good, "{json}");
     }
 }
 
@@ -212,7 +220,7 @@ fn a_deep_value_is_one_issue() {
     let schema = parse("type Node {\n next Node?\n}\ntype Any {\n x Json\n}").unwrap();
     let nodes = |levels| (0..levels).fold(Json::Null, |inner, _| serde_json::json!({"next": inner}));
     let lists = |levels| (0..levels).fold(Json::Null, |inner, _| Json::Array(vec![inner]));
-    let check = |name: &str, input: Json| schema.check(schema.id(name).unwrap(), input, Options::default());
+    let check = |name: &str, input: Json| schema.check(schema.id(name).unwrap(), input.into(), Options::default());
     assert!(check("Node", nodes(128)).is_ok());
     assert!(check("Any", serde_json::json!({"x": lists(127)})).is_ok());
     for (name, input) in [("Node", nodes(129)), ("Node", nodes(400)), ("Any", lists(100_000)), ("Any", serde_json::json!({"x": lists(128)})), ("Any", serde_json::json!({"x": 1, "extra": lists(128)}))] {
@@ -315,11 +323,11 @@ fn no_issue_holds_the_input() {
 #[test]
 fn the_codes_are_stable() {
     let codes = Code::ALL.map(Code::as_str);
-    assert_eq!(codes, ["required", "null_not_allowed", "type", "not_accepted", "discriminator", "length", "range", "pattern", "depth", "check", "extra"]);
+    assert_eq!(codes, ["required", "null_not_allowed", "type", "not_accepted", "discriminator", "length", "range", "pattern", "depth", "check", "extra", "json"]);
     // A new code fails to compile here until it is in the list above.
     for code in Code::ALL {
         match code {
-            Code::Required | Code::NullNotAllowed | Code::Type | Code::NotAccepted | Code::Discriminator | Code::Length | Code::Range | Code::Pattern | Code::Depth | Code::Check | Code::Extra => {}
+            Code::Required | Code::NullNotAllowed | Code::Type | Code::NotAccepted | Code::Discriminator | Code::Length | Code::Range | Code::Pattern | Code::Depth | Code::Check | Code::Extra | Code::Json => {}
         }
     }
 }
@@ -498,17 +506,19 @@ fn each_scalar_in_both_modes() {
         ("Int", "true", "type", "type"),
         ("BigInt", r#""9223372036854775807""#, "type", "9223372036854775807"),
         ("BigInt", "-1000000000000.0", "type", "-1000000000000"),
-        ("BigInt", "4503599627370496.0", "type", "type"),
+        ("BigInt", "4503599627370496.0", "type", "4503599627370496"),
+        ("BigInt", "9223372036854775807.0", "type", "9223372036854775807"),
+        ("BigInt", "9223372036854775808.0", "type", "type"),
         ("Float", r#"" 1.5e2 ""#, "type", "150.0f"),
         ("Float", r#""+1.5""#, "type", "type"),
         ("Float", r#""NaN""#, "type", "type"),
         ("Float", r#""1e999""#, "type", "type"),
         ("Decimal", r#""1.50""#, "1.50m", "1.50m"),
-        ("Decimal", "0.1", "type", "0.1m"),
-        ("Decimal", "1.0", "type", "1.0m"),
-        ("Decimal", "9007199254740993.0", "type", "type"),
-        ("Decimal", "1e-7", "type", "0.0000001m"),
-        ("Decimal", "123456789012345678901234567890", "type", "type"),
+        ("Decimal", "0.1", "0.1m", "0.1m"),
+        ("Decimal", "1.0", "1.0m", "1.0m"),
+        ("Decimal", "9007199254740993.0", "9007199254740993.0m", "9007199254740993.0m"),
+        ("Decimal", "1e-7", "0.0000001m", "0.0000001m"),
+        ("Decimal", "123456789012345678901234567890", "123456789012345678901234567890m", "123456789012345678901234567890m"),
         ("Decimal", r#"" 1.5E+3 ""#, "type", "1500m"),
         ("Decimal", r#""1e-999""#, "type", &format!("0.{}1m", "0".repeat(998))),
         ("Decimal", r#""1e1000""#, "type", "type"),
@@ -565,11 +575,6 @@ fn each_scalar_in_both_modes() {
         assert_eq!(field(ty, json), strict, "strict {ty} {json}");
         assert_eq!(lax(ty, json), in_lax, "lax {ty} {json}");
     }
-    // A number next to the limit keeps its digits or is an error.
-    for n in (1u64 << 52) - 500..1 << 52 {
-        let value = lax("BigInt", &format!("{n}.0"));
-        assert!(value == n.to_string() || value == "type", "{n}: {value}");
-    }
     let long = "1".repeat(1_001);
     assert_eq!(lax("Decimal", &format!("\"{long}\"")), "type");
     assert_eq!(lax("Decimal", &format!("\" {long} \"")), "type");
@@ -587,7 +592,7 @@ fn the_mode_comes_from_the_call_the_type_the_object_around_it_and_the_host() {
     let paths = |name: &str, json: &str, host: Mode, call: Option<Mode>| {
         let schema = parse(types).unwrap().with_mode(host);
         let options = Options { mode: call, ..Default::default() };
-        match schema.check(schema.id(name).unwrap(), serde_json::from_str(json).unwrap(), options) {
+        match schema.check(schema.id(name).unwrap(), json::read(json.as_bytes()).unwrap(), options) {
             Ok(_) => vec![],
             Err(issues) => show_issues(&issues).iter().map(|issue| issue.split(' ').next().unwrap().to_string()).collect(),
         }
@@ -604,4 +609,91 @@ fn the_mode_comes_from_the_call_the_type_the_object_around_it_and_the_host() {
     assert_eq!(paths("Lax", nested, Mode::Strict, Some(Mode::Lax)), none);
     assert_eq!(paths("Lax", nested, Mode::Lax, Some(Mode::Strict)), ["x", "f.x", "s.x", "s.f.x", "y"]);
     assert_eq!(paths("Items", r#"{"us": [{"k": "p", "x": "1"}, {"k": "q", "x": "1"}, {"k": "p", "x": "1"}]}"#, Mode::Strict, None), ["us.1.x"]);
+}
+
+#[test]
+fn an_unknown_key_has_the_place_of_the_input() {
+    let types = "type A {\n a Int\n @@extra(forbid)\n}";
+    assert_eq!(bad(types, "A", r#"{"z": 1, "a": "x", "b": 2, "m": 3}"#).iter().map(|issue| &issue[..issue.find(' ').unwrap()]).collect::<Vec<_>>(), ["a", "z", "b", "m"]);
+}
+
+#[test]
+fn a_json_field_keeps_the_digits_and_the_order_of_the_keys() {
+    let text = r#"{"z": 1.50, "a": [100000000000000000000, 1E+2]}"#;
+    let Value::Object(keys) = run("type A {\n x Json\n}", "A", &format!("{{\"x\": {text}}}"), Options::default()).unwrap() else { panic!() };
+    assert_eq!(keys[0].1, Value::Json(json::read(text.as_bytes()).unwrap().into()));
+}
+
+/// The result of a field `x` for a scalar that the host already has, which is the same in both modes.
+fn typed(ty: &str, value: Value) -> String {
+    let schema = parse(&format!("enum E {{\n a\n}}\ntype O {{\n k \"o\"\n}}\ntype U = O\ntype A {{\n x {ty}\n}}")).unwrap();
+    let [strict, lax] = [Mode::Strict, Mode::Lax].map(|mode| {
+        let input = Tree::Object(vec![("x".into(), Tree::Scalar(value.clone()))]);
+        match schema.check(schema.id("A").unwrap(), input, Options { mode: Some(mode), ..Default::default() }) {
+            Ok(Value::Object(keys)) => show(&keys[0].1),
+            Ok(other) => panic!("{other:?}"),
+            Err(issues) => issues.iter().map(|issue| issue.code.as_str()).collect::<Vec<_>>().join(" "),
+        }
+    });
+    assert_eq!(strict, lax, "{ty} {value:?}");
+    strict
+}
+
+#[test]
+fn a_typed_scalar_passes_for_its_own_type_only() {
+    let date = NaiveDate::from_ymd_opt(2026, 1, 31).unwrap();
+    let time = NaiveTime::from_hms_nano_opt(9, 30, 0, 1_999).unwrap();
+    let values = [
+        ("Int", Value::Int(1), "1"),
+        ("BigInt", Value::BigInt(1), "1"),
+        ("Float", Value::Float(1.5), "1.5f"),
+        ("Decimal", Value::Decimal("1.50".parse().unwrap()), "1.50m"),
+        ("Boolean", Value::Boolean(true), "true"),
+        ("String", Value::String(" a ".into()), "\" a \""),
+        ("DateTime", Value::DateTime(date.and_time(time).and_utc()), "DateTime 2026-01-31T09:30:00.000001Z"),
+        ("Date", Value::Date(date), "Date 2026-01-31"),
+        ("Time", Value::Time(time), "Time 09:30:00.000001"),
+        ("Duration", Value::Duration(-1), "Duration -1"),
+        ("Uuid", Value::Uuid("A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11".into()), "Uuid a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
+        ("Bytes", Value::Bytes(vec![1]), "Bytes [1]"),
+    ];
+    for (ty, value, out) in &values {
+        assert_eq!(typed(ty, value.clone()), *out);
+        for (other, wrong, _) in &values {
+            if ty != other {
+                assert_eq!(typed(ty, wrong.clone()), "type", "{ty} {wrong:?}");
+            }
+        }
+        assert_eq!(typed("Json", value.clone()), "type");
+        assert_eq!(typed("O", value.clone()), "type");
+        assert_eq!(typed("U", value.clone()), "type");
+        assert_eq!(typed(&format!("{ty}[]"), value.clone()), "type");
+    }
+    assert_eq!(typed("Int?", Value::Null), "null");
+    assert_eq!(typed("Int", Value::Null), "null_not_allowed");
+    assert_eq!(typed("E", Value::String("a".into())), "\"a\"");
+    assert_eq!(typed("\"a\"", Value::String("b".into())), "not_accepted");
+}
+
+#[test]
+fn a_typed_scalar_has_the_limits_of_its_text() {
+    let year = |year| NaiveDate::from_ymd_opt(year, 1, 1).unwrap();
+    let leap = NaiveTime::from_hms_milli_opt(23, 59, 59, 1_500).unwrap();
+    for (ty, value) in [
+        ("Float", Value::Float(f64::NAN)),
+        ("Float", Value::Float(f64::INFINITY)),
+        ("Decimal", Value::Decimal(BigDecimal::new(1.into(), 1_000))),
+        ("Decimal", Value::Decimal(BigDecimal::new(1.into(), i64::MIN))),
+        ("Date", Value::Date(year(0))),
+        ("Date", Value::Date(year(10_000))),
+        ("DateTime", Value::DateTime(year(10_000).and_time(NaiveTime::MIN).and_utc())),
+        ("DateTime", Value::DateTime(year(2_000).and_time(leap).and_utc())),
+        ("Time", Value::Time(leap)),
+        ("Uuid", Value::Uuid("x".into())),
+        ("Json", Value::Json(Tree::Null.into())),
+        ("Int[]", Value::List(vec![Value::Int(1)])),
+        ("O", Value::Object(vec![("k".into(), Value::String("o".into()))])),
+    ] {
+        assert_eq!(typed(ty, value.clone()), "type", "{ty} {value:?}");
+    }
 }

@@ -344,7 +344,7 @@ fn scalar_literal(scalar: Scalar, literal: &Literal) -> Option<Value> {
         (Scalar::Int, Literal::Num(n)) => n.parse().ok().map(Value::Int),
         (Scalar::BigInt, Literal::Num(n)) => n.parse().ok().map(Value::BigInt),
         (Scalar::Float, Literal::Num(n)) => n.parse().ok().filter(|n: &f64| n.is_finite()).map(Value::Float),
-        (Scalar::Decimal, Literal::Num(n)) => scalar::decimal(n).map(Value::Decimal),
+        (Scalar::Decimal, Literal::Num(n)) => scalar::from_text(scalar, n),
         (Scalar::Boolean, Literal::Bool(b)) => Some(Value::Boolean(*b)),
         (Scalar::String, Literal::Str(text)) => Some(Value::String(text.clone())),
         (_, Literal::Str(text)) => scalar::from_text(scalar, text),

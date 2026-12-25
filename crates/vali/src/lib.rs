@@ -1,15 +1,16 @@
 //! A validator: `parse` reads the text of one file of types and gives a [`Schema`] or the first error.
-//! [`Schema::check`] reads a JSON value as one of the types and gives a typed [`Value`] or a list of [`Issue`]s.
+//! [`json::read`] reads JSON text to a [`Tree`]; a host can also build the tree from its own objects.
+//! [`Schema::check`] reads a tree as one of the types and gives a typed [`Value`] or a list of [`Issue`]s.
 //! A `Schema` is the compiled form: build it once, then share it between threads.
 //!
-//! In strict mode no text becomes a number, and no number becomes text. The JSON for each scalar in strict mode:
+//! In strict mode no text becomes a number, and no number becomes text. The input for each scalar in strict mode:
 //!
-//! | Scalar | JSON |
+//! | Scalar | Input |
 //! |---|---|
 //! | `Int` | a whole number in 32 bits; `1.0` is an error |
 //! | `BigInt` | a whole number in 64 bits; `1.0` is an error |
-//! | `Float` | a number |
-//! | `Decimal` | a string of digits such as `"-12.50"` with no exponent and at most 1,000 digits, or a whole number in 64 bits (with or without a sign). JSON with a fraction is a binary float before the check, so it has no exact digits |
+//! | `Float` | a number, as the nearest value; one that is too large is an error |
+//! | `Decimal` | a number with an exponent of at most 3 digits, or a string of digits such as `"-12.50"` with no exponent. The value has the exact digits of the source, and at most 1,000 digits when it is written without an exponent |
 //! | `Boolean` | `true` or `false` |
 //! | `String` | a string |
 //! | `DateTime` | a string, RFC 3339 with an offset; the value is in UTC, in the years 1 to 9999, cut to microseconds; second 60 is an error |
@@ -18,7 +19,9 @@
 //! | `Uuid` | a string of 36 characters with hyphens, in upper or lower case; the value is in lower case |
 //! | `Duration` | a string `[-][D ]HH:MM:SS[.ffffff]`, or ISO 8601 with hours, minutes and seconds (`PT1H30M`) |
 //! | `Bytes` | a string, standard base64 with padding |
-//! | `Json` | anything, kept as it is; `null` only with `?` |
+//! | `Json` | anything, kept as it is, with the digits of the numbers and the order of the keys; `null` only with `?` |
+//!
+//! A host can give a scalar that already has its type, as [`Tree::Scalar`]. It passes in both modes for a field of the same type and is an error for each other field.
 //!
 //! For each field the check reads the key, the default, the type and then the rules.
 //! `null` skips the rules, but not a check. A key that the type does not have is dropped, or it is an issue with `@@extra(forbid)`.
@@ -27,11 +30,11 @@
 //!
 //! Lax mode accepts all that strict mode accepts, with the same value, and also:
 //!
-//! | Scalar | More JSON in lax mode |
+//! | Scalar | More input in lax mode |
 //! |---|---|
-//! | `Int`, `BigInt` | a string of digits with an optional sign; a number with a zero fraction such as `1.0`, below 2^52 |
-//! | `Float` | a string that holds a JSON number |
-//! | `Decimal` | a number with a fraction, as its shortest text; a number with a zero fraction, below 2^52; a string with an exponent of at most 3 digits |
+//! | `Int`, `BigInt` | a string of digits with an optional sign; a number with a zero fraction such as `1.0` or `1e3` |
+//! | `Float` | a string that holds a number in the form of JSON |
+//! | `Decimal` | a string with an exponent of at most 3 digits |
 //! | `Boolean` | the strings `true`, `false`, `1`, `0`, `yes`, `no`, `on`, `off` in any case; the numbers `1` and `0` |
 //! | `DateTime` | a space in place of the `T`; no offset, which means UTC |
 //! | `Date` | a date with a time that is midnight in UTC, in each form of a `DateTime` |
@@ -55,7 +58,7 @@
 //! | `@optional` | the key can be absent, and then the value does not have the field. A check reads it as `null`. The key takes a `null` only with `?` |
 //! | `@alias("key")` | the key in the input and in the path of an issue; the value and the expressions use the name of the field |
 //! | `@trim`, `@lower` | change a `String`, or each item of a list, before the rules: first `@trim`, then `@lower` |
-//! | `@@extra(forbid)` | an issue for each key that is not a field, after the issues of the fields. `serde_json` sorts the keys of an object, so the issues are in that order. `@@extra(ignore)` is the default |
+//! | `@@extra(forbid)` | an issue for each key that is not a field, after the issues of the fields. They have the order of the input. `@@extra(ignore)` is the default |
 //!
 //! # Rules
 //!
@@ -92,10 +95,12 @@
 mod check;
 mod expr;
 mod issue;
+pub mod json;
 mod resolve;
 mod rules;
 mod scalar;
 mod spread;
+mod tree;
 
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
@@ -105,6 +110,7 @@ pub use issue::{Code, Issue, PathPart};
 pub use resolve::parse;
 pub use rules::{Bounds, FieldDefault, Pattern, Rules};
 pub use schema_syntax::{Error, Pos, Result};
+pub use tree::{Number, Tree};
 
 /// The name of the tool in error texts.
 pub const TOOL: &str = "vali";
@@ -128,7 +134,8 @@ pub enum Value {
     /// Microseconds.
     Duration(i64),
     Bytes(Vec<u8>),
-    Json(serde_json::Value),
+    /// It holds no [`Tree::Scalar`].
+    Json(Box<Tree>),
     List(Vec<Value>),
     /// By the name of the field, in the order of the type. A field with `@optional` whose key is absent is not there.
     Object(Vec<(String, Value)>),
@@ -325,7 +332,7 @@ impl Scalar {
             Scalar::Duration => "a duration, [-][D ]HH:MM:SS[.ffffff] or PT1H30M",
             Scalar::Uuid => "a UUID of 36 characters with hyphens",
             Scalar::Json => "a JSON value",
-            Scalar::Decimal => "a string with a decimal number, or a whole number",
+            Scalar::Decimal => "a decimal number, or a string with one",
             Scalar::Bytes => "a base64 string",
         }
     }

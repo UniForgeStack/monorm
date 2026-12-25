@@ -1,34 +1,64 @@
-//! The JSON and text forms of the scalars.
+//! The scalars: what each one accepts, and its text form.
 
 use base64::engine::{general_purpose::STANDARD, DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use base64::{alphabet, Engine};
 use bigdecimal::{BigDecimal, ToPrimitive};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, SubsecRound, Timelike, Utc};
-use serde_json::{Number, Value as Json};
 
-use crate::{Mode, Scalar, Value};
+use crate::{Mode, Number, Scalar, Tree, Value};
 
 const SECOND: u128 = 1_000_000;
 const DAY: u128 = 86_400 * SECOND;
 
-/// The most digits of a `Decimal` in input.
+/// The most digits of a `Decimal`, written without an exponent.
 const MAX_DIGITS: usize = 1_000;
 
 const ANY_PADDING: GeneralPurposeConfig = GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent);
 /// The two alphabets, with or without padding.
 const LAX_BASE64: [GeneralPurpose; 2] = [GeneralPurpose::new(&alphabet::STANDARD, ANY_PADDING), GeneralPurpose::new(&alphabet::URL_SAFE, ANY_PADDING)];
 
-/// 2^52. `serde_json` can read the last bits of a number wrong, and from this limit on that can give another whole number.
-const MAX_WHOLE_FLOAT: f64 = 4_503_599_627_370_496.0;
-
-/// The value that a JSON value stands for; `None` when it is not a value of the scalar.
-pub(crate) fn read(scalar: Scalar, input: Json, mode: Mode) -> Option<Value> {
-    match input {
-        _ if mode == Mode::Strict || matches!(scalar, Scalar::String | Scalar::Json) => from_json(scalar, input),
-        Json::String(text) => from_text(scalar, &text).or_else(|| lax_text(scalar, text.trim())),
-        Json::Number(n) => from_json(scalar, Json::Number(n.clone())).or_else(|| lax_number(scalar, &n)),
-        input => from_json(scalar, input),
+/// The value that a part of the input stands for; `None` when it is not a value of the scalar.
+pub(crate) fn read(scalar: Scalar, input: Tree, mode: Mode) -> Option<Value> {
+    let is_lax = mode == Mode::Lax;
+    match (scalar, input) {
+        (_, Tree::Scalar(value)) => typed(scalar, value),
+        (Scalar::Json, input) => input.is_plain().then(|| Value::Json(input.into())),
+        (Scalar::String, Tree::Text(text)) => Some(Value::String(text)),
+        (Scalar::Boolean, Tree::Boolean(b)) => Some(Value::Boolean(b)),
+        (_, Tree::Text(text)) => from_text(scalar, &text).or_else(|| if is_lax { lax_text(scalar, text.trim()) } else { None }),
+        (_, Tree::Number(n)) => from_number(scalar, n.as_str()).or_else(|| if is_lax { lax_number(scalar, n.as_str()) } else { None }),
+        _ => None,
     }
+}
+
+/// A value of a host, in the limits that the text form of the scalar has; `None` when it has another type or no such text.
+fn typed(scalar: Scalar, value: Value) -> Option<Value> {
+    Some(match (scalar, value) {
+        (Scalar::DateTime, Value::DateTime(at)) => Value::DateTime(cut(in_years(at)?)),
+        (Scalar::Date, Value::Date(date)) if (1..=9999).contains(&date.year()) => Value::Date(date),
+        // `chrono` holds second 60 as more than 999,999,999 nanoseconds.
+        (Scalar::Time, Value::Time(time)) if time.nanosecond() < 1_000_000_000 => Value::Time(time.trunc_subsecs(6)),
+        (Scalar::Uuid, Value::Uuid(text)) => Value::Uuid(uuid(&text)?),
+        (Scalar::Decimal, Value::Decimal(n)) if has_short_text(&n) => Value::Decimal(n),
+        (Scalar::Float, Value::Float(n)) if n.is_finite() => Value::Float(n),
+        (Scalar::Int, value @ Value::Int(_))
+        | (Scalar::BigInt, value @ Value::BigInt(_))
+        | (Scalar::Boolean, value @ Value::Boolean(_))
+        | (Scalar::String, value @ Value::String(_))
+        | (Scalar::Duration, value @ Value::Duration(_))
+        | (Scalar::Bytes, value @ Value::Bytes(_)) => value,
+        _ => return None,
+    })
+}
+
+fn from_number(scalar: Scalar, n: &str) -> Option<Value> {
+    Some(match scalar {
+        Scalar::Int => Value::Int(n.parse().ok()?),
+        Scalar::BigInt => Value::BigInt(n.parse().ok()?),
+        Scalar::Float => Value::Float(n.parse().ok().filter(|n: &f64| n.is_finite())?),
+        Scalar::Decimal => Value::Decimal(limited_decimal(n)?),
+        _ => return None,
+    })
 }
 
 fn lax_text(scalar: Scalar, text: &str) -> Option<Value> {
@@ -39,8 +69,8 @@ fn lax_text(scalar: Scalar, text: &str) -> Option<Value> {
         // `parse` takes one sign and refuses each other character.
         Scalar::Int => Value::Int(text.parse().ok()?),
         Scalar::BigInt => Value::BigInt(text.parse().ok()?),
-        Scalar::Float => Value::Float(serde_json::from_str::<Number>(text).ok()?.as_f64()?),
-        Scalar::Decimal => Value::Decimal(if is_too_long(text) { None } else { with_exponent(text) }?),
+        Scalar::Float => return from_number(scalar, Number::new(text)?.as_str()),
+        Scalar::Decimal => Value::Decimal(limited_decimal(text)?),
         Scalar::Boolean => {
             let is = |texts: [&str; 4]| texts.iter().any(|t| text.eq_ignore_ascii_case(t));
             match (is(["true", "1", "yes", "on"]), is(["false", "0", "no", "off"])) {
@@ -61,22 +91,17 @@ fn lax_text(scalar: Scalar, text: &str) -> Option<Value> {
     })
 }
 
-fn lax_number(scalar: Scalar, n: &Number) -> Option<Value> {
-    let whole = || n.as_f64().filter(|n| n.fract() == 0.0 && n.abs() < MAX_WHOLE_FLOAT).map(|n| n as i64);
+fn lax_number(scalar: Scalar, n: &str) -> Option<Value> {
+    let whole = |n: BigDecimal| if n.is_integer() { n.to_i64() } else { None };
     Some(match scalar {
-        Scalar::Int => Value::Int(whole()?.try_into().ok()?),
-        Scalar::BigInt => Value::BigInt(whole()?),
-        // A larger whole number already lost digits.
-        Scalar::Decimal if n.as_f64()?.fract() != 0.0 || whole().is_some() => Value::Decimal(with_exponent(&n.to_string())?),
-        Scalar::Boolean => Value::Boolean(match n.as_u64()? {
-            0 => false,
-            1 => true,
+        Scalar::Int => Value::Int(whole(limited_decimal(n)?)?.try_into().ok()?),
+        Scalar::BigInt => Value::BigInt(whole(limited_decimal(n)?)?),
+        Scalar::Boolean => Value::Boolean(match n {
+            "0" => false,
+            "1" => true,
             _ => return None,
         }),
-        Scalar::Duration => {
-            let micros = with_exponent(&n.to_string())? * BigDecimal::from(SECOND as u64);
-            Value::Duration(if micros.is_integer() { micros.to_i64() } else { None }?)
-        }
+        Scalar::Duration => Value::Duration(whole(limited_decimal(n)? * BigDecimal::from(SECOND as u64))?),
         _ => return None,
     })
 }
@@ -93,23 +118,7 @@ fn lax_instant(text: &str) -> Option<DateTime<Utc>> {
     instant(&text).or_else(|| instant(&(text + "Z")))
 }
 
-/// The strict reading of a JSON value; `None` when it is not a value of the scalar.
-fn from_json(scalar: Scalar, input: Json) -> Option<Value> {
-    Some(match (scalar, input) {
-        (Scalar::Json, input) => Value::Json(input),
-        (Scalar::Int, Json::Number(n)) => Value::Int(n.as_i64()?.try_into().ok()?),
-        (Scalar::BigInt, Json::Number(n)) => Value::BigInt(n.as_i64()?),
-        (Scalar::Float, Json::Number(n)) => Value::Float(n.as_f64()?),
-        // Another number was read as a float, so it does not have the digits of the source.
-        (Scalar::Decimal, Json::Number(n)) => Value::Decimal(n.as_i64().map(BigDecimal::from).or_else(|| n.as_u64().map(BigDecimal::from))?),
-        (Scalar::Boolean, Json::Bool(b)) => Value::Boolean(b),
-        (Scalar::String, Json::String(s)) => Value::String(s),
-        (_, Json::String(s)) => from_text(scalar, &s)?,
-        _ => return None,
-    })
-}
-
-/// A scalar that JSON holds as text in a special form; `None` for each other scalar.
+/// A scalar with a special text form; `None` for each other scalar.
 pub(crate) fn from_text(scalar: Scalar, text: &str) -> Option<Value> {
     Some(match scalar {
         Scalar::Decimal => Value::Decimal(if is_too_long(text) { None } else { decimal(text) }?),
@@ -127,9 +136,9 @@ fn all_digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// The time to read a number grows with the square of its length.
+/// The time to read a number grows with the square of its length. The digits of an exponent do not count.
 fn is_too_long(number: &str) -> bool {
-    number.bytes().filter(u8::is_ascii_digit).count() > MAX_DIGITS
+    number.bytes().take_while(|b| !matches!(b, b'e' | b'E')).filter(u8::is_ascii_digit).count() > MAX_DIGITS
 }
 
 /// Plain digits: a short text with an exponent can stand for a number that fills the memory.
@@ -140,6 +149,18 @@ pub(crate) fn decimal(text: &str) -> Option<BigDecimal> {
         return None;
     }
     text.parse().ok()
+}
+
+/// Limits the digits of an input, because a short text with a large exponent is a very long number.
+fn limited_decimal(text: &str) -> Option<BigDecimal> {
+    if is_too_long(text) { None } else { with_exponent(text).filter(has_short_text) }
+}
+
+/// True when the text without an exponent has at most `MAX_DIGITS` digits.
+fn has_short_text(n: &BigDecimal) -> bool {
+    let (digits, scale) = (n.digits(), n.fractional_digit_count());
+    let count = if scale > 0 { digits.max(scale.unsigned_abs() + 1) } else { digits.saturating_add(scale.unsigned_abs()) };
+    count <= MAX_DIGITS as u64
 }
 
 /// `decimal` with an exponent of at most 3 digits, such as `1.5e-7`.
@@ -153,12 +174,16 @@ pub(crate) fn with_exponent(text: &str) -> Option<BigDecimal> {
     text.parse().ok()
 }
 
-/// `chrono` also reads a space for the `T`, a Unicode minus sign and second 60, and UTC can move the year out of 1 to 9999.
+/// `chrono` also reads a space for the `T` and a Unicode minus sign.
 fn instant(text: &str) -> Option<DateTime<Utc>> {
     if !text.is_ascii() || !matches!(text.as_bytes().get(10), Some(b'T' | b't')) {
         return None;
     }
-    let at = DateTime::parse_from_rfc3339(text).ok()?.with_timezone(&Utc);
+    in_years(DateTime::parse_from_rfc3339(text).ok()?.with_timezone(&Utc))
+}
+
+/// `chrono` also has second 60, and UTC can move the year out of 1 to 9999.
+fn in_years(at: DateTime<Utc>) -> Option<DateTime<Utc>> {
     (at.nanosecond() < 1_000_000_000 && (1..=9999).contains(&at.year())).then_some(at)
 }
 

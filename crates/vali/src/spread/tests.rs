@@ -1,4 +1,4 @@
-use crate::{parse, Options, TypeKind};
+use crate::{json, parse, Options, TypeKind};
 
 fn error(source: &str) -> String {
     match parse(source) {
@@ -19,7 +19,7 @@ fn names(source: &str, name: &str) -> String {
 /// The path and the message of each issue; nothing for a good value.
 fn issues(source: &str, name: &str, json: &str) -> Vec<String> {
     let schema = parse(source).unwrap_or_else(|e| panic!("{source}: {}: {}", e.pos, e.msg));
-    let issues = schema.check(schema.id(name).unwrap(), serde_json::from_str(json).unwrap(), Options::default()).err().unwrap_or_default();
+    let issues = schema.check(schema.id(name).unwrap(), json::read(json.as_bytes()).unwrap(), Options::default()).err().unwrap_or_default();
     issues.iter().map(|issue| format!("{:?} {}", issue.path, issue.message)).collect()
 }
 

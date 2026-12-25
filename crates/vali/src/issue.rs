@@ -31,11 +31,13 @@ pub enum Code {
     Check,
     /// The type has `@@extra(forbid)` and no field with this key. No parameters.
     Extra,
+    /// The text is not JSON, so there is no value to check. `line` and `column`: the place of the error, from 1; a column is a character.
+    Json,
 }
 
 impl Code {
-    pub const ALL: [Code; 11] =
-        [Code::Required, Code::NullNotAllowed, Code::Type, Code::NotAccepted, Code::Discriminator, Code::Length, Code::Range, Code::Pattern, Code::Depth, Code::Check, Code::Extra];
+    pub const ALL: [Code; 12] =
+        [Code::Required, Code::NullNotAllowed, Code::Type, Code::NotAccepted, Code::Discriminator, Code::Length, Code::Range, Code::Pattern, Code::Depth, Code::Check, Code::Extra, Code::Json];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -50,6 +52,7 @@ impl Code {
             Code::Depth => "depth",
             Code::Check => "check",
             Code::Extra => "extra",
+            Code::Json => "json",
         }
     }
 }
@@ -128,5 +131,10 @@ impl Issue {
 
     pub(crate) fn depth(max: usize) -> Self {
         Self::new(Code::Depth, vec![("max", Value::BigInt(max as i64))], format!("must have {max} levels of objects and lists or fewer"))
+    }
+
+    pub(crate) fn json(line: usize, column: usize, reason: &str) -> Self {
+        let parameters = vec![("line", Value::BigInt(line as i64)), ("column", Value::BigInt(column as i64))];
+        Self::new(Code::Json, parameters, format!("is not valid JSON at line {line}, column {column}: {reason}"))
     }
 }

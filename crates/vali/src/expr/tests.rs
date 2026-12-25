@@ -1,10 +1,10 @@
-use crate::{parse, Issue, Options, PathPart, Value};
+use crate::{json, parse, Issue, Options, PathPart, Value};
 
 const NOW: &str = "2026-01-31T23:30:00.123456789Z";
 
 fn run_with(source: &str, name: &str, json: &str, options: Options) -> Result<Value, Vec<Issue>> {
     let schema = parse(source).unwrap_or_else(|e| panic!("{source}\n{}: {}", e.pos, e.msg));
-    schema.check_at(schema.id(name).unwrap(), serde_json::from_str(json).unwrap(), options, NOW.parse().unwrap())
+    schema.check_at(schema.id(name).unwrap(), json::read(json.as_bytes()).unwrap(), options, NOW.parse().unwrap())
 }
 
 /// `path code message` of each issue.
