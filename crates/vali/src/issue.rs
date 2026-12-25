@@ -4,7 +4,7 @@ use std::fmt;
 
 use schema_syntax::quoted;
 
-use crate::{expr, Scalar, Value};
+use crate::{expr, Scalar, Value, MAX_DEPTH};
 
 /// The kind of an issue. Its text form is stable, so that a host can translate by code and parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -129,8 +129,10 @@ impl Issue {
         Self::new(Code::Check, vec![("expression", Value::String(check.expression.clone())), ("fields", Value::List(fields))], check.message.clone())
     }
 
-    pub(crate) fn depth(max: usize) -> Self {
-        Self::new(Code::Depth, vec![("max", Value::BigInt(max as i64))], format!("must have {max} levels of objects and lists or fewer"))
+    /// A value has more than [`MAX_DEPTH`] levels. It has no path, because the limit is on the whole value.
+    /// A host gives it when it stops while it builds a [`Tree`](crate::Tree).
+    pub fn depth() -> Self {
+        Self::new(Code::Depth, vec![("max", Value::BigInt(MAX_DEPTH as i64))], format!("must have {MAX_DEPTH} levels of objects and lists or fewer"))
     }
 
     pub(crate) fn json(line: usize, column: usize, reason: &str) -> Self {

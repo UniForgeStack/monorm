@@ -1,7 +1,7 @@
 //! The scalars: what each one accepts, and its text form.
 
-use base64::engine::{general_purpose::STANDARD, DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-use base64::{alphabet, Engine};
+use base64::engine::{general_purpose::{GeneralPurpose, STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD}};
+use base64::Engine;
 use bigdecimal::{BigDecimal, ToPrimitive, Zero};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, SubsecRound, Timelike, Utc};
 
@@ -13,9 +13,8 @@ const DAY: u128 = 86_400 * SECOND;
 /// The most digits of a `Decimal`, written without an exponent.
 const MAX_DIGITS: usize = 1_000;
 
-const ANY_PADDING: GeneralPurposeConfig = GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent);
-/// The two alphabets, with or without padding.
-const LAX_BASE64: [GeneralPurpose; 2] = [GeneralPurpose::new(&alphabet::STANDARD, ANY_PADDING), GeneralPurpose::new(&alphabet::URL_SAFE, ANY_PADDING)];
+/// The two alphabets, each with all of its padding or with none.
+const LAX_BASE64: [GeneralPurpose; 4] = [STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD];
 
 /// The value that a part of the input stands for; `None` when it is not a value of the scalar.
 pub(crate) fn read(scalar: Scalar, input: Tree, mode: Mode) -> Option<Value> {
@@ -280,7 +279,6 @@ fn uuid(text: &str) -> Option<String> {
 
 /// Microseconds from `[-][D ]HH:MM:SS[.ffffff]` or from the ISO 8601 form with hours, minutes and seconds (`PT1H30M`).
 fn duration(text: &str) -> Option<i64> {
-    let text = text.trim();
     let (negative, body) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, text.strip_prefix('+').unwrap_or(text)),
@@ -305,7 +303,7 @@ fn seconds(text: &str) -> Option<u128> {
 
 fn clock_duration(body: &str) -> Option<u128> {
     let (days, clock) = match body.split_once(' ') {
-        Some((days, clock)) => (whole(days)?, clock.trim_start()),
+        Some((days, clock)) => (whole(days)?, clock),
         None => (0, body),
     };
     let parts: Vec<&str> = clock.split(':').collect();

@@ -161,7 +161,7 @@ fn under(step: impl FnOnce() -> PathPart, written: Written) -> Written {
 }
 
 fn below(levels: usize) -> Result<usize, Issue> {
-    levels.checked_sub(1).ok_or_else(|| Issue::depth(MAX_DEPTH))
+    levels.checked_sub(1).ok_or_else(Issue::depth)
 }
 
 fn put_tree(out: &mut String, tree: &Tree, levels: usize) -> Written {

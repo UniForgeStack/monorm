@@ -44,7 +44,7 @@
 //! | `Time` | `HH:MM` |
 //! | `Duration` | a number of seconds, with at most 6 digits after the point |
 //! | `Uuid` | 32 digits with no hyphens |
-//! | `Bytes` | the URL alphabet; no padding |
+//! | `Bytes` | the URL alphabet; no padding, but not a part of it |
 //! | `String`, `Json`, an enum, a literal, a list, an object | nothing more |
 //!
 //! Lax mode removes the white space at both ends of a string before it reads one of the scalars, but not for a `String` or a `Json`.

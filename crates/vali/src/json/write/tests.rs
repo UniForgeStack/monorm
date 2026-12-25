@@ -117,14 +117,14 @@ fn a_value_that_does_not_have_the_type_is_an_error_with_its_path() {
 fn a_value_has_at_most_128_levels() {
     let lists = |levels: usize| (0..levels).fold(Tree::Null, |inner, _| Tree::List(vec![inner]));
     assert_eq!(text(write_tree(&lists(128))), "[".repeat(128) + "null" + &"]".repeat(128));
-    assert_eq!(write_tree(&lists(129)), Err(Issue::depth(128)));
+    assert_eq!(write_tree(&lists(129)), Err(Issue::depth()));
     assert!(field("Json", Value::Json(lists(127).into())).is_ok());
-    assert_eq!(field("Json", Value::Json(lists(128).into())), Err(Issue::depth(128)));
+    assert_eq!(field("Json", Value::Json(lists(128).into())), Err(Issue::depth()));
     let schema = parse("type Node {\n next Node[]\n}").unwrap();
     let node = |levels: usize| (1..levels).fold(Value::Object(vec![("next".into(), Value::List(vec![]))]), |inner, _| Value::Object(vec![("next".into(), Value::List(vec![inner]))]));
     let write_node = |levels| write(&schema, schema.id("Node").unwrap(), &node(levels));
     assert!(json::read(&write_node(64).unwrap()).is_ok());
-    assert_eq!(write_node(65), Err(Issue::depth(128)));
+    assert_eq!(write_node(65), Err(Issue::depth()));
 }
 
 /// xorshift64

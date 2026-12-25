@@ -86,11 +86,11 @@ fn a_type_with_each_feature() {
     assert_eq!(input, compact(include_str!("tests/order.input.json")));
     assert_eq!(gaps, [
         "Order.price @range", "Order.slug @trim", "Order.slug @lower", "Order.slug @length", "Order.slug @pattern", "Order.code @pattern",
-        "Order.at @default", "Order.hour format", "Order.wait format", "Order.file @length", "Order.* @@check",
+        "Order.at @default", "Order.file @length", "Order.* @@check",
     ]);
     let (output, gaps) = of(ALL, "Order", Direction::Output);
     assert_eq!(output, compact(include_str!("tests/order.output.json")));
-    assert_eq!(gaps, ["Order.price @range", "Order.slug @trim", "Order.slug @lower", "Order.code @pattern", "Order.hour format", "Order.wait format", "Order.file @length", "Order.* @@check"]);
+    assert_eq!(gaps, ["Order.price @range", "Order.slug @trim", "Order.slug @lower", "Order.code @pattern", "Order.file @length", "Order.* @@check"]);
 }
 
 #[test]
@@ -154,4 +154,27 @@ fn lax_mode_is_a_gap_of_each_type_that_it_reaches() {
     assert_eq!(gaps(Mode::Strict, Direction::Input), expected(&["B", "D"]));
     assert_eq!(gaps(Mode::Lax, Direction::Input), expected(&["A", "B", "D", "E"]));
     assert_eq!(gaps(Mode::Lax, Direction::Output), []);
+}
+
+#[test]
+fn the_pattern_of_a_time_and_of_a_duration_is_the_strict_form() {
+    let times = ["10:30:01", "00:00:00", "23:59:59.123456789", "24:00:00", "10:60:00", "10:30:60", "10:30", "10:30:01.", " 10:30:01", "10:30:01Z", "1:30:00", "10:30:01\n", "٠١:30:00"];
+    let durations = [
+        "00:00:00", "-1 01:02:03.5", "+36:00:00", "100:00:00.123456", "PT1H", "PT1H1S", "pt1h30m", "-PT0.5S", "PT90M1.5s", "+PT1M", "PT", "PT1M1H", "PT1.5H", "P1D", "Pt1H", "PT1S1S", "1:2:3",
+        "00:60:00", "00:00:60", "00:00:00.1234567", "00:00:00.", "1 day", "1  00:00:00", " 00:00:00", "00:00:00 ", "--00:00:00", "90", "",
+    ];
+    for (scalar, pattern, texts) in [(Scalar::Time, TIME, &times[..]), (Scalar::Duration, DURATION, &durations)] {
+        assert!(pattern::is_portable(pattern), "{pattern}");
+        let regex = regex::Regex::new(pattern).unwrap();
+        for text in texts {
+            assert_eq!(regex.is_match(text), crate::scalar::from_text(scalar, text).is_some(), "{scalar:?} {text:?}");
+        }
+    }
+}
+
+#[test]
+fn a_reference_is_a_uri() {
+    let (text, _) = of("type Größe {\n x Größe?\n}", "Größe", Direction::Input);
+    assert_eq!(text.matches("#/$defs/Gr%C3%B6%C3%9Fe\"").count(), 2, "{text}");
+    assert!(text.contains(r#""$defs":{"Größe""#), "{text}");
 }

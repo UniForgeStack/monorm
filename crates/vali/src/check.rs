@@ -1,5 +1,7 @@
 //! The check of one value against one type.
 
+use std::borrow::Cow;
+
 use chrono::{DateTime, Utc};
 
 use crate::{scalar, Code, Extra, Field, FieldType, Issue, Mode, PathPart, Schema, Tree, TypeDecl, TypeId, TypeKind, Value};
@@ -26,10 +28,13 @@ impl Schema {
     pub(crate) fn check_at(&self, id: TypeId, input: Tree, options: Options, now: DateTime<Utc>) -> Result<Value, Vec<Issue>> {
         if input.is_deeper(MAX_DEPTH) {
             input.dismantle();
-            return Err(vec![Issue::depth(MAX_DEPTH)]);
+            return Err(vec![Issue::depth()]);
         }
         let mut walker = Walker { schema: self, options, now: scalar::cut(now), mode: options.mode.unwrap_or(self.mode), path: vec![], issues: vec![] };
         let value = if input.is_null() { walker.wrong(Issue::null_not_allowed()) } else { walker.declared(id, input) };
+        if let Some(i) = walker.issues.iter().position(|issue| issue.code == Code::Depth) {
+            return Err(vec![walker.issues.swap_remove(i)]);
+        }
         match value {
             Ok(value) if walker.issues.is_empty() => Ok(value),
             _ => Err(walker.issues),
@@ -48,9 +53,8 @@ enum Fault {
 
 type Checked = Result<Value, Fault>;
 
-#[derive(Clone, Copy)]
 enum Step<'a> {
-    Key(&'a str),
+    Key(Cow<'a, str>),
     Index(usize),
 }
 
@@ -68,7 +72,7 @@ struct Walker<'a> {
 impl<'a> Walker<'a> {
     fn report(&mut self, mut issue: Issue) {
         issue.path = self.path.iter().map(|step| match step {
-            Step::Key(key) => PathPart::Key((*key).into()),
+            Step::Key(key) => PathPart::Key(key.to_string()),
             Step::Index(i) => PathPart::Index(*i),
         }).collect();
         self.issues.push(issue);
@@ -97,7 +101,7 @@ impl<'a> Walker<'a> {
                 let found = keys.iter().rev().find(|(key, _)| *key == d.key).and_then(|(_, item)| item.as_text()).and_then(|text| d.literals.iter().position(|l| l == text));
                 match found {
                     Some(i) => self.declared(members[i], input),
-                    None => self.at(Step::Key(&d.key), |c| c.wrong(Issue::not_one_of(Code::Discriminator, &d.literals))),
+                    None => self.at(Step::Key((&d.key).into()), |c| c.wrong(Issue::not_one_of(Code::Discriminator, &d.literals))),
                 }
             }
         }
@@ -139,20 +143,19 @@ impl<'a> Walker<'a> {
                 continue;
             }
             let before = self.issues.len();
-            let value = self.at(Step::Key(field.wire_name()), |c| c.field(field, input));
+            let value = self.at(Step::Key(field.wire_name().into()), |c| c.field(field, input));
             values.push(value.ok().filter(|_| self.issues.len() == before));
         }
         if target.extra == Extra::Forbid {
             for key in extra {
-                self.report(Issue::extra());
-                self.issues.last_mut().expect("`report` adds an issue").path.push(PathPart::Key(key));
+                self.at(Step::Key(key.into()), |c| c.report(Issue::extra()));
             }
         }
         if !self.options.shape_only {
             for check in &target.checks {
                 if check.can_run(&values) && !check.passes(&values, self.now) {
                     match check.field {
-                        Some(i) => self.at(Step::Key(fields[i].wire_name()), |c| c.report(Issue::check(check))),
+                        Some(i) => self.at(Step::Key(fields[i].wire_name().into()), |c| c.report(Issue::check(check))),
                         None => self.report(Issue::check(check)),
                     }
                 }
@@ -166,6 +169,11 @@ impl<'a> Walker<'a> {
     fn field(&mut self, field: &'a Field, input: Option<Tree>) -> Checked {
         let input = match (input, &field.default) {
             (Some(input), _) => input,
+            // Each part of the path is one level, and a default list is one more.
+            (None, Some(_)) if field.list && self.path.len() >= MAX_DEPTH => {
+                self.issues.push(Issue::depth());
+                return Err(Fault::Here);
+            }
             // The build of the schema ran the rules on a default.
             (None, Some(default)) => return Ok(default.value(self.now)),
             (None, None) => return self.wrong(Issue::required()),

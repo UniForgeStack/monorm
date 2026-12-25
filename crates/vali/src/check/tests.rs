@@ -509,6 +509,7 @@ fn each_scalar_in_both_modes() {
         ("BigInt", "4503599627370496.0", "type", "4503599627370496"),
         ("BigInt", "9223372036854775807.0", "type", "9223372036854775807"),
         ("BigInt", "9223372036854775808.0", "type", "type"),
+        ("Float", "1.5", "1.5f", "1.5f"),
         ("Float", r#"" 1.5e2 ""#, "type", "150.0f"),
         ("Float", r#""+1.5""#, "type", "type"),
         ("Float", r#""NaN""#, "type", "type"),
@@ -522,6 +523,7 @@ fn each_scalar_in_both_modes() {
         ("Decimal", r#"" 1.5E+3 ""#, "type", "1500m"),
         ("Decimal", r#""1e-999""#, "type", &format!("0.{}1m", "0".repeat(998))),
         ("Decimal", r#""1e1000""#, "type", "type"),
+        ("Boolean", "true", "true", "true"),
         ("Boolean", r#"" TRUE ""#, "type", "true"),
         ("Boolean", r#""1""#, "type", "true"),
         ("Boolean", r#""Yes""#, "type", "true"),
@@ -534,6 +536,7 @@ fn each_scalar_in_both_modes() {
         ("Boolean", "1", "type", "true"),
         ("Boolean", "0", "type", "false"),
         ("Boolean", "2", "type", "type"),
+        ("DateTime", r#""2026-01-31T10:00:00+01:00""#, "DateTime 2026-01-31T09:00:00Z", "DateTime 2026-01-31T09:00:00Z"),
         ("DateTime", r#""2026-01-31 10:00:00+01:00""#, "type", "DateTime 2026-01-31T09:00:00Z"),
         ("DateTime", r#"" 2026-01-31T10:00:00 ""#, "type", "DateTime 2026-01-31T10:00:00Z"),
         ("DateTime", r#""2026-01-31 10:00:00.5""#, "type", "DateTime 2026-01-31T10:00:00.500Z"),
@@ -544,6 +547,7 @@ fn each_scalar_in_both_modes() {
         ("Date", r#""2026-01-31 02:00:00+02:00""#, "type", "Date 2026-01-31"),
         ("Date", r#""2026-01-31T00:00:00+02:00""#, "type", "type"),
         ("Date", r#""2026-01-31T00:00:00.0000001Z""#, "type", "type"),
+        ("Time", r#""10:30:01""#, "Time 10:30:01", "Time 10:30:01"),
         ("Time", r#""10:30""#, "type", "Time 10:30:00"),
         ("Date", r#"" 2026-01-31 ""#, "type", "Date 2026-01-31"),
         ("Time", r#"" 10:30:01 ""#, "type", "Time 10:30:01"),
@@ -552,8 +556,12 @@ fn each_scalar_in_both_modes() {
         ("Duration", "-1.5", "type", "Duration -1500000"),
         ("Duration", "0.0000001", "type", "type"),
         ("Duration", "1e300", "type", "type"),
-        ("Duration", r#"" 00:01:30 ""#, "Duration 90000000", "Duration 90000000"),
+        ("Duration", r#""00:01:30""#, "Duration 90000000", "Duration 90000000"),
+        ("Duration", r#""PT1M30S""#, "Duration 90000000", "Duration 90000000"),
+        ("Duration", r#"" 00:01:30 ""#, "type", "Duration 90000000"),
+        ("Duration", r#""1  00:01:30""#, "type", "type"),
         ("Duration", r#""90""#, "type", "type"),
+        ("Uuid", r#""a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11""#, "Uuid a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", "Uuid a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
         ("Uuid", r#""A0EEBC999C0B4EF8BB6D6BB9BD380A11""#, "type", "Uuid a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
         ("Uuid", r#"" a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 ""#, "type", "Uuid a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
         ("Uuid", r#""A0EEBC999C0B4EF8BB6D6BB9BD380A1-""#, "type", "type"),
@@ -562,6 +570,11 @@ fn each_scalar_in_both_modes() {
         ("Bytes", r#""+/8""#, "type", "Bytes [251, 255]"),
         ("Bytes", r#"" +/8= ""#, "type", "Bytes [251, 255]"),
         ("Bytes", r#""+_8""#, "type", "type"),
+        ("Bytes", r#""YQ==""#, "Bytes [97]", "Bytes [97]"),
+        ("Bytes", r#""YQ""#, "type", "Bytes [97]"),
+        ("Bytes", r#""YQ=""#, "type", "type"),
+        ("Bytes", r#""-_8=""#, "type", "Bytes [251, 255]"),
+        ("Bytes", r#""-w=""#, "type", "type"),
         ("String", r#"" a ""#, r#"" a ""#, r#"" a ""#),
         ("String", "1", "type", "type"),
         ("Json", r#"" 1 ""#, r#"Json " 1 ""#, r#"Json " 1 ""#),
@@ -696,4 +709,36 @@ fn a_typed_scalar_has_the_limits_of_its_text() {
     ] {
         assert_eq!(typed(ty, value.clone()), "type", "{ty} {value:?}");
     }
+}
+
+/// `{"next": {"next": ...}}` with this many objects.
+fn chain(levels: usize) -> Tree {
+    (1..levels).fold(Tree::Object(vec![]), |inner, _| Tree::Object(vec![("next".into(), inner)]))
+}
+
+#[test]
+fn a_default_list_counts_as_a_level() {
+    let schema = parse("type A {\n next A? @optional\n tags Int[] @default([])\n bad Int @default(1)\n}").unwrap();
+    let id = schema.id("A").unwrap();
+    let value = schema.check(id, chain(MAX_DEPTH - 1), Options::default()).unwrap();
+    assert!(json::write(&schema, id, &value).is_ok());
+    let Tree::Object(mut keys) = chain(MAX_DEPTH) else { panic!() };
+    keys.push(("bad".into(), Tree::Text("x".into())));
+    // The limit is on the whole value, so no other issue has a use.
+    assert_eq!(schema.check(id, Tree::Object(keys), Options::default()), Err(vec![Issue::depth()]));
+}
+
+#[test]
+fn a_deep_value_of_a_host_is_the_depth_issue() {
+    let schema = parse("type A {\n x Json\n}").unwrap();
+    let id = schema.id("A").unwrap();
+    let deep_tree = || (0..200_000).fold(Tree::Null, |inner, _| Tree::List(vec![inner]));
+    let deep_value = || (0..200_000).fold(Value::Null, |inner, _| Value::List(vec![inner]));
+    for input in [deep_tree(), Tree::Scalar(Value::Json(deep_tree().into())), Tree::Scalar(deep_value()), Tree::Scalar(Value::Object(vec![("k".into(), deep_value())]))] {
+        let input = Tree::Object(vec![("x".into(), input)]);
+        assert_eq!(schema.check(id, input, Options::default()), Err(vec![Issue::depth()]));
+    }
+    let deep = deep_tree();
+    assert_eq!(deep.to_serde(), None);
+    deep.dismantle();
 }

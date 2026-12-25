@@ -2,9 +2,12 @@
 
 use serde_json::Value as Json;
 
-use crate::Value;
+use crate::{Value, MAX_DEPTH};
 
 /// A value before its check. It is also the content of a `Json` field.
+///
+/// To drop, clone or compare a tree takes stack for each level. A host that builds a tree from its own objects stops
+/// after [`MAX_DEPTH`] levels and gives [`Issue::depth`](crate::Issue::depth).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tree {
     Null,
@@ -41,9 +44,18 @@ impl Tree {
         }
     }
 
-    /// True when it has more than `levels` levels of objects and lists. It goes no deeper than that.
+    /// True when it has more than `levels` levels of objects and lists, also in a `Scalar`. It goes no deeper than that.
     pub(crate) fn is_deeper(&self, levels: usize) -> bool {
+        fn is_deeper(value: &Value, levels: usize) -> bool {
+            match value {
+                Value::Json(tree) => tree.is_deeper(levels),
+                Value::List(items) => levels == 0 || items.iter().any(|item| is_deeper(item, levels - 1)),
+                Value::Object(keys) => levels == 0 || keys.iter().any(|(_, item)| is_deeper(item, levels - 1)),
+                _ => false,
+            }
+        }
         match self {
+            Tree::Scalar(value) => is_deeper(value, levels),
             Tree::List(items) => levels == 0 || items.iter().any(|item| item.is_deeper(levels - 1)),
             Tree::Object(keys) => levels == 0 || keys.iter().any(|(_, item)| item.is_deeper(levels - 1)),
             _ => false,
@@ -57,21 +69,28 @@ impl Tree {
             match tree {
                 Tree::List(items) => rest.extend(items),
                 Tree::Object(keys) => rest.extend(keys.into_iter().map(|(_, item)| item)),
+                Tree::Scalar(Value::Json(tree)) => rest.push(*tree),
+                Tree::Scalar(Value::List(items)) => rest.extend(items.into_iter().map(Tree::Scalar)),
+                Tree::Scalar(Value::Object(keys)) => rest.extend(keys.into_iter().map(|(_, item)| Tree::Scalar(item))),
                 _ => {}
             }
         }
     }
 
-    /// The value of `serde_json`; `None` with a `Scalar`, or with a number that is too large for an `f64`.
+    /// The value of `serde_json`; `None` with a `Scalar`, with a number that is too large for an `f64`, or with more than [`MAX_DEPTH`] levels.
     /// Without the feature `arbitrary_precision` it keeps the digits only of a whole number in 64 bits, and `Map` sorts the keys without `preserve_order`.
     pub fn to_serde(&self) -> Option<Json> {
+        if self.is_deeper(MAX_DEPTH) { None } else { self.convert() }
+    }
+
+    fn convert(&self) -> Option<Json> {
         Some(match self {
             Tree::Null => Json::Null,
             Tree::Boolean(b) => Json::Bool(*b),
             Tree::Number(n) => Json::Number(serde_json::from_str(n.as_str()).ok()?),
             Tree::Text(text) => Json::String(text.clone()),
-            Tree::List(items) => Json::Array(items.iter().map(Tree::to_serde).collect::<Option<_>>()?),
-            Tree::Object(keys) => Json::Object(keys.iter().map(|(key, item)| Some((key.clone(), item.to_serde()?))).collect::<Option<_>>()?),
+            Tree::List(items) => Json::Array(items.iter().map(Tree::convert).collect::<Option<_>>()?),
+            Tree::Object(keys) => Json::Object(keys.iter().map(|(key, item)| Some((key.clone(), item.convert()?))).collect::<Option<_>>()?),
             Tree::Scalar(_) => return None,
         })
     }

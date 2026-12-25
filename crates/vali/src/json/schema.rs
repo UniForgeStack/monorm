@@ -30,7 +30,7 @@ pub struct Gap {
     pub type_name: String,
     /// The name of the field, not its key in the input; `None` for a gap of the type.
     pub field: Option<String>,
-    /// The attribute, such as `@range` or `@@check`, or `format` for a scalar whose text differs from its `format`.
+    /// The attribute, such as `@range` or `@@check`.
     pub rule: &'static str,
     pub reason: String,
 }
@@ -42,7 +42,7 @@ pub struct Gap {
 /// - `format` and `contentEncoding` are notes that a validator can ignore
 /// - a validator can accept the second 60 and the year 0, which the check refuses
 /// - the check reads a `Float` as the nearest value before its `@range`; a validator can compare the exact number
-/// - the check has limits on the depth of a value, on the digits of a `Decimal` and on the size of a `Float`
+/// - the check has limits on the depth of a value, on the digits of a `Decimal` and on the size of a `Float` and of a `Duration`
 /// - [`Options::mode`](crate::Options::mode) and [`Options::shape_only`](crate::Options::shape_only) belong to one check, and the schema does not know them
 pub fn schema(schema: &Schema, id: TypeId, direction: Direction) -> JsonSchema {
     let modes = reached(schema, id);
@@ -88,6 +88,14 @@ fn reached(schema: &Schema, id: TypeId) -> Vec<Vec<Mode>> {
     }
     modes
 }
+
+/// The strict form of a `Time`.
+const TIME: &str = r"^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?$";
+/// The strict forms of a `Duration`.
+const DURATION: &str = concat!(
+    r"^[+-]?(([0-9]+ )?[0-9]+:[0-5][0-9]:[0-5][0-9](\.[0-9]{1,6})?",
+    r"|(PT|pt)([0-9]+[Hh]([0-9]+[Mm])?([0-9]+(\.[0-9]{1,6})?[Ss])?|[0-9]+[Mm]([0-9]+(\.[0-9]{1,6})?[Ss])?|[0-9]+(\.[0-9]{1,6})?[Ss]))$"
+);
 
 type Keywords = Vec<(String, Tree)>;
 
@@ -184,14 +192,9 @@ impl Builder<'_> {
             Scalar::String => self.string(field),
             Scalar::DateTime => format("date-time"),
             Scalar::Date => format("date"),
-            Scalar::Time => {
-                self.gap(Some(field), "format", "a `Time` has no offset, and the format `time` of RFC 3339 needs one".into());
-                format("time")
-            }
-            Scalar::Duration => {
-                self.gap(Some(field), "format", "a `Duration` can have a sign, a fraction of a second or the form `HH:MM:SS`, and the format `duration` has none of them".into());
-                format("duration")
-            }
+            // The formats `time` and `duration` have other forms: an offset, and no sign or fraction.
+            Scalar::Time => keywords([("type", text("string")), ("pattern", text(TIME))]),
+            Scalar::Duration => keywords([("type", text("string")), ("pattern", text(DURATION))]),
             Scalar::Uuid => format("uuid"),
             Scalar::Json => keywords([("type", Tree::List(["boolean", "number", "string", "array", "object"].map(text).into()))]),
             Scalar::Decimal => {
@@ -281,7 +284,9 @@ fn number_of(value: &Value) -> Option<Number> {
 }
 
 fn reference(target: &TypeDecl) -> Tree {
-    Tree::Text(format!("#/$defs/{}", target.name))
+    // A `$ref` is a URI, which has no letters out of ASCII.
+    let name: String = target.name.bytes().map(|b| if b.is_ascii_alphanumeric() || b == b'_' { char::from(b).into() } else { format!("%{b:02X}") }).collect();
+    Tree::Text(format!("#/$defs/{name}"))
 }
 
 fn text(text: &str) -> Tree {

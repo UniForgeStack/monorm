@@ -119,7 +119,7 @@ fn the_reader_stops_at_the_depth_limit() {
     assert!(read(objects.as_bytes()).is_ok());
     // The second part of the rows is not valid, but the limit comes first.
     for json in [lists(129), "[".repeat(1_000_000), "{\"a\":".repeat(129), "[{\"a\":".repeat(100_000), format!("{{\"a\":{objects}}}")] {
-        assert_eq!(read(json.as_bytes()), Err(Issue::depth(128)));
+        assert_eq!(read(json.as_bytes()), Err(Issue::depth()));
     }
 }
 

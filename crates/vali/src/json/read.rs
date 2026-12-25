@@ -19,7 +19,7 @@ pub fn read(input: &[u8]) -> Result<Tree, Issue> {
     let mut reader = Reader { text, at: 0 };
     reader.all().map_err(|stop| match stop {
         Stop::Syntax(reason) => syntax(&text[..reader.at], reason),
-        Stop::Depth => Issue::depth(MAX_DEPTH),
+        Stop::Depth => Issue::depth(),
     })
 }
 
