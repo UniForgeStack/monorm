@@ -126,7 +126,7 @@ pub fn content_type(manifest: &IdentityManifest) -> Result<EnumIr, String> {
     let mut values: Vec<_> = manifest.active().map(|e| EnumValueIr { name: e.model.replace('.', "_"), value: e.id.into(), label: None, comment: None }).collect();
     values.sort_by_key(|v| v.value.as_i64());
     if values.is_empty() { return Err("ContentType needs at least one concrete stored model".into()); }
-    Ok(EnumIr { name: "ContentType".into(), app: String::new(), db_name: "contenttype".into(), storage: EnumStorage::Int, values, comment: None, label: None })
+    Ok(EnumIr { name: "ContentType".into(), app: String::new(), db_name: "contenttype".into(), storage: EnumStorage::Int, check: true, values, comment: None, label: None })
 }
 
 pub fn validate(ir: &SchemaIr, manifests: &[crate::behavior::Manifest]) -> Result<(), String> { check(ir, manifests, false) }

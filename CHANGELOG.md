@@ -23,6 +23,7 @@ All notable changes are listed here, in the [Keep a Changelog](https://keepachan
 - Admin: a list filter on an enum field with no `@label` takes the `@@label` of the enum as its title. Nothing else shows the enum label. Breaking: none.
 - Breaking (alpha): `AdminFieldView`, the optional admin hooks of a field adapter, moved to the admin module. Python: `from monorm.admin import AdminFieldView` (was `monorm.adapters`). TypeScript: `type AdminFieldView` from `monorm/admin`; the optional `adminMode`, `adminToView` and `adminFromView` left the `FieldAdapter` type. The hooks work as before.
 - `@comment("...")` on an enum member is a note: `generate` writes it as the member docstring (Python) and JSDoc (TypeScript), and the admin shows it as the tooltip of the option in a form, a list edit and an enum filter, and of the radio button. It changes no type, no `CHECK` and no migration. Changed: wire types `ColumnMeta.choice_help` and `FilterMeta.choice_help`. Breaking: none.
+- `@@storage(text, check: false)` and `@@storage(int, check: false)` on an enum leave out the `CHECK` of its columns, so a member that you add, remove or move needs no migration. The generated types limit the values, not the database; an unknown value reads back as the plain value. A change back to a check writes a migration with a warning, and it fails when a row holds an unknown value (schema contract 5.22). A native expression (a check, an index filter, a query default) that only moved in the schema file no longer writes a migration. Breaking: none.
 
 ## [0.1.7] - 2026-12-05
 

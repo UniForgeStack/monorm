@@ -133,6 +133,10 @@ pub struct EnumIr {
     pub db_name: String,
     #[serde(default)]
     pub storage: EnumStorage,
+    /// Whether the table has a `CHECK` that limits the column to the members; `@@storage(text, check: false)` leaves it out.
+    #[serde(skip_serializing_if = "is_true", default = "yes")]
+    pub check: bool,
+    /// Empty only in a migration state, for an enum with `check: false`: see [`EnumIr::members_known`].
     pub values: Vec<EnumValueIr>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub comment: Option<String>,
@@ -437,6 +441,11 @@ impl SchemaIr {
             self.behavior.schema_contract = SCHEMA_CONTRACT;
             self.behavior.schema_contract_minor = self.behavior.schema_contract_minor.max(19);
         }
+        // Contract 5.22 holds `EnumIr.check`. An engine of 5.21 would ignore the flag and add the check to the table.
+        if self.enums.iter().any(|e| !e.check) {
+            self.behavior.schema_contract = SCHEMA_CONTRACT;
+            self.behavior.schema_contract_minor = self.behavior.schema_contract_minor.max(22);
+        }
     }
 
     /// Parse the IR that generated models embed; an older ORM can write fields this one rejects.
@@ -611,6 +620,9 @@ pub fn model_identity(app: &str, name: &str) -> String {
 impl EnumIr {
     /// `label.Name`; the plain name for an enum with no app.
     pub fn identity(&self) -> String { model_identity(&self.app, &self.name) }
+
+    /// Whether `values` lists the members. A schema always has members; a migration state leaves them out for an enum with `check: false`.
+    pub fn members_known(&self) -> bool { self.check || !self.values.is_empty() }
 }
 
 impl TypeIr {

@@ -1068,7 +1068,7 @@ impl Builder<'_> {
                     nulls_not_distinct: false,
                 });
             }
-            if let Some(e) = f.enum_idx.map(|i| &schema.enums[i as usize]).filter(|e| e.storage != EnumStorage::Native) {
+            if let Some(e) = f.enum_idx.map(|i| &schema.enums[i as usize]).filter(|e| e.storage != EnumStorage::Native && e.check) {
                 let values = e.values.iter().filter_map(|v| literal(&v.value)).collect::<Vec<_>>().join(", ");
                 let c = super::pg::ident(&f.column);
                 let expr = if f.array {

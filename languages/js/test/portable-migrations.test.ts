@@ -282,3 +282,139 @@ for (const dialect of ["sqlite", "postgres"]) {
     assert.deepEqual(await db.fetchText("SELECT count(*) FROM auth_role"), [["0"]]);
   });
 }
+
+/** A schema whose enum stands above the expressions that name its members; `open` is stored as `open_v`. */
+function uncheckedEnum({ members = "open done", flag = ", check: false", initial = "open", varchar = 20, tail = "" } = {}): string {
+  const lines = members.split(" ").map((m) => `  ${m}${m === "open" ? ' @map("open_v")' : ""}\n`).join("");
+  return `
+enum Phase {
+${lines}  @@storage(text${flag})
+}
+
+model Job {
+  id     Int   @id
+  phase  Phase @default(${initial}) @db.VarChar(${varchar})
+  own    Phase @default(open) @check(own != done)
+${tail}
+  @@check(phase != done | id > 0, name: "pt_jobs_done")
+  @@index([id], where: phase == open, name: "pt_jobs_open")
+  @@query.defaults(filter: id > 0 | phase == open)
+  @@map("pt_jobs")
+}
+`;
+}
+
+/** One history and one database; `on(source)` moves both to a new version of the schema. */
+class History {
+  readonly dir = mkdtempSync(join(tmpdir(), "monorm-portable-"));
+  db!: Database;
+  migrator!: Migrator;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  jobs: any;
+  warnings: string[] = [];
+
+  constructor(readonly dialect: string) {}
+
+  /** Writes the migration to `source`, without applying it, and connects with its registry. */
+  async on(source: string, name?: string) {
+    const registry = new Registry();
+    const models = loads(source, { registry, database: { provider: this.dialect === "sqlite" ? "sqlite" : "postgresql" } });
+    const first = this.db === undefined;
+    if (!first) await this.db.close();
+    if (this.dialect === "sqlite") {
+      writeFileSync(join(this.dir, "monorm.toml"), SQLITE);
+      this.db = await connect(`sqlite://${join(this.dir, "pt.db")}`, { maxConnections: 1, default: false, registry });
+    } else {
+      this.db = first ? await open(this.dialect, source, registry) : await connect(PORTABLE_URL, { maxConnections: 2, default: false, registry });
+    }
+    const schema = join(this.dir, "schema.prisma");
+    writeFileSync(schema, source);
+    const migrations = new Migrations(join(this.dir, "migrations"), schema);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    this.jobs = (models as any)["Job"].objects.using(this.db);
+    this.migrator = new Migrator(this.db, migrations);
+    this.warnings = migrations.plan().operations.flatMap((o) => o.warning ?? []);
+    return migrations.make(name);
+  }
+
+  async enumChecks(): Promise<number> {
+    const sql = this.dialect === "sqlite" ? "SELECT sql FROM sqlite_master WHERE name = 'pt_jobs'" : "SELECT string_agg(conname, ' ') FROM pg_constraint WHERE conrelid = 'pt_jobs'::regclass";
+    return (await this.db.fetchText(sql))[0]![0]!.split("_enum_check").length - 1;
+  }
+
+  async drift(): Promise<number> {
+    return (await this.migrator.drift()).steps.length;
+  }
+}
+
+async function withHistory(dialect: string, body: (history: History) => Promise<void>): Promise<void> {
+  const history = new History(dialect);
+  try {
+    await body(history);
+  } finally {
+    await history.db?.close();
+  }
+}
+
+for (const dialect of ["sqlite", "postgres"]) {
+  // case: portable_migrations::a_member_of_an_enum_with_no_check_needs_no_migration
+  test(`a member of an enum with no check needs no migration (${dialect})`, () => withHistory(dialect, async (history) => {
+    assert.notEqual(await history.on(uncheckedEnum({ members: "open done late" }), "initial"), null);
+    await history.migrator.upgrade();
+    assert.equal(await history.enumChecks(), 0);
+    await history.jobs.insertMany([{ id: 1 }, { id: 2, phase: "late" }]);
+    assert.deepEqual(await history.db.fetchText("SELECT phase FROM pt_jobs ORDER BY id"), [["open_v"], ["late"]]);
+    for (const members of ["open done late lost", "lost late done open", "open done"]) {
+      assert.equal(await history.on(uncheckedEnum({ members })), null, members);
+      assert.deepEqual(await history.migrator.upgrade(), []);
+      assert.equal(await history.drift(), 0);
+    }
+    // `late` left the enum: its row reads back as the plain value
+    const rows = await history.jobs.orderBy("id");
+    assert.deepEqual(rows.map((r: { phase: string }) => r.phase), ["open_v", "late"]);
+  }));
+
+  // case: portable_migrations::a_column_of_an_enum_with_no_check_still_migrates
+  test(`a column of an enum with no check still migrates (${dialect})`, () => withHistory(dialect, async (history) => {
+    await history.on(uncheckedEnum(), "initial");
+    await history.migrator.upgrade();
+    assert.notEqual(await history.on(uncheckedEnum({ initial: "done" }), "default"), null);
+    await history.migrator.upgrade();
+    await history.db.execute("INSERT INTO pt_jobs (id) VALUES (1)");
+    assert.deepEqual(await history.db.fetchText("SELECT phase, own FROM pt_jobs"), [["done", "open_v"]]);
+    assert.notEqual(await history.on(uncheckedEnum({ initial: "done", varchar: 30 }), "type"), null);
+    await history.migrator.upgrade();
+    assert.equal(await history.drift(), 0);
+  }));
+
+  // case: portable_migrations::the_check_of_an_enum_goes_and_comes_back
+  test(`the check of an enum goes and comes back (${dialect})`, () => withHistory(dialect, async (history) => {
+    await history.on(uncheckedEnum({ flag: "" }), "initial");
+    await history.migrator.upgrade();
+    assert.equal(await history.enumChecks(), 2);
+    assert.notEqual(await history.on(uncheckedEnum(), "off"), null);
+    await history.migrator.upgrade();
+    assert.equal(await history.enumChecks(), 0);
+    await history.db.execute("INSERT INTO pt_jobs (id, phase) VALUES (1, 'lost')");
+    await history.on(uncheckedEnum({ flag: "" }), "on");
+    assert.ok(history.warnings.some((w) => w.includes("fails if existing rows hold a value that is not a member")), String(history.warnings));
+    await assert.rejects(history.migrator.upgrade());
+    assert.equal(await history.enumChecks(), 0);
+    await history.db.execute("UPDATE pt_jobs SET phase = 'done'");
+    await history.migrator.upgrade();
+    assert.equal(await history.enumChecks(), 2);
+    assert.equal(await history.drift(), 0);
+  }));
+}
+
+// case: portable_migrations::a_list_of_an_enum_with_no_check_has_no_check
+test("a list of an enum with no check has no check (postgres)", () => withHistory("postgres", async (history) => {
+  const tail = "  many Phase[] @default([open])";
+  await history.on(uncheckedEnum({ tail }), "initial");
+  await history.migrator.upgrade();
+  assert.equal(await history.enumChecks(), 0);
+  await history.db.execute("INSERT INTO pt_jobs (id, many) VALUES (1, '{open_v,lost}')");
+  assert.deepEqual((await history.jobs.first()).many, ["open_v", "lost"]);
+  assert.equal(await history.on(uncheckedEnum({ members: "open done late", tail })), null);
+  assert.equal(await history.drift(), 0);
+}));

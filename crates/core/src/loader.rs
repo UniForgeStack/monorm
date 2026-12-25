@@ -48,6 +48,13 @@ fn guard_unmanaged_models(before: &SchemaIr, after: &mut SchemaIr, extension: &s
     Ok(())
 }
 
+/// A library built before contract 5.22 writes its own `EnumIr`, which has no `check`.
+fn preserve_enum_checks(before: &SchemaIr, after: &mut SchemaIr) {
+    for previous in before.enums.iter().filter(|e| !e.check) {
+        if let Some(e) = after.enums.iter_mut().find(|e| e.name == previous.name && e.app == previous.app) { e.check = false; }
+    }
+}
+
 /// Older extension libraries round-trip the IR without the display metadata added to newer contracts.
 fn preserve_display_labels(before: &SchemaIr, after: &mut SchemaIr) {
     fn preserve(label: &mut Option<String>, previous: &Option<String>) {
@@ -362,6 +369,7 @@ impl Plan {
                     let mut lowered = run.natives[owner].call(owner, &pass.id, ir)?;
                     guard_unmanaged_models(ir, &mut lowered, owner)?;
                     preserve_display_labels(ir, &mut lowered);
+                    preserve_enum_checks(ir, &mut lowered);
                     *ir = lowered;
                     // A library built before contract 5.1 parses and writes its own `FieldIr`, which has no `generated`.
                     let kept = generated_fields(ir);
@@ -728,6 +736,18 @@ model Book {
         let mut after = crate::dsl::compile(&plain, None).unwrap();
         super::preserve_display_labels(&before, &mut after);
         assert_eq!(serde_json::to_value(before).unwrap(), serde_json::to_value(after).unwrap());
+    }
+
+    #[test]
+    fn an_old_library_gets_the_check_flag_of_an_enum_back() {
+        let source = "enum Phase {\n  open\n  done\n  @@storage(text, check: false)\n}\nmodel Job {\n  id Int @id\n  phase Phase\n}";
+        let before = crate::dsl::compile(source, None).unwrap();
+        let mut json = serde_json::to_value(&before).unwrap();
+        json["enums"][0].as_object_mut().unwrap().remove("check").unwrap();
+        let mut after: SchemaIr = serde_json::from_value(json).unwrap();
+        assert!(after.enums[0].check);
+        super::preserve_enum_checks(&before, &mut after);
+        assert!(!after.enums[0].check);
     }
 
     use super::*;

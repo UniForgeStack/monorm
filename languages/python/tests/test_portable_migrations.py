@@ -280,3 +280,133 @@ async def test_placeholders_name_the_table_of_each_app_prefix(tmp_path, dialect,
         assert await db._fetch_text("SELECT count(*) FROM auth_role") == [("0",)]
     finally:
         await db.close()
+
+
+def unchecked_enum(members: str = "open done", flag: str = ", check: false", default: str = "open", varchar: int = 20, tail: str = "") -> str:
+    """A schema whose enum stands above the expressions that name its members; `open` is stored as `open_v`."""
+    lines = "".join(f"  {m}{' @map(\"open_v\")' if m == 'open' else ''}\n" for m in members.split())
+    return f"""
+enum Phase {{
+{lines}  @@storage(text{flag})
+}}
+
+model Job {{
+  id     Int   @id
+  phase  Phase @default({default}) @db.VarChar({varchar})
+  own    Phase @default(open) @check(own != done)
+{tail}
+  @@check(phase != done | id > 0, name: "pt_jobs_done")
+  @@index([id], where: phase == open, name: "pt_jobs_open")
+  @@query.defaults(filter: id > 0 | phase == open)
+  @@map("pt_jobs")
+}}
+"""
+
+
+class History:
+    """One history and one database; `on(source)` moves both to a new version of the schema."""
+
+    def __init__(self, tmp_path, dialect):
+        self.dir, self.dialect, self.db = tmp_path, dialect, None
+
+    async def on(self, source, name=None):
+        """Writes the migration to `source`, without applying it, and connects with its registry."""
+        reg = Registry()
+        models = monorm.loads(source, registry=reg, database={"provider": "sqlite" if self.dialect == "sqlite" else "postgresql"})
+        first = self.db is None
+        await self.close()
+        if self.dialect == "sqlite":
+            self.db = await monorm.connect(f"sqlite://{self.dir / 'pt.db'}", max_connections=1, default=False, registry=reg)
+        elif first:
+            self.db = await connect(self.dialect, reg)
+        else:
+            self.db = await monorm.connect(PORTABLE_URL, max_connections=2, default=False, registry=reg)
+        if self.dialect == "sqlite":
+            (self.dir / "monorm.toml").write_text(SQLITE)
+        schema = self.dir / "schema.prisma"
+        schema.write_text(source)
+        migrations = Migrations(self.dir / "migrations", schema)
+        self.job = models["Job"]
+        self.jobs = self.job.objects.using(self.db)
+        self.migrator = Migrator(self.db, migrations)
+        self.warnings = migrations.plan().warnings
+        return migrations.make(name)
+
+    async def close(self):
+        if self.db is not None:
+            await self.db.close()
+
+    async def enum_checks(self):
+        sql = "SELECT sql FROM sqlite_master WHERE name = 'pt_jobs'" if self.dialect == "sqlite" else "SELECT string_agg(conname, ' ') FROM pg_constraint WHERE conrelid = 'pt_jobs'::regclass"
+        return (await self.db._fetch_text(sql))[0][0].count("_enum_check")
+
+
+@pytest.fixture
+async def history(tmp_path, dialect):
+    h = History(tmp_path, dialect)
+    yield h
+    await h.close()
+
+
+@pytest.mark.case("portable_migrations::a_member_of_an_enum_with_no_check_needs_no_migration")
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
+async def test_a_member_of_an_enum_with_no_check_needs_no_migration(history):
+    assert await history.on(unchecked_enum("open done late"), "initial") is not None
+    await history.migrator.upgrade()
+    assert await history.enum_checks() == 0
+    await history.jobs.insert_many([{"id": 1}, {"id": 2, "phase": "late"}])
+    assert await history.db._fetch_text("SELECT phase FROM pt_jobs ORDER BY id") == [("open_v",), ("late",)]
+    for members in ["open done late lost", "lost late done open", "open done"]:
+        assert await history.on(unchecked_enum(members)) is None, members
+        assert await history.migrator.upgrade() == []
+        assert not await history.migrator.drift()
+    # `late` left the enum: its row reads back as the plain value
+    rows = await history.jobs.order_by(history.job.id)
+    assert [(type(r.phase) is str, r.phase) for r in rows] == [(False, "open_v"), (True, "late")]
+
+
+@pytest.mark.case("portable_migrations::a_column_of_an_enum_with_no_check_still_migrates")
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
+async def test_a_column_of_an_enum_with_no_check_still_migrates(history):
+    await history.on(unchecked_enum(), "initial")
+    await history.migrator.upgrade()
+    assert await history.on(unchecked_enum(default="done"), "default") is not None
+    await history.migrator.upgrade()
+    await history.db.execute("INSERT INTO pt_jobs (id) VALUES (1)")
+    assert await history.db._fetch_text("SELECT phase, own FROM pt_jobs") == [("done", "open_v")]
+    assert await history.on(unchecked_enum(default="done", varchar=30), "type") is not None
+    await history.migrator.upgrade()
+    assert not await history.migrator.drift()
+
+
+@pytest.mark.case("portable_migrations::the_check_of_an_enum_goes_and_comes_back")
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
+async def test_the_check_of_an_enum_goes_and_comes_back(history):
+    await history.on(unchecked_enum(flag=""), "initial")
+    await history.migrator.upgrade()
+    assert await history.enum_checks() == 2
+    assert await history.on(unchecked_enum(), "off") is not None
+    await history.migrator.upgrade()
+    assert await history.enum_checks() == 0
+    await history.db.execute("INSERT INTO pt_jobs (id, phase) VALUES (1, 'lost')")
+    await history.on(unchecked_enum(flag=""), "on")
+    assert any("fails if existing rows hold a value that is not a member" in w for w in history.warnings), history.warnings
+    with pytest.raises(monorm.DatabaseError):
+        await history.migrator.upgrade()
+    assert await history.enum_checks() == 0
+    await history.db.execute("UPDATE pt_jobs SET phase = 'done'")
+    await history.migrator.upgrade()
+    assert await history.enum_checks() == 2
+    assert not await history.migrator.drift()
+
+
+@pytest.mark.case("portable_migrations::a_list_of_an_enum_with_no_check_has_no_check")
+@pytest.mark.parametrize("dialect", ["postgres"])
+async def test_a_list_of_an_enum_with_no_check_has_no_check(history):
+    await history.on(unchecked_enum(tail="  many Phase[] @default([open])"), "initial")
+    await history.migrator.upgrade()
+    assert await history.enum_checks() == 0
+    await history.db.execute("INSERT INTO pt_jobs (id, many) VALUES (1, '{open_v,lost}')")
+    assert (await history.jobs.first()).many == ["open_v", "lost"]
+    assert await history.on(unchecked_enum("open done late", tail="  many Phase[] @default([open])")) is None
+    assert not await history.migrator.drift()

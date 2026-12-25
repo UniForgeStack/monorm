@@ -31,6 +31,8 @@ fn quoted(s: &str) -> String { format!("'{}'", s.replace('\'', "''")) }
 fn literal(model: &str, field: &FieldIr, enums: &[EnumIr], value: &str) -> Result<String, String> {
     let bad = |what: &str| format!("{model}.{}: row filter value {value:?} is not {what}", field.name);
     if let Some(e) = field.enum_idx.and_then(|i| enums.get(i as usize)) {
+        // A migration state has no members of an enum with `check: false`; the member name stands for the stored value.
+        if !e.members_known() { return Ok(quoted(value)); }
         let member = e.values.iter().find(|m| m.name == value).ok_or_else(|| format!("{model}.{}: row filter value {value:?} is not a member of enum {}", field.name, e.name))?;
         return match &member.value {
             Value::String(s) => Ok(quoted(s)),

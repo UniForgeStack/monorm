@@ -252,6 +252,8 @@ pub fn normalize(ir: &SchemaIr) -> Result<State, String> {
     // A label changes no SQL, on the enum or on a member; neither does the comment of a member.
     for e in enums.iter_mut().filter_map(Value::as_object_mut) {
         e.remove("label");
+        // With no check, the members are in no SQL. An expression or a default that names one holds its stored value.
+        if e.get(CHECK) == Some(&Value::Bool(false)) { e.insert("values".into(), Value::Array(vec![])); }
         for v in e.get_mut("values").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) { v.remove("label"); v.remove("comment"); }
     }
     sort_by_name(&mut enums);
@@ -382,6 +384,36 @@ fn untag(v: &Value) -> Value {
     v
 }
 
+/// What the differ compares: the value without its `dialect` key and without the source positions of its native expressions,
+/// so an expression that only moved in the schema file is no change.
+fn content(v: &Value) -> Value {
+    fn unplaced(v: &mut Value) {
+        match v {
+            Value::Object(o) if o.len() == 3 && ["line", "col", "len"].iter().all(|k| o.contains_key(*k)) => *v = Value::Null,
+            Value::Object(o) => o.values_mut().for_each(unplaced),
+            Value::Array(list) => list.iter_mut().for_each(unplaced),
+            _ => {}
+        }
+    }
+    fn walk(v: &mut Value) {
+        match v {
+            Value::String(text) => if let Some(mut expression) = crate::dsl::native_slot(text) { unplaced(&mut expression); *v = expression; },
+            Value::Array(list) => list.iter_mut().for_each(walk),
+            Value::Object(o) => match o.get_mut(crate::dsl::EXPRESSION_KEY).and_then(Value::as_object_mut) {
+                Some(expression) => {
+                    for key in ["file", "base", "pos"] { expression.remove(key); }
+                    expression.values_mut().for_each(unplaced);
+                }
+                None => o.values_mut().for_each(walk),
+            },
+            _ => {}
+        }
+    }
+    let mut v = untag(v);
+    walk(&mut v);
+    v
+}
+
 /// The state with no `dialect` key on any item, for a comparison between two dialects.
 pub fn untagged(state: &State) -> State {
     let mut s = state.clone();
@@ -423,6 +455,13 @@ fn foreign_fragment(state: &State, dialect: &str) -> Option<String> {
         if let Some(t) = other(f) { return Some(fail(format!("function {}, body", name_of(f)), t)); }
     }
     None
+}
+
+/// The key of the check flag of an enum.
+const CHECK: &str = "check";
+
+fn unchecked(e: &Value) -> bool {
+    e.get(CHECK) == Some(&Value::Bool(false))
 }
 
 /// The renames that the schema asks for with `@renamed_from` and `@@renamed_from`.
@@ -564,6 +603,8 @@ impl LOp {
         match self {
             LOp::DeleteModel { name } => Some(format!("delete model {name} drops its table and rows")),
             LOp::RemoveField { model, name } => Some(format!("remove field {model}.{name} drops its column and values")),
+            LOp::AlterEnum { r#enum } if r#enum.get(CHECK) == Some(&Value::Bool(true)) =>
+                Some(format!("alter enum {} limits its columns to the members; fails if existing rows hold a value that is not a member", name_of(r#enum))),
             _ => self.changes_type().map(|(model, name)| format!("alter field {model}.{name} changes its type; values can change or fail to convert")),
         }
     }
@@ -688,7 +729,12 @@ pub fn apply(state: &mut State, op: &LOp) {
                 if let Some(f) = list_mut(m, key).iter_mut().find(|f| name_of(f) == name).and_then(Value::as_object_mut) { apply_set(f, set); }
             }
         },
-        LOp::CreateEnum { r#enum } | LOp::AlterEnum { r#enum } => { upsert(&mut state.enums, r#enum); sort_by_name(&mut state.enums); }
+        LOp::CreateEnum { r#enum } | LOp::AlterEnum { r#enum } => {
+            let mut e = r#enum.clone();
+            if e.get(CHECK) == Some(&Value::Bool(true)) { e.as_object_mut().expect("an enum").remove(CHECK); }
+            upsert(&mut state.enums, &e);
+            sort_by_name(&mut state.enums);
+        }
         LOp::DeleteEnum { name } => state.enums.retain(|e| name_of(e) != name),
         LOp::AddIndex { model, index } => if let Some(m) = model_mut(state, model) {
             if !set_field_index(m, index, true) { let l = list_mut(m, "indexes"); if !l.iter().any(|x| same_item(x, index)) { l.push(index.clone()); } }
@@ -822,7 +868,7 @@ pub fn canonical(state: &State) -> State {
 }
 
 fn item_key(v: &Value) -> String {
-    v.get("name").and_then(Value::as_str).map_or_else(|| untag(v).to_string(), str::to_owned)
+    v.get("name").and_then(Value::as_str).map_or_else(|| content(v).to_string(), str::to_owned)
 }
 
 enum Change {
@@ -840,7 +886,7 @@ fn pair(old: &[Value], new: &[Value], key: impl Fn(&Value) -> String) -> Vec<Cha
     for k in keys {
         let mut o: Vec<&Value> = old.iter().filter(|v| key(v) == k).collect();
         let mut n: Vec<&Value> = new.iter().filter(|v| key(v) == k).collect();
-        o.retain(|x| match n.iter().position(|y| untag(y) == untag(x)) { Some(at) => { n.remove(at); false } None => true });
+        o.retain(|x| match n.iter().position(|y| content(y) == content(x)) { Some(at) => { n.remove(at); false } None => true });
         let mut o = o.into_iter();
         let mut n = n.into_iter();
         loop {
@@ -856,14 +902,14 @@ fn pair(old: &[Value], new: &[Value], key: impl Fn(&Value) -> String) -> Vec<Cha
 }
 
 fn without_name(v: &Value) -> Value {
-    let mut v = v.clone();
-    if let Some(o) = v.as_object_mut() { o.remove("name"); o.remove(TAG); }
+    let mut v = content(v);
+    if let Some(o) = v.as_object_mut() { o.remove("name"); }
     v
 }
 
 fn set_of(old: &Map<String, Value>, new: &Map<String, Value>, skip: &[&str]) -> Map<String, Value> {
     let mut set = Map::new();
-    for (k, v) in new { if !skip.contains(&k.as_str()) && k != TAG && old.get(k).map(untag) != Some(untag(v)) { set.insert(k.clone(), v.clone()); } }
+    for (k, v) in new { if !skip.contains(&k.as_str()) && k != TAG && old.get(k).map(content) != Some(content(v)) { set.insert(k.clone(), v.clone()); } }
     for k in old.keys() { if !skip.contains(&k.as_str()) && k != TAG && !new.contains_key(k) { set.insert(k.clone(), Value::Null); } }
     // The tag follows a change, and a tag alone is no change.
     if !set.is_empty() && new.get(TAG) != old.get(TAG) { set.insert(TAG.into(), new.get(TAG).cloned().unwrap_or(Value::Null)); }
@@ -922,7 +968,11 @@ pub fn diff(old: &State, new: &State, hints: &Hints) -> Vec<LOp> {
     for change in pair(&cur.enums.clone(), &new.enums, |v| name_of(v).to_owned()) {
         match change {
             Change::Add(e) => push(&mut cur, LOp::CreateEnum { r#enum: e }),
-            Change::Alter(_, e) => push(&mut cur, LOp::AlterEnum { r#enum: e }),
+            Change::Alter(old, mut e) => {
+                // The operation names the check that comes back, so it can warn about the rows; the state holds no `true`.
+                if unchecked(&old) && !unchecked(&e) { e[CHECK] = Value::Bool(true); }
+                push(&mut cur, LOp::AlterEnum { r#enum: e });
+            }
             Change::Remove(e) => removals.push(LOp::DeleteEnum { name: name_of(&e).to_owned() }),
         }
     }

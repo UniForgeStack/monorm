@@ -28,7 +28,8 @@ pub mod sql_expr;
 pub mod native;
 pub(crate) mod expr_arg;
 mod lower;
-pub(crate) use lower::{is_native_slot, Hiding};
+pub(crate) use expr_arg::KEY as EXPRESSION_KEY;
+pub(crate) use lower::{is_native_slot, native_slot, Hiding};
 mod render;
 use schema_syntax as syntax;
 
@@ -662,7 +663,6 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
     let declared = ir.models.len();
     if update.is_none() {
         crate::behavior::prepare_staged(&mut ir, None, plan.as_ref(), &mut warnings, Some(&mut logical))?;
-        if let Some(stage) = &mut logical { deferred.portable(stage); }
     } else if ir.behavior.declarations.is_empty() {
         // Update mode runs no pass; with no declaration no pass would change the schema, so the back fields are the same as in a full build.
         crate::backfields::add(&mut ir)?;
@@ -681,6 +681,10 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
     for d in deferred.resolve(&mut ir, last).map_err(|e| loader.located(e))? {
         let (file, span) = loader.located_span(d.span);
         warnings.push(expr::Warning { file, span, message: d.message });
+    }
+    if let Some(stage) = &mut logical {
+        deferred.portable(stage);
+        expr_arg::keep_members(stage, &ir);
     }
     if last {
         deferred.finish(&mut ir).map_err(|e| loader.located(e))?;
@@ -713,7 +717,7 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
             }
         }
     }
-    if ir.models.iter().any(|m| !m.managed || !m.app.is_empty()) {
+    if ir.models.iter().any(|m| !m.managed || !m.app.is_empty()) || ir.enums.iter().any(|e| !e.check) {
         ir.stamp_schema_contract();
     }
     crate::identity::validate(&ir, manifests)?;
@@ -733,7 +737,7 @@ pub fn resume_logical(ir: &mut SchemaIr, plan: Option<&crate::loader::Plan>, lan
     deferred.resolve(ir, true).map_err(|e| e.msg)?;
     deferred.finish(ir).map_err(|e| e.msg)?;
     crate::placeholder::resolve_ir(ir)?;
-    if ir.models.iter().any(|m| !m.managed) { ir.stamp_schema_contract(); }
+    if ir.models.iter().any(|m| !m.managed) || ir.enums.iter().any(|e| !e.check) { ir.stamp_schema_contract(); }
     Ok(())
 }
 

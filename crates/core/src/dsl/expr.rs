@@ -3,6 +3,7 @@
 //! `check_text` parses one expression and returns a typed tree (`Node`) or an `Error` with a
 //! span. Every name keeps its span and the declaration it resolves to.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use super::lower::key_options;
@@ -222,6 +223,32 @@ pub struct Warning {
     pub message: String,
 }
 
+/// The stored value of each named member, by enum identity and member name.
+/// Only for an enum with `check: false`: a migration state leaves out its members, so the expression carries the ones it names.
+pub(super) type Members = BTreeMap<String, BTreeMap<String, serde_json::Value>>;
+
+/// The members of an enum with `check: false` that a checked expression names.
+pub(super) fn unchecked_members(ir: &SchemaIr, root: &Node) -> Members {
+    let mut out = Members::new();
+    let mut nodes = vec![root];
+    while let Some(node) = nodes.pop() {
+        match &node.kind {
+            NodeKind::EnumMember { enum_name, member, value } => {
+                if ir.enums.iter().any(|e| !e.check && e.identity() == *enum_name) {
+                    out.entry(enum_name.clone()).or_default().insert(member.clone(), value.clone());
+                }
+            }
+            NodeKind::Call { args, .. } => nodes.extend(args),
+            NodeKind::Method { receiver, args, .. } => { nodes.push(receiver); nodes.extend(args); }
+            NodeKind::Binary(_, a, b) => nodes.extend([&**a, &**b]),
+            NodeKind::Not(a) | NodeKind::Neg(a) | NodeKind::Key { inner: a, .. } | NodeKind::IsNull { operand: a, .. } => nodes.push(a),
+            NodeKind::Null | NodeKind::Bool(_) | NodeKind::Int(_) | NodeKind::Float(_) | NodeKind::Str(_) | NodeKind::Field { .. }
+            | NodeKind::Sql(_) | NodeKind::Scope(_) | NodeKind::ParentDefaultFilter => {}
+        }
+    }
+    out
+}
+
 #[derive(Debug)]
 pub struct Checked {
     pub root: Node,
@@ -314,13 +341,18 @@ pub fn check_text(ir: &SchemaIr, model: &str, context: Context, text: &str) -> R
 
 /// Checks a parsed expression against `model` of `ir`.
 pub(super) fn check(ir: &SchemaIr, model: &str, context: Context, pos: Pos, value: &Value) -> Result<Checked, Error> {
+    check_known(ir, model, context, pos, value, &Members::new())
+}
+
+/// [`check`] of an expression from a migration state, with the stored values that it carries.
+pub(super) fn check_known(ir: &SchemaIr, model: &str, context: Context, pos: Pos, value: &Value, known: &Members) -> Result<Checked, Error> {
     // A model identity (`label.Name`); a plain name works when exactly one model has it.
     let mut by_name = ir.models.iter().filter(|m| m.name == model);
     let unique = by_name.next().filter(|_| by_name.next().is_none());
     let Some(model) = ir.models.iter().find(|m| m.is_identity(model)).or(unique) else {
         return fail(span_at(pos, 1), format!("unknown model `{model}`"));
     };
-    let mut checker = Checker { ir, model, context, warnings: vec![], ordering: false };
+    let mut checker = Checker { ir, model, context, known, warnings: vec![], ordering: false };
     let root = match context {
         Context::IndexKey => checker.key(pos, value)?,
         _ => checker.node(pos, value, None)?,
@@ -383,6 +415,7 @@ struct Checker<'a> {
     ir: &'a SchemaIr,
     model: &'a ModelIr,
     context: Context,
+    known: &'a Members,
     warnings: Vec<Diagnostic>,
     /// Set while the operands of `<`, `<=`, `>`, `>=`, `!=` or `between` are typed: a bound, or a value that the column leaves out, need not be a stored value (a pulled `status <> ''`).
     ordering: bool,
@@ -408,7 +441,7 @@ impl Checker<'_> {
     /// A literal that no member stores never matches, so a text or int enum refuses it.
     fn check_stored(&self, at: Span, enum_name: &str, literal: serde_json::Value) -> Result<(), Error> {
         let Some(e) = self.ir.enums.iter().find(|e| e.identity() == enum_name) else { return Ok(()) };
-        if e.values.iter().any(|v| v.value == literal) {
+        if !e.members_known() || e.values.iter().any(|v| v.value == literal) {
             return Ok(());
         }
         if let Some(v) = literal.as_str().and_then(|s| e.values.iter().find(|v| v.name == s)) {
@@ -710,12 +743,14 @@ impl Checker<'_> {
                 continue;
             }
             if let (1, Some(Ty::Enum(enum_name))) = (path.len(), hint) {
-                let value = ir.enums.iter().find(|e| e.identity() == *enum_name).and_then(|e| e.values.iter().find(|v| v.name == *step));
+                let value = ir.enums.iter().find(|e| e.identity() == *enum_name).and_then(|e| {
+                    if e.members_known() { e.values.iter().find(|v| v.name == *step).map(|v| &v.value) } else { self.known.get(enum_name)?.get(step) }
+                });
                 return match value {
-                    Some(v) => Ok(Node {
+                    Some(value) => Ok(Node {
                         ty: Ty::Enum(enum_name.clone()),
                         span,
-                        kind: NodeKind::EnumMember { enum_name: enum_name.clone(), member: step.clone(), value: v.value.clone() },
+                        kind: NodeKind::EnumMember { enum_name: enum_name.clone(), member: step.clone(), value: value.clone() },
                     }),
                     None => fail(span, format!("enum `{enum_name}` has no member `{step}`")),
                 };

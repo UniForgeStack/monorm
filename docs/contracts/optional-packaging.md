@@ -412,6 +412,9 @@ The attribute takes one positional argument of `kind = "model_list"` and no requ
 Two installed extensions with the key in one build are an error, and so is a spread when no installed extension has the key.
 The form `@@name(...)` of such an attribute is an error that shows the lines to write.
 The IR does not change, so no IR is stamped 5.21. The `inherit` manifest declares 5.21, and an older host fails to read it.
+Schema contract 5.22 adds `check` to an enum in the IR: `false` when the enum has `@@storage(text, check: false)` or `@@storage(int, check: false)`, and absent in all other cases.
+Only an IR with such an enum is stamped 5.22, so an older engine refuses it and does not add the `CHECK`.
+The manifest format does not change. A library built before 5.22 drops the key, and the host sets it again after the pass of that library.
 
 A version fits when its major equals the engine major and its minor is at most the engine minor.
 This holds for `schema_contract` and for `abi`, and for the `abi` that the library reports.

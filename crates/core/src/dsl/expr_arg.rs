@@ -13,7 +13,7 @@ use crate::behavior::Manifest;
 use crate::ir::SchemaIr;
 use monorm::extension::{ArgumentKind, AttributeTarget, Declaration, PARENT_PLACEHOLDER};
 
-const KEY: &str = "$expression";
+pub const KEY: &str = "$expression";
 
 /// The syntax of an expression argument, for `resolve`.
 pub fn marker(pos: Pos, value: &Value) -> Json {
@@ -30,6 +30,26 @@ pub fn stamp(declaration: &mut Declaration, file: &str, base: u32) {
         if let Some(inner) = value.get_mut(KEY).and_then(Json::as_object_mut) {
             inner.insert("file".into(), json!(file));
             inner.insert("base".into(), json!(base));
+        }
+    }
+}
+
+/// Writes into each marker the stored values of the members it names, for an enum whose members the state leaves out.
+/// A marker with an error keeps none; the replay then reports the error.
+pub fn keep_members(stage: &mut SchemaIr, ir: &SchemaIr) {
+    if ir.enums.iter().all(|e| e.check) { return; }
+    for d in stage.behavior.declarations.iter_mut().filter(|d| !d.lowered) {
+        for value in d.arguments.values_mut().chain(d.positional.iter_mut()) {
+            let Some(inner) = value.get_mut(KEY).and_then(Json::as_object_mut) else { continue };
+            let Ok(pos) = serde_json::from_value::<Pos>(inner["pos"].clone()) else { continue };
+            let syntax = match inner.get("text").and_then(Json::as_str) {
+                Some(text) => string_form(text, pos).ok(),
+                None => serde_json::from_value(inner["value"].clone()).ok().map(|v| (pos, v)),
+            };
+            let Some((pos, syntax)) = syntax else { continue };
+            let Ok(checked) = expr::check(ir, &d.model, Context::DefaultFilter, pos, &syntax) else { continue };
+            let members = expr::unchecked_members(ir, &checked.root);
+            if !members.is_empty() { inner.insert("members".into(), json!(members)); }
         }
     }
 }
@@ -148,7 +168,11 @@ fn resolve_argument(ir: &SchemaIr, d: &Declaration, value: &Json, warnings: &mut
         (None, Some(value)) => (origin.pos, value, false),
         (None, None) => unreachable!("a marker has text or a value"),
     };
-    let checked = expr::check(ir, model, Context::DefaultFilter, pos, &syntax).map_err(|e| origin.error(d, &e))?;
+    let known = match value.get(KEY).and_then(|m| m.get("members")) {
+        Some(members) => serde_json::from_value(members.clone()).map_err(|e| d.error_with("@", e))?,
+        None => expr::Members::new(),
+    };
+    let checked = expr::check_known(ir, model, Context::DefaultFilter, pos, &syntax, &known).map_err(|e| origin.error(d, &e))?;
     let tree = engine(&checked.root).map_err(|e| origin.error(d, &e))?;
     for w in checked.warnings {
         warnings.push(Warning { file: origin.file.clone(), span: origin.span(w.span), message: w.message });

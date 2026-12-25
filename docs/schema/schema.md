@@ -436,6 +436,25 @@ database and are kept to the enum's values by a `CHECK` constraint named
 `<table>_<column>_enum_check`. Integer enums give each value with `@value(n)` (there is
 no implicit numbering, so reordering the schema never changes stored data).
 
+`@@storage(text, check: false)` and `@@storage(int, check: false)` leave out that `CHECK`, on every column of the enum.
+A member that you add, remove or move then needs no migration.
+The default is `check: true`, and a `native` enum does not take the flag, on SQLite too.
+
+```prisma
+enum Channel {         // a text column with no CHECK
+  web
+  phone
+  @@storage(text, check: false)
+}
+```
+
+- The database accepts each value of the column type, and MonOrm adds no check of its own at run time. Only the generated types limit a write.
+- A row can hold a value that is not a member, for example after you remove a member. It reads back as the plain value: a `str` or an `int` in Python, and the string or the number in TypeScript. The generated type does not show this.
+- These changes still need a migration: the `@default` of a field, the column type (`@db.VarChar(n)`), the storage, the flag, and the stored value of a member that a `@default`, a check, an index or a filter names.
+- A change from `check: false` to a check adds the `CHECK`. It fails when a row holds a value that is not a member, and `makemigrations` prints a warning.
+- The build still checks that each member fits the column type and that a `@default` is a member.
+- `pull` cannot see an enum with no `CHECK`: the column becomes `String` or `Int`.
+
 `@label("Name")` on a member and `@@label("Name")` on the enum give a short human name (one string, not empty, once each); they change no type, no `CHECK` and no migration. The admin shows the member label wherever it shows the value; the stored value and the member name stay the same in every write and filter. `@comment("...")` on a member is a longer note and changes no type, no `CHECK` and no migration either. `generate` writes the labels, the `@@comment` of the enum and the `@comment` of each member as the docstring of the class and of each member in `models.pyi` (Python) and as the JSDoc of the object and of each member (TypeScript). The admin shows a member `@comment` as the tooltip of the option or the radio where it shows the label. The admin shows the `@@label` of an enum only as the title of a list filter on a field of that enum, when the field has no `@label` and the config gives no label; a field `@label` or a config label wins. The runtime `Grade` class has no label lookup.
 
 In Python each enum is a class of the generated module: a `StrEnum` whose values are the

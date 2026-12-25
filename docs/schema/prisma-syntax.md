@@ -383,7 +383,8 @@ Where the mapping above leaves something open:
   Python `Decimal`s, so no precision is lost.
 * `enum` blocks are Prisma's, and by default a Postgres enum type as in Prisma.
   `@@storage(text)` / `@@storage(int)` (ours) store them in a text or integer column
-  with a `CHECK` instead; integer values are given with `@value(n)` (ours), labels with
+  with a `CHECK` instead, and `check: false` (`@@storage(text, check: false)`) leaves the
+  `CHECK` out; integer values are given with `@value(n)` (ours), labels with
   Prisma's `@map("...")`.
 * A `@@storage(text)` enum field may carry `@db.VarChar(n)`, `@db.Char(n)` or `@db.Text`,
   and a `@@storage(int)` enum field `@db.SmallInt`, `@db.Integer` or `@db.BigInt`, so a

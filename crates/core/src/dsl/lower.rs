@@ -291,6 +291,8 @@ pub(crate) struct PendingExpr {
     context: Context,
     pos: Pos,
     value: Value,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    members: super::expr::Members,
 }
 
 /// The native expressions of one schema, and the warnings found while lowering.
@@ -311,11 +313,16 @@ pub(crate) fn is_native_slot(text: &str) -> bool {
     text.starts_with(PORTABLE)
 }
 
+/// The expression in the text of a native slot.
+pub(crate) fn native_slot(text: &str) -> Option<serde_json::Value> {
+    text.strip_prefix(PORTABLE).and_then(|json| serde_json::from_str(json).ok())
+}
+
 impl Pendings {
     /// The text that stands in the IR for the expression until `resolve_pending` replaces it.
     fn defer(&self, model: &str, context: Context, pos: Pos, value: &Value) -> String {
         let mut list = self.list.borrow_mut();
-        list.push(PendingExpr { model: model.to_owned(), context, pos, value: value.clone() });
+        list.push(PendingExpr { model: model.to_owned(), context, pos, value: value.clone(), members: Default::default() });
         format!("{MARK}{}", list.len() - 1)
     }
 
@@ -577,6 +584,26 @@ fn set_label(slot: &mut Option<String>, text: String, pos: super::syntax::Pos, w
     Ok(())
 }
 
+/// `@@storage(text)` or `@@storage(text, check: false)` of an enum.
+fn enum_storage(a: &Attr, what: &str, out: &mut EnumIr) -> Result<()> {
+    let [(_, v)] = a.args.positional.as_slice() else {
+        return err(a.pos, format!("{what}: @@storage takes one storage: native, text or int"));
+    };
+    out.storage = match name_of(a.pos, v, what)?.as_str() {
+        "native" => EnumStorage::Native,
+        "text" => EnumStorage::Text,
+        "int" => EnumStorage::Int,
+        o => return err(a.pos, format!("{what}: @@storage is native, text or int, not {o}")),
+    };
+    let mut named = Named::new(format!("{what}: @@storage"), &a.args);
+    out.check = named.get("check").is_none() || named.bool("check")?;
+    named.finish()?;
+    if !out.check && out.storage == EnumStorage::Native {
+        return err(a.pos, format!("{what}: check: false needs a column with a check; write @@storage(text, check: false) or @@storage(int, check: false)"));
+    }
+    Ok(())
+}
+
 /// `enum Name { a b @map("B") ... @@map("db_name") @@storage(text) }`
 fn enum_block(e: &EnumDecl) -> Result<EnumIr> {
     let what = format!("enum {}", e.name);
@@ -585,11 +612,16 @@ fn enum_block(e: &EnumDecl) -> Result<EnumIr> {
         app: e.app.clone(),
         db_name: e.name.to_lowercase(),
         storage: EnumStorage::Native,
+        check: true,
         values: vec![],
         comment: None,
         label: None,
     };
     for a in &e.blocks {
+        if a.name == "storage" {
+            enum_storage(a, &what, &mut out)?;
+            continue;
+        }
         let one = || -> Result<&Value> {
             match a.args.positional.as_slice() {
                 [(_, v)] if a.args.named.is_empty() => Ok(v),
@@ -600,14 +632,6 @@ fn enum_block(e: &EnumDecl) -> Result<EnumIr> {
             ("map", Value::Str(s)) => out.db_name = s.clone(),
             ("comment", Value::Str(s)) => out.comment = Some(s.clone()),
             ("label", Value::Str(s)) => set_label(&mut out.label, s.clone(), a.pos, &what, "@@label")?,
-            ("storage", v) => {
-                out.storage = match name_of(a.pos, v, &what)?.as_str() {
-                    "native" => EnumStorage::Native,
-                    "text" => EnumStorage::Text,
-                    "int" => EnumStorage::Int,
-                    o => return err(a.pos, format!("{what}: @@storage is native, text or int, not {o}")),
-                }
-            }
             ("map" | "comment" | "label", _) => return err(a.pos, format!("{what}: @@{}(\"...\") takes a string", a.name)),
             (o, _) => return err(a.pos, format!("{what}: unknown attribute @@{o}; use @@map, @@storage, @@comment or @@label")),
         }
@@ -2024,12 +2048,13 @@ impl Deferred {
         let mut still_open = vec![];
         for &i in &self.open {
             let e = &self.list[i];
-            let done = super::expr::check(ir, &e.model, e.context, e.pos, &e.value).and_then(|checked| {
+            let done = super::expr::check_known(ir, &e.model, e.context, e.pos, &e.value, &e.members).and_then(|checked| {
                 let sql = super::render::render(ir, ir.dialect, &checked.root)?;
-                Ok((sql, fully_checked(&checked.root), checked.warnings))
+                Ok((sql, fully_checked(&checked.root), super::expr::unchecked_members(ir, &checked.root), checked.warnings))
             });
             match done {
-                Ok((sql, proven, found)) => {
+                Ok((sql, proven, members, found)) => {
+                    self.list[i].members = members;
                     if self.seen.insert(i) { warnings.extend(found); }
                     if substitute { texts[i] = Some((sql, proven)); } else { still_open.push(i); }
                 }

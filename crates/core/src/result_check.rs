@@ -49,7 +49,8 @@ pub fn prepare(model: &str, fields: &[FieldIr], enums: &[EnumIr], checks: &[&Res
         let allowed = if let Some(members) = &check.allowed {
             let e = field.enum_idx.and_then(|i| enums.get(i as usize)).ok_or_else(|| format!("{model}.{}: allowed values require an enum field", field.name))?;
             if members.is_empty() || members.iter().collect::<std::collections::BTreeSet<_>>().len() != members.len() { return Err(format!("{model}.{}: allowed enum members must be nonempty and unique", field.name)); }
-            Some(members.iter().map(|m| e.values.iter().find(|v| v.name == *m).map(|v| v.value.clone()).ok_or_else(|| format!("{model}.{}: unknown enum member {m}", field.name))).collect::<Result<_, _>>()?)
+            // A migration state has no members of an enum with `check: false`, and it reads no rows of this check.
+            if !e.members_known() { None } else { Some(members.iter().map(|m| e.values.iter().find(|v| v.name == *m).map(|v| v.value.clone()).ok_or_else(|| format!("{model}.{}: unknown enum member {m}", field.name))).collect::<Result<_, _>>()?) }
         } else { None };
         prepared.fields.push(PreparedField { position, name: field.name.clone(), ty: field.value_type(),
             expected: ExpectedShape { non_null: check.non_null, enum_members: check.allowed.clone() }, allowed, code: check.code.clone() });

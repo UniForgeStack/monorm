@@ -2911,3 +2911,81 @@ model Book {
     let snapshot = |ir| super::snapshot(&crate::dsl::check(ir).unwrap().1).unwrap();
     assert_eq!(snapshot(plain.ir), snapshot(titled.ir));
 }
+
+/// Every place that names a member of an enum: each of them needs the stored value when the state has no members.
+fn unchecked(members: &str, storage: &str, top: &str) -> String {
+    format!("{top}enum Status {{\n{members}  @@storage({storage}, check: false)\n}}\nmodel Task {{\n  id Int @id\n  status Status @default(OPEN)\n  hidden Status @client_default(DONE)\n  own Status @check(own != DONE)\n  closed Boolean @generated(status == DONE)\n  @@check(status != DONE | id > 0, name: \"done_ok\")\n  @@index([id], where: status == OPEN, name: \"open_idx\")\n}}\n")
+}
+
+const TEXT_MEMBERS: &str = "  OPEN @map(\"open_v\")\n  DONE\n";
+
+fn lowered_tables(project: &logical::Project) -> DbSchema {
+    super::snapshot(&crate::dsl::check(project.lowering.ir(&project.state).unwrap()).unwrap().1).unwrap()
+}
+
+#[test]
+fn an_enum_with_no_check_leaves_its_members_out_of_the_state_and_lowers_the_same() {
+    use crate::dialect::Dialect::{Postgres, Sqlite};
+    for dialect in [Sqlite, Postgres] {
+        for (members, storage, open, done) in [(TEXT_MEMBERS, "text", "'open_v'", "'DONE'"), ("  OPEN @value(10)\n  DONE @value(20)\n", "int", "10", "20")] {
+            let (compiled, project) = compile_for(&unchecked(members, storage, ""), dialect).unwrap();
+            let e = &project.state.enums[0];
+            assert_eq!((&e["check"], &e["values"]), (&json!(false), &json!([])));
+            let real = super::snapshot(&crate::dsl::check(compiled.ir).unwrap().1).unwrap();
+            assert_eq!(real, lowered_tables(&project));
+            let table = &real.tables[0];
+            assert!(table.checks.iter().all(|c| !c.name.contains("enum_check")), "{:?}", table.checks);
+            assert!(table.checks.iter().any(|c| c.name == "done_ok" && c.expr.contains(done)), "{:?}", table.checks);
+            assert!(format!("{:?}", table.indexes).contains(open), "{:?}", table.indexes);
+        }
+    }
+}
+
+#[test]
+fn a_member_of_an_enum_with_no_check_changes_the_state_only_where_the_schema_names_it() {
+    use crate::dialect::Dialect::{Postgres, Sqlite};
+    let changes = |a: &str, b: &str, dialect| {
+        let (a, b) = (compile_for(a, dialect).unwrap().1, compile_for(b, dialect).unwrap().1);
+        logical::diff(&a.state, &b.state, &logical::Hints::default())
+    };
+    for dialect in [Sqlite, Postgres] {
+        // The enum stands above the model, so a new member also moves every expression by one line.
+        let source = |extra: &str| unchecked(&format!("{TEXT_MEMBERS}{extra}"), "text", "");
+        assert!(changes(&source(""), &source("  LATE\n"), dialect).is_empty());
+        assert!(changes(&source("  LATE\n"), &source(""), dialect).is_empty());
+        let moved = unchecked("  DONE\n  OPEN @map(\"open_v\")\n", "text", "\n");
+        assert!(changes(&source(""), &moved, dialect).is_empty());
+        let stored = unchecked("  OPEN @map(\"open_w\")\n  DONE\n", "text", "");
+        assert!(!changes(&source(""), &stored, dialect).is_empty());
+    }
+}
+
+#[test]
+fn the_enum_check_flag_adds_and_drops_the_check() {
+    use crate::dialect::Dialect::{Postgres, Sqlite};
+    let source = |flag: &str| format!("enum Status {{\n  OPEN\n  DONE\n  @@storage(text{flag})\n}}\nmodel Task {{\n  id Int @id\n  status Status\n}}\n");
+    for dialect in [Sqlite, Postgres] {
+        let tables = |flag: &str| lowered_tables(&compile_for(&source(flag), dialect).unwrap().1);
+        let (on, off) = (tables(""), tables(", check: false"));
+        assert_eq!(on, tables(", check: true"));
+        assert_eq!((on.tables[0].checks.len(), off.tables[0].checks.len()), (1, 0));
+        let warnings: Vec<String> = diff::diff(&off, &on, &Default::default()).unwrap().iter().filter_map(Op::warning).collect();
+        assert!(warnings.iter().any(|w| w.contains("task_status_enum_check fails if existing rows violate it")), "{warnings:?}");
+        let state = |flag: &str| compile_for(&source(flag), dialect).unwrap().1.state;
+        let ops = |a: &str, b: &str| logical::diff(&state(a), &state(b), &logical::Hints::default());
+        let on = ops(", check: false", "");
+        assert!(on[0].warning().is_some_and(|w| w.contains("not a member")), "{on:?}");
+        let mut replayed = state(", check: false");
+        on.iter().for_each(|op| logical::apply(&mut replayed, op));
+        assert_eq!(replayed, state(""));
+        assert_eq!(ops("", ", check: false")[0].warning(), None);
+    }
+}
+
+#[test]
+fn a_partition_bound_keeps_the_stored_value_of_a_member_with_no_check() {
+    use crate::dialect::Dialect::Postgres;
+    let source = "enum Status {\n  OPEN @map(\"open_v\")\n  DONE\n  @@storage(text, check: false)\n}\nmodel Task {\n  id Int\n  status Status\n  @@id([id, status])\n  @@partition(list: [status])\n}\npartition task_open {\n  of = Task\n  values = [OPEN]\n}\npartition task_rest {\n  of = Task\n  default = true\n}\n";
+    let (compiled, project) = compile_for(source, Postgres).unwrap();
+    assert_eq!(super::snapshot(&crate::dsl::check(compiled.ir).unwrap().1).unwrap(), lowered_tables(&project));
+}

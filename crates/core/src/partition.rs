@@ -64,7 +64,7 @@ pub fn validate(ir: &SchemaIr) -> Result<(), String> {
                 for v in split_sql(child.bound.strip_prefix(prefix).unwrap().trim_end_matches(')')) {
                     if !values.insert(v.to_owned()) { return Err(format!("{}: overlapping list value {v}", child.objects.name)); }
                     if let Some(e) = key.keys[0].field.as_ref().and_then(|n| m.fields.iter().find(|f| &f.name == n)).and_then(|f| f.enum_name.as_ref()).and_then(|n| ir.enums.iter().find(|e| &e.identity() == n)) {
-                        if !e.values.iter().any(|m| match &m.value { serde_json::Value::String(s) => crate::migrate::model::quote_literal(s) == v, v2 => serde_json::from_str::<serde_json::Value>(v).ok().as_ref() == Some(v2) }) { return Err(format!("{}: {v} is not a member of enum {}", child.objects.name, e.name)); }
+                        if e.members_known() && !e.values.iter().any(|m| match &m.value { serde_json::Value::String(s) => crate::migrate::model::quote_literal(s) == v, v2 => serde_json::from_str::<serde_json::Value>(v).ok().as_ref() == Some(v2) }) { return Err(format!("{}: {v} is not a member of enum {}", child.objects.name, e.name)); }
                     }
                 }
             }

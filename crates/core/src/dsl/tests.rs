@@ -3273,3 +3273,31 @@ fn an_enum_label_that_is_given_twice_or_blank_is_refused() {
     assert!(fails(&member("@comment(1)")).contains("@comment takes a string"));
     assert!(fails(&member("@note(\"x\")")).contains("unknown attribute @note"));
 }
+
+#[test]
+fn the_check_argument_of_enum_storage() {
+    let source = |storage: &str| format!("enum Tier {{\n  free\n  paid\n  {storage}\n}}\nmodel S {{\n  id Int @id\n  tier Tier @default(free)\n}}\n");
+    let ir = ok(&source("@@storage(text, check: false)"));
+    assert!(!ir.enums[0].check);
+    assert_eq!((ir.behavior.schema_contract, ir.behavior.schema_contract_minor), (crate::behavior::SCHEMA_CONTRACT, 22));
+    for same in ["@@storage(text)", "@@storage(text, check: true)"] {
+        let ir = ok(&source(same));
+        assert!(!serde_json::to_string(&ir).unwrap().contains("\"check\""), "{same}");
+        assert!(ir.behavior.schema_contract_minor < 22);
+    }
+    for (storage, message) in [
+        ("@@storage(native, check: false)", "write @@storage(text, check: false) or @@storage(int, check: false)"),
+        ("@@storage(check: false)", "@@storage takes one storage: native, text or int"),
+        ("@@storage(text, check: no)", "check must be true or false"),
+        ("@@storage(text, check: \"false\")", "check must be true or false"),
+        ("@@storage(text, checked: false)", "unknown argument `checked`"),
+        ("@@storage(text, int)", "@@storage takes one storage"),
+    ] {
+        let e = fails(&source(storage));
+        assert!(e.contains(message), "{storage}: {e}");
+    }
+    for (field, message) in [("tier Tier @default(gold)", "gold"), ("tier Tier @db.VarChar(3)", "VarChar")] {
+        let e = fails(&source("@@storage(text, check: false)").replace("tier Tier @default(free)", field));
+        assert!(e.contains(message), "{field}: {e}");
+    }
+}

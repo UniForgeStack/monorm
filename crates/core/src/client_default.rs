@@ -63,7 +63,7 @@ pub fn prepare(model: &str, fields: &[FieldIr], enums: &[EnumIr]) -> Result<Vec<
             ClientDefaultIr::Value(value) => {
                 if let Some(e) = f.enum_idx.and_then(|i| enums.get(i as usize)) {
                     let values: Vec<&Value> = match value.as_array() { Some(a) if f.array => a.iter().collect(), _ => vec![value] };
-                    if values.iter().any(|v| !v.is_null() && !e.values.iter().any(|m| m.value == **v)) {
+                    if e.members_known() && values.iter().any(|v| !v.is_null() && !e.values.iter().any(|m| m.value == **v)) {
                         return Err(what(&format!("must be a value of enum {}", e.name)));
                     }
                 }
