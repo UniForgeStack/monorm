@@ -48,12 +48,14 @@ enables generic relation behavior by itself.
 ## Generic relation compiler contribution
 
 The built-in `monorm.generic` extension declares these namespaced attributes.
-The field form declares a generic relation as one field of the reserved type `Generic`:
+The field form declares a generic relation as one field of a [union of models](prisma-syntax.md#unions-of-models):
 
 ```prisma
+type Taggable = Post | Photo
+
 model Tag {
-  id     Int      @id
-  target Generic? @generic.relation(targets: ["Post", "Photo"])
+  id     Int       @id
+  target Taggable? @generic.relation
 }
 
 model Post {
@@ -73,14 +75,14 @@ A schema in the explicit form moves to the field form when it keeps its pair `@@
 The table does not change, but the logical history records the move as a declaration change, so `makemigrations` writes one migration.
 On PostgreSQL that migration has no SQL; on SQLite it rebuilds the table and copies the old columns.
 A created name that collides with a member fails; name an existing field with `type:` or `key:` then.
-`Generic` is only a type on a field with `@generic.relation`; elsewhere it is an unknown type.
-A `Generic` field takes no other attribute, such as `@map`, `@unique` or `@db.*`; use the explicit form for those.
+The order of the union members has no effect on the schema.
+A union field takes no other attribute, such as `@map`, `@unique` or `@db.*`; use the explicit form for those.
 A `@generic.reverse` field takes no other attribute.
-The error for such an attribute says "remove it"; for `@map`, `@unique`, `@db.*` and defaults on a `Generic` field, use the explicit form.
-The manifest of `@generic.relation` sets `field_type = "Generic"`, the manifest of `@generic.reverse` sets `member = false`, and both set `identities = true`.
-Any extension can use these keys for its own type or non-member field.
+The error for such an attribute says "remove it"; for `@map`, `@unique`, `@db.*` and defaults on a union field, use the explicit form.
+The manifest of `@generic.relation` gives `targets` the argument kind `union`, the manifest of `@generic.reverse` sets `member = false`, and both set `identities = true`.
+Any extension can use these keys for its own attributes.
 The proxy and composition passes copy fields before the generic pass runs.
-So a proxy or a composed child cannot keep a `Generic` field: exclude the field there, or use the explicit form.
+So a proxy or a composed child cannot keep a union field: exclude the field there, or use the explicit form.
 
 `tags Tag[] @generic.reverse` is the reverse side: the field name is the relation name, and `Tag[]` is the source.
 `relation: "target"` names the source relation; it is necessary only when the source has more than one generic relation with this model in its targets.
@@ -95,7 +97,7 @@ model Tag {
   content_type ContentType?
   object_id    Int?
 
-  @@generic.relation("target", type: "content_type", key: "object_id", targets: ["Post", "Photo"])
+  @@generic.relation("target", type: "content_type", key: "object_id", targets: Taggable)
   @@index([content_type, object_id])
 }
 ```
@@ -118,8 +120,8 @@ How it works, the layout and the tests: [`extensions/generic/README.md`](../../e
 
 | Attribute | On | Arguments (default) |
 |---|---|---|
-| `@@generic.relation("name", ...)` | model | `type:` (required), `key:` (required), `targets:` (required list) |
-| `@generic.relation(...)` | field of type `Generic` or `Generic?` | `targets:` (required list), `type:` (created field `<name>_type`), `key:` (created field `<name>_id`), `index:` (`true`) |
+| `@@generic.relation("name", ...)` | model | `type:` (required), `key:` (required), `targets:` (required, the name of a union) |
+| `@generic.relation(...)` | field of a union type, such as `Taggable` or `Taggable?` | `type:` (created field `<name>_type`), `key:` (created field `<name>_id`), `index:` (`true`) |
 | `@generic.reverse` | list field of the source model, such as `Tag[]` | `relation:` (the only generic relation of the source that has this model in its targets) |
 
 `@@generic.reverse(...)` on a model is removed.
@@ -188,17 +190,25 @@ Schema errors have the prefix `extension monorm.generic: pass monorm.generic.pre
 
 | Message | Fix |
 |---|---|
-| `@generic.relation: targets must be nonempty and unique` | List each target once. |
-| `@generic.relation: unknown target Nope` | The target is not a model. |
 | `@generic.relation: targets' primary keys have different types; use @@generic.relation with an explicit key field` | Use the explicit form with a `key:` field of a common type. |
-| `@generic.relation: type field k must match the nullability of Generic?` | Give both fields the same nullability. |
+| `@generic.relation: type field k must match the nullability of Taggable?` | Give both fields the same nullability. |
 | `@generic.relation: Tag.t_type: the created type field collides with a member; name an existing field with type:` | Name another field with `type:` or `key:`. |
 | `@generic.reverse: Tag has no generic relation with Q in its targets` | The source relation does not list this model. |
 | `@generic.reverse: must be on a list field of the source model, such as Tag[]` | Declare the reverse as a list. |
 | `@generic.reverse: Tag has more than one generic relation to Post; name one with relation:` | Add `relation: "<name>"`. |
 
-The host raises two more errors before the pass runs:
-`Tag.t: @map is not allowed on a Generic field; remove it`, and `Tag.t: unknown type Generic` for a `Generic` field without `@generic.relation`.
+The host raises more errors before the pass runs:
+
+| Message | Fix |
+|---|---|
+| `type Taggable: unknown model Pots` | The member is not a model. |
+| `type Taggable: Post is repeated; write each member once` | Remove the second one. |
+| `Tag.target: @map is not allowed on a Taggable field; remove it` | Use the explicit form for this attribute. |
+| `Tag.target: a field of the union type Taggable needs an attribute that takes a union` | Add `@generic.relation`. |
+
+The old forms `Generic? @generic.relation(targets: ["Post", "Photo"])` and `targets: ["Post", "Photo"]` on the model are removed.
+The error shows the `type` line and the field to write.
+The new form changes no table: `makemigrations` writes one migration with a declaration change and no SQL.
 
 ## Limits
 

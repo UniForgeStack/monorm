@@ -5,7 +5,7 @@ use crate::ir::{ColType, SchemaIr, ValueType};
 pub use crate::version::ContractVersion;
 
 /// The IR records. A library of the same major and a lower or equal minor fits.
-pub const SCHEMA_CONTRACT_VERSION: ContractVersion = ContractVersion::new(5, 19);
+pub const SCHEMA_CONTRACT_VERSION: ContractVersion = ContractVersion::new(5, 20);
 /// The C ABI that `monorm::extension!` writes.
 pub const ABI_VERSION: ContractVersion = ContractVersion::new(0, 2);
 /// The stamps of an IR and an artifact keep the major only.
@@ -29,7 +29,7 @@ pub struct Declaration {
     pub attribute: String,
     pub model: String,
     pub field: Option<String>,
-    /// The declared type of the field a field attribute is on, as written: `Tag[]`, `Generic?`.
+    /// The declared type of the field a field attribute is on, as written: `Tag[]`, `Taggable?`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field_type: Option<String>,
     pub arguments: BTreeMap<String, serde_json::Value>,
@@ -701,6 +701,10 @@ pub struct Argument {
     pub variadic: bool,
 }
 impl Attribute {
+    /// The name of the argument of kind `union`; `resolve` allows one.
+    pub fn union_argument(&self) -> Option<&str> {
+        self.arguments.iter().find(|(_, arg)| arg.kind == ArgumentKind::Union).map(|(name, _)| name.as_str())
+    }
     /// The positional argument that describes value `i`.
     pub fn positional_at(&self, i: usize) -> Option<&Argument> {
         self.positional.get(i).or_else(|| self.positional.last().filter(|a| a.variadic))
@@ -718,6 +722,9 @@ pub enum ArgumentKind {
     Model,
     /// One model name or a list of them; the value keeps its shape and each name becomes an identity (schema contract 5.14).
     ModelList,
+    /// A named union of models, as the sorted list of the member identities (schema contract 5.20).
+    /// A model attribute writes the bare name of the union. On a field attribute the type of the field is the union, and the core fills the argument.
+    Union,
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -876,7 +883,8 @@ pub fn validate_declarations(ir: &SchemaIr, manifests: &[Manifest], language: Op
             ArgumentKind::String => v.is_string(), ArgumentKind::Integer => v.is_i64(),
             ArgumentKind::Boolean => v.is_boolean(), ArgumentKind::List => v.is_array() && literal(v),
             ArgumentKind::Model => v.is_string(),
-            ArgumentKind::ModelList => v.is_string() || v.as_array().is_some_and(|items| items.iter().all(serde_json::Value::is_string)),
+            // A migration state of an older contract can hold one name.
+            ArgumentKind::ModelList | ArgumentKind::Union => v.is_string() || v.as_array().is_some_and(|items| items.iter().all(serde_json::Value::is_string)),
             ArgumentKind::Value | ArgumentKind::Expression | ArgumentKind::TriggerEvents | ArgumentKind::TriggerCondition => true,
         };
         for (name, value) in &d.arguments {

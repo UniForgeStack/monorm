@@ -66,22 +66,24 @@ fn check_name(ir: &SchemaIr, data: &GenericData, model: &str, name: &str) -> Res
     Ok(())
 }
 
-/// The generic relation `@generic.relation` declares on a `Generic` field: its name, its
+/// The generic relation `@generic.relation` declares on a field of a union type: its name, its
 /// pair fields and their nullability. The pair fields are created when `type:`/`key:` omit them.
 fn field_form(ir: &mut SchemaIr, d: &Declaration, targets: &[String]) -> Result<(String, String, String), String> {
     let name = d.field.clone().expect("field declaration");
-    let nullable = match d.field_type.as_deref() {
-        Some("Generic") => false,
-        Some("Generic?") => true,
-        _ => return Err(error(d, "must be on a field of type Generic or Generic?")),
-    };
+    // The core allows a union type here; the state of a migration from an older version holds the type `Generic`.
+    let written = d.field_type.as_deref().unwrap_or_default();
+    if written.is_empty() || written.ends_with("[]") {
+        return Err(error(d, "must be on a field that holds one record, such as Taggable or Taggable?"));
+    }
+    let nullable = written.ends_with('?');
+    let declared = written.trim_end_matches('?');
     // Proxy and composition passes ran first; a model they made with this field holds the placeholder.
     let keeps = |model: &str| ir.models.iter().any(|m| m.identity() == model && m.fields.iter().any(|f| f.name == name));
     let copy = ir.behavior.model_views.iter().filter(|v| v.root == d.model).map(|v| &v.model)
         .chain(ir.behavior.owner_links.iter().filter(|l| l.parent == d.model).map(|l| &l.child))
         .find(|m| keeps(m));
     if let Some(copy) = copy {
-        return Err(error(d, format!("{}.{name}: {copy} keeps the Generic field; exclude it there or use @@generic.relation with explicit type and key fields", d.model)));
+        return Err(error(d, format!("{}.{name}: {copy} keeps the {declared} field; exclude it there or use @@generic.relation with explicit type and key fields", d.model)));
     }
     let mut created = vec![];
     for (argument, suffix) in [("type", "type"), ("key", "id")] {
@@ -90,8 +92,7 @@ fn field_form(ir: &mut SchemaIr, d: &Declaration, targets: &[String]) -> Result<
             Some(existing) => {
                 let model = ir.models.iter().find(|m| m.identity() == d.model).ok_or_else(|| error(d, "unknown source model"))?;
                 if model.fields.iter().find(|f| f.name == existing).is_some_and(|f| f.nullable != nullable) {
-                    let mark = if nullable { "Generic?" } else { "Generic" };
-                    return Err(error(d, format!("{argument} field {existing} must match the nullability of {mark}")));
+                    return Err(error(d, format!("{argument} field {existing} must match the nullability of {written}")));
                 }
             }
         }
@@ -111,8 +112,8 @@ fn field_form(ir: &mut SchemaIr, d: &Declaration, targets: &[String]) -> Result<
     if let Some(storage) = &mut ir.behavior.storage { models.push(&mut storage.models); }
     for list in models {
         let model = list.iter_mut().find(|m| m.identity() == d.model).ok_or_else(|| error(d, "source must have its own physical storage model"))?;
-        // Lowering kept the `Generic` field as a placeholder at its position.
-        let at = model.fields.iter().position(|f| f.name == name).ok_or_else(|| error(d, "unknown Generic field"))?;
+        // Lowering kept the field as a placeholder at its position.
+        let at = model.fields.iter().position(|f| f.name == name).ok_or_else(|| error(d, format!("unknown field {name}")))?;
         model.fields.remove(at);
         let mut fields = vec![];
         for (argument, field) in &created {
@@ -330,7 +331,7 @@ mod tests {
         assert!(prepare(&mut ir).unwrap_err().contains("collision"));
     }
 
-    /// `target Generic? @generic.relation(targets: ["Post", "Photo"])` after lowering:
+    /// `target Taggable? @generic.relation` with `type Taggable = Post | Photo` after lowering:
     /// a placeholder field at the position of `target`.
     fn field_schema(arguments: serde_json::Value, reverse: serde_json::Value) -> SchemaIr {
         let mut ir = schema();
@@ -340,7 +341,7 @@ mod tests {
             {"name":"note","column":"note","type":"string"}])).unwrap();
         let mut arguments = arguments;
         arguments["targets"] = serde_json::json!(["Post", "Photo"]);
-        ir.behavior.declarations[0] = serde_json::from_value(serde_json::json!({"attribute":"generic.relation","model":"Tag","field":"target","field_type":"Generic?","positional":[],
+        ir.behavior.declarations[0] = serde_json::from_value(serde_json::json!({"attribute":"generic.relation","model":"Tag","field":"target","field_type":"Taggable?","positional":[],
             "arguments":arguments,"location":{"file":"schema.prisma","line":10,"column":3}})).unwrap();
         ir.behavior.declarations[1].arguments = serde_json::from_value(reverse).unwrap();
         monorm::extension::capture_storage(&mut ir).unwrap();
@@ -365,12 +366,22 @@ mod tests {
             assert_eq!(model.constraints.len(), 1);
         }
         let mut ir = field_schema(serde_json::json!({}), serde_json::json!({}));
-        ir.behavior.declarations[0].field_type = Some("Generic".into());
+        ir.behavior.declarations[0].field_type = Some("Taggable".into());
         prepare(&mut ir).unwrap();
         assert!(!ir.models[2].fields[1].nullable && !ir.models[2].fields[2].nullable);
         let mut ir = field_schema(serde_json::json!({"index": false}), serde_json::json!({}));
         prepare(&mut ir).unwrap();
         assert!(ir.models[2].indexes.is_empty() && ir.behavior.storage.as_ref().unwrap().models[2].indexes.is_empty());
+    }
+    #[test]
+    fn a_declaration_of_the_old_type_in_a_migration_state_still_prepares() {
+        for (old, targets) in [(serde_json::json!(["Post", "Photo"]), vec!["Photo", "Post"]), (serde_json::json!("Post"), vec!["Post"])] {
+            let mut ir = field_schema(serde_json::json!({}), serde_json::json!({}));
+            ir.behavior.declarations[0].field_type = Some("Generic?".into());
+            ir.behavior.declarations[0].arguments.insert("targets".into(), old);
+            prepare(&mut ir).unwrap();
+            assert_eq!(data(&ir).relations[0].targets, targets);
+        }
     }
     #[test]
     fn type_and_key_name_existing_fields_like_the_explicit_form() {
@@ -398,9 +409,9 @@ mod tests {
         ir.behavior.storage.as_mut().unwrap().models[2].fields[2].name = "target_id".into();
         assert!(prepare(&mut ir).unwrap_err().contains("Tag.target_id: the created key field collides"));
         let mut ir = field_schema(serde_json::json!({}), serde_json::json!({}));
-        ir.behavior.declarations[0].field_type = Some("Int".into());
+        ir.behavior.declarations[0].field_type = Some("Taggable[]".into());
         let error = prepare(&mut ir).unwrap_err();
-        assert!(error.starts_with("schema.prisma:10:3: @generic.relation: must be on a field of type Generic"), "{error}");
+        assert!(error.starts_with("schema.prisma:10:3: @generic.relation: must be on a field that holds one record"), "{error}");
     }
     #[test]
     fn a_reverse_field_finds_its_relation_or_names_it() {
@@ -431,9 +442,9 @@ mod tests {
         ir.models[2].fields.splice(1..1, schema().models[2].fields.drain(1..));
         ir.behavior.storage = None;
         monorm::extension::capture_storage(&mut ir).unwrap();
-        ir.behavior.declarations[0].field_type = Some("Generic".into());
+        ir.behavior.declarations[0].field_type = Some("Taggable".into());
         let error = prepare(&mut ir).unwrap_err();
-        assert!(error.contains("type field content_type must match the nullability of Generic"), "{error}");
+        assert!(error.contains("type field content_type must match the nullability of Taggable"), "{error}");
     }
     #[test]
     fn the_key_field_takes_only_the_storage_encoding_of_the_target_key() {
@@ -470,7 +481,7 @@ mod tests {
         let child: fn(&mut SchemaIr, &str) = |ir, m| ir.behavior.owner_links.push(monorm::extension::OwnerLink { child: m.into(), parent: "Tag".into(), child_key: "id".into(), parent_key: "id".into() });
         for (copy, link) in [("NotedTag", proxy), ("Child", child)] {
             let error = with(copy, true, link).unwrap_err();
-            assert!(error.contains(&format!("Tag.target: {copy} keeps the Generic field; exclude it there or use @@generic.relation")), "{error}");
+            assert!(error.contains(&format!("Tag.target: {copy} keeps the Taggable field; exclude it there or use @@generic.relation")), "{error}");
         }
         // A proxy that does not select the field copies no placeholder.
         with("NotedTag", false, proxy).unwrap();

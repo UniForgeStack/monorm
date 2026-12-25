@@ -100,7 +100,7 @@ pub const EXTENSIONS: [Ext; 10] = [
         label: "generic: a relation to one of several models",
         user_attrs: "",
         post_attrs: "",
-        model: Some(Model { name: "Comment", text: "model Comment {\n  id     Int      @id @default(autoincrement())\n  body   String\n  target Generic? @generic.relation(targets: [\"User\", \"Post\"])\n}\n", stored: true }),
+        model: Some(Model { name: "Comment", text: "type Commentable = User | Post\n\nmodel Comment {\n  id     Int          @id @default(autoincrement())\n  body   String\n  target Commentable? @generic.relation\n}\n", stored: true }),
         needs_identities: true,
     },
     Ext {

@@ -329,7 +329,7 @@ fn errors_point_at_the_problem() {
         ("model A {\n  id BigInt @id\n  x Strng\n}".to_owned(), "<schema>:3:5: A.x: unknown type Strng"),
         (
             "model A {\n  id BigInt @id\n  target Generic?\n}".into(),
-            "unknown type Generic; expected a model or BigInt, Int, Float, Boolean, String, DateTime, Json, Decimal, Bytes, an enum or Unsupported(\"<extension type>\"); `Generic` is not a known type here: an installed extension may provide it",
+            "unknown type Generic; expected a model or BigInt, Int, Float, Boolean, String, DateTime, Json, Decimal, Bytes, an enum or Unsupported(\"<extension type>\"); is its app in [apps]?",
         ),
         ("model A {\n  id BigInt @id @prim\n}".into(), "unknown attribute @prim"),
         ("model A {\n  x Int\n}".into(), "model A has no @id field"),
@@ -929,7 +929,7 @@ fn minus_field_is_a_descending_index_key() {
 fn owning_manifest() -> crate::behavior::Manifest {
     serde_json::from_value(serde_json::json!({
         "id": "monorm.generic", "version": "1", "schema_contract": "5.0", "languages": [], "databases": [],
-        "attributes": [{"name": "generic.relation", "target": "field", "field_type": "Generic", "identities": true, "arguments": {"targets": {"kind": "list", "required": true}}},
+        "attributes": [{"name": "generic.relation", "target": "field", "field_type": "Money", "identities": true, "arguments": {"targets": {"kind": "list", "required": true}}},
                        {"name": "generic.reverse", "target": "field", "member": false, "identities": true},
                        {"name": "generic.relation", "target": "model", "identities": true}]
     })).unwrap()
@@ -940,7 +940,7 @@ fn a_manifest_attribute_owns_a_field_type_or_drops_a_field() {
     let manifest = owning_manifest();
     let source = r#"model Tag {
       id     Int      @id
-      target Generic? @generic.relation(targets: ["Post"])
+      target Money? @generic.relation(targets: ["Post"])
       note   String
     }
     model Post {
@@ -949,15 +949,15 @@ fn a_manifest_attribute_owns_a_field_type_or_drops_a_field() {
     }"#;
     let mut items = syntax::parse(source).unwrap();
     let declarations = behavior_decls(&mut items, "t.prisma", std::slice::from_ref(&manifest)).unwrap();
-    assert_eq!(declarations[0].field_type.as_deref(), Some("Generic?"));
+    assert_eq!(declarations[0].field_type.as_deref(), Some("Money?"));
     assert_eq!(declarations[1].field_type.as_deref(), Some("Tag[]"));
     let members = |items: &[syntax::Item], i: usize| match &items[i] { syntax::Item::Model(m) => m.members.iter().map(|f| (f.name.clone(), f.ty.name.clone(), f.ty.optional)).collect::<Vec<_>>(), _ => unreachable!() };
     assert_eq!(members(&items, 0)[1], ("target".to_string(), "Int".to_string(), true));
     assert_eq!(members(&items, 1).len(), 1);
     // The pass builds these members, so an ordinary attribute on one has nowhere to go.
     for (from, to, message) in [
-        ("@generic.relation(targets: [\"Post\"])", "@generic.relation(targets: [\"Post\"]) @unique", "Tag.target: @unique is not allowed on a Generic field; remove it (see the generic.* docs)"),
-        ("@generic.relation(targets: [\"Post\"])", "@map(\"zz\") @generic.relation(targets: [\"Post\"])", "Tag.target: @map is not allowed on a Generic field; remove it (see the generic.* docs)"),
+        ("@generic.relation(targets: [\"Post\"])", "@generic.relation(targets: [\"Post\"]) @unique", "Tag.target: @unique is not allowed on a Money field; remove it (see the generic.* docs)"),
+        ("@generic.relation(targets: [\"Post\"])", "@map(\"zz\") @generic.relation(targets: [\"Post\"])", "Tag.target: @map is not allowed on a Money field; remove it (see the generic.* docs)"),
         ("@generic.reverse", "@generic.reverse @map(\"zz\")", "Post.tags: @map is not allowed on a @generic.reverse field; remove it (see the generic.* docs)"),
         ("@generic.reverse", "@generic.reverse @relation(\"x\")", "Post.tags: @relation is not allowed on a @generic.reverse field; remove it (see the generic.* docs)"),
     ] {
@@ -966,18 +966,18 @@ fn a_manifest_attribute_owns_a_field_type_or_drops_a_field() {
         assert!(error.contains(message), "{error}");
     }
     // An owned type needs its attribute; the lowering error names the type, the attribute and the namespace.
-    let mut items = syntax::parse("model Tag {\n id Int @id\n x Generic\n}").unwrap();
+    let mut items = syntax::parse("model Tag {\n id Int @id\n x Money\n}").unwrap();
     behavior_decls(&mut items, "t.prisma", std::slice::from_ref(&manifest)).unwrap();
-    assert_eq!(members(&items, 0)[1].1, "Generic");
+    assert_eq!(members(&items, 0)[1].1, "Money");
     let owned = super::lower::owned_types(std::slice::from_ref(&manifest));
-    assert_eq!(owned.get("Generic").map(String::as_str), Some("generic.relation"));
+    assert_eq!(owned.get("Money").map(String::as_str), Some("generic.relation"));
     let load = |_: &str| Err("no imports".to_owned());
     let (deferred, views) = Default::default();
     let error = lower::Lowering { load: &load, deferred_identity: &deferred, views: &views, owned_types: &owned, database: None, dialect: None }.lower(items).unwrap_err().msg;
-    assert!(error.contains("unknown type Generic; a Generic field needs @generic.relation(...) (namespace generic.*)"), "{error}");
+    assert!(error.contains("unknown type Money; a Money field needs @generic.relation(...) (namespace generic.*)"), "{error}");
     // Without an owner, the type is plain unknown.
-    let error = compile("model Tag {\n id Int @id\n target Generic?\n}", None).unwrap_err();
-    assert!(error.contains("unknown type Generic; expected a model or") && !error.contains("a Generic field needs @"), "{error}");
+    let error = compile("model Tag {\n id Int @id\n target Money?\n}", None).unwrap_err();
+    assert!(error.contains("unknown type Money; expected a model or") && !error.contains("a Money field needs @"), "{error}");
     let error = compile("model Tag {\n id Int @id\n}\nmodel Post {\n id Int @id\n tags Tag[] @generic.reverse\n}", None).unwrap_err();
     assert!(error.contains("@generic.reverse: not compiled into this artifact and no installed extension owns it") && error.contains("(namespace @generic.*"), "{error}");
 }
@@ -985,12 +985,166 @@ fn a_manifest_attribute_owns_a_field_type_or_drops_a_field() {
 #[test]
 fn a_model_or_enum_cannot_share_the_name_of_an_owned_type() {
     let manifest = owning_manifest();
-    for declaration in ["model Generic {\n id Int @id\n}", "enum Generic {\n A\n}"] {
-        let source = format!("{declaration}\nmodel Tag {{\n id Int @id\n target Generic? @generic.relation(targets: [\"Tag\"])\n}}");
+    for declaration in ["model Money {\n id Int @id\n}", "enum Money {\n A\n}"] {
+        let source = format!("{declaration}\nmodel Tag {{\n id Int @id\n target Money? @generic.relation(targets: [\"Tag\"])\n}}");
         let mut items = syntax::parse(&source).unwrap();
         let error = behavior_decls(&mut items, "t.prisma", std::slice::from_ref(&manifest)).unwrap_err().msg;
-        assert!(error.contains("Tag.target: the type Generic is owned by @generic.relation, and a model or enum has that name; rename it"), "{error}");
+        assert!(error.contains("Tag.target: the type Money is owned by @generic.relation, and a model or enum has that name; rename it"), "{error}");
     }
+}
+
+/// The union keys of the generic manifest, under other names: the core reads the keys.
+fn union_manifest() -> crate::behavior::Manifest {
+    serde_json::from_value(serde_json::json!({
+        "id": "acme.link", "version": "1", "schema_contract": "5.20", "languages": [], "databases": [],
+        "attributes": [{"name": "link.one", "target": "field", "arguments": {"targets": {"kind": "union", "required": true}, "key": {"kind": "string"}}},
+                       {"name": "link.note", "target": "field"},
+                       {"name": "link.one", "target": "model", "positional": [{"kind": "string"}], "arguments": {"targets": {"kind": "union", "required": true}}}]
+    })).unwrap()
+}
+
+const UNION_MODELS: &str = "model Post {\n id Int @id\n}\nmodel Photo {\n id Int @id\n}\n";
+
+fn link(source: &str) -> Result<Vec<crate::behavior::Declaration>, String> {
+    let mut items = syntax::parse(&format!("{UNION_MODELS}{source}")).map_err(|e| e.msg)?;
+    behavior_decls(&mut items, "t.prisma", &[union_manifest()]).map_err(|e| e.msg)
+}
+
+/// [`link`] for a project of apps: each app label with its source.
+fn link_apps(apps: &[(&str, &str)]) -> Result<Vec<crate::behavior::Declaration>, String> {
+    let mut items = vec![];
+    for (app, source) in apps {
+        let mut parsed = syntax::parse(source).map_err(|e| e.msg)?;
+        for item in &mut parsed {
+            match item {
+                syntax::Item::Model(m) => m.app = (*app).into(),
+                syntax::Item::Union(u) => u.app = (*app).into(),
+                _ => {}
+            }
+        }
+        items.extend(parsed);
+    }
+    behavior_decls(&mut items, "t.prisma", &[union_manifest()]).map_err(|e| e.msg)
+}
+
+#[test]
+fn a_union_type_gives_its_attribute_the_sorted_members() {
+    let field = link("type Taggable = Post | Photo\nmodel Tag {\n id Int @id\n target Taggable? @link.one(key: \"k\")\n}").unwrap();
+    assert_eq!(serde_json::to_value(&field[0].arguments).unwrap(), serde_json::json!({"key": "k", "targets": ["Photo", "Post"]}));
+    assert_eq!(field[0].field_type.as_deref(), Some("Taggable?"));
+    let model = link("type Taggable = Photo | Post\nmodel Tag {\n id Int @id\n @@link.one(\"target\", targets: Taggable)\n}").unwrap();
+    assert_eq!(model[0].arguments["targets"], serde_json::json!(["Photo", "Post"]));
+    let one = link("type OnlyPost = Post\nmodel Tag {\n id Int @id\n target OnlyPost @link.one\n}").unwrap();
+    assert_eq!(one[0].arguments["targets"], serde_json::json!(["Post"]));
+}
+
+#[test]
+fn a_union_member_finds_its_own_app_first_and_a_dotted_name_names_one_app() {
+    let decls = |line: &str| link_apps(&[
+        ("main", &format!("{UNION_MODELS}{line}\nmodel Tag {{\n id Int @id\n target Taggable? @link.one\n}}")),
+        ("blog", "model Photo {\n id Int @id\n}\nmodel Video {\n id Int @id\n}"),
+    ]);
+    let targets = |line: &str| decls(line).unwrap()[0].arguments["targets"].clone();
+    assert_eq!(targets("type Taggable = Post | Photo"), serde_json::json!(["main.Photo", "main.Post"]));
+    assert_eq!(targets("type Taggable = Post | Photo | blog.Photo"), serde_json::json!(["blog.Photo", "main.Photo", "main.Post"]));
+    let error = decls("type Taggable = Post | blog.Post").unwrap_err();
+    assert!(error.contains("type Taggable: unknown model Post in app `blog`"), "{error}");
+}
+
+#[test]
+fn a_union_name_resolves_as_every_other_name() {
+    let post = "model Post {\n id Int @id\n}\n";
+    for tag in ["target Taggable? @link.one", "@@link.one(\"target\", targets: Taggable)"] {
+        let error = link_apps(&[
+            ("a", &format!("{post}type Taggable = Post")), ("b", &format!("{post}type Taggable = Post")),
+            ("c", &format!("model Tag {{\n id Int @id\n {tag}\n}}")),
+        ]).unwrap_err();
+        assert!(error.contains("Taggable is ambiguous: write a.Taggable or b.Taggable"), "{error}");
+    }
+    // The model of the own app wins over the union of another app.
+    let blog = "model Photo {\n id Int @id\n}\ntype Post = Photo";
+    for tag in ["target Post? @link.one", "@@link.one(\"target\", targets: Post)"] {
+        let error = link_apps(&[("blog", blog), ("main", &format!("{post}model Tag {{\n id Int @id\n {tag}\n}}"))]).unwrap_err();
+        assert!(error.contains("a union of models; add the line"), "{error}");
+    }
+}
+
+#[test]
+fn a_content_type_union_error_has_the_position_of_the_union() {
+    let src = "model Post {\n  id Int @id\n}\n\ntype ContentType = Post\n";
+    // An identity update generates ContentType, with no field that uses it.
+    let err = super::compile_project_mode(src, None, Some((&[], &[])), &super::Installed::new())
+        .map(|project| project.ir)
+        .unwrap_err();
+    assert!(err.contains("5:1:"), "{err}");
+}
+
+#[test]
+fn the_suggested_union_name_is_one_that_the_app_does_not_declare() {
+    let taken = "type TagTarget = Photo\nenum TagTarget2 {\n A\n}\n";
+    for tag in ["target Generic? @link.one(targets: [\"Post\"])", "@@link.one(\"target\", targets: [\"Post\"])"] {
+        let error = link(&format!("{taken}model Tag {{\n id Int @id\n {tag}\n}}")).unwrap_err();
+        assert!(error.contains("add the line `type TagTarget3 = Post`"), "{error}");
+    }
+}
+
+#[test]
+fn a_union_holds_different_models_only() {
+    let rest = "type Money {\n amount Int\n}\nenum Color {\n RED\n}\ntype Media = Photo\n";
+    for (line, message) in [
+        ("type T = Post | Money", "type T: a union cannot mix a model and a type; Money is a type"),
+        ("type T = Money | Post", "type T: a union cannot mix a model and a type; Money is a type"),
+        ("type T = Money", "type T: Money is not a model; a union of types, enums or scalars is not supported yet"),
+        ("type T = Post | Color", "type T: Color is not a model; a union of types, enums or scalars is not supported yet"),
+        ("type T = String | Int", "type T: String is not a model; a union of types, enums or scalars is not supported yet"),
+        ("type T = Post | Post", "type T: Post is repeated; write each member once"),
+        ("type T = Post | Media", "type T: Media is a union; write its members instead"),
+        ("type T = T", "type T: T is a union; write its members instead"),
+        ("type T = Post | Pots", "type T: unknown model Pots"),
+        ("type Int = Post", "type Int: Int is a scalar type; use another name for the union"),
+    ] {
+        let error = link(&format!("{rest}{line}")).unwrap_err();
+        assert!(error.contains(message), "{line}: {error}");
+    }
+}
+
+#[test]
+fn a_union_shares_its_name_with_no_model_type_or_enum() {
+    for other in ["model Same {\n id Int @id\n}", "enum Same {\n A\n}", "type Same {\n a Int\n}", "type Same = Photo"] {
+        for source in [format!("type Same = Post\n{other}"), format!("{other}\ntype Same = Post")] {
+            let error = compile(&format!("{UNION_MODELS}{source}"), None).unwrap_err();
+            assert!(error.contains("Same") && error.contains("declared twice"), "{source}: {error}");
+        }
+    }
+}
+
+#[test]
+fn a_union_field_needs_an_attribute_that_takes_a_union() {
+    let tag = |field: &str| link(&format!("type Taggable = Post | Photo\ntype Meta {{\n a Int\n}}\nmodel Tag {{\n id Int @id\n {field}\n}}")).unwrap_err();
+    for (field, message) in [
+        ("target Taggable?", "Tag.target: a field of the union type Taggable needs an attribute that takes a union"),
+        ("target Taggable? @link.note", "Tag.target: a field of the union type Taggable needs an attribute that takes a union"),
+        ("target Taggable? @link.one @unique", "Tag.target: @unique is not allowed on a Taggable field; remove it (see the link.* docs)"),
+        ("target Taggable? @link.one(targets: [\"Post\"])", "Tag.target: @link.one: remove `targets:`; the type of the field names the union"),
+        ("target Generic? @link.one(targets: [\"Post\", \"blog.Photo\"])", "add the line `type TagTarget = Post | blog.Photo` outside the model and write `target TagTarget? @link.one` without `targets:`"),
+        ("target Generic @link.one(targets: \"Post\")", "add the line `type TagTarget = Post` outside the model and write `target TagTarget @link.one` without `targets:`"),
+        ("target Int @link.one", "add the line `type TagTarget = Post | Photo` outside the model and write `target TagTarget @link.one`"),
+        ("@@link.one(\"owner\", targets: [\"Post\", \"Photo\"])", "Tag: @@link.one: targets takes the name of a union of models; add the line `type TagOwner = Post | Photo` outside the model and write `targets: TagOwner`"),
+        ("@@link.one(\"owner\", targets: Post)", "add the line `type TagOwner = Post` outside the model"),
+        ("@@link.one(\"owner\", targets: \"Taggable\")", "targets: write only the name of the union: `targets: Taggable`"),
+        ("@@link.one(\"owner\", targets: [Taggable])", "targets: write only the name of the union: `targets: Taggable`"),
+        ("@@link.one(\"owner\", targets: Meta)", "targets: Meta is not a union of models"),
+        ("target Tagable? @link.one", "Tag.target: unknown union Tagable; is its app in [apps]?; the type of a @link.one field is a union of models"),
+        ("@@link.one(\"owner\", targets: Tagable)", "targets: unknown union Tagable"),
+    ] {
+        let error = tag(field);
+        assert!(error.contains(message), "{field}: {error}");
+    }
+    let nested = link("type Taggable = Post\ntype Meta {\n a Taggable\n}").unwrap_err();
+    assert!(nested.contains("Meta.a: Taggable is a union of models; only a field of a model takes one"), "{nested}");
+    // The attribute of a missing extension keeps its own error.
+    let missing = compile(&format!("{UNION_MODELS}type Taggable = Post\nmodel Tag {{\n id Int @id\n target Taggable? @absent.one\n}}"), None).unwrap_err();
+    assert!(missing.contains("@absent.one: not compiled into this artifact and no installed extension owns it"), "{missing}");
 }
 
 #[test]
@@ -2804,7 +2958,7 @@ fn a_single_schema_file_is_a_one_app_project_with_a_derived_label() {
 }
 
 fn behavior_decls(items: &mut Vec<super::syntax::Item>, label: &str, manifests: &[crate::behavior::Manifest]) -> Result<Vec<crate::behavior::Declaration>, super::syntax::Error> {
-    let scopes = super::lower::Scopes::of(items);
+    let scopes = super::lower::Scopes::of(items)?;
     super::lower::resolve_references(items, &scopes)?;
     super::lower::behavior_declarations(items, label, manifests, &scopes)
 }

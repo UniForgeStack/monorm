@@ -60,9 +60,11 @@ const GENERIC_MODELS = `model Photo {
   tags Label[] @generic.reverse
 }
 
+type Labelable = Photo
+
 model Label {
   id Int @id
-  target Generic? @generic.relation(targets: ["Photo"])
+  target Labelable? @generic.relation
 }
 `;
 

@@ -16,6 +16,7 @@ use crate::ir::{
 use crate::migrate::pg::ident;
 
 mod nested;
+mod unions;
 use nested::Paths;
 #[cfg(test)]
 mod tests;
@@ -431,7 +432,7 @@ impl Lowering<'_> {
                     return err(*pos, format!("datasource is not a schema block; put provider and the other keys under [database] in {file}"));
                 }
                 Item::Function { pos, name, props } => ir.functions.push(function(*pos, name, props)?),
-                Item::Model(_) | Item::Type(_) | Item::Enum(_) | Item::Import { .. } | Item::Partition { .. } | Item::Generator { .. } | Item::AppSettings { .. } => {}
+                Item::Model(_) | Item::Type(_) | Item::Union(_) | Item::Enum(_) | Item::Import { .. } | Item::Partition { .. } | Item::Generator { .. } | Item::AppSettings { .. } => {}
             }
         }
         if let Some(dialect) = self.dialect { ir.dialect = dialect; }
@@ -1036,16 +1037,11 @@ fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pending
     } else if let Some(attribute) = ctx.owned_types.get(name) {
         return err(*pos, format!("{what}: unknown type {name}; a {name} field needs @{attribute}(...) (namespace {}.*)", crate::behavior::attribute_namespace(attribute)));
     } else {
-        let hint = if name == "Generic" {
-            "; `Generic` is not a known type here: an installed extension may provide it"
-        } else {
-            "; is its app in [apps]?"
-        };
         return err(
             *pos,
             format!(
                 "{what}: unknown type {name}; expected a model or BigInt, Int, Float, Boolean, String, DateTime, \
-                 Json, Decimal, Bytes, an enum or Unsupported(\"<extension type>\"){hint}"
+                 Json, Decimal, Bytes, an enum or Unsupported(\"<extension type>\"); is its app in [apps]?"
             ),
         );
     }
@@ -2564,28 +2560,39 @@ pub(super) fn generator_extensions(items: &[Item]) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// What each app declares: its models, and its enums and types.
+/// What each app declares: its models, its enums and types, and its unions.
 pub(super) struct Scopes {
     pub models: crate::model_ref::Scope,
     /// Enums and types.
     pub named: crate::model_ref::Scope,
+    pub unions: crate::model_ref::Scope,
+    /// Each resolved union, by its identity.
+    union_decls: HashMap<String, unions::Union>,
 }
 
 impl Scopes {
-    pub(super) fn of(items: &[Item]) -> Self {
+    pub(super) fn of(items: &[Item]) -> Result<Self> {
         let models = items.iter().filter_map(|i| match i { Item::Model(m) => Some((m.app.as_str(), m.name.as_str())), _ => None });
         let named = items.iter().filter_map(|i| match i { Item::Enum(e) => Some((e.app.as_str(), e.name.as_str())), Item::Type(t) => Some((t.app.as_str(), t.name.as_str())), _ => None });
-        Self { models: crate::model_ref::Scope::new(models), named: crate::model_ref::Scope::of_kind("enum or type", named) }
+        let unions = items.iter().filter_map(|i| match i { Item::Union(u) => Some((u.app.as_str(), u.name.as_str())), _ => None });
+        let mut scopes = Self {
+            models: crate::model_ref::Scope::new(models),
+            named: crate::model_ref::Scope::of_kind("enum or type", named),
+            unions: crate::model_ref::Scope::of_kind("union", unions),
+            union_decls: HashMap::new(),
+        };
+        scopes.union_decls = unions::resolve(items, &scopes)?;
+        Ok(scopes)
     }
 }
 
 /// The helper for the argument kinds that name a model.
 fn is_model_kind(kind: Option<ArgumentKind>) -> bool {
-    matches!(kind, Some(ArgumentKind::Model | ArgumentKind::ModelList))
+    matches!(kind, Some(ArgumentKind::Model | ArgumentKind::ModelList | ArgumentKind::Union))
 }
 
 /// Resolve every model name that a field type or a `through:` writes into the model identity, in the scope of the app that writes it.
-/// An enum or a type becomes its identity the same way.
+/// An enum, a type or a union becomes its identity the same way.
 /// The lowering after this reads identities only.
 pub(super) fn resolve_references(items: &mut [Item], scopes: &Scopes) -> Result<()> {
     for item in items {
@@ -2598,12 +2605,23 @@ pub(super) fn resolve_references(items: &mut [Item], scopes: &Scopes) -> Result<
             let written = member.ty.name.clone();
             let model = if models_too { scopes.models.find(&m.app, &written) } else { Ok(None) };
             let named = scopes.named.find(&m.app, &written);
+            // A union of the own app wins over a model, an enum or a type of another app.
+            let union = scopes.unions.find(&m.app, &written);
+            let identity = union.as_ref().ok().cloned().flatten()
+                .filter(|id| *id == crate::model_ref::identity(&m.app, &written) || !matches!(model, Ok(Some(_))) && !matches!(named, Ok(Some(_))));
+            if let Some(identity) = identity {
+                if !models_too {
+                    return err(member.ty.pos, format!("{}.{}: {written} is a union of models; only a field of a model takes one", m.name, member.name));
+                }
+                member.ty.name = identity;
+                continue;
+            }
             match (model, named) {
                 (Ok(Some(identity)), _) => member.ty.name = identity,
                 (_, Ok(Some(identity))) => member.ty.name = identity,
                 (Err(msg), _) => return err(member.ty.pos, format!("{}.{}: {msg}", m.name, member.name)),
                 (_, Err(msg)) => return err(member.ty.pos, format!("{}.{}: {msg}", m.name, member.name)),
-                _ => {}
+                _ => if let Err(msg) = union { return err(member.ty.pos, format!("{}.{}: {msg}", m.name, member.name)) }
             }
             for attr in member.attrs.iter_mut().filter(|a| a.name == "relation") {
                 for (key, pos, value) in &mut attr.args.named {
@@ -2635,19 +2653,22 @@ fn model_argument(scope: &crate::model_ref::Scope, writer_app: &str, pos: Pos, v
     }
 }
 
+/// `true` for `@namespace.name`, the spelling of an extension attribute.
+fn is_namespaced(name: &str) -> bool { name.contains('.') && !name.starts_with("db.") }
+
 /// Preserve namespaced behavioral declarations before ordinary schema lowering.
 /// Database type attributes keep their existing interpretation.
 pub(super) fn behavior_declarations(items: &mut [Item], file: &str, manifests: &[crate::behavior::Manifest], scopes: &Scopes) -> Result<Vec<crate::behavior::Declaration>> {
     let mut out = vec![];
     let names: HashSet<String> = items.iter().filter_map(|i| match i { Item::Model(m) => Some(m.name.clone()), Item::Enum(e) => Some(e.name.clone()), _ => None }).collect();
-    let mut collect = |attrs: &mut Vec<Attr>, app: &str, model: &str, field: Option<(&str, String)>| -> Result<()> {
+    let mut collect = |attrs: &mut Vec<Attr>, app: &str, model: &str, field: Option<(&str, String, Option<&unions::Union>)>| -> Result<()> {
         let argument = |pos: Pos, value: &Value, kind: Option<ArgumentKind>| match kind {
             Some(k @ (ArgumentKind::Model | ArgumentKind::ModelList)) => model_argument(&scopes.models, app, pos, value, k),
             _ => declaration_value(pos, value, kind),
         };
         let mut ordinary = vec![];
         for a in attrs.drain(..) {
-            if !a.name.contains('.') || a.name.starts_with("db.") {
+            if !is_namespaced(&a.name) {
                 ordinary.push(a);
                 continue;
             }
@@ -2656,14 +2677,25 @@ pub(super) fn behavior_declarations(items: &mut [Item], file: &str, manifests: &
             for (i, (name, name_pos, value)) in a.args.named.iter().enumerate() {
                 let kind = declared.and_then(|d| d.arguments.get(name)).map(|arg| arg.kind);
                 let pos = a.args.named_values.get(i).copied().filter(|_| is_model_kind(kind)).unwrap_or(*name_pos);
-                if arguments.insert(name.clone(), argument(pos, value, kind)?).is_some() {
+                let value = if kind != Some(ArgumentKind::Union) {
+                    argument(pos, value, kind)?
+                } else if let Some((field, ..)) = &field {
+                    return err(*name_pos, format!("{model}.{field}: @{}: remove `{name}:`; the type of the field names the union", a.name));
+                } else {
+                    let relation = match a.args.positional.first() { Some((_, Value::Str(s))) => Some(s.as_str()), _ => None };
+                    unions::argument(scopes, app, model, relation, name, pos, value).map_err(|e| super::syntax::Error { msg: format!("{model}: @@{}: {}", a.name, e.msg), ..e })?
+                };
+                if arguments.insert(name.clone(), value).is_some() {
                     return err(*name_pos, format!("@{}: duplicate argument {name}", a.name));
                 }
+            }
+            if let (Some((_, _, Some(union))), Some(key)) = (&field, declared.and_then(|d| d.union_argument())) {
+                arguments.insert(key.to_owned(), union.argument());
             }
             out.push(crate::behavior::Declaration {
                 lowered: false,
                 attribute: a.name, model: crate::model_ref::identity(app, model),
-                field: field.as_ref().map(|(name, _)| (*name).to_owned()), field_type: field.as_ref().map(|(_, ty)| ty.clone()),
+                field: field.as_ref().map(|(name, ..)| (*name).to_owned()), field_type: field.as_ref().map(|(_, ty, _)| ty.clone()),
                 arguments,
                 positional: a.args.positional.iter().enumerate()
                     .map(|(i, (pos, v))| argument(*pos, v, declared.and_then(|d| d.positional_at(i)).map(|arg| arg.kind)))
@@ -2688,8 +2720,21 @@ pub(super) fn behavior_declarations(items: &mut [Item], file: &str, manifests: &
                 if owner.is_some() && non_member.is_none() && names.contains(&member.ty.name) {
                     return err(member.pos, format!("{}.{}: the type {} is owned by @{}, and a model or enum has that name; rename it", m.name, member.name, member.ty.name, owner_name.unwrap_or_default()));
                 }
-                let special = non_member.or(owner).map(|d| (d.name.clone(), if non_member.is_some() { format!("@{} ", d.name) } else { format!("{} ", member.ty.name) }));
-                collect(&mut member.attrs, &m.app, &m.name, Some((&member.name, ty)))?;
+                // An attribute with a union argument owns a field of a union type the same way.
+                let union = scopes.union_decls.get(&member.ty.name);
+                let takes_union = member.attrs.iter().find_map(|a| Some((a, field_attribute(manifests, &a.name).filter(|d| d.union_argument().is_some())?)));
+                match (union, takes_union) {
+                    (None, Some((a, d))) => return Err(unions::field_needs_union(scopes, &m.app, &m.name, &member, a, d.union_argument().unwrap_or_default())),
+                    // An attribute of a missing extension gets its own error later.
+                    (Some(u), None) if !member.attrs.iter().any(|a| is_namespaced(&a.name) && declared(manifests, &a.name, true).is_none()) => {
+                        return err(member.ty.pos, format!("{}.{}: a field of the union type {} needs an attribute that takes a union, for example a relation attribute of an installed extension", m.name, member.name, u.name));
+                    }
+                    _ => {}
+                }
+                let owner = owner.or(takes_union.map(|(_, d)| d));
+                let type_name = union.map_or(member.ty.name.as_str(), |u| u.name.as_str());
+                let special = non_member.or(owner).map(|d| (d.name.clone(), if non_member.is_some() { format!("@{} ", d.name) } else { format!("{type_name} ") }));
+                collect(&mut member.attrs, &m.app, &m.name, Some((&member.name, ty, union)))?;
                 if let (Some(a), Some((name, kind))) = (member.attrs.first(), &special) {
                     return err(a.pos, format!("{}.{}: @{} is not allowed on a {}field; remove it (see the {}.* docs)", m.name, member.name, a.name, kind, crate::behavior::attribute_namespace(name)));
                 }

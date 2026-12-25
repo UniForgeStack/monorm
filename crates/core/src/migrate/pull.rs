@@ -298,8 +298,8 @@ fn expand_argument(template: &str, bound: &BTreeMap<String, String>, field: &dyn
 }
 
 /// Type names the schema language reserves.
-const RESERVED: [&str; 15] = [
-    "BigInt", "Int", "Float", "Boolean", "String", "DateTime", "Json", "Decimal", "Unsupported", "Generic", "Bytes",
+const RESERVED: [&str; 14] = [
+    "BigInt", "Int", "Float", "Boolean", "String", "DateTime", "Json", "Decimal", "Unsupported", "Bytes",
     "Duration", "model", "enum", "function",
 ];
 

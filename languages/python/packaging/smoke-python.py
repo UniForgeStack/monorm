@@ -77,9 +77,10 @@ GENERIC = """model Photo {
   id   Int     @id
   tags Label[] @generic.reverse
 }
+type Labelable = Photo
 model Label {
-  id     Int      @id
-  target Generic? @generic.relation(targets: ["Photo"])
+  id     Int        @id
+  target Labelable? @generic.relation
 }
 """
 PLAIN = """model Probe {

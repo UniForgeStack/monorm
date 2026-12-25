@@ -217,8 +217,10 @@ A bound query set mixin reads the objects of a bound write with these helpers (t
 
 ### Source syntax, attributes and passes
 
-An attribute declares its `name`, `target` (`model` or `field`), and typed `arguments` (`string`, `integer`, `boolean`, `list`, `value`, `model`, `model_list`).
-Only a `value` argument takes a bare name (as a string), `null` and objects; the other kinds take strict literals, also inside a list.
+An attribute declares its `name`, `target` (`model` or `field`), and typed `arguments` (`string`, `integer`, `boolean`, `list`, `value`, `model`, `model_list`, `union`).
+A `value` argument takes a bare name (as a string), `null` and objects.
+A `model` or `model_list` argument takes model names, bare or quoted, and a `union` argument takes the bare name of a union.
+The other kinds take strict literals, also inside a list.
 The extension pass checks the shape of a `value` argument.
 Source declarations use namespaced attributes, for example `name String @app.rename(to: "public_name")` or `@@app.audit(level: 2)`.
 Names, arguments and source locations are preserved in schema requirements.
@@ -398,6 +400,11 @@ The `scope` extension allows one key name for one type only across apps. The `wr
 Schema contract 5.19 adds `table_app` to a model in the IR: the label of the app whose migration history owns the table, when it is not `app`.
 The `inherit` extension sets it on an override model that lives in another app than its base, because the override keeps the table of the base.
 An IR in which any model has a non-empty `table_app` is stamped 5.19, and the `inherit` manifest declares 5.19. An older host fails to read the field, so update the ORM.
+Schema contract 5.20 adds the argument kind `union` to the manifest: `targets = { kind = "union", required = true }`.
+On a field attribute, the type of the field names the union, and the attribute itself does not take the argument. On a model attribute, the argument takes the union name.
+The pass reads the argument as a sorted list of model identities, so the member order has no effect.
+An attribute has at most one `union` argument, and it cannot combine it with `field_type` or `member = false`.
+The IR does not change, so no IR is stamped 5.20. An older host fails to read a manifest with this kind.
 
 A version fits when its major equals the engine major and its minor is at most the engine minor.
 This holds for `schema_contract` and for `abi`, and for the `abi` that the library reports.
@@ -426,6 +433,7 @@ It also shows the three optional keys of a field attribute in `monorm-extension.
 `field_type = "Money"` makes the attribute own that DSL type: a field of that type lowers to an `Int` placeholder, and the pass replaces it.
 `member = false` makes the field no model member: lowering drops the field and keeps its declaration for the pass.
 `identities = true` makes a schema that uses the attribute need model identities (`monorm identities`).
+Instead of `field_type`, an argument of `kind = "union"` lets the field hold a union of models (schema contract 5.20); that library does not show it.
 
 #### Read and expression hooks (points 5 to 7)
 

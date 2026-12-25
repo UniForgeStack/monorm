@@ -41,7 +41,7 @@ async function section(name: string, url: string, run: (db: Database, m: Models)
   try {
     models = loader ? loader(provider, registry) : loads(schema(name), { registry, database: { provider } });
   } catch (e) {
-    // An extension attribute, or the extension type `Generic`, on a build without it.
+    // An extension attribute on a build without it.
     if (!(e instanceof SchemaError) || !/not compiled into this artifact|extension/.test(e.message)) throw e;
     console.log(`skipped: this native addon has no ${name} extension (${e.message})`);
     return;

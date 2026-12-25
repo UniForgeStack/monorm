@@ -2,10 +2,12 @@
 
 import json
 import os
+import pathlib
 
 import pytest
 import monorm
 from monorm.__main__ import main as cli
+from _settings import settings_toml
 from artifact_caps import has_extension
 
 
@@ -143,8 +145,8 @@ async def test_a_generic_relation_schema_loads_and_round_trips(tmp_path):
     schema = tmp_path / "schema.prisma"
     schema.write_text(
         'model Post {\nid Int @id\n@@map("generic08_posts")\n}\n'
-        "model Tag {\nid Int @id\ncontent_type ContentType?\nobject_id Int?\n"
-        '@@generic.relation("target", type: "content_type", key: "object_id", targets: ["Post"])\n@@map("generic08_tags")\n}'
+        "type Taggable = Post\nmodel Tag {\nid Int @id\ncontent_type ContentType?\nobject_id Int?\n"
+        '@@generic.relation("target", type: "content_type", key: "object_id", targets: Taggable)\n@@map("generic08_tags")\n}'
     )
     generate(schema)
     registry = monorm.Registry()
@@ -172,10 +174,16 @@ async def test_generic_field_form_creates_the_pair_and_the_reverse(tmp_path, pro
     from monorm import _native
     from monorm._packages import resolve_extensions
 
-    # A bare `Generic` type gets the plain error with a package hint.
-    with pytest.raises(Exception, match=r"unknown type Generic; expected a model or") as bare:
-        _native.compile_schema("model Tag {\n id Int @id\n target Generic?\n}", None, resolve_extensions())
-    assert "`Generic` is not a known type here: an installed extension may provide it" in str(bare.value)
+    # A list of names shows the union to write.
+    with pytest.raises(Exception, match=r"add the line `type TagTarget = Tag` outside the model") as old:
+        _native.compile_schema(
+            'model Tag {\n id Int @id\n target Generic? @generic.relation(targets: ["Tag"])\n}', None, resolve_extensions()
+        )
+    assert "write `target TagTarget? @generic.relation` without `targets:`" in str(old.value)
+    with pytest.raises(Exception, match="ContentType is generated from the identity manifest; use another name for the union"):
+        _native.compile_schema(
+            'type ContentType = Tag\nmodel Tag {\n id Int @id\n target ContentType? @generic.relation\n}', None, resolve_extensions()
+        )
 
     schema = tmp_path / "schema.prisma"
     schema.write_text(
@@ -183,7 +191,7 @@ async def test_generic_field_form_creates_the_pair_and_the_reverse(tmp_path, pro
             'tags Tag[]', 'title String\nhidden Boolean @default(false)\nshop_id Int\n'
             '@@query.defaults(filter: hidden == false)\n@@scope.by(shop: shop_id)\ntags Tag[]',
         )
-        + 'model Tag {\nid Int @id\ntarget Generic? @generic.relation(targets: ["Post", "Photo"])\nnote String\n@@map("generic_field_tags")\n}'
+        + 'type Taggable = Post | Photo\nmodel Tag {\nid Int @id\ntarget Taggable? @generic.relation\nnote String\n@@map("generic_field_tags")\n}'
     )
     generate(schema)
     registry = monorm.Registry()
@@ -282,7 +290,7 @@ async def test_a_union_relation_refuses_what_is_not_a_target_and_what_is_not_who
     schema = tmp_path / "schema.prisma"
     schema.write_text(
         GENERIC_HEADER.replace("generic_field_posts", "generic_err_posts").replace("generic_field_photos", "generic_err_photos")
-        + 'model Tag {\nid Int @id\ntarget Generic? @generic.relation(targets: ["Post", "Photo"])\nnote String?\n@@map("generic_err_tags")\n}'
+        + 'type Taggable = Post | Photo\nmodel Tag {\nid Int @id\ntarget Taggable? @generic.relation\nnote String?\n@@map("generic_err_tags")\n}'
     )
     generate(schema)
     registry = monorm.Registry()
@@ -325,7 +333,7 @@ async def test_a_union_relation_loads_targets_with_string_keys(tmp_path):
         ''
         'model Post {\nid String @id\ntags Tag[] @generic.reverse\n@@map("generic_str_posts")\n}\n'
         'model Photo {\nid String @id\n@@map("generic_str_photos")\n}\n'
-        'model Tag {\nid Int @id\ntarget Generic? @generic.relation(targets: ["Post", "Photo"])\n@@map("generic_str_tags")\n}'
+        'type Taggable = Post | Photo\nmodel Tag {\nid Int @id\ntarget Taggable? @generic.relation\n@@map("generic_str_tags")\n}'
     )
     generate(schema)
     registry = monorm.Registry()
@@ -358,14 +366,14 @@ def test_moving_to_the_generic_field_form_keeps_the_columns(tmp_path):
 
     schema = tmp_path / "schema.prisma"
     explicit = (
-        "model Tag {\nid Int @id\ntarget_type ContentType?\ntarget_id Int?\nkind ContentType\nobject_id Int\n"
-        '@@generic.relation("target", type: "target_type", key: "target_id", targets: ["Post", "Photo"])\n'
-        '@@generic.relation("owner", type: "kind", key: "object_id", targets: ["Post"])\n'
+        "type Taggable = Post | Photo\ntype Ownable = Post\nmodel Tag {\nid Int @id\ntarget_type ContentType?\ntarget_id Int?\nkind ContentType\nobject_id Int\n"
+        '@@generic.relation("target", type: "target_type", key: "target_id", targets: Taggable)\n'
+        '@@generic.relation("owner", type: "kind", key: "object_id", targets: Ownable)\n'
         '@@index([target_type, target_id])\n@@map("generic_field_tags")\n}'
     )
     field = (
-        'model Tag {\nid Int @id\ntarget Generic? @generic.relation(targets: ["Post", "Photo"])\nkind ContentType\nobject_id Int\n'
-        'owner Generic @generic.relation(type: "kind", key: "object_id", targets: ["Post"], index: false)\n@@map("generic_field_tags")\n}'
+        'type Taggable = Post | Photo\ntype Ownable = Post\nmodel Tag {\nid Int @id\ntarget Taggable? @generic.relation\nkind ContentType\nobject_id Int\n'
+        'owner Ownable @generic.relation(type: "kind", key: "object_id", index: false)\n@@map("generic_field_tags")\n}'
     )
     directory = str(tmp_path / "migrations")
     for i, model in enumerate([explicit, field]):
@@ -388,7 +396,7 @@ async def test_a_proxy_that_keeps_a_generic_field_fails_and_one_without_it_loads
     if not has_extension("monorm.generic", "monorm.proxy"):
         pytest.skip("needs the monorm.generic and monorm.proxy extensions")
     schema = tmp_path / "schema.prisma"
-    tag = 'model Tag {\nid Int @id\ntarget Generic? @generic.relation(targets: ["Post"])\nnote String\n@@map("generic_field_tags")\n}\n'
+    tag = 'type Taggable = Post\nmodel Tag {\nid Int @id\ntarget Taggable? @generic.relation\nnote String\n@@map("generic_field_tags")\n}\n'
     for fields in ['include: ["id", "note"]', 'exclude: ["target"]']:
         schema.write_text(GENERIC_HEADER + tag + f"model NotedTag {{\n@@proxy.of(Tag)\n@@proxy.fields({fields})\n}}")
         generate(schema)
@@ -405,9 +413,9 @@ async def test_a_proxy_that_keeps_a_generic_field_fails_and_one_without_it_loads
             assert [(t.id, t.note) for t in await models["NotedTag"].objects.using(db)] == [(1, "n")]
         finally:
             await db.close()
-    # The identity manifest of the same models stays; a full proxy keeps the Generic field.
+    # The identity manifest of the same models stays; a full proxy keeps the Taggable field.
     schema.write_text(GENERIC_HEADER + tag + "model NotedTag {\n@@proxy.of(Tag)\n}")
-    with pytest.raises(monorm.SchemaError, match="Tag.target: NotedTag keeps the Generic field"):
+    with pytest.raises(monorm.SchemaError, match="Tag.target: NotedTag keeps the Taggable field"):
         monorm.load(schema, registry=monorm.Registry(), database={"provider": "sqlite"})
 
 
@@ -421,3 +429,66 @@ def test_models_generated_for_contract_2_ask_for_regeneration(behavior):
 
     with pytest.raises(_native.SchemaError, match="regenerate"):
         _native.prepare_schema('{"models": [], "behavior": ' + behavior + "}")
+
+
+@pytest.mark.case("identities::a_generic_relation_of_the_old_form_moves_to_a_union_without_sql")
+@pytest.mark.parametrize("provider", ["sqlite", "postgresql"])
+def test_old_generic_form_moves_to_a_union_without_sql(tmp_path, provider):
+    from monorm.migrations import Migrations
+
+    # The vector is the first migration of the same schema with `Generic?` and string lists.
+    directory = tmp_path / "migrations"
+    directory.mkdir()
+    vector = pathlib.Path(__file__).parents[2] / "test-vectors/generic-old-form-migration.json"
+    (directory / "0001_old.json").write_text(vector.read_text())
+    schema = tmp_path / "schema.prisma"
+
+    def migrations(union):
+        schema.write_text(
+            'model Post {\nid Int @id\ntags Tag[] @generic.reverse(relation: "target")\n@@map("nu_posts")\n}\n'
+            'model Photo {\nid Int @id\n@@map("nu_photos")\n}\n'
+            f"type Taggable = {union}\n"
+            "model Tag {\nid Int @id\nnote String\ntarget Taggable? @generic.relation\nkind ContentType\nobject_id Int\n"
+            '@@generic.relation("owner", type: "kind", key: "object_id", targets: Taggable)\n@@map("nu_tags")\n}\n'
+        )
+        generate(schema)
+        registry = monorm.Registry()
+        monorm.load(schema, registry=registry, database={"provider": provider})
+        return Migrations(str(directory), registry)
+
+    moved = migrations("Post | Photo")
+    made = moved.make("union")
+    operations = json.loads((directory / f"{made.name}.json").read_text())["operations"]
+    assert [list(operation) for operation in operations] == [["alter_attribute"], ["alter_attribute"]]
+    lines = moved.sqlmigrate(made.name).splitlines()
+    assert [line for line in lines if line.strip() and not line.startswith("--")] == []
+    # The order of the members has no meaning.
+    assert migrations("Photo | Post").make("again") is None
+
+
+@pytest.mark.case("identities::a_union_holds_a_model_of_another_app")
+async def test_a_union_holds_a_model_of_another_app(tmp_path, monkeypatch):
+    (tmp_path / "schema.prisma").write_text(
+        "type Taggable = Post | blog.Photo\nmodel Post {\nid Int @id\n}\nmodel Photo {\nid Int @id\n}\n"
+        "model Tag {\nid Int @id\ntarget Taggable? @generic.relation\n}\n"
+    )
+    (tmp_path / "blog.prisma").write_text('model Photo {\nid Int @id\ntitle String\ntags main.Tag[] @generic.reverse\n@@map("blog_photos")\n}\n')
+    (tmp_path / "monorm.toml").write_text(
+        settings_toml({"provider": "sqlite"}, {"main": "schema.prisma", "blog": "blog.prisma"})
+    )
+    monkeypatch.chdir(tmp_path)
+    assert cli(["identities"]) == 0
+    registry = monorm.Registry()
+    models = monorm.load(tmp_path / "monorm.toml", registry=registry)
+    relation = registry.ir()["behavior"]["extension_data"]["monorm.generic"]["relations"][0]
+    assert relation["targets"] == ["blog.Photo", "main.Post"]
+    db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
+    try:
+        await db.create_tables()
+        Tag = models["main.Tag"]
+        await models["blog.Photo"].objects.using(db).insert(id=4, title="Sunset")
+        await Tag.objects.using(db).insert(id=1, target_type=models["ContentType"].blog_Photo, target_id=4)
+        tag = await Tag.objects.using(db).load(Tag.target).get()
+        assert tag.target.title == "Sunset"
+    finally:
+        await db.close()

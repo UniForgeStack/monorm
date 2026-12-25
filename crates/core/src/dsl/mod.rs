@@ -399,6 +399,7 @@ impl Loader<'_> {
                     t.app = app_label.clone();
                     self.units[index].types.push(t.name.clone());
                 }
+                syntax::Item::Union(u) => u.app = app_label.clone(),
                 _ => {}
             }
             out.push(item);
@@ -556,10 +557,14 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
     }
     let sidecars = view_bodies(&mut items, &loader, installed.database.as_ref())?;
     let mut declared = std::collections::HashMap::new();
+    // `nested::declare` reports every other repeated `type`.
+    let unions: std::collections::HashSet<_> = items.iter().filter_map(|i| if let syntax::Item::Union(u) = i { Some((&u.app, &u.name)) } else { None }).collect();
     for item in &items {
         let (name, app, pos) = match item {
             syntax::Item::Model(m) => (&m.name, &m.app, m.pos),
             syntax::Item::Enum(e) => (&e.name, &e.app, e.pos),
+            syntax::Item::Type(t) if unions.contains(&(&t.app, &t.name)) => (&t.name, &t.app, t.pos),
+            syntax::Item::Union(u) => (&u.name, &u.app, u.pos),
             _ => continue,
         };
         if let Some(first) = declared.insert((app.clone(), name.clone()), pos) {
@@ -567,7 +572,7 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
             return Err(loader.located(syntax::Error { pos, msg: format!("{name} is declared twice; {first}") }));
         }
     }
-    let scopes = lower::Scopes::of(&items);
+    let scopes = lower::Scopes::of(&items).map_err(|e| loader.located(e))?;
     lower::resolve_references(&mut items, &scopes).map_err(|e| loader.located(e))?;
     let label = origin.display().to_string();
     let named = lower::generator_extensions(&items).map_err(|e| loader.located(e))?;
@@ -594,9 +599,13 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
     let legacy: Vec<PathBuf> = std::iter::once(origin).chain(app_units.iter().map(|a| a.entry.as_path())).map(crate::identity::legacy_manifest_path).collect();
     // A handwritten ContentType enum stays ordinary unless generation or an attribute that needs identities asks for them.
     let handwritten = items.iter().any(|i| matches!(i, syntax::Item::Enum(e) if e.name == "ContentType"));
+    let union_pos = items.iter().find_map(|i| match i { syntax::Item::Union(u) if u.name == "ContentType" => Some(u.pos), _ => None });
     let needs_identities = update.is_some() || declarations.iter().any(|d| lower::declared(manifests, &d.attribute, d.field.is_some()).is_some_and(|a| a.identities)) || !handwritten && (path.is_file() || legacy.iter().any(|l| l.is_file())
         || items.iter().any(|item| matches!(item, syntax::Item::Model(m) if m.members.iter().any(|f| f.ty.name == "ContentType"))));
     let identities = if needs_identities {
+        if let Some(pos) = union_pos {
+            return Err(loader.located(syntax::Error { pos, msg: "ContentType is generated from the identity manifest; use another name for the union".into() }));
+        }
         if handwritten {
             return Err("ContentType is generated from the identity manifest; remove the handwritten enum".into());
         }

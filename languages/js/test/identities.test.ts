@@ -1,7 +1,7 @@
 /** Frozen schema identities through native compilation and both database drivers. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main as cli } from "../src/cli.js";
 import { connect, DatabaseError, IntegrityError, load, Migrations, Migrator, NotLoaded, Registry, SchemaError, QueryError, scope } from "../src/index.js";
@@ -74,7 +74,7 @@ test("a generic relation schema loads and round-trips", async () => {
   const dir = mkdtempSync(join(scratch, "generic-"));
   const path = join(dir, "schema.prisma");
   try {
-    writeFileSync(path, `model Post {\nid Int @id\n@@map("generic08_node_posts")\n}\nmodel Tag {\nid Int @id\ncontent_type ContentType?\nobject_id Int?\n@@generic.relation("target", type: "content_type", key: "object_id", targets: ["Post"])\n@@map("generic08_node_tags")\n}`);
+    writeFileSync(path, `model Post {\nid Int @id\n@@map("generic08_node_posts")\n}\ntype Taggable = Post\nmodel Tag {\nid Int @id\ncontent_type ContentType?\nobject_id Int?\n@@generic.relation("target", type: "content_type", key: "object_id", targets: Taggable)\n@@map("generic08_node_tags")\n}`);
     assert.equal(await cli(["--schema", path, "identities"]), 0);
     const registry = new Registry();
     const models = load(path, { database: { provider: "sqlite" }, registry });
@@ -98,16 +98,18 @@ for (const [provider, url] of [
   ["postgresql", process.env["ORM_TEST_DATABASE_URL"]],
 ] as const) {
   // case: identities::a_generic_field_creates_its_pair_its_index_and_the_reverse_field
-  test(`a Generic field creates its pair, its index and the reverse field (${provider})`, { skip: !url }, async () => {
-    // A package compiles into a schema only when the schema uses its namespace, so a bare `Generic` type gets the plain error with a package hint.
-    const bare = () => native().compileSchema("model Tag {\n id Int @id\n target Generic?\n}", null, resolveExtensions());
-    assert.throws(bare, (e: Error) => /unknown type Generic; expected a model or/.test(e.message) && e.message.includes("`Generic` is not a known type here: an installed extension may provide it"));
+  test(`a generic field creates its pair, its index and the reverse field (${provider})`, { skip: !url }, async () => {
+    // A list of names shows the union to write.
+    const old = () => native().compileSchema('model Tag {\n id Int @id\n target Generic? @generic.relation(targets: ["Tag"])\n}', null, resolveExtensions());
+    assert.throws(old, (e: Error) => e.message.includes("add the line `type TagTarget = Tag` outside the model and write `target TagTarget? @generic.relation` without `targets:`"));
+    const reserved = () => native().compileSchema('type ContentType = Tag\nmodel Tag {\n id Int @id\n target ContentType? @generic.relation\n}', null, resolveExtensions());
+    assert.throws(reserved, /ContentType is generated from the identity manifest; use another name for the union/);
     const dir = mkdtempSync(join(scratch, "generic-field-"));
     const path = join(dir, "schema.prisma");
     try {
       const header = genericHeader.replace('"sqlite"', `"${provider}"`).replace("tags Tag[]",
         "title String\nhidden Boolean @default(false)\nshop_id Int\n@@query.defaults(filter: hidden == false)\n@@scope.by(shop: shop_id)\ntags Tag[]");
-      writeFileSync(path, header + `model Tag {\nid Int @id\ntarget Generic? @generic.relation(targets: ["Post", "Photo"])\nnote String\n@@map("generic_field_node_tags")\n}`);
+      writeFileSync(path, header + `type Taggable = Post | Photo\nmodel Tag {\nid Int @id\ntarget Taggable? @generic.relation\nnote String\n@@map("generic_field_node_tags")\n}`);
       assert.equal(await cli(["--schema", path, "identities"]), 0);
       const registry = new Registry();
       const models = load(path, { database: { provider }, registry });
@@ -195,7 +197,7 @@ test("a union relation refuses what is not a target and what is not whole", asyn
   const path = join(dir, "schema.prisma");
   try {
     writeFileSync(path, genericHeader.replace("generic_field_node_posts", "generic_err_node_posts").replace("generic_field_node_photos", "generic_err_node_photos")
-      + `model Tag {\nid Int @id\ntarget Generic? @generic.relation(targets: ["Post", "Photo"])\nnote String?\n@@map("generic_err_node_tags")\n}`);
+      + `type Taggable = Post | Photo\nmodel Tag {\nid Int @id\ntarget Taggable? @generic.relation\nnote String?\n@@map("generic_err_node_tags")\n}`);
     assert.equal(await cli(["--schema", path, "identities"]), 0);
     const registry = new Registry();
     const models = load(path, { database: { provider: "sqlite" }, registry });
@@ -236,7 +238,7 @@ test("a union relation loads targets with string keys", async () => {
     writeFileSync(path, ``
       + `model Post {\nid String @id\ntags Tag[] @generic.reverse\n@@map("generic_str_node_posts")\n}\n`
       + `model Photo {\nid String @id\n@@map("generic_str_node_photos")\n}\n`
-      + `model Tag {\nid Int @id\ntarget Generic? @generic.relation(targets: ["Post", "Photo"])\n@@map("generic_str_node_tags")\n}`);
+      + `type Taggable = Post | Photo\nmodel Tag {\nid Int @id\ntarget Taggable? @generic.relation\n@@map("generic_str_node_tags")\n}`);
     assert.equal(await cli(["--schema", path, "identities"]), 0);
     const registry = new Registry();
     const models = load(path, { database: { provider: "sqlite" }, registry });
@@ -261,14 +263,14 @@ test("a union relation loads targets with string keys", async () => {
   } finally { rmSync(dir, { recursive: true }); }
 });
 
-test("moving to the Generic field form keeps the columns", async () => {
+test("moving to the generic field form keeps the columns", async () => {
   const dir = mkdtempSync(join(scratch, "generic-move-"));
   const path = join(dir, "schema.prisma");
-  const explicit = `model Tag {\nid Int @id\ntarget_type ContentType?\ntarget_id Int?\nkind ContentType\nobject_id Int\n`
-    + `@@generic.relation("target", type: "target_type", key: "target_id", targets: ["Post", "Photo"])\n`
-    + `@@generic.relation("owner", type: "kind", key: "object_id", targets: ["Post"])\n@@index([target_type, target_id])\n@@map("generic_field_node_tags")\n}`;
-  const field = `model Tag {\nid Int @id\ntarget Generic? @generic.relation(targets: ["Post", "Photo"])\nkind ContentType\nobject_id Int\n`
-    + `owner Generic @generic.relation(type: "kind", key: "object_id", targets: ["Post"], index: false)\n@@map("generic_field_node_tags")\n}`;
+  const explicit = `type Taggable = Post | Photo\ntype Ownable = Post\nmodel Tag {\nid Int @id\ntarget_type ContentType?\ntarget_id Int?\nkind ContentType\nobject_id Int\n`
+    + `@@generic.relation("target", type: "target_type", key: "target_id", targets: Taggable)\n`
+    + `@@generic.relation("owner", type: "kind", key: "object_id", targets: Ownable)\n@@index([target_type, target_id])\n@@map("generic_field_node_tags")\n}`;
+  const field = `type Taggable = Post | Photo\ntype Ownable = Post\nmodel Tag {\nid Int @id\ntarget Taggable? @generic.relation\nkind ContentType\nobject_id Int\n`
+    + `owner Ownable @generic.relation(type: "kind", key: "object_id", index: false)\n@@map("generic_field_node_tags")\n}`;
   try {
     for (const [i, model] of [explicit, field].entries()) {
       writeFileSync(path, genericHeader.replace("tags Tag[] @generic.reverse", `tags Tag[] @generic.reverse(relation: "target")`) + model);
@@ -341,7 +343,7 @@ for (const [provider, url] of [
 test("a proxy that keeps a generic field fails and one without it loads", { skip: !hasExtension("monorm.generic", "monorm.proxy") }, async () => {
   const dir = mkdtempSync(join(scratch, "generic-proxy-"));
   const path = join(dir, "schema.prisma");
-  const tag = 'model Tag {\nid Int @id\ntarget Generic? @generic.relation(targets: ["Post"])\nnote String\n@@map("generic_field_node_tags")\n}\n';
+  const tag = 'type Taggable = Post\nmodel Tag {\nid Int @id\ntarget Taggable? @generic.relation\nnote String\n@@map("generic_field_node_tags")\n}\n';
   try {
     for (const fields of ['include: ["id", "note"]', 'exclude: ["target"]']) {
       writeFileSync(path, genericHeader + tag + `model NotedTag {\n@@proxy.of(Tag)\n@@proxy.fields(${fields})\n}`);
@@ -356,8 +358,69 @@ test("a proxy that keeps a generic field fails and one without it loads", { skip
         assert.deepEqual(rows.map((t) => [t.id, t.note]), [[1, "n"]]);
       } finally { await db.close(); }
     }
-    // The identity manifest of the same models stays; a full proxy keeps the Generic field.
+    // The identity manifest of the same models stays; a full proxy keeps the Taggable field.
     writeFileSync(path, genericHeader + tag + "model NotedTag {\n@@proxy.of(Tag)\n}");
-    assert.throws(() => load(path, { registry: new Registry() }), /Tag\.target: NotedTag keeps the Generic field/);
+    assert.throws(() => load(path, { registry: new Registry() }), /Tag\.target: NotedTag keeps the Taggable field/);
   } finally { rmSync(dir, { recursive: true }); }
+});
+
+for (const provider of ["sqlite", "postgresql"] as const) {
+  // case: identities::a_generic_relation_of_the_old_form_moves_to_a_union_without_sql
+  test(`a generic relation of the old form moves to a union without SQL (${provider})`, async () => {
+    const dir = mkdtempSync(join(scratch, "generic-old-"));
+    const path = join(dir, "schema.prisma");
+    const directory = join(dir, "migrations");
+    // The vector is the first migration of the same schema with `Generic?` and string lists.
+    mkdirSync(directory);
+    copyFileSync(new URL("../../../test-vectors/generic-old-form-migration.json", import.meta.url), join(directory, "0001_old.json"));
+    const migrations = async (union: string) => {
+      writeFileSync(path, `model Post {\nid Int @id\ntags Tag[] @generic.reverse(relation: "target")\n@@map("nu_posts")\n}\n`
+        + `model Photo {\nid Int @id\n@@map("nu_photos")\n}\ntype Taggable = ${union}\n`
+        + `model Tag {\nid Int @id\nnote String\ntarget Taggable? @generic.relation\nkind ContentType\nobject_id Int\n`
+        + `@@generic.relation("owner", type: "kind", key: "object_id", targets: Taggable)\n@@map("nu_tags")\n}\n`);
+      assert.equal(await cli(["--schema", path, "identities"]), 0);
+      const registry = new Registry();
+      load(path, { database: { provider }, registry });
+      return new Migrations(directory, registry);
+    };
+    try {
+      const moved = await migrations("Post | Photo");
+      const made = moved.make("union");
+      const { operations } = JSON.parse(readFileSync(join(directory, `${made!.name}.json`), "utf8")) as { operations: object[] };
+      assert.deepEqual(operations.map((operation) => Object.keys(operation)), [["alter_attribute"], ["alter_attribute"]]);
+      const lines = moved.sqlmigrate(made!.name).split("\n");
+      assert.deepEqual(lines.filter((line) => line.trim() && !line.startsWith("--")), []);
+      // The order of the members has no meaning.
+      assert.equal((await migrations("Photo | Post")).make("again"), null);
+    } finally { rmSync(dir, { recursive: true }); }
+  });
+}
+
+test("a union holds a model of another app", async () => {
+  const dir = mkdtempSync(join(scratch, "generic-apps-"));
+  writeFileSync(join(dir, "schema.prisma"), "type Taggable = Post | blog.Photo\nmodel Post {\nid Int @id\n}\nmodel Photo {\nid Int @id\n}\n"
+    + "model Tag {\nid Int @id\ntarget Taggable? @generic.relation\n}\n");
+  writeFileSync(join(dir, "blog.prisma"), 'model Photo {\nid Int @id\ntitle String\ntags main.Tag[] @generic.reverse\n@@map("blog_photos")\n}\n');
+  writeFileSync(join(dir, "monorm.toml"), '[database]\nprovider = "sqlite"\n\n[apps]\nmain = "schema.prisma"\nblog = "blog.prisma"\n');
+  const before = process.cwd();
+  process.chdir(dir);
+  try {
+    assert.equal(await cli(["identities"]), 0);
+    const registry = new Registry();
+    const models = load(join(dir, "monorm.toml"), { registry });
+    const data = registry.ir()["behavior"] as { extension_data: Record<string, { relations: { targets: string[] }[] }> };
+    assert.deepEqual(data.extension_data["monorm.generic"]!.relations[0]!.targets, ["blog.Photo", "main.Post"]);
+    const db = await connect("sqlite://:memory:", { registry, default: false });
+    try {
+      await db.createTables();
+      const Tag = models["main.Tag"]!;
+      await models["blog.Photo"]!.objects.using(db).insert({ id: 4, title: "Sunset" });
+      await Tag.objects.using(db).insert({ id: 1, targetType: registry.getEnum("ContentType")["blog_Photo"], targetId: 4 });
+      const tag = await Tag.objects.using(db).load((Tag as any)["target"]).get() as unknown as { target: { title: string } };
+      assert.equal(tag.target.title, "Sunset");
+    } finally { await db.close(); }
+  } finally {
+    process.chdir(before);
+    rmSync(dir, { recursive: true });
+  }
 });

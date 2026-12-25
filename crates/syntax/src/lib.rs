@@ -7,6 +7,7 @@
 //! file      := item*
 //! item      := "model" IDENT "{" member* "}"
 //!            | "type" IDENT "{" member* "}"         (a nested type; members as in a model)
+//!            | "type" IDENT "=" NAME ("|" NAME)*   (a named union of models, on one line; a member is `Name` or `label.Name`)
 //!            | "enum" IDENT "{" (IDENT attr* | "@@" NAME args?)* "}"
 //!            | "datasource" IDENT "{" prop* "}"
 //!            | "app" "settings" "{" prop* "}"        (the app block: label, prefix, managed, migrations)
@@ -376,6 +377,28 @@ pub struct EnumDecl {
     pub blocks: Vec<Attr>,
 }
 
+/// `type Taggable = Post | Photo`: a named union.
+#[derive(Clone, Debug)]
+pub struct UnionDecl {
+    /// The label of the app that declares the union; the loader sets it.
+    pub app: String,
+    pub pos: Pos,
+    pub name: String,
+    /// The position and the written name (`Name` or `label.Name`) of each member.
+    pub members: Vec<(Pos, String)>,
+}
+
+/// The name that an error suggests for the union of `model.field`: `TagTarget` for `Tag.target`.
+pub fn union_name(model: &str, field: &str) -> String {
+    let mut name = model.to_owned();
+    for word in field.split('_') {
+        let mut letters = word.chars();
+        name.extend(letters.next().map(|c| c.to_ascii_uppercase()));
+        name.push_str(letters.as_str());
+    }
+    name
+}
+
 pub type Props = Vec<(String, Pos, Value)>;
 
 #[derive(Debug, Default)]
@@ -389,6 +412,8 @@ pub enum Item {
     Model(ModelDecl),
     /// `type Name { ... }`: parsed like a model.
     Type(ModelDecl),
+    /// `type Name = A | B`.
+    Union(UnionDecl),
     Enum(EnumDecl),
     Datasource { pos: Pos },
     /// `app settings { label = ... }`: the keys of the app block of an entry file (checked by the loader).
@@ -492,6 +517,10 @@ impl<'a> Parser<'a> {
                 }
                 "type" => {
                     let (_, name) = self.ident("a type name")?;
+                    if self.is("=") {
+                        items.push(Item::Union(self.union(pos, name)?));
+                        continue;
+                    }
                     self.in_model = true;
                     let t = self.model(pos, name, "type")?;
                     self.in_model = false;
@@ -616,6 +645,83 @@ impl<'a> Parser<'a> {
         Ok(Attr { pos, name, args })
     }
 
+    /// `Name` or `label.Name`, joined with no space. `owner` starts an error message, `what` names the expected token.
+    fn type_name(&mut self, owner: &str, what: &str) -> Result<(Pos, String)> {
+        let (pos, name) = self.ident(what)?;
+        if !self.is(".") {
+            return Ok((pos, name));
+        }
+        let dot = self.pos;
+        let spaced = format!("{owner}: write a qualified type as `label.Name`, with no space around the `.`");
+        if dot.line != self.prev_end.line || dot.col != self.prev_end.col {
+            return err(dot, spaced);
+        }
+        self.advance()?;
+        if self.pos.line != self.prev_end.line || self.pos.col != self.prev_end.col {
+            return err(dot, spaced);
+        }
+        let (_, rest) = self.ident("a name after `.`")?;
+        let name = format!("{name}.{rest}");
+        if self.is(".") {
+            return err(self.pos, format!("{owner}: {name}.… has more than one `.`; a type is `Name` or `label.Name`"));
+        }
+        Ok((pos, name))
+    }
+
+    /// The part of a named union after its name: `= Post | blog.Photo`, up to the end of the line.
+    fn union(&mut self, pos: Pos, name: String) -> Result<UnionDecl> {
+        let owner = format!("type {name}");
+        let one_line = || format!("{owner}: a union must be on one line: `type {name} = Post | Photo`");
+        let mut members = vec![];
+        loop {
+            // The `=` or the `|` before the member.
+            if self.pos.line != pos.line {
+                return err(self.pos, one_line());
+            }
+            self.advance()?;
+            if self.pos.line != pos.line && matches!(self.tok, Tok::Ident(_)) {
+                return err(self.pos, one_line());
+            }
+            let (mpos, member) = self.type_name(&owner, "a model name")?;
+            if member == "null" {
+                return err(mpos, format!("{owner}: `null` is not a member of a union; write `{name}?` as the type of the field"));
+            }
+            members.push((mpos, member));
+            if !self.is("|") {
+                break;
+            }
+        }
+        if self.pos.line == pos.line && self.tok != Tok::Eof {
+            return err(self.pos, format!("{owner}: expected `|` or the end of the line, found {}", describe(&self.tok)));
+        }
+        Ok(UnionDecl { app: String::new(), pos, name, members })
+    }
+
+    /// The error for `target Post | Photo` in a model: it shows the named union to write.
+    fn inline_union(&mut self, model: &str, field: &str, first: String, mut list: bool, mut optional: bool) -> Result<String> {
+        let mut members: Vec<String> = vec![];
+        let mut next = Some(first);
+        while let Some(member) = next.take() {
+            if member == "null" {
+                optional = true;
+            } else if !members.contains(&member) {
+                members.push(member);
+            }
+            // A name on a later line starts the next field.
+            if self.eat("|")? && matches!(self.tok, Tok::Ident(_)) && self.pos.line == self.prev_end.line {
+                next = Some(self.type_name(&format!("{model}.{field}"), "a type name")?.1);
+                list |= self.eat("[]")?;
+                optional |= self.eat("?")?;
+            }
+        }
+        if members.is_empty() {
+            members = vec!["Post".into(), "Photo".into()];
+        }
+        let name = union_name(model, field);
+        let mark = if list { "[]" } else if optional { "?" } else { "" };
+        Ok(format!("{model}.{field}: a field type is one name, not a union; add the line `type {name} = {}` outside the model and write `{field} {name}{mark}`", members.join(" | ")))
+    }
+
     fn model(&mut self, pos: Pos, name: String, kind: &str) -> Result<ModelDecl> {
         self.expect("{")?;
         let (mut members, mut blocks) = (vec![], vec![]);
@@ -636,27 +742,13 @@ impl<'a> Parser<'a> {
                 "an attribute"
             } else {
                 let (mpos, mname) = self.ident("a field name, `@@` or `}`")?;
-                let (tpos, mut tname) = self.ident("a type")?;
-                if self.is(".") {
-                    // `orders.Order`: a label and a name, joined with no space.
-                    let dot = self.pos;
-                    let spaced = format!("{kind} {name}: write a qualified type as `label.Name`, with no space around the `.`");
-                    if dot.line != self.prev_end.line || dot.col != self.prev_end.col {
-                        return err(dot, spaced);
-                    }
-                    self.advance()?;
-                    if self.pos.line != self.prev_end.line || self.pos.col != self.prev_end.col {
-                        return err(dot, spaced);
-                    }
-                    let (_, rest) = self.ident("a name after `.`")?;
-                    tname = format!("{tname}.{rest}");
-                    if self.is(".") {
-                        return err(self.pos, format!("{kind} {name}: {tname}.… has more than one `.`; a type is `Name` or `label.Name`"));
-                    }
-                }
+                let (tpos, tname) = self.type_name(&format!("{kind} {name}"), "a type")?;
                 let targs = if self.is("(") { self.args()? } else { Args { pos: tpos, ..Default::default() } };
                 let list = self.eat("[]")?;
                 let optional = self.eat("?")?;
+                if self.is("|") {
+                    return err(tpos, self.inline_union(&name, &mname, tname, list, optional)?);
+                }
                 let ty = TypeRef { pos: tpos, name: tname, args: targs, list, optional };
                 let mut attrs = vec![];
                 while self.is("@") && self.pos.line == start.line {
@@ -1002,6 +1094,47 @@ pub fn parse_at(source: &str, line: u32) -> Result<Vec<Item>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_named_unions_on_one_line() {
+        let items = parse("type One = Post\ntype Taggable = Post | blog.Photo // note\nmodel Post {\n id Int @id\n}").unwrap();
+        let unions: Vec<_> = items.iter().filter_map(|i| match i {
+            Item::Union(u) => Some((u.name.as_str(), u.members.iter().map(|(_, m)| m.as_str()).collect::<Vec<_>>())),
+            _ => None,
+        }).collect();
+        assert_eq!(unions, [("One", vec!["Post"]), ("Taggable", vec!["Post", "blog.Photo"])]);
+        assert_eq!(items.len(), 3);
+        for (source, line, message) in [
+            ("type A = Post |\n Photo", 2, "one line"),
+            ("type A = Post\n | Photo", 2, "one line"),
+            ("type A\n = Post", 2, "one line"),
+            ("type A = Post |", 1, "expected a model name"),
+            ("type A = Post Photo", 1, "expected `|` or the end of the line"),
+            ("type A = Post | null", 1, "`A?`"),
+            ("type A = Post | blog. Photo", 1, "no space around the `.`"),
+            ("type A = Post | Json[]", 1, "expected `|` or the end of the line"),
+        ] {
+            let e = parse(source).unwrap_err();
+            assert!(e.pos.line == line && e.msg.contains(message), "{source}: {} {}", e.pos, e.msg);
+        }
+    }
+
+    #[test]
+    fn a_union_as_a_field_type_shows_the_type_line() {
+        for (field, name, optional) in [
+            ("target Post | blog.Photo", "TagTarget = Post | blog.Photo", "`target TagTarget`"),
+            ("target Post | blog.Photo? @x.y", "TagTarget = Post | blog.Photo", "`target TagTarget?`"),
+            ("target_ref Post | null", "TagTargetRef = Post", "`target_ref TagTargetRef?`"),
+            ("target null | Post", "TagTarget = Post", "`target TagTarget?`"),
+            ("target Post | Post", "TagTarget = Post", "`target TagTarget`"),
+            ("target Post[] | blog.Photo[] | Video[]", "TagTarget = Post | blog.Photo | Video", "`target TagTarget[]`"),
+            ("target Post | \"b\"", "TagTarget = Post", "`target TagTarget`"),
+            ("target Post |", "TagTarget = Post", "`target TagTarget`"),
+        ] {
+            let e = parse(&format!("model Tag {{\n id Int @id\n {field}\n}}")).unwrap_err();
+            assert!(e.pos.line == 3 && e.msg.contains(&format!("`type {name}`")) && e.msg.contains(optional), "{}", e.msg);
+        }
+    }
 
     #[test]
     fn parses_models_and_values() {

@@ -41,7 +41,7 @@ async def section(
     try:
         models = load(provider, registry) if load else monorm.loads(schema(name), registry=registry, database={"provider": provider})
     except monorm.SchemaError as e:
-        # An extension attribute, or the extension type `Generic`, on a build without it.
+        # An extension attribute on a build without it.
         if "not compiled into this artifact" not in str(e) and "extension" not in str(e):
             raise
         print(f"skipped: this native library has no {name} extension ({e})")

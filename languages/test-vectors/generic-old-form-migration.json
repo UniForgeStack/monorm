@@ -1,0 +1,170 @@
+{
+  "version": 2,
+  "operations": [
+    {
+      "create_enum": {
+        "enum": {
+          "db_name": "contenttype",
+          "name": "ContentType",
+          "storage": "int",
+          "values": [
+            {
+              "name": "Photo",
+              "value": 1
+            },
+            {
+              "name": "Post",
+              "value": 2
+            },
+            {
+              "name": "Tag",
+              "value": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "create_model": {
+        "model": {
+          "fields": [
+            {
+              "column": "id",
+              "name": "id",
+              "primary_key": true,
+              "type": "int"
+            }
+          ],
+          "mapped": true,
+          "name": "Photo",
+          "table": "nu_photos"
+        }
+      }
+    },
+    {
+      "create_model": {
+        "model": {
+          "fields": [
+            {
+              "column": "id",
+              "name": "id",
+              "primary_key": true,
+              "type": "int"
+            }
+          ],
+          "mapped": true,
+          "name": "Post",
+          "table": "nu_posts"
+        }
+      }
+    },
+    {
+      "create_model": {
+        "model": {
+          "fields": [
+            {
+              "column": "id",
+              "name": "id",
+              "primary_key": true,
+              "type": "int"
+            },
+            {
+              "column": "note",
+              "name": "note",
+              "type": "string"
+            },
+            {
+              "column": "target",
+              "name": "target",
+              "nullable": true,
+              "type": "int"
+            },
+            {
+              "column": "kind",
+              "enum": "ContentType",
+              "name": "kind",
+              "type": "int"
+            },
+            {
+              "column": "object_id",
+              "name": "object_id",
+              "type": "int"
+            }
+          ],
+          "mapped": true,
+          "name": "Tag",
+          "table": "nu_tags"
+        }
+      }
+    },
+    {
+      "add_attribute": {
+        "arguments": {
+          "relation": "target"
+        },
+        "attribute": "generic.reverse",
+        "field": "tags",
+        "field_type": "Tag[]",
+        "model": "Post",
+        "positional": []
+      }
+    },
+    {
+      "add_attribute": {
+        "arguments": {
+          "key": "object_id",
+          "targets": [
+            "Post",
+            "Photo"
+          ],
+          "type": "kind"
+        },
+        "attribute": "generic.relation",
+        "field": null,
+        "model": "Tag",
+        "positional": [
+          "owner"
+        ]
+      }
+    },
+    {
+      "add_attribute": {
+        "arguments": {
+          "targets": [
+            "Post",
+            "Photo"
+          ]
+        },
+        "attribute": "generic.relation",
+        "field": "target",
+        "field_type": "Generic?",
+        "model": "Tag",
+        "positional": []
+      }
+    },
+    {
+      "set_identities": {
+        "identities": {
+          "entries": [
+            {
+              "id": 1,
+              "model": "Photo",
+              "retired": false
+            },
+            {
+              "id": 2,
+              "model": "Post",
+              "retired": false
+            },
+            {
+              "id": 3,
+              "model": "Tag",
+              "retired": false
+            }
+          ],
+          "version": 1
+        }
+      }
+    }
+  ]
+}

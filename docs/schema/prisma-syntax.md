@@ -137,6 +137,27 @@ model Shop {
   A subfield of a `json` type takes no `@renamed_from`: a migration cannot rename a key yet, so the schema is refused.
 * A type holds no `@id`, no relation and no `autoincrement()` default, and it cannot contain itself.
 
+### Unions of models
+
+`type Name = A | B` (ours) names a union of models.
+
+```prisma
+// (excerpt)
+type Taggable = Post | Photo
+
+model Tag {
+  id     Int       @id
+  target Taggable? @generic.relation
+}
+```
+
+* The declaration is on one line. A member is a model name, or `label.Name` for a model of another app.
+* The order of the members has no effect, and one member is allowed.
+* `null` is not a member: write `Taggable?` on the field.
+* A field of a union type needs an attribute that takes a union, such as [`@generic.relation`](generic-identities.md).
+* A union of types, enums or scalars is not supported yet. A mix of a model and a type is always an error.
+* A field cannot hold the union itself: `target Post | Photo` is an error that shows the `type` line to write.
+
 ### Relations
 
 Prisma requires both sides of a relation to be declared, which the blog example

@@ -27,7 +27,7 @@ impl Identity for EnumDecl {
     fn identity(&self) -> String { identity(&self.app, &self.name) }
 }
 
-/// The names that each app declares, for one kind of name (models, or enums and types).
+/// The names that each app declares, for one kind of name (models, enums and types, or unions).
 #[derive(Debug, Default, Clone)]
 pub struct Scope {
     apps: BTreeMap<String, BTreeSet<String>>,
@@ -39,7 +39,7 @@ impl Scope {
         Self::of_kind("model", declared)
     }
 
-    /// A scope of `kind` (`model`, or `enum or type`), the word that an error names.
+    /// A scope of `kind` (`model`, `enum or type`, or `union`), the word that an error names.
     pub fn of_kind<'a>(kind: &'static str, declared: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
         let mut scope = Self { kind, ..Self::default() };
         for (app, name) in declared {
@@ -74,8 +74,11 @@ impl Scope {
 
     /// [`Scope::find`] where an unknown name is an error.
     pub fn resolve(&self, writer_app: &str, written: &str) -> Result<String, String> {
-        self.find(writer_app, written)?.ok_or_else(|| format!("unknown {} {written}; is its app in [apps]?", self.kind))
+        self.find(writer_app, written)?.ok_or_else(|| self.unknown(written))
     }
+
+    /// The message for a plain name that nothing declares.
+    pub fn unknown(&self, written: &str) -> String { format!("unknown {} {written}; is its app in [apps]?", self.kind) }
 }
 
 #[cfg(test)]

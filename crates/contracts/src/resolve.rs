@@ -1,5 +1,5 @@
 //! One check and one order for the manifests of an artifact: the compiled ones and the ones of libraries.
-use crate::extension::{AttributeTarget, Export, LanguageSection, Manifest, Pass, Phase, HOST_CAPABILITIES, LANGUAGE_CONTRACT};
+use crate::extension::{Argument, ArgumentKind, AttributeTarget, Export, LanguageSection, Manifest, Pass, Phase, HOST_CAPABILITIES, LANGUAGE_CONTRACT};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The manifests, sorted by id, and their passes in run order: by `phase`, then `after` (inside one manifest), then pass id.
@@ -60,6 +60,13 @@ pub fn resolve(mut manifests: Vec<Manifest>, check_language: &dyn Fn(&Manifest, 
             }
             if a.no_table && a.target != AttributeTarget::Model {
                 return Err(format!("{}: attribute {} has `no_table`, which only a model attribute takes; set `target = \"model\"`", m.id, a.name));
+            }
+            let is_union = |arg: &&Argument| arg.kind == ArgumentKind::Union;
+            if a.positional.iter().chain(&a.open_arguments).any(|arg| is_union(&arg)) || a.arguments.values().filter(is_union).count() > 1 {
+                return Err(format!("{}: attribute {}: `kind = \"union\"` is for one named argument", m.id, a.name));
+            }
+            if a.union_argument().is_some() && (a.field_type.is_some() || !a.member) {
+                return Err(format!("{}: attribute {} takes a union as the type of its field; remove `field_type` and `member = false`", m.id, a.name));
             }
             let Some(ty) = a.field_type.as_deref() else { continue };
             if ty.is_empty() || !ty.starts_with(|c: char| c.is_ascii_uppercase()) || !ty.bytes().all(|c| c == b'_' || c.is_ascii_alphanumeric()) {
@@ -210,6 +217,20 @@ mod tests {
         assert!(resolve_all(vec![owner("acme.a", serde_json::json!({"name": "a.x", "target": "model", "no_table": true}))]).is_ok());
         let error = resolve_all(vec![owner("acme.a", serde_json::json!({"name": "a.x", "target": "field", "no_table": true}))]).unwrap_err();
         assert!(error.contains("acme.a") && error.contains("`no_table`") && error.contains("only a model attribute takes"), "{error}");
+        let union = serde_json::json!({"kind": "union"});
+        assert!(resolve_all(vec![owner("acme.a", serde_json::json!({"name": "a.x", "target": "field", "arguments": {"to": union}}))]).is_ok());
+        for (key, value, message) in [
+            ("arguments", serde_json::json!({"to": union, "from": union}), "one named argument"),
+            ("positional", serde_json::json!([union]), "one named argument"),
+            ("open_arguments", union.clone(), "one named argument"),
+            ("field_type", serde_json::json!("Money"), "remove `field_type`"),
+            ("member", serde_json::json!(false), "remove `field_type`"),
+        ] {
+            let mut attribute = serde_json::json!({"name": "a.x", "target": "field", "arguments": {"to": union}});
+            attribute[key] = value;
+            let error = resolve_all(vec![owner("acme.a", attribute)]).unwrap_err();
+            assert!(error.contains("acme.a") && error.contains(message), "{key}: {error}");
+        }
     }
 
     fn claiming(id: &str, effects: serde_json::Value, additive: serde_json::Value) -> Manifest {

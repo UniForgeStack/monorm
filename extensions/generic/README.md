@@ -1,7 +1,8 @@
 # monorm.generic
 
 Lets one row point to a row of one of several models, with a type field and a key field and no foreign key.
-It adds the attributes `@generic.relation` (field form), `@@generic.relation` (model form) and `@generic.reverse`, and the field type `Generic`.
+It adds the attributes `@generic.relation` (field form), `@@generic.relation` (model form) and `@generic.reverse`.
+The targets are a union of models: `type Taggable = Post | Photo`.
 
 ## Install
 
@@ -24,9 +25,11 @@ model Photo {
   id Int @id
 }
 
+type Taggable = Post | Photo
+
 model Tag {
-  id     Int      @id
-  target Generic? @generic.relation(targets: ["Post", "Photo"])
+  id     Int       @id
+  target Taggable? @generic.relation
 }
 ```
 
@@ -89,8 +92,8 @@ The host uses those definitions to batch loads, filter typed targets and query t
 The Python module `monorm_generic` and the TypeScript module `monorm/extensions/generic` are empty; the host bindings own the union behavior.
 
 **Other extensions.** The `proxy` and `composition` passes copy fields before this pass runs.
-A proxy or a composed child cannot keep a `Generic` field: exclude the field there, or use the model form.
-The manifest keys `field_type = "Generic"` and `member = false` are host features that other extensions can use too.
+A proxy or a composed child cannot keep a union field: exclude the field there, or use the model form.
+The argument kind `union` and the manifest key `member = false` are host features that other extensions can use too.
 
 ## Layout
 

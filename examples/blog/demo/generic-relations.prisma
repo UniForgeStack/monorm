@@ -15,9 +15,11 @@ model Video {
   @@map("demo_videos")
 }
 
+type Labelable = Photo | Video
+
 model Label {
-  id     Int      @id
+  id     Int        @id
   name   String
-  target Generic? @generic.relation(targets: ["Photo", "Video"])
+  target Labelable? @generic.relation
   @@map("demo_labels")
 }

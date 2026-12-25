@@ -27,10 +27,12 @@ model GPhoto {
   @@map("gl_photos")
 }
 
+type GTaggable = GPost | GPhoto
+
 model GTag {
-  id     Int      @id @default(autoincrement())
+  id     Int        @id @default(autoincrement())
   name   String
-  target Generic? @generic.relation(targets: ["GPost", "GPhoto"])
+  target GTaggable? @generic.relation
   @@map("gl_tags")
 }
 `;
