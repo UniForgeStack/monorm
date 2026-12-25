@@ -2575,6 +2575,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "vali-python"
+version = "0.0.0"
+dependencies = [
+ "bigdecimal",
+ "chrono",
+ "pyo3",
+ "vali",
+]
+
+[[package]]
 name = "vcpkg"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"

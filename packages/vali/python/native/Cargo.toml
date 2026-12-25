@@ -1,0 +1,14 @@
+[package]
+name = "vali-python"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bigdecimal = "0.4"
+chrono = "0.4"
+pyo3 = "0.29"
+vali = { path = "../../../../crates/vali" }

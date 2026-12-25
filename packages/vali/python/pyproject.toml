@@ -1,0 +1,17 @@
+[build-system]
+requires = ["maturin>=1.5,<2"]
+build-backend = "maturin"
+
+[project]
+name = "vali"
+version = "0.0.0"
+description = "Checks data against the types of one schema file, with typed Python classes"
+readme = "../README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+classifiers = ["Private :: Do Not Upload", "Programming Language :: Python :: 3", "Programming Language :: Rust", "Typing :: Typed"]
+
+[tool.maturin]
+manifest-path = "native/Cargo.toml"
+module-name = "vali._native"
+features = ["pyo3/extension-module"]
