@@ -86,13 +86,20 @@ Row/advisory locks and DISTINCT ON fail query validation. Raw SQL expressions an
 trigger bodies must use SQLite syntax. Generated columns (`@generated`) work on both
 databases. SQL views (`view` blocks) work on both; a materialized view needs PostgreSQL.
 
-Any schema change currently rebuilds every managed table in one transaction.
+A schema change rebuilds each table that it changes, in one transaction. Other tables stay as they are.
 Rebuilds copy rows, apply table/column rename hints, preserve AUTOINCREMENT high
 water marks, recreate managed indexes/triggers, and validate foreign keys before
-commit. A failure rolls back the schema, data and migration record. Unmanaged
-indexes or triggers attached to a managed table stop the migration with
-`monorm_unmanaged_index_or_trigger`; incorporate them into the schema or explicitly
-remove them before retrying. Review generated up/down SQL before applying it:
+commit. A failure rolls back the schema, data and migration record.
+
+The migration checks each table that it changes before it copies a row, and it stops when the database differs from the migration history:
+
+- An unmanaged index or trigger on a table that the migration changes or drops: `monorm_unmanaged_index_or_trigger`. Add it to the schema or remove it.
+- A column that only the database has: `monorm_unmanaged_column in table <table>`. Add it to the schema or drop it. `monorm drift` shows its name.
+- A column that the database does not have: `table <table> has no column <column>, add it again:` and the `ALTER TABLE ... ADD COLUMN` line. Run the line, then `migrate` again. The values of a lost column come back only from a backup.
+
+The stopped migration changes nothing. The migrations that ran before it stay applied.
+
+Review generated up/down SQL before applying it:
 dropped columns cannot recover their old values on downgrade. Avoid rebuilding
 large databases without planning for the copy cost.
 
@@ -1352,6 +1359,7 @@ An object belongs to the history of its app: a model, its indexes, constraints, 
 A model that overrides a model of another app (`@@inherit.override`) keeps the table of its base, so its table belongs to the history of the base app.
 That is schema contract 5.19: `ModelIr.table_app` names the app of the base, and an IR with a non-empty `table_app` is stamped 5.19.
 `makemigrations` writes a dependency on the latest file of each other history whose object the new operations name (a foreign key to a model of another app).
+A file that changes an enum needs the files of the tables of other apps that use the enum, and a new column of the enum needs that file.
 The files form a graph. `migrate` applies a file after the file before it in its history and after its dependencies, in the order of the histories (the project history first), then of the files.
 A cycle is an error that names it.
 When two models of two apps point at each other, `makemigrations` writes the closing relation as an `add_field` in a second file of its history, so the graph has no cycle. The `create_model` of the split model and every object that it needs (an enum, for example) come before the `add_field`. A second run writes nothing.

@@ -32,6 +32,11 @@ pub fn leaf_json(d: Dialect, ty: ColType, sql: &str) -> String {
     }
 }
 
+/// A column of `old` in the copy. SQLite reads a bare `"name"` that is not a column as the text `name`.
+pub fn old_column(d: Dialect, old: &Table, name: &str) -> String {
+    if d == Dialect::Sqlite { format!("{}.{}", ident(&old.name), ident(name)) } else { ident(name) }
+}
+
 /// `UPDATE` / `INSERT ... SELECT` values of the columns that a storage change creates, as
 /// `(new column, SQL over the columns of `old`)`.
 pub fn copies(old: &Table, new: &Table, d: Dialect) -> Result<Vec<(String, String)>, String> {
@@ -48,7 +53,7 @@ pub fn copies(old: &Table, new: &Table, d: Dialect) -> Result<Vec<(String, Strin
                     }
                     let entry = source.shape.iter().find(|e| e.path == source.path).and_then(|e| e.ty);
                     let ty = link.and_then(|l| l.ty).or(entry).unwrap_or_else(|| derive_type(&nc.ty, d));
-                    Some(json_to_leaf(d, new, nc, &source, ty))
+                    Some(json_to_leaf(d, (old, new), nc, &source, ty))
                 }
                 // a json column without a link that the old columns fill
                 None if link.is_none() && is_json_type(&nc.ty) && has_leaves(old, &nc.name) => return Err(too_old(&what)),
@@ -84,7 +89,7 @@ fn to_json(old: &Table, nc: &Column, json: &NestedShape, what: &str, d: Dialect)
     if let Some(e) = json.shape.iter().find(|e| !e.group && !e.nullable && e.default.is_none() && !leaves.contains_key(&e.path)) {
         return Err(format!("{what}: no column holds the required subfield {}; {}", e.path.join("."), too_old(what)));
     }
-    Ok(Some(columns_to_json(d, json, nc, &leaves)))
+    Ok(Some(columns_to_json(d, old, json, nc, &leaves)))
 }
 
 fn too_old(what: &str) -> String {
@@ -204,9 +209,9 @@ fn stored(d: Dialect, ty: ColType, col: &str) -> String {
     col.to_owned()
 }
 
-fn columns_to_json(d: Dialect, json: &NestedShape, nc: &Column, leaves: &Leaves<'_>) -> String {
+fn columns_to_json(d: Dialect, old: &Table, json: &NestedShape, nc: &Column, leaves: &Leaves<'_>) -> String {
     let present = |at: &[String]| {
-        required_leaf(&json.shape, at, leaves).and_then(|p| leaves.get(&p)).map(|(c, _)| format!("{} IS NOT NULL", ident(&c.name)))
+        required_leaf(&json.shape, at, leaves).and_then(|p| leaves.get(&p)).map(|(c, _)| format!("{} IS NOT NULL", old_column(d, old, &c.name)))
     };
     let value = |e: &ShapeEntry, at: &Nested<'_>| -> String {
         if e.group {
@@ -218,7 +223,7 @@ fn columns_to_json(d: Dialect, json: &NestedShape, nc: &Column, leaves: &Leaves<
             return if d == Dialect::Sqlite { format!("json({obj})") } else { obj };
         }
         match leaves.get(&e.path) {
-            Some((c, ty)) => leaf_json(d, *ty, &stored(d, *ty, &ident(&c.name))),
+            Some((c, ty)) => leaf_json(d, *ty, &stored(d, *ty, &old_column(d, old, &c.name))),
             None => match &e.default {
                 Some(v) if d == Dialect::Postgres => format!("{}::jsonb", quote_literal(&v.to_string())),
                 Some(v) => format!("json({})", quote_literal(&v.to_string())),
@@ -244,8 +249,8 @@ fn columns_to_json(d: Dialect, json: &NestedShape, nc: &Column, leaves: &Leaves<
 
 /// The value of a `columns` leaf, read from the json value. A leaf that the old shape lacks takes
 /// its default, when the object around it is set.
-fn json_to_leaf(d: Dialect, new: &Table, nc: &Column, source: &Source<'_>, ty: ColType) -> String {
-    let json = ident(&source.json.name);
+fn json_to_leaf(d: Dialect, (old, new): (&Table, &Table), nc: &Column, source: &Source<'_>, ty: ColType) -> String {
+    let json = old_column(d, old, &source.json.name);
     let in_shape = source.shape.iter().any(|e| !e.group && e.path == source.path);
     if source.shape.is_empty() || in_shape {
         return json_to_column(d, &json, &source.path, ty, &nc.ty);

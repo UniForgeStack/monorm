@@ -1,7 +1,8 @@
 //! SQLite DDL and snapshot migrations. Structural changes rebuild managed tables.
-use super::{diff, model::{DbSchema, Index, Renames, SqlView, Table, Trigger}, pg::ident, Step};
+use super::{diff, model::{Column, DbSchema, Index, Renames, SqlView, Table, Trigger}, pg::ident, Step};
 use crate::ir::{Deferrable, OnDelete, TriggerEvent, TriggerTiming};
 use crate::schema::Result;
+use std::collections::BTreeSet;
 
 fn ids(names: &[String]) -> String { names.iter().map(|n| ident(n)).collect::<Vec<_>>().join(", ") }
 
@@ -96,6 +97,38 @@ fn json_fill_sql(op: &diff::Op) -> String {
     }
 }
 
+/// The line that adds a lost column again. It is nullable: the rebuild after it restores the constraints.
+fn add_column(t: &Table, c: &Column) -> String {
+    let (table, column) = (ident(&t.name), ident(&c.name));
+    let add = format!("ALTER TABLE {table} ADD COLUMN {column} {}", c.ty);
+    match (&c.generated, &c.default) {
+        (Some(g), _) => format!("{add} GENERATED ALWAYS AS ({}) VIRTUAL", g.sql),
+        (None, Some(d)) if !c.nullable => format!("{add}; UPDATE {table} SET {column} = ({d})"),
+        (None, None) if !c.nullable => format!("{add}; then set a value in each row, because the column is NOT NULL"),
+        _ => add,
+    }
+}
+
+/// Stop before the copy of `t` when the columns of the database are not the columns of the state: the copy
+/// cannot read a lost column, and it would drop a column that only the database has.
+fn column_guard(t: &Table) -> [String; 4] {
+    use super::model::quote_literal;
+    let lost = t.columns.iter().enumerate().map(|(i, c)| {
+        let message = format!("table {} has no column {}, add it again: {}", t.name, c.name, add_column(t, c));
+        format!(",\n    CONSTRAINT {} CHECK (lost <> {i})", ident(&message))
+    }).collect::<String>();
+    let columns = t.columns.iter().enumerate().map(|(i, c)| format!("({i}, {})", quote_literal(&c.name))).collect::<Vec<_>>().join(", ");
+    let names = t.columns.iter().map(|c| quote_literal(&c.name)).collect::<Vec<_>>().join(", ");
+    let table = quote_literal(&t.name);
+    let unmanaged = ident(&format!("monorm_unmanaged_column in table {}, declare it or drop it", t.name));
+    [
+        format!("CREATE TEMP TABLE __orm_column_guard (lost INTEGER, name TEXT,\n    CONSTRAINT {unmanaged} CHECK (name IS NULL){lost})"),
+        format!("INSERT INTO __orm_column_guard (lost) SELECT column1 FROM (VALUES {columns}) WHERE EXISTS (SELECT 1 FROM pragma_table_xinfo({table})) AND column2 COLLATE NOCASE NOT IN (SELECT name FROM pragma_table_xinfo({table}))"),
+        format!("INSERT INTO __orm_column_guard (name) SELECT name FROM pragma_table_xinfo({table}) WHERE name COLLATE NOCASE NOT IN ({names})"),
+        "DROP TABLE __orm_column_guard".into(),
+    ]
+}
+
 pub fn steps(from: &DbSchema, to: &DbSchema, renames: &Renames) -> Result<Vec<Step>> {
     steps_with(from, to, renames, &[])
 }
@@ -104,6 +137,10 @@ pub fn steps(from: &DbSchema, to: &DbSchema, renames: &Renames) -> Result<Vec<St
 pub fn steps_with(from: &DbSchema, to: &DbSchema, renames: &Renames, fills: &[diff::Op]) -> Result<Vec<Step>> {
     let (ignored, projected) = diff::migration_pair(from, to, renames);
     let (from, to) = projected.as_ref().map_or((from, to), |(o, n)| (o, n));
+    let filled = fills.iter().map(|op| match op {
+        diff::Op::BackfillJson { table, .. } | diff::Op::RenameJsonKey { table, .. } => table.as_str(),
+        _ => unreachable!("json_backfills and json_key_renames yield only these two"),
+    }).collect::<BTreeSet<_>>();
     let fills = fills.iter().map(json_fill_sql).collect::<Vec<_>>();
     // The order of the tables is not a change: a move between apps renames a model and reorders the state.
     if from.tables.len() == to.tables.len() && from.tables.iter().all(|t| to.tables.contains(t)) {
@@ -119,18 +156,35 @@ pub fn steps_with(from: &DbSchema, to: &DbSchema, renames: &Renames, fills: &[di
         if !fills.is_empty() { steps.push(Step::new("Rename and fill subfields of json columns".into(), fills.join(";\n"), None, vec![])); }
         return Ok(steps);
     }
+    // A rename hint applies only when the current name is new and the hinted name exists, as in `diff::diff`;
+    // a hint kept after its migration must not redirect the copy.
+    let source = |t: &Table| from.tables.iter().find(|o| o.name == t.name).or_else(|| {
+        renames.tables.get(&t.name).and_then(|h| from.tables.iter().find(|o| &o.name == h)).filter(|o| !to.tables.iter().any(|n| n.name == o.name))
+    });
+    // An unchanged table stays: a rebuild copies only what the state knows, and the database can differ from it (see `drift`).
+    let built: Vec<&Table> = to.tables.iter().filter(|t| source(t) != Some(*t)).collect();
+    let dropped: Vec<&Table> = from.tables.iter().filter(|o| !to.tables.contains(o)).collect();
+    // The triggers of a table that stays which must drop before the rebuild and come back after it: SQLite refuses to rename a table
+    // while a trigger names a table or view that does not exist (every view drops), and the fills must not run the triggers of their tables.
+    let must_return = |t: &Table, tr: &Trigger| {
+        let text = format!("{} {}", tr.when.as_deref().unwrap_or(""), tr.body.as_deref().unwrap_or("")).to_lowercase();
+        !built.iter().any(|b| b.name == t.name) && (filled.contains(t.name.as_str()) || built.iter().chain(&dropped).map(|b| &b.name).chain(from.views.iter().chain(&to.views).map(|v| &v.name)).any(|n| text.contains(&n.to_lowercase())))
+    };
     let mut sql = vec![];
     // Rebuilding drops objects attached to a table. Refuse objects absent from the
     // previous snapshot rather than silently destroying user-created indexes/triggers.
-    if !from.tables.is_empty() {
+    if !dropped.is_empty() {
         sql.push("CREATE TEMP TABLE __orm_object_guard (name TEXT CONSTRAINT monorm_unmanaged_index_or_trigger CHECK (name IS NULL))".into());
-        for t in &from.tables {
+        for t in &dropped {
             let mut names = t.indexes.iter().map(|ix| super::model::quote_literal(&ix.name)).collect::<Vec<_>>();
             names.extend(t.triggers.iter().map(|tr| super::model::quote_literal(&super::model::object_name(&[&t.name, &tr.name, "trigger"]))));
             let known = if names.is_empty() { String::new() } else { format!(" AND name NOT IN ({})", names.join(", ")) };
             sql.push(format!("INSERT INTO __orm_object_guard SELECT name FROM sqlite_schema WHERE tbl_name = {} AND type IN ('index', 'trigger') AND sql IS NOT NULL{known}", super::model::quote_literal(&t.name)));
         }
         sql.push("DROP TABLE __orm_object_guard".into());
+    }
+    sql.extend(built.iter().filter_map(|t| source(t)).flat_map(column_guard));
+    if !from.tables.is_empty() {
         // A view that the snapshot does not hold breaks the rename below and is not ours to drop.
         sql.push("CREATE TEMP TABLE __orm_view_guard (name TEXT CONSTRAINT monorm_unmanaged_view_in_database_declare_it_or_drop_it CHECK (name IS NULL))".into());
         let mut views: Vec<_> = from.views.iter().map(|v| v.name.as_str()).chain(ignored.iter().copied()).collect();
@@ -143,18 +197,16 @@ pub fn steps_with(from: &DbSchema, to: &DbSchema, renames: &Renames, fills: &[di
     }
     // A managed view reads the old tables. It drops now and comes back over the new ones.
     for v in ordered(&from.views).into_iter().rev() { sql.push(format!("DROP VIEW {}", ident(&v.name))); }
+    for t in from.tables.iter().filter(|t| to.tables.contains(t)) {
+        sql.extend(t.triggers.iter().filter(|tr| must_return(t, tr)).map(|tr| format!("DROP TRIGGER IF EXISTS {}", ident(&super::model::object_name(&[&t.name, &tr.name, "trigger"])))));
+    }
     // Foreign keys must be disabled BEFORE the runner starts the migration transaction.
     // Retain AUTOINCREMENT high-water marks even when their highest rows were deleted.
-    let sequence = from.tables.iter().any(|t| t.columns.iter().any(|c| c.identity));
+    let sequence = dropped.iter().any(|t| t.columns.iter().any(|c| c.identity));
     if sequence {
         sql.push("CREATE TEMP TABLE __orm_sequence AS SELECT name, seq FROM sqlite_sequence".into());
     }
-    // A rename hint applies only when the current name is new and the hinted name exists, as in `diff::diff`;
-    // a hint kept after its migration must not redirect the copy.
-    let source = |t: &Table| from.tables.iter().find(|o| o.name == t.name).or_else(|| {
-        renames.tables.get(&t.name).and_then(|h| from.tables.iter().find(|o| &o.name == h)).filter(|o| !to.tables.iter().any(|n| n.name == o.name))
-    });
-    for t in &to.tables {
+    for t in &built {
         if t.name.starts_with("__orm_") { return Err("SQLite table names beginning with __orm_ are reserved".into()); }
         let temp = format!("__orm_new_{}", t.name);
         sql.push(create_table(t, &temp, false));
@@ -164,11 +216,11 @@ pub fn steps_with(from: &DbSchema, to: &DbSchema, renames: &Renames, fills: &[di
             // The database computes a generated column; an INSERT cannot name it.
             let copied_columns = t.columns.iter().filter(|c| c.generated.is_none()).collect::<Vec<_>>();
             let values = copied_columns.iter().map(|c| {
-                if let Some(col) = old_of(&c.name) { return ident(&col) }
+                if let Some(col) = old_of(&c.name) { return super::nested_copy::old_column(to.dialect, old, &col) }
                 if let Some((_, e)) = copied.iter().find(|(n, _)| *n == c.name) { return e.clone() }
                 match t.backfill(&c.name) {
                     Some(b) => {
-                        let present = b.others.iter().filter_map(old_of).map(|o| format!("{} IS NOT NULL", ident(&o))).collect::<Vec<_>>().join(" OR ");
+                        let present = b.others.iter().filter_map(old_of).map(|o| format!("{} IS NOT NULL", super::nested_copy::old_column(to.dialect, old, &o))).collect::<Vec<_>>().join(" OR ");
                         if present.is_empty() { "NULL".into() } else { format!("CASE WHEN {present} THEN {} END", b.value) }
                     }
                     None => c.default.clone().unwrap_or_else(|| "NULL".into()),
@@ -177,8 +229,8 @@ pub fn steps_with(from: &DbSchema, to: &DbSchema, renames: &Renames, fills: &[di
             sql.push(format!("INSERT INTO {} ({}) SELECT {values} FROM {}", ident(&temp), ids(&copied_columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>()), ident(&old.name)));
         }
     }
-    for old in &from.tables { sql.push(format!("DROP TABLE {}", ident(&old.name))); }
-    for t in &to.tables {
+    for old in &dropped { sql.push(format!("DROP TABLE {}", ident(&old.name))); }
+    for t in &built {
         sql.push(format!("ALTER TABLE {} RENAME TO {}", ident(&format!("__orm_new_{}", t.name)), ident(&t.name)));
         if sequence && t.columns.iter().any(|c| c.identity) {
             let old_name = source(t).map_or(&t.name, |o| &o.name);
@@ -189,7 +241,8 @@ pub fn steps_with(from: &DbSchema, to: &DbSchema, renames: &Renames, fills: &[di
     sql.extend(fills);
     // SQLite resolves the tables of a trigger body when it creates the trigger.
     for t in &to.tables {
-        sql.extend(t.triggers.iter().map(|tr| trigger(&t.name, tr, false)));
+        let whole = built.iter().any(|b| b.name == t.name);
+        sql.extend(t.triggers.iter().filter(|tr| whole || must_return(t, tr)).map(|tr| trigger(&t.name, tr, false)));
     }
     sql.extend(ordered(&to.views).into_iter().map(|v| create_view(v, false)));
     if sequence { sql.push("DROP TABLE __orm_sequence".into()); }

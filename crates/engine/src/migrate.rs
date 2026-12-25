@@ -613,7 +613,13 @@ fn render_plan(lowering: &Lowering, m: &Migration, direction: Direction, range: 
     let file = m.file()?;
     let total = file.operations.len();
     let start = m.state_before()?;
-    let rendered = render::render(lowering, &m.app, &m.name, &dir, &file, &start, direction, Some(range)).map_err(Error::Migration)?;
+    let others = m.node.as_ref().map(|(graph, i)| {
+        let mut counts = held.to_vec();
+        counts[*i] = 0;
+        replay_counts(graph, &counts)
+    });
+    let states = render::Start { needs: &start, database: others.as_ref().unwrap_or(&start) };
+    let rendered = render::render(lowering, &m.app, &m.name, &dir, &file, states, direction, Some(range)).map_err(Error::Migration)?;
     let mut plan = Plan { migration: m.clone(), direction, range, total, rendered, checksum: m.checksum()?, what, states: vec![], end_state: String::new() };
     // The state after `n` operations of the file, lowered once for each distinct `n`.
     let mut known: Vec<(usize, String)> = vec![];
@@ -763,6 +769,7 @@ pub async fn plan_up(conn: &dyn Executor, lowering: &Lowering, layout: impl Into
             plans.push(render_plan(&lowering, m, Direction::Up, (1, total.max(1)), m.name.clone(), &mut held)?);
         }
     }
+    check_end(&lowering, &graph, &held)?;
     for p in &plans {
         check_plan(conn, p, host)?;
     }
@@ -772,6 +779,13 @@ pub async fn plan_up(conn: &dyn Executor, lowering: &Lowering, layout: impl Into
         }
     }
     Ok(plans)
+}
+
+/// Refuses a run whose last state is not a schema of the project, such as identities that name a model that no file makes.
+/// A run with a target can stop where the identities name models of the files that are left. It is refused only if the state after all files is not a schema either.
+fn check_end(lowering: &Lowering, graph: &Graph, held: &[usize]) -> Result<()> {
+    let end = replay_counts(graph, held);
+    lowering.schema(&end).or_else(|_| lowering.schema(&graph.latest_state())).map(drop).map_err(Error::Migration)
 }
 
 /// The plans [`downgrade`] runs, newest migration first, after the checks. With `slice`, `down` is

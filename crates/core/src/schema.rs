@@ -393,20 +393,23 @@ impl Schema {
         self.models.iter().any(|m| m.hooks.as_ref().is_some_and(|h| h.reads_context()))
     }
 
-    pub fn from_ir(ir: SchemaIr) -> Result<Self> { Self::from_ir_impl(ir, true, Some(&Default::default())) }
+    pub fn from_ir(ir: SchemaIr) -> Result<Self> { Self::from_ir_impl(ir, true, Some(&Default::default()), crate::identity::validate) }
 
     /// Like `from_ir`, and leaves the hook bindings unresolved: code generation, migrations and compile-time checks
     /// need no extension library.
-    pub fn from_ir_unbound(ir: SchemaIr) -> Result<Self> { Self::from_ir_impl(ir, true, None) }
+    pub fn from_ir_unbound(ir: SchemaIr) -> Result<Self> { Self::from_ir_impl(ir, true, None, crate::identity::validate) }
+
+    /// Like `from_ir_unbound`, for the state after any migration file, also one before the last (see `identity::validate_between`).
+    pub(crate) fn from_ir_between(ir: SchemaIr) -> Result<Self> { Self::from_ir_impl(ir, true, None, crate::identity::validate_between) }
 
     /// Like `from_ir`, and loads the library of each package in `packages` (extension id to package directory)
     /// that has hook bindings in the IR.
     pub fn from_ir_with_packages(ir: SchemaIr, packages: &std::collections::BTreeMap<String, std::path::PathBuf>) -> Result<Self> {
-        Self::from_ir_impl(ir, true, Some(packages))
+        Self::from_ir_impl(ir, true, Some(packages), crate::identity::validate)
     }
 
-    fn from_ir_impl(mut ir: SchemaIr, behavioral: bool, packages: Option<&std::collections::BTreeMap<String, std::path::PathBuf>>) -> Result<Self> {
-        crate::identity::validate(&ir, crate::behavior::manifests())?;
+    fn from_ir_impl(mut ir: SchemaIr, behavioral: bool, packages: Option<&std::collections::BTreeMap<String, std::path::PathBuf>>, check_identities: fn(&SchemaIr, &[crate::behavior::Manifest]) -> std::result::Result<(), String>) -> Result<Self> {
+        check_identities(&ir, crate::behavior::manifests())?;
         if behavioral { crate::behavior::prepare(&mut ir, None)?; }
         if behavioral { crate::write_rules::prepare(&mut ir)?; }
         crate::partition::validate(&ir)?;
@@ -419,7 +422,7 @@ impl Schema {
                     "extensions": ir.extensions, "catalog": ir.catalog, "functions": ir.functions, "identities": ir.identities, "partitions": ir.partitions,
                     "bypass_roles": ir.bypass_roles,
                 })).map_err(|e| e.to_string())?;
-                Some(Box::new(Self::from_ir_impl(physical, false, None)?))
+                Some(Box::new(Self::from_ir_impl(physical, false, None, check_identities)?))
             }
             None => None,
         };

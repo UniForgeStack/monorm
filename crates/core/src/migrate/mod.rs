@@ -315,7 +315,7 @@ pub fn render_migration_in(lowering: &logical::Lowering, layout: &histories::Lay
     let graph = layout.graph()?;
     let at = layout.node_of(&graph, name)?;
     let node = &graph.nodes[at];
-    let rendered = render::render(lowering, layout.histories[node.history].writer_app(), &node.record, node.entry.dir(), &node.file, &graph.state_before(at), direction, None)?;
+    let rendered = render::render(lowering, layout.histories[node.history].writer_app(), &node.record, node.entry.dir(), &node.file, render::Start { needs: &graph.state_before(at), database: &graph.state_of_earlier(at) }, direction, None)?;
     let title = format!("{} ({})", node.record, if direction == render::Direction::Up { "up" } else { "down" });
     Ok(rendered.text(&title))
 }

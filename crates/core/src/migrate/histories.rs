@@ -363,10 +363,19 @@ impl Graph {
         state
     }
 
+    /// The state of an empty database after the files before `i` in apply order, also the files that `i` does not need.
+    pub fn state_of_earlier(&self, i: usize) -> State {
+        Self::replay(&self.nodes[..i])
+    }
+
     /// The state after every file, in apply order.
     pub fn latest_state(&self) -> State {
+        Self::replay(&self.nodes)
+    }
+
+    fn replay(nodes: &[Node]) -> State {
         let mut state = State::default();
-        for n in &self.nodes {
+        for n in nodes {
             for op in &n.file.operations { logical::apply_operation(&mut state, op); }
         }
         state
@@ -452,6 +461,12 @@ fn references(op: &LOp) -> Vec<Reference> {
     out
 }
 
+/// Whether a field that names the enum `name` means `value`: a field names an enum of an app as `app.Name`.
+fn is_enum(value: &Value, name: &str) -> bool {
+    let bare = logical::name_of(value);
+    bare == name || value.get("app").and_then(Value::as_str).is_some_and(|a| name.strip_prefix(a).and_then(|n| n.strip_prefix('.')) == Some(bare))
+}
+
 /// Which history owns each object of a change.
 struct Owners<'a> {
     layout: &'a Layout,
@@ -469,7 +484,7 @@ impl Owners<'_> {
     }
 
     fn enum_app(&self, name: &str) -> Option<String> {
-        let found = self.new.enums.iter().chain(&self.old.enums).find(|e| logical::name_of(e) == name || e.get("app").and_then(Value::as_str).is_some_and(|a| format!("{a}.{}", logical::name_of(e)) == name));
+        let found = self.new.enums.iter().chain(&self.old.enums).find(|e| is_enum(e, name));
         found.and_then(|e| e.get("app").and_then(Value::as_str)).map(str::to_owned)
     }
 
@@ -492,9 +507,26 @@ impl Owners<'_> {
     fn exists_before(&self, r: &Reference) -> bool {
         match r {
             Reference::Model(id) => self.old.models.iter().any(|m| logical::name_of(m) == id),
-            Reference::Enum(name) => self.old.enums.iter().any(|e| logical::name_of(e) == name),
+            Reference::Enum(name) => self.old.enums.iter().any(|e| is_enum(e, name)),
             Reference::Function(name) => self.old.functions.iter().any(|f| logical::name_of(f) == name),
         }
+    }
+
+    /// The histories whose existing tables have a column of `value`: a change of the enum also changes the CHECK or the type of these columns.
+    fn enum_users(&self, value: &Value) -> BTreeSet<usize> {
+        self.old.models.iter().filter(|m| field_enums(m.get("fields")).any(|r| matches!(&r, Reference::Enum(name) if is_enum(value, name))))
+            .map(|m| self.of_model(logical::name_of(m))).collect()
+    }
+
+    /// The enums of the columns of the table that `op` changes. SQLite can build the whole table again, with the CHECK of the values that the file knows.
+    fn table_enums(&self, op: &LOp) -> Vec<Reference> {
+        let from = match op {
+            LOp::CreateModel { .. } => return vec![],
+            LOp::RenameModel { from, .. } | LOp::MoveModel { from, .. } => Some(from.as_str()),
+            _ => None,
+        };
+        let names = [op.model(), from];
+        self.old.models.iter().chain(&self.new.models).filter(|m| names.contains(&Some(logical::name_of(m)))).flat_map(|m| field_enums(m.get("fields"))).collect()
     }
 
     /// The history that owns the object an operation changes.
@@ -567,16 +599,25 @@ pub fn next_in(layout: &Layout, project: &Project, opts: &MakeOptions) -> Result
     let previous = graph.latest_state();
     let operations = super::generate(project, &previous, opts.online);
     let owners = Owners { layout, old: &previous, new: &project.state };
+    // An enum that this run alters is new for the operations that name it: a column needs the CHECK of the new values.
+    let altered: Vec<Value> = operations.iter().flat_map(logical_ops).filter_map(|l| match l {
+        LOp::AlterEnum { r#enum } => Some(r#enum.clone()),
+        _ => None,
+    }).collect();
+    let in_old_file = |r: &Reference| owners.exists_before(r) && !matches!(r, Reference::Enum(name) if altered.iter().any(|e| is_enum(e, name)));
     let mut items: BTreeMap<usize, Vec<Item>> = BTreeMap::new();
     for op in operations {
         let owner = owners.of_operation(&op);
         let mut item = Item { op, needs_new: BTreeSet::new(), needs_old: BTreeSet::new(), refs: vec![] };
         for l in logical_ops(&item.op) {
-            for r in references(l) {
+            for r in references(l).into_iter().chain(owners.table_enums(l)) {
                 let to = owners.of_reference(&r);
                 if to == owner { continue; }
-                if owners.exists_before(&r) { item.needs_old.insert(to); } else { item.needs_new.insert(to); }
+                if in_old_file(&r) { item.needs_old.insert(to); } else { item.needs_new.insert(to); }
                 item.refs.push((to, r));
+            }
+            if let LOp::AlterEnum { r#enum } = l {
+                item.needs_old.extend(owners.enum_users(r#enum).into_iter().filter(|h| *h != owner));
             }
         }
         items.entry(owner).or_default().push(item);
@@ -593,7 +634,7 @@ pub fn next_in(layout: &Layout, project: &Project, opts: &MakeOptions) -> Result
         // Prefer an edge that a split removes: a model that also needs an enum or a function of `g` would move as a whole and keep the edge.
         let candidates: Vec<(usize, usize)> = (0..cycle.len()).rev().map(|k| (cycle[k], cycle[(k + 1) % cycle.len()])).filter(|(h, g)| edges[h].contains(g)).collect();
         let breaks = |h: usize, g: usize| items[&h].iter().filter(|i| i.needs_new.contains(&g)).all(|i| match i.op.kind {
-            OpKind::Logical(LOp::CreateModel { .. }) => i.refs.iter().all(|(to, r)| *to != g || matches!(r, Reference::Model(_)) || owners.exists_before(r)),
+            OpKind::Logical(LOp::CreateModel { .. }) => i.refs.iter().all(|(to, r)| *to != g || matches!(r, Reference::Model(_)) || in_old_file(r)),
             _ => true,
         });
         let (h, g) = candidates.iter().copied().find(|(h, g)| breaks(*h, *g)).or_else(|| candidates.first().copied())
@@ -625,7 +666,7 @@ pub fn next_in(layout: &Layout, project: &Project, opts: &MakeOptions) -> Result
                     }
                     // what the model still names in `g` (an enum, a function) keeps its edge
                     let rest: Vec<(usize, Reference)> = item.refs.iter().filter(|(to, r)| !(*to == g && matches!(r, Reference::Model(_)))).cloned().collect();
-                    item.needs_new = rest.iter().filter(|(to, r)| !owners.exists_before(r) && *to != h).map(|(to, _)| *to).collect();
+                    item.needs_new = rest.iter().filter(|(to, r)| !in_old_file(r) && *to != h).map(|(to, _)| *to).collect();
                     item.refs = rest;
                     // the model comes before the foreign keys that add to it
                     if item.needs_new.contains(&g) { moved_models.push(id); moved.push(item); } else { kept.push(item); }
@@ -942,6 +983,33 @@ mod tests {
         std::fs::write(root.join("b/0002_seed.json"), seed("SELECT * FROM {{Nope}}", &needs)).unwrap();
         let e = next_in(&layout, &project, &opts).unwrap_err();
         assert!(e.contains("b/0002_seed: operation 1") && e.contains("{{Nope}}: unknown model Nope"), "{e}");
+    }
+
+    #[test]
+    fn a_changed_enum_orders_the_files_of_the_tables_that_use_it() {
+        use serde_json::json;
+        let root = temp();
+        let layout = two(&root);
+        let model = |name: &str| json!({"name": name, "app": "b", "table": name.to_lowercase(), "fields": [
+            {"name": "id", "column": "id", "type": "big_int", "primary_key": true},
+            {"name": "kind", "column": "kind", "type": "int", "enum": "a.Kind"}]});
+        let project = |values: &[&str], models: &[&str]| {
+            let values: Vec<_> = values.iter().enumerate().map(|(i, v)| json!({"name": v, "value": i + 1})).collect();
+            let ir: crate::ir::SchemaIr = serde_json::from_value(json!({
+                "enums": [{"name": "Kind", "app": "a", "db_name": "kind", "storage": "int", "values": values}],
+                "models": models.iter().map(|m| model(m)).collect::<Vec<_>>()})).unwrap();
+            Project::of(&ir, &ir, &[]).unwrap()
+        };
+        let opts = MakeOptions::default();
+        let made = |p: &Project| -> Vec<(String, Vec<String>)> {
+            make_in(&layout, p, &opts).unwrap().into_iter().map(|(h, e, f)| (layout.histories[h].record(&e.name), f.dependencies)).collect()
+        };
+        let first = made(&project(&["x"], &["Old"]));
+        assert_eq!(first.len(), 2);
+        let second = made(&project(&["x", "y"], &["Old", "New"]));
+        // the enum file needs the old table, and the new table needs the enum file
+        assert_eq!(second.iter().map(|(_, d)| d.clone()).collect::<Vec<_>>(), [vec![first[1].0.clone()], vec![second[0].0.clone()]]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -129,17 +129,23 @@ pub fn content_type(manifest: &IdentityManifest) -> Result<EnumIr, String> {
     Ok(EnumIr { name: "ContentType".into(), app: String::new(), db_name: "contenttype".into(), storage: EnumStorage::Int, values, comment: None, label: None })
 }
 
-pub fn validate(ir: &SchemaIr, manifests: &[crate::behavior::Manifest]) -> Result<(), String> {
+pub fn validate(ir: &SchemaIr, manifests: &[crate::behavior::Manifest]) -> Result<(), String> { check(ir, manifests, false) }
+
+/// Like [`validate`], for a state between two migration files. The project history sets the identities and the history of an app
+/// makes its models, so the active identities and the models can differ there.
+pub(crate) fn validate_between(ir: &SchemaIr, manifests: &[crate::behavior::Manifest]) -> Result<(), String> { check(ir, manifests, true) }
+
+fn check(ir: &SchemaIr, manifests: &[crate::behavior::Manifest], between: bool) -> Result<(), String> {
     let Some(manifest) = &ir.identities else { return Ok(()); };
     manifest.validate()?;
     let proxies = view_models(ir, manifests);
     let identities: Vec<String> = ir.models.iter().map(|m| m.identity()).collect();
     let actual: BTreeSet<_> = ir.models.iter().zip(&identities).filter(|(_, id)| !proxies.contains(id.as_str())).map(|(_, id)| id.as_str()).collect();
     let expected: BTreeSet<_> = manifest.active().map(|e| e.model.as_str()).collect();
-    if actual != expected { return Err("stale identity manifest: active models differ from the application schema; run monorm identities".into()); }
+    if !between && actual != expected { return Err("stale identity manifest: active models differ from the application schema; run monorm identities".into()); }
     for v in &ir.behavior.model_views {
         let view = ir.models.iter().find(|m| m.identity() == v.model).ok_or_else(|| format!("unknown view identity {}", v.model))?;
-        let root = ir.models.iter().find(|m| m.identity() == v.root && expected.contains(m.identity().as_str()))
+        let root = ir.models.iter().find(|m| m.identity() == v.root && (between || expected.contains(m.identity().as_str())))
             .ok_or_else(|| format!("view {} needs a resolved concrete storage identity", v.model))?;
         if view.table != root.table { return Err(format!("view {} does not share storage identity {}", v.model, v.root)); }
     }

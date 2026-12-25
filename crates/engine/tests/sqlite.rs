@@ -186,3 +186,37 @@ fn rebuild_refuses_unmanaged_objects() {
         }
     });
 }
+
+#[test]
+fn rebuild_refuses_columns_that_differ_from_the_state() {
+    runtime().block_on(async {
+        let first = SOURCE.replace("  name       String", "  name       String\n  Size       Int @default(1)\n  note       String?");
+        let second = first.replace("  note       String?", "  note       String?\n  extra      Int @default(1)");
+        assert!(first != SOURCE && second != first);
+        for (change, message, repair) in [
+            ("ALTER TABLE author DROP COLUMN note", r#"table author has no column note, add it again: ALTER TABLE "author" ADD COLUMN "note" TEXT"#, None),
+            ("ALTER TABLE author DROP COLUMN Size", r#"table author has no column Size, add it again: ALTER TABLE "author" ADD COLUMN "Size" INTEGER; UPDATE "author" SET "Size" = (1)"#, None),
+            ("ALTER TABLE author DROP COLUMN name", r#"table author has no column name, add it again: ALTER TABLE "author" ADD COLUMN "name" TEXT; then set a value in each row, because the column is NOT NULL"#, Some(r#"ALTER TABLE "author" ADD COLUMN "name" TEXT; UPDATE author SET name = 'A'"#)),
+            ("ALTER TABLE author ADD COLUMN custom TEXT DEFAULT 'kept'", "monorm_unmanaged_column in table author, declare it or drop it", Some("ALTER TABLE author DROP COLUMN custom")),
+        ] {
+            let (dir, db) = migrations("columns", &[first.clone(), second.clone()]).await;
+            migrate::upgrade(&*db, &lowering(), &dir, Some("1"), None, true).await.unwrap();
+            db.batch("INSERT INTO author (email, name) VALUES ('a', 'A')".into()).await.unwrap();
+            db.batch(change.into()).await.unwrap();
+            let before = (db.query_text("SELECT sql FROM sqlite_schema ORDER BY name".into()).await.unwrap(), db.query_text("SELECT * FROM author".into()).await.unwrap());
+            let error = migrate::upgrade(&*db, &lowering(), &dir, None, None, true).await.err().unwrap().to_string();
+            assert!(error.contains(message), "{error}");
+            let after = (db.query_text("SELECT sql FROM sqlite_schema ORDER BY name".into()).await.unwrap(), db.query_text("SELECT * FROM author".into()).await.unwrap());
+            assert_eq!(before, after);
+            assert_eq!(applied(&db, &dir).await, [true, false]);
+            db.batch(repair.unwrap_or_else(|| message.split_once("again: ").unwrap().1).into()).await.unwrap();
+            // a name in another case is the same column
+            db.batch("ALTER TABLE author RENAME COLUMN Size TO size".into()).await.unwrap();
+            migrate::upgrade(&*db, &lowering(), &dir, None, None, true).await.unwrap();
+            assert_eq!(db.query_text("SELECT name, size, note, extra FROM author".into()).await.unwrap()[0], [Some("A".into()), Some("1".into()), None, Some("1".into())]);
+            migrate::downgrade(&*db, &lowering(), &dir, migrate::Down::Steps(1), None, false, true).await.unwrap();
+            db.close().await;
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    });
+}

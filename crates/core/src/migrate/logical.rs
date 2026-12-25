@@ -1114,6 +1114,11 @@ impl Lowering {
     pub fn schema(&self, state: &State) -> Result<crate::schema::Schema, String> {
         crate::schema::Schema::from_ir_unbound(self.ir(state)?)
     }
+
+    /// Like [`Lowering::schema`], for the state after any migration file, also one before the last: its identities can name models that a later file makes or that an earlier file removed.
+    pub(crate) fn schema_between(&self, state: &State) -> Result<crate::schema::Schema, String> {
+        crate::schema::Schema::from_ir_between(self.ir(state)?)
+    }
 }
 
 #[cfg(test)]

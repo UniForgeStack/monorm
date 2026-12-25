@@ -184,9 +184,9 @@ fn build(ops: &[Operation], number: &dyn Fn(usize) -> usize, state: &mut State, 
 fn schema_steps(lowering: &Lowering, ops: &[LOp], before: &State, after: &State, direction: Direction, atomic: bool, (name, number): (&str, usize)) -> Result<Vec<Step>, String> {
     let at = |e: String| format!("{name}: operation {number}: {e}");
     if ops.is_empty() { return Ok(vec![]); }
-    let previous = super::snapshot(&lowering.schema(before).map_err(at)?).map_err(at)?;
+    let previous = super::snapshot(&lowering.schema_between(before).map_err(at)?).map_err(at)?;
     let renames = logical::run_renames(before, ops, &lowering.prefixes);
-    physical_steps(lowering, &previous, &lowering.schema(after).map_err(at)?, &renames, direction, atomic).map_err(at)
+    physical_steps(lowering, &previous, &lowering.schema_between(after).map_err(at)?, &renames, direction, atomic).map_err(at)
 }
 
 /// The SQL from the physical state `previous` to the schema `after`, or back. `renames` are the hints of a run; the tags of tables and columns add the rest.
@@ -208,13 +208,13 @@ fn physical_steps(lowering: &Lowering, previous: &super::DbSchema, after: &crate
 
 /// The physical state that the database has after `state` is applied: the lowering for the dialect, as a snapshot.
 pub fn lowered(lowering: &Lowering, state: &State) -> Result<super::DbSchema, String> {
-    super::snapshot(&lowering.schema(state)?)
+    super::snapshot(&lowering.schema_between(state)?)
 }
 
 /// The SQL that moves a database from the physical state `stored` to the lowering of `state`, with no migration file:
 /// the refresh after a changed setting, prefix or extension output. A table or column that keeps its tag is renamed, not dropped.
 pub fn refresh_steps(lowering: &Lowering, stored: &super::DbSchema, state: &State) -> Result<Vec<Step>, String> {
-    physical_steps(lowering, stored, &lowering.schema(state)?, &super::model::Renames::default(), Direction::Up, true)
+    physical_steps(lowering, stored, &lowering.schema_between(state)?, &super::model::Renames::default(), Direction::Up, true)
 }
 
 fn read_sql(dir: &Path, file: &str, name: &str, number: usize) -> Result<String, String> {
@@ -352,10 +352,25 @@ pub fn needs_no_transaction(sql: &str) -> bool {
     words.iter().any(|w| w == "CONCURRENTLY" || w == "VACUUM") || words.windows(2).any(|w| PAIRS.contains(&(w[0].as_str(), w[1].as_str())))
 }
 
+/// The two states before a migration file. They differ only in a project with several histories.
+#[derive(Clone, Copy)]
+pub struct Start<'a> {
+    /// The replay of the files that this file needs. The names in its SQL and code resolve in it.
+    pub needs: &'a State,
+    /// The replay of every file that the database holds. SQLite writes a whole table again, so it needs what the other histories did to it.
+    pub database: &'a State,
+}
+
+impl<'a> From<&'a State> for Start<'a> {
+    fn from(state: &'a State) -> Self {
+        Start { needs: state, database: state }
+    }
+}
+
 /// Renders operations `range` (numbers from 1, both ends included; all by default) of `file`. `app` is the app of the history of `file`
-/// (`""` when no one app owns it). `start` is the logical state before the file. The SQL is for the dialect of `lowering`. A reverse that is missing, a file that is missing and a statement
+/// (`""` when no one app owns it). `start` is the logical state before the file, or both states ([`Start`]). The SQL is for the dialect of `lowering`. A reverse that is missing, a file that is missing and a statement
 /// that needs `"atomic": false` are errors here, so the caller finds them before it changes anything.
-pub fn render(lowering: &Lowering, app: &str, name: &str, dir: &Path, file: &MigrationFile, start: &State, direction: Direction, range: Option<(usize, usize)>) -> Result<Rendered, String> {
+pub fn render<'a>(lowering: &Lowering, app: &str, name: &str, dir: &Path, file: &MigrationFile, start: impl Into<Start<'a>>, direction: Direction, range: Option<(usize, usize)>) -> Result<Rendered, String> {
     let ops = &file.operations;
     let (a, b) = range.unwrap_or((1, ops.len()));
     if ops.is_empty() {
@@ -364,9 +379,18 @@ pub fn render(lowering: &Lowering, app: &str, name: &str, dir: &Path, file: &Mig
     if a < 1 || a > b || b > ops.len() {
         return Err(format!("{name}: operations {a}-{b} are outside 1-{}", ops.len()));
     }
-    let mut state = start.clone();
-    build(&ops[..a - 1], &|i| i + 1, &mut state, name)?;
-    let units = build(&ops[a - 1..b], &|i| a + i, &mut state, name)?;
+    let units_from = |start: &State| -> Result<Vec<Unit>, String> {
+        let mut state = start.clone();
+        build(&ops[..a - 1], &|i| i + 1, &mut state, name)?;
+        build(&ops[a - 1..b], &|i| a + i, &mut state, name)
+    };
+    let start = start.into();
+    let mut units = units_from(start.needs)?;
+    if lowering.dialect == Dialect::Sqlite && start.needs != start.database {
+        for (unit, whole) in units.iter_mut().zip(units_from(start.database)?) {
+            if matches!(whole, Unit::Schema { .. }) { *unit = whole; }
+        }
+    }
     let order: Vec<&Unit> = if direction == Direction::Up { units.iter().collect() } else { units.iter().rev().collect() };
     let mut groups = vec![];
     let mut current = Group { atomic: true, items: vec![] };

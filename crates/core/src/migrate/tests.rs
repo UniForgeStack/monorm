@@ -199,14 +199,25 @@ fn kept_rename_hints_do_nothing_after_the_rename() {
 fn sqlite_rebuild_copies_from_the_current_name_when_the_hint_is_kept() {
     let (p2, p3) = kept_rename_hints("sqlite");
     let rename = &p2.up[0].sql;
-    assert!(rename.contains("INSERT INTO \"__orm_new_members\" (\"id\", \"mail\") SELECT \"id\", \"email\" FROM \"users\""), "{rename}");
+    assert!(rename.contains("INSERT INTO \"__orm_new_members\" (\"id\", \"mail\") SELECT \"users\".\"id\", \"users\".\"email\" FROM \"users\""), "{rename}");
     assert!(rename.contains("WHERE name = 'users'), 0)) WHERE name = 'members'"), "{rename}");
     for later in [&p3.up[0].sql, &p3.down[0].sql] {
-        assert!(later.contains("INSERT INTO \"__orm_new_members\" (\"id\", \"mail\") SELECT \"id\", \"mail\" FROM \"members\""), "{later}");
+        assert!(later.contains("__orm_new_posts") && !later.contains("__orm_new_members") && !later.contains("DROP TABLE \"members\""), "only the changed table is built again: {later}");
+    }
+    let mut ir = blog(vec![], json!({}));
+    ir["dialect"] = json!("sqlite");
+    ir["models"][0]["table"] = json!("members");
+    ir["models"][0]["renamed_from"] = json!("users");
+    ir["models"][0]["fields"][1]["column"] = json!("mail");
+    ir["models"][0]["fields"][1]["renamed_from"] = json!("email");
+    ir["models"][0]["fields"][1]["nullable"] = json!(true);
+    let changed = super::plan(&schema(ir), &p2.snapshot).unwrap();
+    for later in [&changed.up[0].sql, &changed.down[0].sql] {
+        assert!(later.contains("INSERT INTO \"__orm_new_members\" (\"id\", \"mail\") SELECT \"members\".\"id\", \"members\".\"mail\" FROM \"members\""), "{later}");
         assert!(later.contains("WHERE name = 'members'), 0)) WHERE name = 'members'"), "{later}");
     }
     let undo = &p2.down[0].sql;
-    assert!(undo.contains("INSERT INTO \"__orm_new_users\" (\"id\", \"email\") SELECT \"id\", \"mail\" FROM \"members\""), "{undo}");
+    assert!(undo.contains("INSERT INTO \"__orm_new_users\" (\"id\", \"email\") SELECT \"members\".\"id\", \"members\".\"mail\" FROM \"members\""), "{undo}");
 }
 
 /// `kept_rename_hints`, then a new column and a new table hinted from names that still exist.
@@ -227,7 +238,7 @@ fn a_hint_whose_name_still_exists_copies_nothing() {
         if dialect == "postgres" {
             assert!(!up.contains("RENAME"), "{up}");
         } else {
-            assert!(up.contains("INSERT INTO \"__orm_new_posts\" (\"id\", \"author_id\", \"title\", \"title2\") SELECT \"id\", \"author_id\", \"title\", NULL FROM \"posts\""), "{up}");
+            assert!(up.contains("INSERT INTO \"__orm_new_posts\" (\"id\", \"author_id\", \"title\", \"title2\") SELECT \"posts\".\"id\", \"posts\".\"author_id\", \"posts\".\"title\", NULL FROM \"posts\""), "{up}");
             assert!(!up.contains("INSERT INTO \"__orm_new_archive\""), "{up}");
         }
     }
@@ -260,6 +271,18 @@ fn sqlite_rebuild_creates_triggers_after_every_table_has_its_name() {
     let rebuild = &super::plan(&s, &DbSchema::default()).unwrap().up[0].sql;
     let (renamed, trigger) = (rebuild.rfind("ALTER TABLE \"__orm_new_b\" RENAME TO \"b\"").unwrap(), rebuild.find("CREATE TRIGGER").unwrap());
     assert!(renamed < trigger, "{rebuild}");
+}
+
+#[test]
+fn a_sqlite_fill_does_not_run_the_triggers_of_a_table_that_stays() {
+    let source = |zip: &str, more: &str| json_source("sqlite", &format!(
+        "type A {{\n  city String\n{zip}}}\n\nmodel S {{\n  id Int @id\n  a A @storage(json)\n  @@trigger(touch, when: after, operation: update, func: \"SELECT 1\")\n  @@map(\"s\")\n}}\n\nmodel T {{\n  id Int @id\n{more}  @@map(\"others\")\n}}\n"));
+    let first = super::plan(&source("", ""), &DbSchema::default()).unwrap();
+    let up = sql(&super::plan(&source("  zip String @default(\"-\")\n", "  n Int?\n"), &first.snapshot).unwrap().up).join("\n");
+    assert!(!up.contains("__orm_new_s\""), "{up}");
+    let at = |text: &str| up.find(text).unwrap_or_else(|| panic!("{text}: {up}"));
+    let (drop, fill, create) = (at("DROP TRIGGER IF EXISTS \"s_touch_trigger\""), at("UPDATE \"s\""), at("CREATE TRIGGER \"s_touch_trigger\""));
+    assert!(drop < fill && fill < create, "{up}");
 }
 
 #[test]
@@ -492,7 +515,7 @@ fn a_defaulted_leaf_added_under_a_nullable_group_fills_only_present_rows() {
         let all = sql(&p2.up).join("\n");
         assert!(!all.contains("DEFAULT"), "{dialect}: {all}");
         if dialect == "sqlite" {
-            assert!(all.contains("CASE WHEN \"a_city\" IS NOT NULL THEN '0' END"), "{all}");
+            assert!(all.contains("CASE WHEN \"s\".\"a_city\" IS NOT NULL THEN '0' END"), "{all}");
         } else {
             assert!(all.contains("UPDATE \"s\" SET \"a_zip\" = '0' WHERE \"a_city\" IS NOT NULL"), "{all}");
         }
@@ -600,7 +623,7 @@ fn a_stored_snapshot_keeps_the_fill_a_downgrade_needs() {
         let p1 = super::plan(&json_source(dialect, &types("  zip String @default(\"z\")\n")), &DbSchema::default()).unwrap();
         let p2 = super::plan(&json_source(dialect, &types("")), &stored(&p1.snapshot)).unwrap();
         let down = sql(&p2.down).join("\n");
-        let fill = if dialect == "sqlite" { "CASE WHEN \"a_city\" IS NOT NULL THEN 'z' END" } else { "UPDATE \"s\" SET \"a_zip\" = 'z' WHERE \"a_city\" IS NOT NULL" };
+        let fill = if dialect == "sqlite" { "CASE WHEN \"s\".\"a_city\" IS NOT NULL THEN 'z' END" } else { "UPDATE \"s\" SET \"a_zip\" = 'z' WHERE \"a_city\" IS NOT NULL" };
         assert!(down.contains(fill), "{dialect}: {down}");
     }
 }
@@ -628,7 +651,7 @@ fn a_columns_to_json_change_copies_the_columns_into_the_json_value() {
     }
     let (_, lite) = storage_change("sqlite", "?");
     let rebuild = sql(&lite.up).join(";\n").split(";\n").find(|s| s.starts_with("INSERT INTO \"__orm_new_s\"")).unwrap().to_owned();
-    for encoded in ["json_object('city', \"a_city\"", "CAST(\"a_n\" AS TEXT)", "replace(substr(\"a_at\", 1, 19), ' ', 'T')", "json(CASE WHEN \"a_g_lat\" IS NOT NULL THEN json_object('lat'"] {
+    for encoded in ["json_object('city', \"s\".\"a_city\"", "CAST(\"s\".\"a_n\" AS TEXT)", "replace(substr(\"s\".\"a_at\", 1, 19), ' ', 'T')", "json(CASE WHEN \"s\".\"a_g_lat\" IS NOT NULL THEN json_object('lat'"] {
         assert!(rebuild.contains(encoded), "{encoded}: {rebuild}");
     }
 }
@@ -655,7 +678,7 @@ fn a_json_to_columns_change_reads_each_leaf_back_with_its_cast() {
     }
     let (_, lite) = storage_change("sqlite", "?");
     let down = sql(&lite.down).join("\n");
-    for read in ["CAST(json_extract(\"a\", '$.\"n\"') AS INTEGER)", "replace(rtrim(json_extract(\"a\", '$.\"at\"'), 'Z'), 'T', ' ')", "CAST(json_extract(\"a\", '$.\"g\".\"lat\"') AS REAL)"] {
+    for read in ["CAST(json_extract(\"s\".\"a\", '$.\"n\"') AS INTEGER)", "replace(rtrim(json_extract(\"s\".\"a\", '$.\"at\"'), 'Z'), 'T', ' ')", "CAST(json_extract(\"s\".\"a\", '$.\"g\".\"lat\"') AS REAL)"] {
         assert!(down.contains(read), "{read}: {down}");
     }
 }
@@ -736,7 +759,7 @@ fn a_snapshot_without_the_leaf_links_copies_down_by_the_default_joined_names() {
         let (cols, json) = storage_change(dialect, "?");
         let again = super::plan(&json_source(dialect, &storage_types("?", "@storage(json)")), &linkless(&cols.snapshot)).unwrap();
         assert_eq!(sql(&again.down), sql(&json.down), "{dialect}");
-        let read = if dialect == "sqlite" { "json_extract(\"a\", '$.\"n\"')" } else { "(\"a\" #>> ARRAY['n'])::bigint" };
+        let read = if dialect == "sqlite" { "json_extract(\"s\".\"a\", '$.\"n\"')" } else { "(\"a\" #>> ARRAY['n'])::bigint" };
         assert!(sql(&again.down).join("\n").contains(read), "{dialect}");
     }
 }
@@ -750,7 +773,8 @@ fn a_new_required_leaf_before_the_old_ones_keeps_a_null_group_null() {
         let cols = super::plan(&json_source(dialect, &types(before, "")), &DbSchema::default()).unwrap();
         let json = super::plan(&json_source(dialect, &types(after, "@storage(json)")), &stored(&cols.snapshot)).unwrap();
         let copy = sql(&json.up).join(";\n");
-        assert!(copy.contains("CASE WHEN \"a_city\" IS NOT NULL THEN json"), "{dialect}: {copy}");
+        let present = if dialect == "sqlite" { "CASE WHEN \"s\".\"a_city\" IS NOT NULL THEN json" } else { "CASE WHEN \"a_city\" IS NOT NULL THEN json" };
+        assert!(copy.contains(present), "{dialect}: {copy}");
     }
 }
 
@@ -798,7 +822,7 @@ fn a_new_subfield_with_a_default_is_filled_when_json_becomes_columns() {
     let b = "  code String @default(\"z\")\n  city String\n";
     let fills = [
         ("postgresql", "\"a_code\" = CASE WHEN jsonb_typeof(\"a\") = 'object' THEN ('z')::varchar END"),
-        ("sqlite", "CASE WHEN json_type(\"a\", '$') = 'object' THEN 'z' END"),
+        ("sqlite", "CASE WHEN json_type(\"s\".\"a\", '$') = 'object' THEN 'z' END"),
     ];
     for (dialect, fill) in fills {
         let json = super::plan(&json_source(dialect, &storage_types_with(a, "?", "@storage(json)")), &DbSchema::default()).unwrap();
@@ -824,14 +848,14 @@ fn the_sqlite_copy_of_a_datetime_and_a_json_leaf_matches_the_writers() {
     }
     assert!(!up.contains("000000Z") && !up.contains("'.000000'"), "{up}");
     // a JSON scalar is kept as JSON text
-    assert!(up.contains("json_type(\"a\", '$.\"extra\"')") && up.contains("\"a\" -> '$.\"extra\"'"), "{up}");
-    assert!(!up.contains("json_quote(json_extract(\"a\", '$.\"extra\"'))"), "{up}");
+    assert!(up.contains("json_type(\"s\".\"a\", '$.\"extra\"')") && up.contains("\"s\".\"a\" -> '$.\"extra\"'"), "{up}");
+    assert!(!up.contains("json_quote(json_extract(\"s\".\"a\", '$.\"extra\"'))"), "{up}");
 }
 
 #[test]
 fn the_copy_encodes_a_leaf_with_its_new_type() {
     let types = |ty: &str, storage: &str| storage_types_with(&format!("  city String\n  n {ty}\n"), "?", storage);
-    let encoded = [("postgresql", "\"a_n\"::text"), ("sqlite", "CAST(\"a_n\" AS TEXT)")];
+    let encoded = [("postgresql", "\"a_n\"::text"), ("sqlite", "CAST(\"s\".\"a_n\" AS TEXT)")];
     for (dialect, text) in encoded {
         let cols = super::plan(&json_source(dialect, &types("Int", "")), &DbSchema::default()).unwrap();
         let json = super::plan(&json_source(dialect, &types("BigInt", "@storage(json)")), &stored(&cols.snapshot)).unwrap();
@@ -1315,7 +1339,7 @@ fn sqlite_rebuilds_for_a_generated_column_and_copies_only_plain_columns() {
     let all = p2.up.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n");
     assert!(all.contains("CREATE TABLE \"__orm_new_line\""), "{all}");
     assert!(all.contains("GENERATED ALWAYS AS (quantity + price) STORED"), "{all}");
-    assert!(all.contains("INSERT INTO \"__orm_new_line\" (\"id\", \"quantity\", \"price\", \"note\") SELECT \"id\", \"quantity\", \"price\", NULL FROM \"line\""), "{all}");
+    assert!(all.contains("INSERT INTO \"__orm_new_line\" (\"id\", \"quantity\", \"price\", \"note\") SELECT \"line\".\"id\", \"line\".\"quantity\", \"line\".\"price\", NULL FROM \"line\""), "{all}");
     assert!(!all.contains("(\"id\", \"quantity\", \"price\", \"total\""), "{all}");
     settled(&v2, &p2);
     // a plain column that becomes generated is rebuilt too, and is not copied
