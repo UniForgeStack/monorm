@@ -24,7 +24,7 @@ fn fields<'a>(schema: &'a Schema, name: &str) -> &'a [Field] {
 
 fn selected(source: &str, name: &str) -> Option<String> {
     match &parse(source).unwrap().find(name).unwrap().kind {
-        TypeKind::Union { discriminator, .. } => discriminator.clone(),
+        TypeKind::Union { discriminator, .. } => discriminator.as_ref().map(|d| d.field.clone()),
         other => panic!("{other:?}"),
     }
 }
@@ -40,7 +40,7 @@ fn a_file_gives_the_resolved_model() {
     assert_eq!(schema.find("Role").unwrap().kind, TypeKind::Enum(vec!["admin".into(), "guest".into()]));
     let TypeKind::Union { members, discriminator } = &schema.find("Pet").unwrap().kind else { panic!() };
     assert_eq!(members.iter().map(|id| schema.get(*id).name.as_str()).collect::<Vec<_>>(), ["Cat", "Dog"]);
-    assert_eq!(discriminator.as_deref(), Some("kind"));
+    assert_eq!(discriminator, &Some(Discriminator { field: "kind".into(), literals: vec!["cat".into(), "dog".into()] }));
     let owner: Vec<_> = fields(&schema, "Owner").iter().map(|f| {
         let ty = match &f.ty {
             FieldType::Type(id) => schema.get(*id).name.clone(),
@@ -88,7 +88,7 @@ fn a_type_that_needs_itself_without_end_is_an_error() {
 
 #[test]
 fn the_scalars_have_their_names() {
-    let names = ["BigInt", "Int", "Float", "Boolean", "String", "DateTime", "Duration", "Json", "Decimal", "Bytes"];
+    let names = ["BigInt", "Int", "Float", "Boolean", "String", "DateTime", "Date", "Time", "Duration", "Uuid", "Json", "Decimal", "Bytes"];
     let source: String = names.iter().map(|n| format!(" f{n} {n}\n")).collect();
     let schema = parse(&format!("type A {{\n{source}}}")).unwrap();
     let read: Vec<_> = fields(&schema, "A").iter().map(|f| match f.ty {
@@ -187,7 +187,7 @@ fn an_attribute_a_spread_and_type_arguments_are_not_supported_yet() {
     check(&[
         ("type A {\n x Int @id\n}", "2:8: A.x: `@id` is not supported yet"),
         ("type A {\n x String @db.Text\n}", "2:11: A.x: `@db.Text` is not supported yet"),
-        ("type A {\n x \"a\" @default(\"a\")\n}", "2:8: A.x: `@default` is not supported yet"),
+        ("type A {\n x \"a\" @check(\"a\")\n}", "2:8: A.x: `@check` is not supported yet"),
         ("type A {\n x Int\n @@map(\"a\")\n}", "3:2: type A: `@@map` is not supported yet"),
         ("enum E {\n a @map(\"b\")\n}", "2:4: E.a: `@map` is not supported yet"),
         ("enum E {\n a\n @@map(\"b\")\n}", "3:2: enum E: `@@map` is not supported yet"),

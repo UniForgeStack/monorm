@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use schema_syntax::{err, quoted, Attr, EnumDecl, Item, Member, ModelDecl, Pos, Result, UnionDecl, UnionMember, Value};
 
-use crate::{Field, FieldType, Scalar, Schema, TypeDecl, TypeId, TypeKind, TOOL};
+use crate::{rules, Discriminator, Field, FieldType, Rules, Scalar, Schema, TypeDecl, TypeId, TypeKind, TOOL};
 
 /// A scalar of the schema language that names a database type.
 const DATABASE_SCALAR: &str = "Unsupported";
@@ -13,13 +13,24 @@ pub fn parse(source: &str) -> Result<Schema> {
     let names = Names::of(&items)?;
     let types = items.iter().map(|item| names.resolve(item)).collect::<Result<_>>()?;
     let mut schema = Schema { types };
-    // A discriminator reads the resolved fields of the members.
+    // A default reads the values of an enum, and a discriminator reads the fields of the members.
     for (i, item) in items.iter().enumerate() {
-        if let Item::Union(u) = item {
-            let selected = discriminator(&schema, u, &schema.types[i].kind)?;
-            if let TypeKind::Union { discriminator, .. } = &mut schema.types[i].kind {
-                *discriminator = selected;
+        match item {
+            Item::Type(t) => {
+                let TypeKind::Object(fields) = &schema.types[i].kind else { unreachable!("`Names::resolve` gives an object for `Item::Type`") };
+                let read = fields.iter().zip(&t.members).map(|(f, m)| rules::read(&schema, &format!("{}.{}", t.name, f.name), f, &m.attrs)).collect::<Result<Vec<_>>>()?;
+                let TypeKind::Object(fields) = &mut schema.types[i].kind else { unreachable!() };
+                for (field, (rules, default)) in fields.iter_mut().zip(read) {
+                    (field.rules, field.default) = (rules, default);
+                }
             }
+            Item::Union(u) => {
+                let selected = discriminator(&schema, u, &schema.types[i].kind)?;
+                if let TypeKind::Union { discriminator, .. } = &mut schema.types[i].kind {
+                    *discriminator = selected;
+                }
+            }
+            _ => {}
         }
     }
     check_ends(&schema)?;
@@ -76,14 +87,14 @@ impl<'a> Names<'a> {
         if let Some((pos, name)) = t.spreads.first() {
             return err(*pos, format!("type {}: the spread `...{name}` is not supported yet", t.name));
         }
-        refuse_attributes(&format!("type {}", t.name), "@@", &t.blocks)?;
+        refuse_blocks(&format!("type {}", t.name), &t.blocks)?;
         let mut first = HashMap::new();
         let mut fields = vec![];
         for m in &t.members {
             let owner = format!("{}.{}", t.name, m.name);
             declare(&mut first, &m.name, m.pos, &owner)?;
-            fields.push(Field { pos: m.pos, name: m.name.clone(), ty: self.field_type(&owner, m)?, list: m.ty.list, optional: m.ty.optional });
-            refuse_attributes(&owner, "@", &m.attrs)?;
+            let ty = self.field_type(&owner, m)?;
+            fields.push(Field { pos: m.pos, name: m.name.clone(), ty, list: m.ty.list, optional: m.ty.optional, rules: Rules::default(), default: None });
         }
         Ok(TypeKind::Object(fields))
     }
@@ -161,10 +172,17 @@ fn refuse_item<T>(pos: Pos, keyword: &str) -> Result<T> {
     err(pos, format!("`{keyword}` has no use in a {TOOL} file; it holds only `type` and `enum`"))
 }
 
-fn refuse_attributes(owner: &str, mark: &str, attrs: &[Attr]) -> Result<()> {
-    match attrs.first() {
-        Some(a) if mark == "@" && a.name == "discriminator" => err(a.pos, format!("{owner}: `@discriminator` is only for a union of object types")),
-        Some(a) => err(a.pos, format!("{owner}: `{mark}{}` is not supported yet", a.name)),
+/// The error for an attribute that has no use at its place.
+pub(crate) fn refuse_attribute<T>(owner: &str, a: &Attr) -> Result<T> {
+    if a.name == "discriminator" {
+        return err(a.pos, format!("{owner}: `@discriminator` is only for a union of object types"));
+    }
+    err(a.pos, format!("{owner}: `@{}` is not supported yet", a.name))
+}
+
+fn refuse_blocks(owner: &str, blocks: &[Attr]) -> Result<()> {
+    match blocks.first() {
+        Some(b) => err(b.pos, format!("{owner}: `@@{}` is not supported yet", b.name)),
         None => Ok(()),
     }
 }
@@ -177,7 +195,7 @@ fn declare<'a>(first: &mut HashMap<&'a str, Pos>, name: &'a str, pos: Pos, owner
 }
 
 fn enum_values(e: &EnumDecl) -> Result<TypeKind> {
-    refuse_attributes(&format!("enum {}", e.name), "@@", &e.blocks)?;
+    refuse_blocks(&format!("enum {}", e.name), &e.blocks)?;
     if e.values.is_empty() {
         return err(e.pos, format!("enum {} has no values", e.name));
     }
@@ -185,30 +203,32 @@ fn enum_values(e: &EnumDecl) -> Result<TypeKind> {
     for (pos, name, attrs) in &e.values {
         let owner = format!("{}.{name}", e.name);
         declare(&mut first, name, *pos, &owner)?;
-        refuse_attributes(&owner, "@", attrs)?;
+        if let Some(a) = attrs.first() {
+            return refuse_attribute(&owner, a);
+        }
     }
     Ok(TypeKind::Enum(e.values.iter().map(|(_, name, _)| name.clone()).collect()))
 }
 
 /// The discriminator of a union: the written one, or the one field that qualifies.
-fn discriminator(schema: &Schema, u: &UnionDecl, kind: &TypeKind) -> Result<Option<String>> {
+fn discriminator(schema: &Schema, u: &UnionDecl, kind: &TypeKind) -> Result<Option<Discriminator>> {
     let owner = format!("type {}", u.name);
     let mut written = None;
     for a in &u.attrs {
         if a.name != "discriminator" {
-            return err(a.pos, format!("{owner}: `@{}` is not supported yet", a.name));
+            return refuse_attribute(&owner, a);
         }
         if written.is_some() {
             return err(a.pos, format!("{owner}: `@discriminator` is written twice"));
         }
         written = match (a.args.positional.as_slice(), a.args.named.as_slice()) {
-            ([(pos, Value::Path(path, None))], []) if path.len() == 1 => Some((a.pos, *pos, path[0].as_str())),
+            ([(pos, Value::Path(path, None))], []) if path.len() == 1 => Some((a, *pos, path[0].as_str())),
             _ => return err(a.pos, format!("{owner}: `@discriminator` takes one field name: `@discriminator(kind)`")),
         };
     }
     let TypeKind::Union { members, .. } = kind else {
         return match written {
-            Some((pos, ..)) => err(pos, format!("{owner}: `@discriminator` is only for a union of object types")),
+            Some((a, ..)) => refuse_attribute(&owner, a),
             None => Ok(None),
         };
     };
@@ -218,8 +238,10 @@ fn discriminator(schema: &Schema, u: &UnionDecl, kind: &TypeKind) -> Result<Opti
         (member.name.as_str(), fields.as_slice())
     }).collect();
     if let Some((_, pos, name)) = written {
-        let found = problems(&members, name);
-        return if found.is_empty() { Ok(Some(name.into())) } else { err(pos, format!("{owner}: `{name}` is not a discriminator: {}", found.join(", "))) };
+        return match select_by(&members, name) {
+            Ok(selected) => Ok(Some(selected)),
+            Err(reasons) => err(pos, format!("{owner}: `{name}` is not a discriminator: {}", reasons.join(", "))),
+        };
     }
     if members.len() == 1 {
         return Ok(None);
@@ -230,46 +252,50 @@ fn discriminator(schema: &Schema, u: &UnionDecl, kind: &TypeKind) -> Result<Opti
             candidates.push(&field.name);
         }
     }
-    let (good, bad): (Vec<_>, Vec<_>) = candidates.iter().map(|name| (*name, problems(&members, name))).partition(|(_, found)| found.is_empty());
-    match good.as_slice() {
-        [(name, _)] => Ok(Some((*name).into())),
-        [] => {
-            let missing = if bad.is_empty() {
-                members.iter().map(|(member, _)| format!("{member} has no field with a string literal")).collect::<Vec<_>>().join(", ")
-            } else {
-                bad.iter().map(|(name, found)| format!("`{name}`: {}", found.join(", "))).collect::<Vec<_>>().join("; ")
-            };
-            err(u.pos, format!("{owner}: a union needs a discriminator, a required field with a different string literal in each member; {missing}"))
-        }
-        [(first, _), ..] => {
-            let names: Vec<_> = good.iter().map(|(name, _)| format!("`{name}`")).collect();
-            err(u.pos, format!("{owner}: more than one field can be the discriminator: {}; select one at the end of the line, for example `@discriminator({first})`", names.join(", ")))
+    let (mut good, mut bad) = (vec![], vec![]);
+    for name in candidates {
+        match select_by(&members, name) {
+            Ok(selected) => good.push(selected),
+            Err(reasons) => bad.push(format!("`{name}`: {}", reasons.join(", "))),
         }
     }
+    if good.len() > 1 {
+        let names: Vec<_> = good.iter().map(|d| format!("`{}`", d.field)).collect();
+        return err(u.pos, format!("{owner}: more than one field can be the discriminator: {}; select one at the end of the line, for example `@discriminator({})`", names.join(", "), good[0].field));
+    }
+    if let Some(selected) = good.pop() {
+        return Ok(Some(selected));
+    }
+    let missing = if bad.is_empty() {
+        members.iter().map(|(member, _)| format!("{member} has no field with a string literal")).collect::<Vec<_>>().join(", ")
+    } else {
+        bad.join("; ")
+    };
+    err(u.pos, format!("{owner}: a union needs a discriminator, a required field with a different string literal in each member; {missing}"))
 }
 
-/// What prevents `name` from the selection of a member; empty when it qualifies.
-fn problems(members: &[(&str, &[Field])], name: &str) -> Vec<String> {
+/// The field `name` as the discriminator of the members, or the reasons why it cannot be that.
+fn select_by(members: &[(&str, &[Field])], name: &str) -> std::result::Result<Discriminator, Vec<String>> {
     let mut seen: Vec<(&str, &str)> = vec![];
-    let mut out = vec![];
+    let mut reasons = vec![];
     for (member, fields) in members {
         let Some(field) = fields.iter().find(|f| f.name == name) else {
-            out.push(format!("{member} has no field `{name}`"));
+            reasons.push(format!("{member} has no field `{name}`"));
             continue;
         };
         let FieldType::Literal(text) = &field.ty else {
-            out.push(format!("{member}.{name} is not a string literal"));
+            reasons.push(format!("{member}.{name} is not a string literal"));
             continue;
         };
         if field.optional {
-            out.push(format!("{member}.{name} is optional"));
+            reasons.push(format!("{member}.{name} is optional"));
         }
         if let Some((other, _)) = seen.iter().find(|(_, t)| t == text) {
-            out.push(format!("{member}.{name} has the same literal as {other}.{name}"));
+            reasons.push(format!("{member}.{name} has the same literal as {other}.{name}"));
         }
         seen.push((member, text));
     }
-    out
+    if reasons.is_empty() { Ok(Discriminator { field: name.into(), literals: seen.iter().map(|(_, t)| (*t).into()).collect() }) } else { Err(reasons) }
 }
 
 /// Refuse a type whose value needs a value of the same type without end.

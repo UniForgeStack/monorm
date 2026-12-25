@@ -1,0 +1,316 @@
+//! The rules and the default of a field: from the attributes to the compiled form, and the check of a value.
+
+use std::cmp::Ordering;
+
+use chrono::{DateTime, Utc};
+use regex::Regex;
+use schema_syntax::{err, quoted, Args, Attr, Pos, Result, Value as Literal};
+
+use crate::resolve::refuse_attribute;
+use crate::{scalar, Code, Field, FieldType, Issue, Scalar, Schema, TypeKind, Value};
+
+/// The rules of one field.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rules {
+    /// Items of a list, characters of a `String` or bytes of a `Bytes`.
+    pub length: Option<Bounds<u32>>,
+    /// Values of the scalar of the field.
+    pub range: Option<Bounds<Value>>,
+    pub pattern: Option<Pattern>,
+}
+
+/// One or both ends of a rule; both are included.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bounds<T> {
+    pub min: Option<T>,
+    pub max: Option<T>,
+}
+
+/// A compiled regular expression. Two patterns are equal when their texts are equal.
+#[derive(Clone, Debug)]
+pub struct Pattern(Regex);
+
+impl Pattern {
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl PartialEq for Pattern {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+/// What fills an absent key.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldDefault {
+    Value(Value),
+    /// The time of the check, for a `DateTime`.
+    Now,
+    /// The UTC date of the check, for a `Date`.
+    Today,
+}
+
+impl FieldDefault {
+    pub(crate) fn value(&self, now: DateTime<Utc>) -> Value {
+        match self {
+            FieldDefault::Value(value) => value.clone(),
+            FieldDefault::Now => Value::DateTime(now),
+            FieldDefault::Today => Value::Date(now.date_naive()),
+        }
+    }
+}
+
+impl Rules {
+    /// The issues of a field that is not a list.
+    pub(crate) fn of_value(&self, value: &Value) -> Vec<Issue> {
+        let length = self.length.as_ref().and_then(|bounds| match value {
+            Value::String(text) => length_issue(bounds, text.chars().count(), "character"),
+            Value::Bytes(bytes) => length_issue(bounds, bytes.len(), "byte"),
+            _ => None,
+        });
+        length.into_iter().chain(self.of_item(value)).collect()
+    }
+
+    /// The issue of a list with `count` items.
+    pub(crate) fn of_count(&self, count: usize) -> Option<Issue> {
+        length_issue(self.length.as_ref()?, count, "item")
+    }
+
+    /// The issues of one item of a list.
+    pub(crate) fn of_item(&self, value: &Value) -> Vec<Issue> {
+        let mut issues = vec![];
+        if let Some(bounds) = &self.range {
+            let outside = |end: &Option<Value>, wrong| end.as_ref().is_some_and(|end| compare(value, end) == Some(wrong));
+            if outside(&bounds.min, Ordering::Less) || outside(&bounds.max, Ordering::Greater) {
+                let message = match (&bounds.min, &bounds.max) {
+                    (Some(min), Some(max)) => format!("must be from {} to {}", shown(min), shown(max)),
+                    (Some(min), None) => format!("must be {} or more", shown(min)),
+                    (_, max) => format!("must be {} or less", max.as_ref().map(shown).unwrap_or_default()),
+                };
+                issues.push(Issue::new(Code::Range, ends(bounds, Value::clone), message));
+            }
+        }
+        if let (Some(pattern), Value::String(text)) = (&self.pattern, value) {
+            if !pattern.0.is_match(text) {
+                issues.push(Issue::new(Code::Pattern, vec![("pattern", Value::String(pattern.as_str().into()))], format!("must match the pattern `{}`", pattern.as_str())));
+            }
+        }
+        issues
+    }
+}
+
+fn length_issue(bounds: &Bounds<u32>, count: usize, unit: &str) -> Option<Issue> {
+    let least = bounds.min.unwrap_or(0);
+    if count >= least as usize && bounds.max.is_none_or(|max| count <= max as usize) {
+        return None;
+    }
+    let units = |n: u32| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+    let limit = match (bounds.min, bounds.max) {
+        (Some(min), Some(max)) => format!("from {min} to {}", units(max)),
+        (_, None) => format!("{} or more", units(least)),
+        (None, Some(max)) => format!("{} or fewer", units(max)),
+    };
+    let mut parameters = ends(bounds, |end| Value::BigInt((*end).into()));
+    parameters.push(("actual", Value::BigInt(count as i64)));
+    Some(Issue::new(Code::Length, parameters, format!("must have {limit}, and has {count}")))
+}
+
+fn ends<T>(bounds: &Bounds<T>, value: impl Fn(&T) -> Value) -> Vec<(&'static str, Value)> {
+    [("min", &bounds.min), ("max", &bounds.max)].into_iter().filter_map(|(name, end)| Some((name, value(end.as_ref()?)))).collect()
+}
+
+/// The order of two numbers of one scalar.
+fn compare(a: &Value, b: &Value) -> Option<Ordering> {
+    match (a, b) {
+        (Value::Int(a), Value::Int(b)) => a.partial_cmp(b),
+        (Value::BigInt(a), Value::BigInt(b)) => a.partial_cmp(b),
+        (Value::Float(a), Value::Float(b)) => a.partial_cmp(b),
+        (Value::Decimal(a), Value::Decimal(b)) => a.partial_cmp(b),
+        _ => None,
+    }
+}
+
+fn shown(number: &Value) -> String {
+    match number {
+        Value::Int(n) => n.to_string(),
+        Value::BigInt(n) => n.to_string(),
+        Value::Float(n) => n.to_string(),
+        Value::Decimal(n) => n.to_plain_string(),
+        _ => String::new(),
+    }
+}
+
+/// Read the attributes of a field.
+pub(crate) fn read(schema: &Schema, owner: &str, field: &Field, attrs: &[Attr]) -> Result<(Rules, Option<FieldDefault>)> {
+    let mut rules = Rules::default();
+    let mut written = None;
+    for (i, a) in attrs.iter().enumerate() {
+        let repeated = attrs[..i].iter().any(|b| b.name == a.name);
+        match a.name.as_str() {
+            _ if repeated => return err(a.pos, format!("{owner}: `@{}` is written twice", a.name)),
+            "length" => rules.length = Some(length(owner, field, a)?),
+            "range" => rules.range = Some(range(owner, field, a)?),
+            "pattern" => rules.pattern = Some(pattern(owner, field, a)?),
+            "default" => written = Some(default(schema, owner, field, a)?),
+            _ => return refuse_attribute(owner, a),
+        }
+    }
+    let Some((pos, default)) = written else { return Ok((rules, None)) };
+    let issues = match &default {
+        FieldDefault::Value(Value::List(items)) => rules.of_count(items.len()).into_iter().collect(),
+        FieldDefault::Value(value) => rules.of_value(value),
+        FieldDefault::Now | FieldDefault::Today => vec![],
+    };
+    match issues.first() {
+        Some(issue) => err(pos, format!("{owner}: the default does not pass `@{}`: it {}", issue.code, issue.message)),
+        None => Ok((rules, Some(default))),
+    }
+}
+
+fn length(owner: &str, field: &Field, a: &Attr) -> Result<Bounds<u32>> {
+    if !field.list && !matches!(field.ty, FieldType::Scalar(Scalar::String | Scalar::Bytes)) {
+        return err(a.pos, format!("{owner}: `@length` is only for a `String`, a `Bytes` or a list"));
+    }
+    let read = |literal: &Literal| match literal {
+        Literal::Num(text) => text.parse().ok(),
+        _ => None,
+    };
+    bounds(owner, a, "a whole number from 0 to 4294967295", read, u32::partial_cmp)
+}
+
+fn range(owner: &str, field: &Field, a: &Attr) -> Result<Bounds<Value>> {
+    match field.ty {
+        FieldType::Scalar(scalar @ (Scalar::Int | Scalar::BigInt | Scalar::Float | Scalar::Decimal)) => bounds(owner, a, scalar.form(), |literal| scalar_literal(scalar, literal), compare),
+        _ => err(a.pos, format!("{owner}: `@range` is only for an `Int`, a `BigInt`, a `Float`, a `Decimal` or a list of them")),
+    }
+}
+
+fn bounds<T>(owner: &str, a: &Attr, form: &str, read: impl Fn(&Literal) -> Option<T>, order: impl Fn(&T, &T) -> Option<Ordering>) -> Result<Bounds<T>> {
+    let end = |pos: Pos, literal: &Literal| match read(literal) {
+        Some(end) => Ok(Some(end)),
+        None => err(pos, format!("{owner}: an end of `@{}` must be {form}", a.name)),
+    };
+    let mut out = Bounds { min: None, max: None };
+    match a.args.positional.as_slice() {
+        [] if !a.args.named.is_empty() => {}
+        [(min_pos, min), (max_pos, max)] => out = Bounds { min: end(*min_pos, min)?, max: end(*max_pos, max)? },
+        _ => return err(a.pos, format!("{owner}: `@{0}` takes two ends, or one by name: `@{0}(1, 40)`, `@{0}(max: 40)`", a.name)),
+    }
+    for ((name, pos, literal), value_pos) in a.args.named.iter().zip(&a.args.named_values) {
+        let side = match name.as_str() {
+            "min" => &mut out.min,
+            "max" => &mut out.max,
+            _ => return err(*pos, format!("{owner}: `@{}` has no argument `{name}`; it has `min` and `max`", a.name)),
+        };
+        if side.is_some() {
+            return err(*pos, format!("{owner}: `{name}` of `@{}` is written twice", a.name));
+        }
+        *side = end(*value_pos, literal)?;
+    }
+    match (&out.min, &out.max) {
+        (Some(min), Some(max)) if order(min, max) == Some(Ordering::Greater) => err(a.pos, format!("{owner}: the minimum of `@{}` is above the maximum", a.name)),
+        _ => Ok(out),
+    }
+}
+
+/// The one argument without a name.
+fn single(args: &Args) -> Option<&(Pos, Literal)> {
+    match (args.positional.as_slice(), args.named.as_slice()) {
+        ([one], []) => Some(one),
+        _ => None,
+    }
+}
+
+fn pattern(owner: &str, field: &Field, a: &Attr) -> Result<Pattern> {
+    if field.ty != FieldType::Scalar(Scalar::String) {
+        return err(a.pos, format!("{owner}: `@pattern` is only for a `String` or a list of them"));
+    }
+    let Some((pos, Literal::Str(text))) = single(&a.args) else {
+        return err(a.pos, format!("{owner}: `@pattern` takes one string: `@pattern(\"^[a-z]+$\")`"));
+    };
+    match Regex::new(text) {
+        Ok(regex) => Ok(Pattern(regex)),
+        Err(e) => {
+            // The text of a syntax error shows the pattern on more lines; the last one has the reason.
+            let text = e.to_string();
+            let reason = text.lines().last().unwrap_or_default().trim_start_matches("error: ");
+            err(*pos, format!("{owner}: bad pattern: {reason}"))
+        }
+    }
+}
+
+fn default(schema: &Schema, owner: &str, field: &Field, a: &Attr) -> Result<(Pos, FieldDefault)> {
+    let Some((pos, literal)) = single(&a.args) else {
+        return err(a.pos, format!("{owner}: `@default` takes one value"));
+    };
+    let (found, form) = if field.list {
+        (matches!(literal, Literal::List(items) if items.is_empty()).then(|| Value::List(vec![])), "`[]`".into())
+    } else {
+        match &field.ty {
+            FieldType::Scalar(Scalar::Json) => return err(a.pos, format!("{owner}: a `Json` field takes no default")),
+            FieldType::Scalar(scalar) => {
+                if let Some(default) = clock_default(*scalar, literal) {
+                    return Ok((*pos, default));
+                }
+                (scalar_literal(*scalar, literal), scalar.form().into())
+            }
+            FieldType::Literal(text) => (text_literal(std::slice::from_ref(text), literal), quoted(text)),
+            FieldType::Type(id) => {
+                let target = schema.get(*id);
+                match &target.kind {
+                    TypeKind::Enum(values) => (enum_literal(values, literal), format!("a value of the enum `{}`", target.name)),
+                    TypeKind::Literals(texts) => (text_literal(texts, literal), format!("a string of the type `{}`", target.name)),
+                    TypeKind::Object(_) | TypeKind::Union { .. } => return err(a.pos, format!("{owner}: a field with an object type takes no default")),
+                }
+            }
+        }
+    };
+    match found {
+        Some(value) => Ok((*pos, FieldDefault::Value(value))),
+        None => err(*pos, format!("{owner}: the default must be {form}")),
+    }
+}
+
+/// `now()`, for the scalars that take it.
+fn clock_default(scalar: Scalar, literal: &Literal) -> Option<FieldDefault> {
+    match literal {
+        Literal::Path(path, Some(args)) if path.len() == 1 && path[0] == "now" && args.positional.is_empty() && args.named.is_empty() => match scalar {
+            Scalar::DateTime => Some(FieldDefault::Now),
+            Scalar::Date => Some(FieldDefault::Today),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn scalar_literal(scalar: Scalar, literal: &Literal) -> Option<Value> {
+    match (scalar, literal) {
+        (Scalar::Int, Literal::Num(n)) => n.parse().ok().map(Value::Int),
+        (Scalar::BigInt, Literal::Num(n)) => n.parse().ok().map(Value::BigInt),
+        (Scalar::Float, Literal::Num(n)) => n.parse().ok().filter(|n: &f64| n.is_finite()).map(Value::Float),
+        (Scalar::Decimal, Literal::Num(n)) => scalar::decimal(n).map(Value::Decimal),
+        (Scalar::Boolean, Literal::Bool(b)) => Some(Value::Boolean(*b)),
+        (Scalar::String, Literal::Str(text)) => Some(Value::String(text.clone())),
+        (_, Literal::Str(text)) => scalar::from_text(scalar, text),
+        _ => None,
+    }
+}
+
+fn text_literal(accepted: &[String], literal: &Literal) -> Option<Value> {
+    match literal {
+        Literal::Str(text) if accepted.contains(text) => Some(Value::String(text.clone())),
+        _ => None,
+    }
+}
+
+fn enum_literal(values: &[String], literal: &Literal) -> Option<Value> {
+    let name = match literal {
+        Literal::Path(path, None) if path.len() == 1 => path[0].clone(),
+        // `true` and `false` can be the names of enum values.
+        Literal::Bool(b) => b.to_string(),
+        _ => return None,
+    };
+    values.contains(&name).then_some(Value::String(name))
+}

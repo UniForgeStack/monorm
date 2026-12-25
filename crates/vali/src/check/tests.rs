@@ -1,0 +1,371 @@
+use super::*;
+use crate::parse;
+
+const CAT: &str = "type Cat {\n kind \"cat\"\n name String @length(1, 40)\n lives Int @range(0, 9) @default(9)\n}\n";
+const PETS: &str = "type Cat {\n kind \"cat\"\n lives Int @range(0, 9)\n}\ntype Dog {\n kind \"dog\"\n name String @length(min: 1)\n}\ntype Pet = Cat | Dog\ntype Owner {\n pets Pet[] @length(1, 2)\n}\n";
+
+fn run(types: &str, name: &str, json: &str, options: Options) -> Result<Value, Vec<Issue>> {
+    let schema = parse(types).unwrap_or_else(|e| panic!("{types}: {}: {}", e.pos, e.msg));
+    let now = "2026-01-31T23:30:00Z".parse().unwrap();
+    schema.check_at(schema.id(name).unwrap(), serde_json::from_str(json).unwrap(), options, now)
+}
+
+fn show(value: &Value) -> String {
+    match value {
+        Value::Null => "null".into(),
+        Value::Int(n) => n.to_string(),
+        Value::BigInt(n) => n.to_string(),
+        Value::Float(n) => format!("{n:?}f"),
+        Value::Decimal(n) => format!("{}m", n.to_plain_string()),
+        Value::Boolean(b) => b.to_string(),
+        Value::String(text) => format!("{text:?}"),
+        Value::DateTime(at) => format!("DateTime {at:?}"),
+        Value::Date(date) => format!("Date {date}"),
+        Value::Time(time) => format!("Time {time}"),
+        Value::Uuid(text) => format!("Uuid {text}"),
+        Value::Duration(micros) => format!("Duration {micros}"),
+        Value::Bytes(bytes) => format!("Bytes {bytes:?}"),
+        Value::Json(json) => format!("Json {json}"),
+        Value::List(items) => format!("[{}]", items.iter().map(show).collect::<Vec<_>>().join(", ")),
+        Value::Object(keys) => format!("{{{}}}", keys.iter().map(|(k, v)| format!("{k}: {}", show(v))).collect::<Vec<_>>().join(", ")),
+    }
+}
+
+/// `path code {parameters} message` of each issue.
+fn show_issues(issues: &[Issue]) -> Vec<String> {
+    issues.iter().map(|issue| {
+        let path: Vec<_> = issue.path.iter().map(|part| match part {
+            PathPart::Key(key) => key.clone(),
+            PathPart::Index(i) => i.to_string(),
+        }).collect();
+        let parameters: Vec<_> = issue.parameters.iter().map(|(name, value)| format!("{name}: {}", show(value))).collect();
+        format!("{} {} {{{}}} {}", path.join("."), issue.code, parameters.join(", "), issue.message)
+    }).collect()
+}
+
+fn good(types: &str, name: &str, json: &str) -> String {
+    match run(types, name, json, Options::default()) {
+        Ok(value) => show(&value),
+        Err(issues) => panic!("{json}: {:?}", show_issues(&issues)),
+    }
+}
+
+fn bad(types: &str, name: &str, json: &str) -> Vec<String> {
+    show_issues(&run(types, name, json, Options::default()).expect_err(json))
+}
+
+/// The value or the codes of the field `x`.
+fn field(declaration: &str, json: &str) -> String {
+    match run(&format!("type A {{\n x {declaration}\n}}"), "A", &format!("{{\"x\": {json}}}"), Options::default()) {
+        Ok(Value::Object(keys)) => show(&keys[0].1),
+        Ok(other) => panic!("{other:?}"),
+        Err(issues) => issues.iter().map(|issue| issue.code.as_str()).collect::<Vec<_>>().join(" "),
+    }
+}
+
+fn build_error(declaration: &str) -> String {
+    match parse(&format!("enum Role {{\n admin\n guest\n}}\ntype B {{\n y Int\n}}\ntype A {{\n x {declaration}\n}}")) {
+        Ok(schema) => panic!("{declaration}: no error, {schema:?}"),
+        Err(e) => format!("{}: {}", e.pos, e.msg),
+    }
+}
+
+#[test]
+fn a_value_has_the_order_and_the_defaults_of_the_type() {
+    assert_eq!(good(CAT, "Cat", r#"{"name": "Tom", "extra": 1, "kind": "cat"}"#), r#"{kind: "cat", name: "Tom", lives: 9}"#);
+}
+
+#[test]
+fn each_wrong_part_is_an_issue_in_the_order_of_the_type() {
+    let issues = run(CAT, "Cat", r#"{"lives": 12, "name": "", "kind": "cat"}"#, Options::default()).unwrap_err();
+    assert_eq!(issues, [
+        Issue {
+            path: vec![PathPart::Key("name".into())],
+            code: Code::Length,
+            parameters: vec![("min", Value::BigInt(1)), ("max", Value::BigInt(40)), ("actual", Value::BigInt(0))],
+            message: "must have from 1 to 40 characters, and has 0".into(),
+        },
+        Issue {
+            path: vec![PathPart::Key("lives".into())],
+            code: Code::Range,
+            parameters: vec![("min", Value::Int(0)), ("max", Value::Int(9))],
+            message: "must be from 0 to 9".into(),
+        },
+    ]);
+    assert_eq!(bad(CAT, "Cat", r#"{"lives": "12", "name": 1, "kind": "dog"}"#), [
+        r#"kind not_accepted {accepted: ["cat"]} must be "cat""#,
+        r#"name type {expected: "String"} must be a string"#,
+        r#"lives type {expected: "Int"} must be a whole number in 32 bits"#,
+    ]);
+    assert_eq!(bad(CAT, "Cat", "[]"), [r#" type {expected: "Object"} must be an object"#]);
+    assert_eq!(bad(CAT, "Cat", "null"), [" null_not_allowed {} must not be null"]);
+}
+
+#[test]
+fn each_scalar_reads_its_json_form_only() {
+    type Case = (&'static str, &'static [(&'static str, &'static str)], &'static [&'static str]);
+    let cases: &[Case] = &[
+        ("Int", &[("2147483647", "2147483647"), ("-2147483648", "-2147483648")], &["2147483648", "-2147483649", "1.0", "1e2", "\"1\"", "true"]),
+        ("BigInt", &[("9223372036854775807", "9223372036854775807"), ("-9223372036854775808", "-9223372036854775808")], &["9223372036854775808", "1.0", "\"1\""]),
+        ("Float", &[("1", "1.0f"), ("1.5", "1.5f"), ("-1e3", "-1000.0f")], &["\"1.5\"", "\"NaN\"", "false"]),
+        (
+            "Decimal",
+            &[("\"1.50\"", "1.50m"), ("\"-0.10\"", "-0.10m"), ("\"12345678901234567890.123456789\"", "12345678901234567890.123456789m"), ("7", "7m"), ("18446744073709551615", "18446744073709551615m")],
+            &["1.5", "18446744073709551616", "\"1e2\"", "\"1.\"", "\".5\"", "\"+1\"", "\"NaN\"", "\"\"", "\"-\"", "true"],
+        ),
+        ("Boolean", &[("true", "true"), ("false", "false")], &["1", "0", "\"true\""]),
+        ("String", &[("\"\"", "\"\""), ("\"é\"", "\"é\"")], &["1", "true", "[]", "{}"]),
+        (
+            "DateTime",
+            &[("\"2026-01-31T09:30:00Z\"", "DateTime 2026-01-31T09:30:00Z"), ("\"2026-01-31T01:30:00.25+02:00\"", "DateTime 2026-01-30T23:30:00.250Z")],
+            &["\"2026-01-31T09:30:00\"", "\"2026-01-31\"", "\"2026-02-30T09:30:00Z\"", "\"2026-01-31T12:34:60Z\"", "\"2026-01-31T09:30:00−01:00\"", "\"0000-01-01T00:00:00+23:59\"", "\"9999-12-31T23:59:59-01:00\"", "1769851800"],
+        ),
+        ("Date", &[("\"2024-02-29\"", "Date 2024-02-29")], &["\"2026-02-29\"", "\"2024-1-5\"", "\"2024-01-05T00:00:00Z\"", "\"20240105\"", "\"+024-01-05\"", "\" 024-01-05\"", "20240105"]),
+        (
+            "Time",
+            &[("\"09:30:00\"", "Time 09:30:00"), ("\"23:59:59.000001\"", "Time 23:59:59.000001"), ("\"09:30:00.5\"", "Time 09:30:00.500")],
+            &["\"1:2:3\"", "\"09:30\"", "\"24:00:00\"", "\"23:59:60\"", "\"09:30:00.\"", "\"09:30:00.1234567\"", "\"09:30:00Z\"", "\"09:30:00+01:00\"", "\"09:30:00.5+01\""],
+        ),
+        (
+            "Uuid",
+            &[("\"550E8400-e29b-41d4-A716-446655440000\"", "Uuid 550e8400-e29b-41d4-a716-446655440000")],
+            &["\"550e8400e29b41d4a716446655440000\"", "\"{550e8400-e29b-41d4-a716-446655440000}\"", "\"550e8400-e29b-41d4-a716-44665544000g\"", "\"550e8400e-29b-41d4-a716-446655440000\""],
+        ),
+        ("Duration", &[("\"1 01:02:03.5\"", "Duration 90123500000"), ("\"PT1H30M\"", "Duration 5400000000")], &["\"1:2\"", "\"P1D\"", "90"]),
+        ("Bytes", &[("\"aGk=\"", "Bytes [104, 105]"), ("\"\"", "Bytes []")], &["\"aGk\"", "\"a-_=\"", "\"h i\"", "[104]"]),
+        ("Json", &[("{\"b\": [1, null]}", "Json {\"b\":[1,null]}"), ("1.5", "Json 1.5"), ("\"a\"", "Json \"a\"")], &[]),
+    ];
+    assert_eq!(cases.len(), 13);
+    for (scalar, accepted, refused) in cases {
+        for (json, value) in *accepted {
+            assert_eq!(field(scalar, json), *value, "{scalar} {json}");
+        }
+        for json in *refused {
+            assert_eq!(field(scalar, json), "type", "{scalar} {json}");
+        }
+        assert_eq!(field(scalar, "null"), "null_not_allowed", "{scalar}");
+        assert_eq!(field(&format!("{scalar}?"), "null"), "null", "{scalar}");
+    }
+}
+
+#[test]
+fn an_absent_key_and_a_null_are_different() {
+    let types = "type A {\n a Int\n b Int?\n c Int? @default(3)\n d Int[]?\n}";
+    assert_eq!(bad(types, "A", "{}"), ["a required {} is required", "b required {} is required", "d required {} is required"]);
+    assert_eq!(good(types, "A", r#"{"a": 1, "b": null, "c": null, "d": null}"#), "{a: 1, b: null, c: null, d: null}");
+    assert_eq!(bad(types, "A", r#"{"a": null, "b": 1, "d": [1, null]}"#), ["a null_not_allowed {} must not be null", "d.1 null_not_allowed {} must not be null"]);
+}
+
+#[test]
+fn an_enum_and_a_type_of_literals_accept_their_texts() {
+    let types = "enum Role {\n admin\n guest\n}\ntype Status = \"on\" | \"off\"\ntype A {\n role Role\n status Status\n}";
+    assert_eq!(good(types, "A", r#"{"role": "guest", "status": "on"}"#), r#"{role: "guest", status: "on"}"#);
+    assert_eq!(bad(types, "A", r#"{"role": "Admin", "status": 1}"#), [
+        r#"role not_accepted {accepted: ["admin", "guest"]} must be one of "admin", "guest""#,
+        r#"status not_accepted {accepted: ["on", "off"]} must be one of "on", "off""#,
+    ]);
+    assert_eq!(good(types, "Role", "\"admin\""), "\"admin\"");
+}
+
+#[test]
+fn a_union_checks_the_member_of_the_discriminator_only() {
+    let owner = |pets: &str| format!("{{\"pets\": {pets}}}");
+    assert_eq!(good(PETS, "Owner", &owner(r#"[{"kind": "dog", "name": "Rex"}, {"lives": 1, "kind": "cat"}]"#)), r#"{pets: [{kind: "dog", name: "Rex"}, {kind: "cat", lives: 1}]}"#);
+    let unknown = r#"kind discriminator {accepted: ["cat", "dog"]} must be one of "cat", "dog""#;
+    assert_eq!(bad(PETS, "Owner", &owner(r#"[{"kind": "dog", "lives": 99}, {"kind": "cow"}, {}, {"kind": 1}, 5]"#)), [
+        "pets.0.name required {} is required".into(),
+        format!("pets.1.{unknown}"),
+        format!("pets.2.{unknown}"),
+        format!("pets.3.{unknown}"),
+        r#"pets.4 type {expected: "Object"} must be an object"#.into(),
+    ]);
+    assert_eq!(good(&format!("{CAT}type One = Cat"), "One", r#"{"kind": "cat", "name": "Tom"}"#), r#"{kind: "cat", name: "Tom", lives: 9}"#);
+}
+
+#[test]
+fn a_rule_of_a_list_runs_when_only_a_part_below_an_item_is_wrong() {
+    let dog = r#"{"kind": "dog", "name": ""}"#;
+    let length = "0.name length {min: 1, actual: 0} must have 1 character or more, and has 0";
+    assert_eq!(bad(PETS, "Owner", &format!("{{\"pets\": [{dog}]}}")), [format!("pets.{length}")]);
+    let three = bad(PETS, "Owner", r#"{"pets": [{"kind": "dog"}, {"kind": "dog", "name": "a"}, {"kind": "dog", "name": "a"}]}"#);
+    assert_eq!(three, ["pets.0.name required {} is required", "pets length {min: 1, max: 2, actual: 3} must have from 1 to 2 items, and has 3"]);
+}
+
+#[test]
+fn a_recursive_type_reports_the_full_path() {
+    let types = "type Node {\n id Int @range(min: 1)\n next Node[]\n}";
+    assert_eq!(good(types, "Node", r#"{"id": 1, "next": [{"id": 2, "next": []}]}"#), "{id: 1, next: [{id: 2, next: []}]}");
+    assert_eq!(bad(types, "Node", r#"{"id": 1, "next": [{"id": 2, "next": [{"id": 0, "next": []}]}]}"#), ["next.0.next.0.id range {min: 1} must be 1 or more"]);
+}
+
+#[test]
+fn a_deep_value_is_one_issue() {
+    let schema = parse("type Node {\n next Node?\n}\ntype Any {\n x Json\n}").unwrap();
+    let nodes = |levels| (0..levels).fold(Json::Null, |inner, _| serde_json::json!({"next": inner}));
+    let lists = |levels| (0..levels).fold(Json::Null, |inner, _| Json::Array(vec![inner]));
+    let check = |name: &str, input: Json| schema.check(schema.id(name).unwrap(), input, Options::default());
+    assert!(check("Node", nodes(128)).is_ok());
+    assert!(check("Any", serde_json::json!({"x": lists(127)})).is_ok());
+    for (name, input) in [("Node", nodes(129)), ("Node", nodes(400)), ("Any", lists(100_000)), ("Any", serde_json::json!({"x": lists(128)})), ("Any", serde_json::json!({"x": 1, "extra": lists(128)}))] {
+        assert_eq!(show_issues(&check(name, input).unwrap_err()), [" depth {max: 128} must have 128 levels of objects and lists or fewer"], "{name}");
+    }
+}
+
+#[test]
+fn length_counts_characters_bytes_and_items() {
+    for (declaration, json, out) in [
+        ("String @length(2, 3)", "\"éé\"", "\"éé\""),
+        ("String @length(2, 3)", "\"👍🏽a\"", "\"👍🏽a\""),
+        ("String @length(2, 3)", "\"a\"", "length"),
+        ("String @length(2, 3)", "\"abcd\"", "length"),
+        ("String @length(max: 1)", "\"\"", "\"\""),
+        ("String @length(max: 1)", "\"ab\"", "length"),
+        ("String @length(min: 1)", "\"\"", "length"),
+        ("String @length(max: 3, min: 3)", "\"abc\"", "\"abc\""),
+        ("Bytes @length(max: 2)", "\"aGk=\"", "Bytes [104, 105]"),
+        ("Bytes @length(max: 1)", "\"aGk=\"", "length"),
+        ("String[] @length(max: 1)", "[\"long text\"]", "[\"long text\"]"),
+        ("String[] @length(max: 1)", "[\"\", \"\"]", "length"),
+        ("Json[] @length(max: 1)", "[1, 2]", "length"),
+        ("String? @length(min: 1)", "null", "null"),
+    ] {
+        assert_eq!(field(declaration, json), out, "{declaration} {json}");
+    }
+}
+
+#[test]
+fn range_includes_both_ends() {
+    for (declaration, json, out) in [
+        ("Int @range(-5, 9)", "-5", "-5"),
+        ("Int @range(-5, 9)", "9", "9"),
+        ("Int @range(-5, 9)", "-6", "range"),
+        ("Int @range(-5, 9)", "10", "range"),
+        ("Int @range(max: 9)", "-100", "-100"),
+        ("BigInt @range(min: 9007199254740993)", "9007199254740992", "range"),
+        ("BigInt @range(min: 9007199254740993)", "9007199254740993", "9007199254740993"),
+        ("Float @range(0.5, 1)", "0.5", "0.5f"),
+        ("Float @range(0.5, 1)", "1.01", "range"),
+        ("Decimal @range(0.10, 99.99)", "\"0.1\"", "0.1m"),
+        ("Decimal @range(0.10, 99.99)", "\"99.990000000000000000001\"", "range"),
+        ("Int[] @range(0, 9)", "[1, 10, 2, 11]", "range range"),
+        ("Int[] @range(0, 9)", "[1, \"a\", 11]", "type"),
+        ("Int? @range(0, 9)", "null", "null"),
+    ] {
+        assert_eq!(field(declaration, json), out, "{declaration} {json}");
+    }
+    let types = "type A {\n x Decimal[] @range(max: 1.50)\n}";
+    assert_eq!(bad(types, "A", r#"{"x": ["1.5", "1.51"]}"#), ["x.1 range {max: 1.50m} must be 1.50 or less"]);
+}
+
+#[test]
+fn pattern_is_found_anywhere() {
+    let types = "type A {\n x String @pattern(\"\\\\d+\")\n y String[] @pattern(\"^[a-z]+$\")\n}";
+    assert_eq!(good(types, "A", r#"{"x": "ab12cd", "y": ["a"]}"#), r#"{x: "ab12cd", y: ["a"]}"#);
+    assert_eq!(bad(types, "A", r#"{"x": "ab", "y": ["a", "A1"]}"#), [
+        r#"x pattern {pattern: "\\d+"} must match the pattern `\d+`"#,
+        r#"y.1 pattern {pattern: "^[a-z]+$"} must match the pattern `^[a-z]+$`"#,
+    ]);
+    assert_eq!(field("String @pattern(\"b\") @length(max: 1)", "\"aa\""), "length pattern");
+}
+
+#[test]
+fn a_default_fills_an_absent_key() {
+    let types = "enum Role {\n admin\n guest\n}\ntype Status = \"on\" | \"off\"\ntype A {\n a Int @default(-1)\n b BigInt @default(9223372036854775807)\n c Float @default(1.5)\n d Decimal @default(1.50)\n e Boolean @default(true)\n f String @default(\"hi\")\n g DateTime @default(now())\n h Date @default(now())\n i Time @default(\"09:30:00\")\n j Role @default(guest)\n k Status @default(\"off\")\n l String[] @default([])\n m \"x\" @default(\"x\")\n n Date @default(\"2024-02-29\")\n o Duration @default(\"PT1M\")\n p Bytes @default(\"aGk=\")\n q Decimal @default(\"0.10\")\n r Uuid @default(\"550E8400-E29B-41D4-A716-446655440000\")\n s Role[] @default([])\n}";
+    assert_eq!(good(types, "A", "{}"), r#"{a: -1, b: 9223372036854775807, c: 1.5f, d: 1.50m, e: true, f: "hi", g: DateTime 2026-01-31T23:30:00Z, h: Date 2026-01-31, i: Time 09:30:00, j: "guest", k: "off", l: [], m: "x", n: Date 2024-02-29, o: Duration 60000000, p: Bytes [104, 105], q: 0.10m, r: Uuid 550e8400-e29b-41d4-a716-446655440000, s: []}"#);
+    assert_eq!(field("Int @default(1)", "null"), "null_not_allowed");
+    assert_eq!(good("enum E {\n true\n false\n}\ntype A {\n x E @default(true)\n}", "A", "{}"), "{x: \"true\"}");
+}
+
+#[test]
+fn the_shape_option_skips_the_rules_only() {
+    let shape = Options { shape_only: true };
+    let types = "type A {\n a String @length(min: 3)\n b Int[] @length(max: 1) @range(max: 1)\n c String @pattern(\"x\") @default(\"x\")\n}";
+    assert_eq!(run(types, "A", r#"{"a": "", "b": [1, 2]}"#, shape).map(|v| show(&v)), Ok(r#"{a: "", b: [1, 2], c: "x"}"#.into()));
+    let issues = run(types, "A", r#"{"b": null, "c": 1}"#, shape).unwrap_err();
+    assert_eq!(issues.iter().map(|issue| issue.code).collect::<Vec<_>>(), [Code::Required, Code::NullNotAllowed, Code::Type]);
+    assert_eq!(run(PETS, "Pet", r#"{"kind": "cow"}"#, shape).unwrap_err()[0].code, Code::Discriminator);
+}
+
+#[test]
+fn no_issue_holds_the_input() {
+    let types = format!("{PETS}enum Role {{\n admin\n}}\ntype A {{\n a String @length(max: 2)\n b String @pattern(\"^x$\")\n c Role\n d Pet\n e \"lit\"\n{}}}",
+        ["Int", "BigInt", "Float", "Decimal", "Boolean", "DateTime", "Date", "Time", "Uuid", "Duration", "Bytes", "Int[]", "Owner"].iter().enumerate().map(|(i, s)| format!(" s{i} {s}\n")).collect::<String>());
+    let mut input: serde_json::Map<String, Json> = ["a", "b", "c", "e"].map(|key| (key.to_string(), "SECRET!".into())).into_iter().collect();
+    input.extend((0..13).map(|i| (format!("s{i}"), "SECRET!".into())));
+    input.insert("d".into(), serde_json::json!({"kind": "SECRET!", "SECRET!": 1}));
+    let issues = run(&types, "A", &Json::Object(input).to_string(), Options::default()).unwrap_err();
+    assert_eq!(issues.len(), 18);
+    assert!(!format!("{issues:?}").contains("SECRET"), "{issues:?}");
+    let number = run("type A {\n x Int @range(max: 5)\n}", "A", r#"{"x": 987654}"#, Options::default()).unwrap_err();
+    assert!(!format!("{number:?}").contains("987654"));
+}
+
+#[test]
+fn the_codes_are_stable() {
+    let codes = Code::ALL.map(Code::as_str);
+    assert_eq!(codes, ["required", "null_not_allowed", "type", "not_accepted", "discriminator", "length", "range", "pattern", "depth"]);
+    // A new code fails to compile here until it is in the list above.
+    for code in Code::ALL {
+        match code {
+            Code::Required | Code::NullNotAllowed | Code::Type | Code::NotAccepted | Code::Discriminator | Code::Length | Code::Range | Code::Pattern | Code::Depth => {}
+        }
+    }
+}
+
+#[test]
+fn a_schema_is_shared_between_threads() {
+    fn shared<T: Send + Sync>() {}
+    shared::<Schema>();
+}
+
+#[test]
+fn a_wrong_rule_is_a_build_error() {
+    for (declaration, message) in [
+        ("Int @length(1, 2)", "9:8: A.x: `@length` is only for a `String`, a `Bytes` or a list"),
+        ("String @range(1, 2)", "9:11: A.x: `@range` is only for an `Int`, a `BigInt`, a `Float`, a `Decimal` or a list of them"),
+        ("B @range(1, 2)", "9:6: A.x: `@range` is only for an `Int`, a `BigInt`, a `Float`, a `Decimal` or a list of them"),
+        ("Int @pattern(\"a\")", "9:8: A.x: `@pattern` is only for a `String` or a list of them"),
+        ("String @length(3, 2)", "9:11: A.x: the minimum of `@length` is above the maximum"),
+        ("Decimal @range(max: 1.1, min: 1.2)", "9:12: A.x: the minimum of `@range` is above the maximum"),
+        ("Int @range(1, 2) @range(1, 2)", "9:21: A.x: `@range` is written twice"),
+        ("Int @default(1) @default(1)", "9:20: A.x: `@default` is written twice"),
+        ("String @length(size: 2)", "9:19: A.x: `@length` has no argument `size`; it has `min` and `max`"),
+        ("String @length(1, 2, max: 3)", "9:25: A.x: `max` of `@length` is written twice"),
+        ("String @length(1)", "9:11: A.x: `@length` takes two ends, or one by name: `@length(1, 40)`, `@length(max: 40)`"),
+        ("String @length()", "9:11: A.x: `@length` takes two ends, or one by name: `@length(1, 40)`, `@length(max: 40)`"),
+        ("String @length(-1, 2)", "9:19: A.x: an end of `@length` must be a whole number from 0 to 4294967295"),
+        ("Int @range(max: 2.5)", "9:20: A.x: an end of `@range` must be a whole number in 32 bits"),
+        ("Int @range(0, 2147483648)", "9:18: A.x: an end of `@range` must be a whole number in 32 bits"),
+        ("String @pattern(\"(\")", "9:20: A.x: bad pattern: unclosed group"),
+        ("String @pattern(\"a{99999}{99999}\")", "9:20: A.x: bad pattern: Compiled regex exceeds size limit of 10485760 bytes."),
+        ("String @pattern(1)", "9:11: A.x: `@pattern` takes one string: `@pattern(\"^[a-z]+$\")`"),
+        ("String @pattern(\"a\", \"b\")", "9:11: A.x: `@pattern` takes one string: `@pattern(\"^[a-z]+$\")`"),
+    ] {
+        assert_eq!(build_error(declaration), message, "{declaration}");
+    }
+}
+
+#[test]
+fn a_wrong_default_is_a_build_error() {
+    for (declaration, message) in [
+        ("Int @range(0, 9) @default(12)", "9:30: A.x: the default does not pass `@range`: it must be from 0 to 9"),
+        ("String @default(\"\") @length(min: 1)", "9:20: A.x: the default does not pass `@length`: it must have 1 character or more, and has 0"),
+        ("String[] @default([]) @length(min: 1)", "9:22: A.x: the default does not pass `@length`: it must have 1 item or more, and has 0"),
+        ("Int @default(\"1\")", "9:17: A.x: the default must be a whole number in 32 bits"),
+        ("Int @default(now())", "9:17: A.x: the default must be a whole number in 32 bits"),
+        ("Int? @default(null)", "9:18: A.x: the default must be a whole number in 32 bits"),
+        ("DateTime @default(\"2026-01-31\")", "9:22: A.x: the default must be a date and time with an offset, such as 2026-01-31T09:30:00Z"),
+        ("Date @default(now(1))", "9:18: A.x: the default must be a date, YYYY-MM-DD"),
+        ("Date[] @default(now())", "9:20: A.x: the default must be `[]`"),
+        ("Role @default(owner)", "9:18: A.x: the default must be a value of the enum `Role`"),
+        ("Role @default(\"admin\")", "9:18: A.x: the default must be a value of the enum `Role`"),
+        ("\"a\" @default(\"b\")", "9:17: A.x: the default must be \"a\""),
+        ("Int[] @default([1])", "9:19: A.x: the default must be `[]`"),
+        ("Json @default(1)", "9:9: A.x: a `Json` field takes no default"),
+        ("B @default(1)", "9:6: A.x: a field with an object type takes no default"),
+        ("Int @default()", "9:8: A.x: `@default` takes one value"),
+        ("Int @default(1, 2)", "9:8: A.x: `@default` takes one value"),
+    ] {
+        assert_eq!(build_error(declaration), message, "{declaration}");
+    }
+}

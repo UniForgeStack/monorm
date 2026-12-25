@@ -1,0 +1,117 @@
+//! What a check reports about a value.
+
+use std::fmt;
+
+use schema_syntax::quoted;
+
+use crate::{Scalar, Value};
+
+/// The kind of an issue. Its text form is stable, so that a host can translate by code and parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Code {
+    /// The key of a field is absent and the field has no default. No parameters.
+    Required,
+    /// The value is `null` and the type has no `?`. No parameters.
+    NullNotAllowed,
+    /// The value does not have the type. `expected`: the name of a scalar, `List` or `Object`.
+    Type,
+    /// The value is not one of a fixed set of texts. `accepted`: the list of them.
+    NotAccepted,
+    /// The key that selects the member of a union is absent or has an unknown value. `accepted`: the list of the known values.
+    Discriminator,
+    /// `@length` does not permit the count. `min` and `max`: the written limits; `actual`: the count.
+    Length,
+    /// `@range` does not permit the number. `min` and `max`: the written limits.
+    Range,
+    /// The text does not match `@pattern`. `pattern`: the regular expression.
+    Pattern,
+    /// The value has too many levels of objects and lists; nothing else of it is checked. `max`: the limit.
+    Depth,
+}
+
+impl Code {
+    pub const ALL: [Code; 9] =
+        [Code::Required, Code::NullNotAllowed, Code::Type, Code::NotAccepted, Code::Discriminator, Code::Length, Code::Range, Code::Pattern, Code::Depth];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Code::Required => "required",
+            Code::NullNotAllowed => "null_not_allowed",
+            Code::Type => "type",
+            Code::NotAccepted => "not_accepted",
+            Code::Discriminator => "discriminator",
+            Code::Length => "length",
+            Code::Range => "range",
+            Code::Pattern => "pattern",
+            Code::Depth => "depth",
+        }
+    }
+}
+
+impl fmt::Display for Code {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PathPart {
+    Key(String),
+    Index(usize),
+}
+
+/// One thing that is wrong with a value. It never holds the value itself: an issue goes to logs and to clients.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Issue {
+    /// The keys and indexes from the checked value to the wrong part; empty for the checked value.
+    pub path: Vec<PathPart>,
+    pub code: Code,
+    /// By name, in a fixed order for each code.
+    pub parameters: Vec<(&'static str, Value)>,
+    /// English text, without the path.
+    pub message: String,
+}
+
+impl Issue {
+    pub(crate) fn new(code: Code, parameters: Vec<(&'static str, Value)>, message: impl Into<String>) -> Self {
+        Issue { path: vec![], code, parameters, message: message.into() }
+    }
+
+    pub(crate) fn required() -> Self {
+        Self::new(Code::Required, vec![], "is required")
+    }
+
+    pub(crate) fn null_not_allowed() -> Self {
+        Self::new(Code::NullNotAllowed, vec![], "must not be null")
+    }
+
+    pub(crate) fn scalar(scalar: Scalar) -> Self {
+        Self::wrong_type(scalar.name(), scalar.form())
+    }
+
+    pub(crate) fn list() -> Self {
+        Self::wrong_type("List", "a list")
+    }
+
+    pub(crate) fn object() -> Self {
+        Self::wrong_type("Object", "an object")
+    }
+
+    fn wrong_type(expected: &str, form: &str) -> Self {
+        Self::new(Code::Type, vec![("expected", Value::String(expected.into()))], format!("must be {form}"))
+    }
+
+    pub(crate) fn not_one_of(code: Code, accepted: &[String]) -> Self {
+        let shown: Vec<_> = accepted.iter().map(|text| quoted(text)).collect();
+        let message = match shown.as_slice() {
+            [one] => format!("must be {one}"),
+            _ => format!("must be one of {}", shown.join(", ")),
+        };
+        let accepted = accepted.iter().cloned().map(Value::String).collect();
+        Self::new(code, vec![("accepted", Value::List(accepted))], message)
+    }
+
+    pub(crate) fn depth(max: usize) -> Self {
+        Self::new(Code::Depth, vec![("max", Value::BigInt(max as i64))], format!("must have {max} levels of objects and lists or fewer"))
+    }
+}
