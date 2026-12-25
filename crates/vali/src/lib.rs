@@ -1,6 +1,8 @@
 //! A validator: `parse` reads the text of one file of types and gives a [`Schema`] or the first error.
 //! [`json::read`] reads JSON text to a [`Tree`]; a host can also build the tree from its own objects.
 //! [`Schema::check`] reads a tree as one of the types and gives a typed [`Value`] or a list of [`Issue`]s.
+//! [`json::write`] gives the JSON text of a typed value, which the strict mode reads to an equal value.
+//! It cuts a time to microseconds, writes a `Uuid` in lower case, and takes a `Json` that holds `null` as `null`.
 //! A `Schema` is the compiled form: build it once, then share it between threads.
 //!
 //! In strict mode no text becomes a number, and no number becomes text. The input for each scalar in strict mode:

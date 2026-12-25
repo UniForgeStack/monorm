@@ -2,7 +2,7 @@
 
 use base64::engine::{general_purpose::STANDARD, DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use base64::{alphabet, Engine};
-use bigdecimal::{BigDecimal, ToPrimitive};
+use bigdecimal::{BigDecimal, ToPrimitive, Zero};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, SubsecRound, Timelike, Utc};
 
 use crate::{Mode, Number, Scalar, Tree, Value};
@@ -49,6 +49,51 @@ fn typed(scalar: Scalar, value: Value) -> Option<Value> {
         | (Scalar::Bytes, value @ Value::Bytes(_)) => value,
         _ => return None,
     })
+}
+
+/// The text that `from_text` reads to the same value; `None` for a value of another type, and for a scalar with no text form.
+pub(crate) fn to_text(scalar: Scalar, value: &Value) -> Option<String> {
+    Some(match typed(scalar, value.clone())? {
+        Value::Decimal(n) if n.is_zero() && n.fractional_digit_count() <= 0 => "0".into(),
+        Value::Decimal(n) => n.to_plain_string(),
+        Value::DateTime(at) => format!("{}T{}Z", date_text(at.date_naive()), time_text(at.time())),
+        Value::Date(date) => date_text(date),
+        Value::Time(time) => time_text(time),
+        Value::Uuid(text) => text,
+        Value::Duration(micros) => duration_text(micros),
+        Value::Bytes(bytes) => STANDARD.encode(bytes),
+        _ => return None,
+    })
+}
+
+fn date_text(date: NaiveDate) -> String {
+    date.format("%Y-%m-%d").to_string()
+}
+
+fn time_text(time: NaiveTime) -> String {
+    format!("{}{}", time.format("%H:%M:%S"), fraction_text(time.nanosecond() / 1_000))
+}
+
+/// The digits of a part of a second, with the point.
+fn fraction_text(micros: u32) -> String {
+    if micros == 0 { String::new() } else { format!(".{micros:06}") }
+}
+
+/// ISO 8601 with hours, minutes and seconds. The grammar has no hours with seconds and no minutes, so such a value gets `0M`.
+fn duration_text(micros: i64) -> String {
+    let size = u128::from(micros.unsigned_abs());
+    let (hours, minutes, seconds) = (size / (3600 * SECOND), size / (60 * SECOND) % 60, size % (60 * SECOND));
+    let mut out = String::from(if micros < 0 { "-PT" } else { "PT" });
+    if hours > 0 {
+        out += &format!("{hours}H");
+    }
+    if minutes > 0 || hours > 0 && seconds > 0 {
+        out += &format!("{minutes}M");
+    }
+    if seconds > 0 || size == 0 {
+        out += &format!("{}{}S", seconds / SECOND, fraction_text((seconds % SECOND) as u32));
+    }
+    out
 }
 
 fn from_number(scalar: Scalar, n: &str) -> Option<Value> {
