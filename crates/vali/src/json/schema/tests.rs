@@ -1,0 +1,157 @@
+use super::*;
+use crate::{json, parse};
+
+/// A type with each feature.
+const ALL: &str = r#"
+enum Role {
+  admin
+  guest
+}
+type Status = "on" | "off"
+type Card {
+  kind   "card"
+  number String @pattern("^[0-9]{12,19}$")
+}
+type Cash {
+  kind "cash"
+}
+type Payment = Card | Cash
+type Unused {
+  x Int
+}
+type Order {
+  id        BigInt
+  count     Int       @range(1, 100) @default(1)
+  ratio     Float?    @range(min: 0.5)
+  price     Decimal   @range(min: 0) @default(1.50)
+  paid      Boolean?
+  title     String    @length(1, 40) @alias("orderTitle")
+  slug      String    @trim @lower @length(max: 20) @pattern("^[a-z]+$")
+  code      String?   @pattern("^\\d+$")
+  at        DateTime  @default(now())
+  day       Date
+  hour      Time?
+  wait      Duration
+  key       Uuid      @optional
+  file      Bytes     @length(max: 1000)
+  data      Json
+  any       Json?
+  version   "v1"      @default("v1")
+  origin    "web"?
+  role      Role      @default(guest)
+  status    Status?   @default("on")
+  tags      String[]  @length(1, 5) @pattern("^[a-z]+$")
+  scores    Int[]?    @range(max: 10)
+  payment   Payment
+  payments  Payment[] @default([])
+  parent    Order?    @optional
+  @@check(count > 0 | paid == true, "count or paid")
+  @@extra(forbid)
+}
+"#;
+
+fn of(source: &str, name: &str, direction: Direction) -> (String, Vec<String>) {
+    let types = parse(source).unwrap_or_else(|e| panic!("{e:?}"));
+    let out = schema(&types, types.id(name).unwrap(), direction);
+    let gaps = out.gaps.iter().map(|gap| format!("{}.{} {}", gap.type_name, gap.field.as_deref().unwrap_or("*"), gap.rule)).collect();
+    (String::from_utf8(json::write_tree(&out.schema).unwrap()).unwrap(), gaps)
+}
+
+/// The text of a file with line breaks, as the writer gives it.
+fn compact(json: &str) -> String {
+    String::from_utf8(json::write_tree(&json::read(json.as_bytes()).unwrap()).unwrap()).unwrap()
+}
+
+/// The definition of the type `A`, and the gaps.
+fn definition(source: &str, direction: Direction) -> (String, Vec<String>) {
+    let (text, gaps) = of(source, "A", direction);
+    let Tree::Object(root) = json::read(text.as_bytes()).unwrap() else { panic!() };
+    let Tree::Object(definitions) = &root[2].1 else { panic!() };
+    let a = definitions.iter().find(|(name, _)| name == "A").unwrap();
+    (String::from_utf8(json::write_tree(&a.1).unwrap()).unwrap(), gaps)
+}
+
+/// The JSON Schema of a field `x` of an object type.
+fn field(ty: &str, direction: Direction) -> (String, Vec<String>) {
+    let (text, gaps) = definition(&format!("type A {{\n x {ty}\n}}"), direction);
+    let start = r#"{"type":"object","properties":{"x":"#;
+    let rest = text.strip_prefix(start).unwrap();
+    let end = rest.rfind(r#"},"required""#).or(rest.rfind("}}")).unwrap();
+    (rest[..end].into(), gaps)
+}
+
+#[test]
+fn a_type_with_each_feature() {
+    let (input, gaps) = of(ALL, "Order", Direction::Input);
+    assert_eq!(input, compact(include_str!("tests/order.input.json")));
+    assert_eq!(gaps, [
+        "Order.price @range", "Order.slug @trim", "Order.slug @lower", "Order.slug @length", "Order.slug @pattern", "Order.code @pattern",
+        "Order.at @default", "Order.hour format", "Order.wait format", "Order.file @length", "Order.* @@check",
+    ]);
+    let (output, gaps) = of(ALL, "Order", Direction::Output);
+    assert_eq!(output, compact(include_str!("tests/order.output.json")));
+    assert_eq!(gaps, ["Order.price @range", "Order.slug @trim", "Order.slug @lower", "Order.code @pattern", "Order.hour format", "Order.wait format", "Order.file @length", "Order.* @@check"]);
+}
+
+#[test]
+fn a_gap_has_its_reason() {
+    let types = parse("type A {\n x Int @alias(\"y\") @check(x > 1)\n @@check(x != 5)\n}").unwrap();
+    let gap = |field: Option<&str>, rule, reason: &str| Gap { type_name: "A".into(), field: field.map(Into::into), rule, reason: reason.into() };
+    let gaps = schema(&types, types.id("A").unwrap(), Direction::Output).gaps;
+    assert_eq!(gaps, [gap(Some("x"), "@check", "JSON Schema has no expressions: `x > 1`"), gap(None, "@@check", "JSON Schema has no expressions: `x != 5`")]);
+}
+
+#[test]
+fn a_type_that_is_not_an_object_can_be_the_root() {
+    let (text, gaps) = of("type S = \"a\" | \"b\"", "S", Direction::Input);
+    assert_eq!(text, r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/$defs/S","$defs":{"S":{"type":"string","enum":["a","b"]}}}"##);
+    assert!(gaps.is_empty());
+}
+
+#[test]
+fn the_rules_of_a_field() {
+    use Direction::{Input, Output};
+    let rows: &[(&str, Direction, &str, &[&str])] = &[
+        // A count of a list is not a length of its items.
+        ("Bytes[] @length(1, 2)", Input, r#"{"type":"array","items":{"type":"string","contentEncoding":"base64"},"minItems":1,"maxItems":2}"#, &[]),
+        ("String[] @trim @length(min: 1)", Input, r#"{"type":"array","items":{"type":"string"},"minItems":1}"#, &["A.x @trim"]),
+        ("String[] @lower @pattern(\"a\")", Input, r#"{"type":"array","items":{"type":"string"}}"#, &["A.x @lower", "A.x @pattern"]),
+        ("String[] @lower @pattern(\"a\")", Output, r#"{"type":"array","items":{"type":"string","pattern":"a"}}"#, &["A.x @lower"]),
+        ("Int @range(min: 3)", Output, r#"{"type":"integer","minimum":3,"maximum":2147483647}"#, &[]),
+        ("BigInt? @range(max: 3)", Output, r#"{"type":["integer","null"],"minimum":-9223372036854775808,"maximum":3}"#, &[]),
+        ("Float @range(-1.5, 1e300)", Output, r#"{"type":"number","minimum":-1.5,"maximum":1e300}"#, &[]),
+        ("Decimal[] @range(1, 2)", Output, r#"{"type":"array","items":{"type":"string","pattern":"^-?[0-9]+(\\.[0-9]+)?$"}}"#, &["A.x @range"]),
+        ("Decimal?", Input, r#"{"type":["string","number","null"],"pattern":"^-?[0-9]+(\\.[0-9]+)?$"}"#, &[]),
+        ("Date @default(now())", Input, r#"{"type":"string","format":"date"}"#, &["A.x @default"]),
+        ("Date @default(now())", Output, r#"{"type":"string","format":"date"}"#, &[]),
+        // A default has the text form of the writer.
+        ("DateTime @default(\"2026-01-31T10:30:00+01:00\")", Input, r#"{"type":"string","format":"date-time","default":"2026-01-31T09:30:00Z"}"#, &[]),
+    ];
+    for (ty, direction, expected, gaps) in rows {
+        let found = field(ty, *direction);
+        assert_eq!(found.0, *expected, "{ty}");
+        assert_eq!(found.1, *gaps, "{ty}");
+    }
+}
+
+#[test]
+fn a_union_needs_its_discriminator() {
+    let source = "type B {\n kind \"b\" @alias(\"k\") @default(\"b\")\n}\ntype C {\n kind \"c\" @alias(\"k\")\n}\ntype A = B | C";
+    let members = r##"{"oneOf":[{"$ref":"#/$defs/B"},{"$ref":"#/$defs/C"}]"##;
+    assert_eq!(definition(source, Direction::Input).0, format!(r#"{members},"required":["k"]}}"#));
+    assert_eq!(definition(source, Direction::Output).0, format!("{members}}}"));
+}
+
+#[test]
+fn lax_mode_is_a_gap_of_each_type_that_it_reaches() {
+    let source = "type A {\n b B?\n c C?\n u U?\n role R\n}\ntype B {\n x Int\n d D?\n @@mode(lax)\n}\ntype C {\n d D?\n @@mode(strict)\n}\ntype D {\n x Int\n}\ntype E {\n x Int\n}\ntype U = E\nenum R {\n r\n}";
+    let gaps = |mode, direction| {
+        let types = parse(source).unwrap().with_mode(mode);
+        schema(&types, types.id("A").unwrap(), direction).gaps.into_iter().map(|gap| (gap.type_name, gap.rule)).collect::<Vec<_>>()
+    };
+    let expected = |names: &[&str]| names.iter().map(|name| (name.to_string(), "@@mode")).collect::<Vec<_>>();
+    // `D` is strict in a `C` and lax in a `B`.
+    assert_eq!(gaps(Mode::Strict, Direction::Input), expected(&["B", "D"]));
+    assert_eq!(gaps(Mode::Lax, Direction::Input), expected(&["A", "B", "D", "E"]));
+    assert_eq!(gaps(Mode::Lax, Direction::Output), []);
+}

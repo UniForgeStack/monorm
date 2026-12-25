@@ -2568,6 +2568,7 @@ dependencies = [
  "bigdecimal",
  "chrono",
  "regex",
+ "regex-syntax",
  "schema-syntax",
  "serde_json",
 ]

@@ -3,12 +3,13 @@ name = "vali"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Reads a file of types and checks a JSON value against one of them."
+description = "Reads a file of types and checks a value against one of them, with JSON and JSON Schema."
 
 [dependencies]
 base64 = "0.22"
 bigdecimal = "0.4"
 chrono = "0.4"
 regex = "1"
+regex-syntax = "0.8"
 schema-syntax = { path = "../syntax" }
 serde_json = "1"

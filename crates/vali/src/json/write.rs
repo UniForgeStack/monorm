@@ -26,6 +26,13 @@ pub fn write_tree(tree: &Tree) -> Result<Vec<u8>, Issue> {
     Ok(out.into_bytes())
 }
 
+/// A default, in the form that the writer gives it.
+pub(super) fn field_tree(schema: &Schema, field: &Field, default: &Value) -> Tree {
+    let mut writer = Writer { schema, out: String::new() };
+    writer.field(field, default, MAX_DEPTH).expect("the build of the schema checked the default");
+    super::read(writer.out.as_bytes()).expect("the reader takes what the writer gives")
+}
+
 struct Writer<'a> {
     schema: &'a Schema,
     out: String,

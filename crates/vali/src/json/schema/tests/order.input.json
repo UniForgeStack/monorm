@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/Order",
+  "$defs": {
+    "Role": {
+      "type": "string",
+      "enum": ["admin", "guest"]
+    },
+    "Status": {
+      "type": "string",
+      "enum": ["on", "off"]
+    },
+    "Card": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "card"},
+        "number": {"type": "string", "pattern": "^[0-9]{12,19}$"}
+      },
+      "required": ["kind", "number"]
+    },
+    "Cash": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "cash"}
+      },
+      "required": ["kind"]
+    },
+    "Payment": {
+      "oneOf": [{"$ref": "#/$defs/Card"}, {"$ref": "#/$defs/Cash"}]
+    },
+    "Order": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "integer", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
+        "count": {"type": "integer", "minimum": 1, "maximum": 100, "default": 1},
+        "ratio": {"type": ["number", "null"], "minimum": 0.5},
+        "price": {"type": ["string", "number"], "pattern": "^-?[0-9]+(\\.[0-9]+)?$", "default": "1.50"},
+        "paid": {"type": ["boolean", "null"]},
+        "orderTitle": {"type": "string", "minLength": 1, "maxLength": 40},
+        "slug": {"type": "string"},
+        "code": {"type": ["string", "null"]},
+        "at": {"type": "string", "format": "date-time"},
+        "day": {"type": "string", "format": "date"},
+        "hour": {"type": ["string", "null"], "format": "time"},
+        "wait": {"type": "string", "format": "duration"},
+        "key": {"type": "string", "format": "uuid"},
+        "file": {"type": "string", "contentEncoding": "base64"},
+        "data": {"type": ["boolean", "number", "string", "array", "object"]},
+        "any": {"type": ["boolean", "number", "string", "array", "object", "null"]},
+        "version": {"const": "v1", "default": "v1"},
+        "origin": {"anyOf": [{"const": "web"}, {"type": "null"}]},
+        "role": {"$ref": "#/$defs/Role", "default": "guest"},
+        "status": {"anyOf": [{"$ref": "#/$defs/Status"}, {"type": "null"}], "default": "on"},
+        "tags": {"type": "array", "items": {"type": "string", "pattern": "^[a-z]+$"}, "minItems": 1, "maxItems": 5},
+        "scores": {"type": ["array", "null"], "items": {"type": "integer", "minimum": -2147483648, "maximum": 10}},
+        "payment": {"$ref": "#/$defs/Payment"},
+        "payments": {"type": "array", "items": {"$ref": "#/$defs/Payment"}, "default": []},
+        "parent": {"anyOf": [{"$ref": "#/$defs/Order"}, {"type": "null"}]}
+      },
+      "required": ["id", "ratio", "paid", "orderTitle", "slug", "code", "day", "hour", "wait", "file", "data", "any", "origin", "tags", "scores", "payment"],
+      "additionalProperties": false
+    }
+  }
+}
