@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use regex::Regex;
 use schema_syntax::{err, quoted, Args, Attr, Pos, Result, Value as Literal};
 
+use crate::expr::order;
 use crate::resolve::refuse_attribute;
 use crate::{scalar, Code, Field, FieldType, Issue, Scalar, Schema, TypeKind, Value};
 
@@ -82,7 +83,7 @@ impl Rules {
     pub(crate) fn of_item(&self, value: &Value) -> Vec<Issue> {
         let mut issues = vec![];
         if let Some(bounds) = &self.range {
-            let outside = |end: &Option<Value>, wrong| end.as_ref().is_some_and(|end| compare(value, end) == Some(wrong));
+            let outside = |end: &Option<Value>, wrong| end.as_ref().is_some_and(|end| order(value, end) == Some(wrong));
             if outside(&bounds.min, Ordering::Less) || outside(&bounds.max, Ordering::Greater) {
                 let message = match (&bounds.min, &bounds.max) {
                     (Some(min), Some(max)) => format!("must be from {} to {}", shown(min), shown(max)),
@@ -119,17 +120,6 @@ fn length_issue(bounds: &Bounds<u32>, count: usize, unit: &str) -> Option<Issue>
 
 fn ends<T>(bounds: &Bounds<T>, value: impl Fn(&T) -> Value) -> Vec<(&'static str, Value)> {
     [("min", &bounds.min), ("max", &bounds.max)].into_iter().filter_map(|(name, end)| Some((name, value(end.as_ref()?)))).collect()
-}
-
-/// The order of two numbers of one scalar.
-fn compare(a: &Value, b: &Value) -> Option<Ordering> {
-    match (a, b) {
-        (Value::Int(a), Value::Int(b)) => a.partial_cmp(b),
-        (Value::BigInt(a), Value::BigInt(b)) => a.partial_cmp(b),
-        (Value::Float(a), Value::Float(b)) => a.partial_cmp(b),
-        (Value::Decimal(a), Value::Decimal(b)) => a.partial_cmp(b),
-        _ => None,
-    }
 }
 
 fn shown(number: &Value) -> String {
@@ -184,7 +174,7 @@ fn length(owner: &str, field: &Field, a: &Attr) -> Result<Bounds<u32>> {
 
 fn range(owner: &str, field: &Field, a: &Attr) -> Result<Bounds<Value>> {
     match field.ty {
-        FieldType::Scalar(scalar @ (Scalar::Int | Scalar::BigInt | Scalar::Float | Scalar::Decimal)) => bounds(owner, a, scalar.form(), |literal| scalar_literal(scalar, literal), compare),
+        FieldType::Scalar(scalar @ (Scalar::Int | Scalar::BigInt | Scalar::Float | Scalar::Decimal)) => bounds(owner, a, scalar.form(), |literal| scalar_literal(scalar, literal), order),
         _ => err(a.pos, format!("{owner}: `@range` is only for an `Int`, a `BigInt`, a `Float`, a `Decimal` or a list of them")),
     }
 }

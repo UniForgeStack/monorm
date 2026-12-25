@@ -10,6 +10,9 @@ use crate::{Scalar, Value};
 const SECOND: u128 = 1_000_000;
 const DAY: u128 = 86_400 * SECOND;
 
+/// The most digits of a `Decimal` in input.
+const MAX_DIGITS: usize = 1_000;
+
 /// The strict reading of a JSON value; `None` when it is not a value of the scalar.
 pub(crate) fn from_json(scalar: Scalar, input: Json) -> Option<Value> {
     Some(match (scalar, input) {
@@ -29,7 +32,7 @@ pub(crate) fn from_json(scalar: Scalar, input: Json) -> Option<Value> {
 /// A scalar that JSON holds as text in a special form; `None` for each other scalar.
 pub(crate) fn from_text(scalar: Scalar, text: &str) -> Option<Value> {
     Some(match scalar {
-        Scalar::Decimal => Value::Decimal(decimal(text)?),
+        Scalar::Decimal => Value::Decimal(if is_too_long(text) { None } else { decimal(text) }?),
         Scalar::DateTime => Value::DateTime(date_time(text)?),
         Scalar::Date => Value::Date(date(text)?),
         Scalar::Time => Value::Time(time(text)?),
@@ -44,6 +47,11 @@ fn all_digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// The time to read a number grows with the square of its length.
+fn is_too_long(number: &str) -> bool {
+    number.bytes().filter(u8::is_ascii_digit).count() > MAX_DIGITS
+}
+
 /// Plain digits: a short text with an exponent can stand for a number that fills the memory.
 pub(crate) fn decimal(text: &str) -> Option<BigDecimal> {
     let digits = text.strip_prefix('-').unwrap_or(text);
@@ -51,6 +59,17 @@ pub(crate) fn decimal(text: &str) -> Option<BigDecimal> {
     if !all_digits(whole) || !all_digits(fraction) {
         return None;
     }
+    text.parse().ok()
+}
+
+/// `decimal` with an exponent of at most 3 digits, such as `1.5e-7`.
+pub(crate) fn with_exponent(text: &str) -> Option<BigDecimal> {
+    let (digits, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+    let size = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+    if !all_digits(size) || size.len() > 3 {
+        return None;
+    }
+    decimal(digits)?;
     text.parse().ok()
 }
 

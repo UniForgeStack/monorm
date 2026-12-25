@@ -9,7 +9,7 @@
 //! | `Int` | a whole number in 32 bits; `1.0` is an error |
 //! | `BigInt` | a whole number in 64 bits; `1.0` is an error |
 //! | `Float` | a number |
-//! | `Decimal` | a string of digits such as `"-12.50"` with no exponent, or a whole number in 64 bits (with or without a sign). JSON with a fraction is a binary float before the check, so it has no exact digits |
+//! | `Decimal` | a string of digits such as `"-12.50"` with no exponent and at most 1,000 digits, or a whole number in 64 bits (with or without a sign). JSON with a fraction is a binary float before the check, so it has no exact digits |
 //! | `Boolean` | `true` or `false` |
 //! | `String` | a string |
 //! | `DateTime` | a string, RFC 3339 with an offset; the value is in UTC, in the years 1 to 9999, cut to microseconds; second 60 is an error |
@@ -47,7 +47,9 @@
 //! | `x.contains(y)`, `x.icontains(y)`, `x.startswith(y)`, `x.endswith(y)` | parts of a text; `icontains` ignores case |
 //!
 //! A literal takes the type of the other side: an enum value is a name (`role == admin`), and a date, a time, a UUID, a duration or a `Decimal` can be a string.
-//! A number with a fraction is a `Decimal` next to a `Decimal`, and a `Float` elsewhere: `price == count * 0.1` calculates with `Float`.
+//! A number keeps its exact digits, so `price == count * 0.1` calculates exactly. It becomes a `Float` only when it meets a `Float` in the same operation or comparison.
+//! A whole number can have any size, and an exponent has at most 3 digits. `coalesce` gives the value that it finds, with its own type.
+//! An expression has at most 500 nested levels; the chain `a | b | c` has one level for each operator.
 
 mod check;
 mod expr;

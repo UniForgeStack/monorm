@@ -149,6 +149,15 @@ fn each_scalar_reads_its_json_form_only() {
 }
 
 #[test]
+fn a_decimal_has_at_most_1000_digits() {
+    let text = |whole: usize, fraction: usize| format!("\"-{}.{}\"", "9".repeat(whole), "9".repeat(fraction));
+    assert!(field("Decimal", &text(500, 500)).ends_with('m'));
+    for json in [text(500, 501), text(1_000_000, 1)] {
+        assert_eq!(field("Decimal", &json), "type");
+    }
+}
+
+#[test]
 fn an_absent_key_and_a_null_are_different() {
     let types = "type A {\n a Int\n b Int?\n c Int? @default(3)\n d Int[]?\n}";
     assert_eq!(bad(types, "A", "{}"), ["a required {} is required", "b required {} is required", "d required {} is required"]);

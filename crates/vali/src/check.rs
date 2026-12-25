@@ -27,11 +27,11 @@ impl Schema {
             dismantle(input);
             return Err(vec![Issue::depth(MAX_DEPTH)]);
         }
-        let mut check = Check { schema: self, options, now: scalar::cut(now), path: vec![], issues: vec![] };
-        let value = if input.is_null() { check.wrong(Issue::null_not_allowed()) } else { check.declared(id, input) };
+        let mut walker = Walker { schema: self, options, now: scalar::cut(now), path: vec![], issues: vec![] };
+        let value = if input.is_null() { walker.wrong(Issue::null_not_allowed()) } else { walker.declared(id, input) };
         match value {
-            Ok(value) if check.issues.is_empty() => Ok(value),
-            _ => Err(check.issues),
+            Ok(value) if walker.issues.is_empty() => Ok(value),
+            _ => Err(walker.issues),
         }
     }
 }
@@ -74,7 +74,8 @@ enum Step<'a> {
     Index(usize),
 }
 
-struct Check<'a> {
+/// The walk through one value.
+struct Walker<'a> {
     schema: &'a Schema,
     options: Options,
     now: DateTime<Utc>,
@@ -82,7 +83,7 @@ struct Check<'a> {
     issues: Vec<Issue>,
 }
 
-impl<'a> Check<'a> {
+impl<'a> Walker<'a> {
     fn report(&mut self, mut issue: Issue) {
         issue.path = self.path.iter().map(|step| match step {
             Step::Key(key) => PathPart::Key((*key).into()),

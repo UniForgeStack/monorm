@@ -196,6 +196,57 @@ fn numbers_calculate_exactly() {
 }
 
 #[test]
+fn a_number_of_the_schema_is_exact_next_to_an_exact_number() {
+    for (expression, json, expected) in [
+        ("d == i * 0.1", r#"{"i": 3, "d": "0.3"}"#, "true"),
+        ("d == i * 0.1", r#"{"i": 3, "d": "0.30000000000000004"}"#, "false"),
+        ("f == i * 0.5", r#"{"i": 3, "f": 1.5}"#, "true"),
+        ("f * 0.1 == 0.30000000000000004", r#"{"f": 3}"#, "true"),
+        ("f == 0.1 + 0.2", r#"{"f": 0.3}"#, "true"),
+        ("d == 0.12345678901234567890123", r#"{"d": "0.12345678901234567890123"}"#, "true"),
+        ("d == 1.5e3", r#"{"d": "1500"}"#, "true"),
+        ("f > 100000000000000000000", r#"{"f": 1e21}"#, "true"),
+        ("f == 100000000000000000001", r#"{"f": 1e20}"#, "true"),
+        ("big <= 9223372036854775808", "{}", "true"),
+        ("big == 9223372036854775808", "{}", "false"),
+        ("i < 9223372036854775808", "{}", "true"),
+        ("i.in_([9223372036854775808, 7])", "{}", "true"),
+        ("i.between(-9223372036854775809, 9223372036854775808)", "{}", "true"),
+        ("d > 9223372036854775808", r#"{"d": "9223372036854775808.5"}"#, "true"),
+    ] {
+        assert_eq!(truth(expression, json), expected, "{expression} {json}");
+    }
+}
+
+#[test]
+fn coalesce_gives_the_value_that_it_finds() {
+    all(&[("coalesce(d, f) == d", "true"), ("coalesce(d, f) != d", "false"), ("coalesce(d, f) + f == 0.6", "true")]);
+    assert_eq!(truth("coalesce(big, f) == big", r#"{"big": 9007199254740993}"#), "true");
+    assert_eq!(truth("coalesce(d, f) == f", r#"{"d": null}"#), "true");
+}
+
+#[test]
+fn an_expression_has_at_most_500_levels() {
+    // A debug build needs more than the 2 MB of a test thread.
+    std::thread::Builder::new().stack_size(32 << 20).spawn(levels).unwrap().join().unwrap();
+}
+
+fn levels() {
+    let chain = |terms: usize| vec!["i == 7"; terms].join(" | ");
+    let sum = |terms: usize| format!("{} > 0", vec!["i"; terms].join(" + "));
+    let not = |levels: usize| format!("{}t", "~".repeat(levels));
+    assert_eq!(truth(&chain(499), "{}"), "true");
+    for expression in [chain(500), sum(500), not(500)] {
+        assert!(passes(&expression, "{}"), "{expression}");
+    }
+    for expression in [chain(501), sum(501), not(501)] {
+        let error = build_error(&expression);
+        assert!(error.ends_with(": the expression has more than 500 nested levels; write more than one check"), "{error}");
+    }
+    assert!(build_error(&not(501)).starts_with("1: "));
+}
+
+#[test]
 fn a_division_by_zero_fails_and_does_not_panic() {
     all(&[
         ("i / 0 == 1", "fault"), ("d / 0 == 1", "fault"), ("i / (d - d) == 1", "fault"), ("f / 0 == 1", "fault"), ("0 / 0 == 1", "fault"), ("f * 1e308 * 1e10 > 0", "fault"),
@@ -204,9 +255,9 @@ fn a_division_by_zero_fails_and_does_not_panic() {
     ]);
     // A `Decimal` that is too large for a `Float`.
     let large = format!("{{\"d\": \"1{}\", \"f\": 1}}", "0".repeat(400));
-    for expression in ["coalesce(d, f) <= i", "coalesce(d, f) == 1.5", "d + f <= i"] {
-        assert_eq!(truth(expression, &large), "fault", "{expression}");
-    }
+    assert_eq!(truth("d + f <= i", &large), "fault");
+    assert_eq!(truth("coalesce(d, f) <= i", &large), "false");
+    assert_eq!(truth("coalesce(d, f) == 1.5", &large), "false");
     assert_eq!(truth("d > f", &large), "true");
 }
 
@@ -300,9 +351,8 @@ fn a_wrong_expression_is_a_build_error() {
         ("list == list", "6: Int[] only goes with `== null` and `!= null`"),
         ("list.in_([])", "6: Int[] only goes with `== null` and `!= null`"),
         ("coalesce(raw, raw) == null", "10: Bytes only goes with `== null` and `!= null`"),
-        ("i == 9223372036854775808", "6: the number 9223372036854775808 does not fit in 64 bits"),
         ("f < 1e999999999", "5: the number 1e999999999 does not fit in a Float"),
-        ("d < 1e999999999", "5: the number 1e999999999 next to a Decimal must have no exponent"),
+        ("d < 1e999999999", "5: the exponent of the number 1e999999999 has more than 3 digits"),
         ("i == [1]", "6: this expression is not supported here"),
     ] {
         assert_eq!(build_error(expression), expected, "{expression}");
