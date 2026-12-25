@@ -7,7 +7,7 @@
 //! file      := item*
 //! item      := "model" IDENT "{" member* "}"
 //!            | "type" IDENT "{" member* "}"         (a nested type; members as in a model)
-//!            | "type" IDENT "=" NAME ("|" NAME)*   (a named union of models, on one line; a member is `Name` or `label.Name`)
+//!            | "type" IDENT "=" member_type ("|" member_type)* attr*   (a named union, on one line)
 //!            | "enum" IDENT "{" (IDENT attr* | "@@" NAME args?)* "}"
 //!            | "datasource" IDENT "{" prop* "}"
 //!            | "app" "settings" "{" prop* "}"        (the app block: label, prefix, managed, migrations)
@@ -18,7 +18,9 @@
 //! member    := IDENT type attr*                  (a field or relation, on one line)
 //!            | "@@" NAME args?                    (a model attribute, on one line)
 //!            | "..." NAME                         (a spread of `Name` or `label.Name`, on one line)
-//! type      := IDENT args? "[]"? "?"?
+//! type      := NAME args? "[]"? "?"?              (`Name` or `label.Name`)
+//!            | STRING "?"?                        (a string literal: the only value of the field)
+//! member_type := NAME | STRING                    (`Name` or `label.Name`, or a string literal)
 //! attr      := "@" NAME args?
 //! NAME      := IDENT ("." IDENT)*                 (`map`, `db.VarChar`)
 //! args      := "(" (arg ("," arg)*)? ","? ")"
@@ -333,7 +335,10 @@ pub struct Attr {
 #[derive(Debug)]
 pub struct TypeRef {
     pub pos: Pos,
+    /// The written name; empty for a literal.
     pub name: String,
+    /// The value of a string literal type (`kind "cat"`), which has no name.
+    pub literal: Option<String>,
     pub args: Args,
     pub list: bool,
     pub optional: bool,
@@ -380,6 +385,31 @@ pub struct EnumDecl {
     pub blocks: Vec<Attr>,
 }
 
+/// A member of a named union.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UnionMember {
+    /// The written name: `Name` or `label.Name`.
+    Name(String),
+    /// The value of a string literal.
+    Literal(String),
+}
+
+/// As the source writes it.
+impl fmt::Display for UnionMember {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            UnionMember::Name(name) => f.write_str(name),
+            UnionMember::Literal(text) => f.write_str(&quoted(text)),
+        }
+    }
+}
+
+/// `text` as a string of the source, with its escapes.
+pub fn quoted(text: &str) -> String {
+    let escaped = text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\t', "\\t");
+    format!("\"{escaped}\"")
+}
+
 /// `type Taggable = Post | Photo`: a named union.
 #[derive(Clone, Debug)]
 pub struct UnionDecl {
@@ -387,8 +417,9 @@ pub struct UnionDecl {
     pub app: String,
     pub pos: Pos,
     pub name: String,
-    /// The position and the written name (`Name` or `label.Name`) of each member.
-    pub members: Vec<(Pos, String)>,
+    pub members: Vec<(Pos, UnionMember)>,
+    /// The attributes after the last member.
+    pub attrs: Vec<Attr>,
 }
 
 /// The name that an error suggests for the union of `model.field`: `TagTarget` for `Tag.target`.
@@ -422,7 +453,7 @@ pub enum Item {
     /// `app settings { label = ... }`: the keys of the app block of an entry file (checked by the loader).
     AppSettings { pos: Pos, props: Props },
     /// `generator name { ... }`: only the `extensions` key is read.
-    Generator { props: Props },
+    Generator { pos: Pos, props: Props },
     Function { pos: Pos, name: String, props: Props },
     Partition { pos: Pos, name: String, props: Props, blocks: Vec<Attr> },
     Import { pos: Pos, path: String, options: ImportOptions },
@@ -549,7 +580,7 @@ impl<'a> Parser<'a> {
                 "generator" => {
                     self.ident("a generator name")?;
                     let props = self.props("generator")?;
-                    items.push(Item::Generator { props });
+                    items.push(Item::Generator { pos, props });
                 }
                 "partition" => {
                     let (_, name) = self.ident("a partition name")?;
@@ -671,7 +702,18 @@ impl<'a> Parser<'a> {
         Ok((pos, name))
     }
 
-    /// The part of a named union after its name: `= Post | blog.Photo`, up to the end of the line.
+    /// A name or a string literal. `owner` and `what` are as in `type_name`.
+    fn member_type(&mut self, owner: &str, what: &str) -> Result<(Pos, UnionMember)> {
+        if matches!(self.tok, Tok::Str(_)) {
+            if let (pos, Tok::Str(text)) = self.advance()? {
+                return Ok((pos, UnionMember::Literal(text)));
+            }
+        }
+        let (pos, name) = self.type_name(owner, what)?;
+        Ok((pos, UnionMember::Name(name)))
+    }
+
+    /// The part of a named union after its name: `= Post | blog.Photo @attr`, up to the end of the line.
     fn union(&mut self, pos: Pos, name: String) -> Result<UnionDecl> {
         let owner = format!("type {name}");
         let one_line = || format!("{owner}: a union must be on one line: `type {name} = Post | Photo`");
@@ -682,11 +724,11 @@ impl<'a> Parser<'a> {
                 return err(self.pos, one_line());
             }
             self.advance()?;
-            if self.pos.line != pos.line && matches!(self.tok, Tok::Ident(_)) {
+            if self.pos.line != pos.line && matches!(self.tok, Tok::Ident(_) | Tok::Str(_)) {
                 return err(self.pos, one_line());
             }
-            let (mpos, member) = self.type_name(&owner, "a model name")?;
-            if member == "null" {
+            let (mpos, member) = self.member_type(&owner, "a member (a name or a string)")?;
+            if member == UnionMember::Name("null".into()) {
                 return err(mpos, format!("{owner}: `null` is not a member of a union; write `{name}?` as the type of the field"));
             }
             members.push((mpos, member));
@@ -694,25 +736,33 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
+        let mut attrs = vec![];
+        while self.is("@") && self.pos.line == pos.line {
+            attrs.push(self.attr("@")?);
+        }
+        if self.is("@") || self.prev_end.line != pos.line {
+            return err(self.pos, one_line());
+        }
         if self.pos.line == pos.line && self.tok != Tok::Eof {
             return err(self.pos, format!("{owner}: expected `|` or the end of the line, found {}", describe(&self.tok)));
         }
-        Ok(UnionDecl { app: String::new(), pos, name, members })
+        Ok(UnionDecl { app: String::new(), pos, name, members, attrs })
     }
 
-    /// The error for `target Post | Photo` in a model: it shows the named union to write.
-    fn inline_union(&mut self, model: &str, field: &str, first: String, mut list: bool, mut optional: bool) -> Result<String> {
+    /// The error for `target Post | Photo` in a block: it shows the named union to write.
+    fn inline_union(&mut self, (kind, model): (&str, &str), field: &str, first: UnionMember, mut list: bool, mut optional: bool) -> Result<String> {
         let mut members: Vec<String> = vec![];
         let mut next = Some(first);
         while let Some(member) = next.take() {
+            let member = member.to_string();
             if member == "null" {
                 optional = true;
             } else if !members.contains(&member) {
                 members.push(member);
             }
-            // A name on a later line starts the next field.
-            if self.eat("|")? && matches!(self.tok, Tok::Ident(_)) && self.pos.line == self.prev_end.line {
-                next = Some(self.type_name(&format!("{model}.{field}"), "a type name")?.1);
+            // A token on a later line starts the next field.
+            if self.eat("|")? && matches!(self.tok, Tok::Ident(_) | Tok::Str(_)) && self.pos.line == self.prev_end.line {
+                next = Some(self.member_type(&format!("{model}.{field}"), "a type name")?.1);
                 list |= self.eat("[]")?;
                 optional |= self.eat("?")?;
             }
@@ -722,7 +772,7 @@ impl<'a> Parser<'a> {
         }
         let name = union_name(model, field);
         let mark = if list { "[]" } else if optional { "?" } else { "" };
-        Ok(format!("{model}.{field}: a field type is one name, not a union; add the line `type {name} = {}` outside the model and write `{field} {name}{mark}`", members.join(" | ")))
+        Ok(format!("{model}.{field}: a field type is one name, not a union; add the line `type {name} = {}` outside the {kind} and write `{field} {name}{mark}`", members.join(" | ")))
     }
 
     /// `...Name` or `...label.Name`, with nothing after it on the line.
@@ -761,14 +811,24 @@ impl<'a> Parser<'a> {
                 "a spread"
             } else {
                 let (mpos, mname) = self.ident("a field name, `@@`, `...` or `}`")?;
-                let (tpos, tname) = self.type_name(&format!("{kind} {name}"), "a type")?;
-                let targs = if self.is("(") { self.args()? } else { Args { pos: tpos, ..Default::default() } };
+                let (tpos, tname) = self.member_type(&format!("{kind} {name}"), "a type")?;
+                let literal = matches!(tname, UnionMember::Literal(_));
+                let targs = if !literal && self.is("(") { self.args()? } else { Args { pos: tpos, ..Default::default() } };
                 let list = self.eat("[]")?;
                 let optional = self.eat("?")?;
                 if self.is("|") {
-                    return err(tpos, self.inline_union(&name, &mname, tname, list, optional)?);
+                    return err(tpos, self.inline_union((kind, &name), &mname, tname, list, optional)?);
                 }
-                let ty = TypeRef { pos: tpos, name: tname, args: targs, list, optional };
+                if literal && list {
+                    let union = union_name(&name, &mname);
+                    let mark = if optional { "[]?" } else { "[]" };
+                    return err(tpos, format!("{name}.{mname}: a list of a string literal needs a named type; add the line `type {union} = {tname}` outside the {kind} and write `{mname} {union}{mark}`"));
+                }
+                let (tname, literal) = match tname {
+                    UnionMember::Name(name) => (name, None),
+                    UnionMember::Literal(text) => (String::new(), Some(text)),
+                };
+                let ty = TypeRef { pos: tpos, name: tname, literal, args: targs, list, optional };
                 let mut attrs = vec![];
                 while self.is("@") && self.pos.line == start.line {
                     attrs.push(self.attr("@")?);
@@ -1072,7 +1132,8 @@ impl<'a> Parser<'a> {
 fn describe(t: &Tok) -> String {
     match t {
         Tok::Ident(s) => format!("`{s}`"),
-        Tok::Str(_) | Tok::Text(_) => "a string".into(),
+        Tok::Str(_) => "a string".into(),
+        Tok::Text(_) => "a `\"\"\"` string".into(),
         Tok::Num(n) => format!("number {n}"),
         Tok::Punct(p) => format!("`{p}`"),
         Tok::Eof => "end of file".into(),
@@ -1121,16 +1182,21 @@ mod tests {
     fn parses_named_unions_on_one_line() {
         let items = parse("type One = Post\ntype Taggable = Post | blog.Photo // note\nmodel Post {\n id Int @id\n}").unwrap();
         let unions: Vec<_> = items.iter().filter_map(|i| match i {
-            Item::Union(u) => Some((u.name.as_str(), u.members.iter().map(|(_, m)| m.as_str()).collect::<Vec<_>>())),
+            Item::Union(u) => Some((u.name.as_str(), u.members.iter().map(|(_, m)| m.to_string()).collect::<Vec<_>>())),
             _ => None,
         }).collect();
-        assert_eq!(unions, [("One", vec!["Post"]), ("Taggable", vec!["Post", "blog.Photo"])]);
+        assert_eq!(unions, [("One", vec!["Post".to_owned()]), ("Taggable", vec!["Post".into(), "blog.Photo".into()])]);
         assert_eq!(items.len(), 3);
         for (source, line, message) in [
             ("type A = Post |\n Photo", 2, "one line"),
             ("type A = Post\n | Photo", 2, "one line"),
             ("type A\n = Post", 2, "one line"),
-            ("type A = Post |", 1, "expected a model name"),
+            ("type A = Post |", 1, "expected a member (a name or a string)"),
+            ("type A = \"a\" |\n \"b\"", 2, "one line"),
+            ("type A = Post\n @x", 2, "one line"),
+            ("type A = Post @x(\n1)", 2, "one line"),
+            ("type A = Post @x | Photo", 1, "expected `|` or the end of the line, found `|`"),
+            ("type A = \"\"\"a\"\"\"", 1, "found a `\"\"\"` string"),
             ("type A = Post Photo", 1, "expected `|` or the end of the line"),
             ("type A = Post | null", 1, "`A?`"),
             ("type A = Post | blog. Photo", 1, "no space around the `.`"),
@@ -1139,6 +1205,31 @@ mod tests {
             let e = parse(source).unwrap_err();
             assert!(e.pos.line == line && e.msg.contains(message), "{source}: {} {}", e.pos, e.msg);
         }
+    }
+
+    #[test]
+    fn keeps_a_string_literal_apart_from_a_name() {
+        let items = parse("type Cat {\n kind \"Cat\"\n mood \"calm\"? @x\n self Cat\n}\ntype S = \"Cat\" | Cat @y(kind) @z // note\ngenerator g {\n}").unwrap();
+        let Item::Type(t) = &items[0] else { panic!() };
+        let types: Vec<_> = t.members.iter().map(|m| (m.ty.name.as_str(), m.ty.literal.as_deref(), m.ty.optional)).collect();
+        assert_eq!(types, [("", Some("Cat"), false), ("", Some("calm"), true), ("Cat", None, false)]);
+        assert_eq!((t.members[0].ty.pos.line, t.members[0].ty.pos.col, t.members[1].attrs.len()), (2, 7, 1));
+        let Item::Union(u) = &items[1] else { panic!() };
+        let members: Vec<_> = u.members.iter().map(|(p, m)| (p.col, m.clone())).collect();
+        assert_eq!(members, [(10, UnionMember::Literal("Cat".into())), (18, UnionMember::Name("Cat".into()))]);
+        assert_eq!(u.attrs.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["y", "z"]);
+        assert!(matches!(items[2], Item::Generator { pos: Pos { line: 7, .. }, .. }));
+    }
+
+    #[test]
+    fn a_list_of_a_literal_shows_the_named_type() {
+        for (field, mark) in [("tags \"a\"[]", "[]"), ("tags \"a\"[]?", "[]?")] {
+            let e = parse(&format!("type Post {{\n {field}\n}}")).unwrap_err();
+            assert_eq!((e.pos.line, e.pos.col), (2, 7));
+            assert_eq!(e.msg, format!("Post.tags: a list of a string literal needs a named type; add the line `type PostTags = \"a\"` outside the type and write `tags PostTags{mark}`"));
+        }
+        let e = parse("type Post {\n tag \"a\"(1)\n}").unwrap_err();
+        assert_eq!((e.pos.line, e.pos.col), (2, 9));
     }
 
     #[test]
@@ -1188,7 +1279,10 @@ mod tests {
             ("target null | Post", "TagTarget = Post", "`target TagTarget?`"),
             ("target Post | Post", "TagTarget = Post", "`target TagTarget`"),
             ("target Post[] | blog.Photo[] | Video[]", "TagTarget = Post | blog.Photo | Video", "`target TagTarget[]`"),
-            ("target Post | \"b\"", "TagTarget = Post", "`target TagTarget`"),
+            ("target Post | \"b\"", "TagTarget = Post | \"b\"", "`target TagTarget`"),
+            ("target \"a\" | \"b\" | \"a\"?", "TagTarget = \"a\" | \"b\"", "`target TagTarget?`"),
+            (r#"target "a\"b" | "c\\d\n""#, r#"TagTarget = "a\"b" | "c\\d\n""#, "`target TagTarget`"),
+            ("target \"Post\" | Post", "TagTarget = \"Post\" | Post", "`target TagTarget`"),
             ("target Post |", "TagTarget = Post", "`target TagTarget`"),
         ] {
             let e = parse(&format!("model Tag {{\n id Int @id\n {field}\n}}")).unwrap_err();

@@ -917,7 +917,7 @@ fn composite_id(ir: &mut ModelIr, a: &Attr) -> Result<()> {
 }
 
 fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pendings>) -> Result<FieldIr> {
-    let TypeRef { pos, name, args, list, optional } = &member.ty;
+    let TypeRef { pos, name, args, list, optional, .. } = &member.ty;
     let what = format!("{}.{}", m.name, member.name);
     let mut f = FieldIr {
         name: member.name.clone(),
@@ -2613,7 +2613,7 @@ fn reject_attribute_form(m: &str, view: bool, attrs: &[Attr], sigil: &str, manif
 pub(super) fn generator_extensions(items: &[Item]) -> Result<Vec<String>> {
     let mut out = vec![];
     for item in items {
-        let Item::Generator { props } = item else { continue };
+        let Item::Generator { props, .. } = item else { continue };
         for (key, pos, value) in props.iter().filter(|(key, _, _)| key == "extensions") {
             let Value::List(list) = value else { return err(*pos, format!("generator {key} is a list of extension ids, for example [\"acme.audit\"]")) };
             for (pos, id) in list {
@@ -2637,6 +2637,7 @@ pub(super) struct Scopes {
 
 impl Scopes {
     pub(super) fn of(items: &[Item]) -> Result<Self> {
+        unions::refuse_literals_and_attributes(items)?;
         let models = items.iter().filter_map(|i| match i { Item::Model(m) => Some((m.app.as_str(), m.name.as_str())), _ => None });
         let named = items.iter().filter_map(|i| match i { Item::Enum(e) => Some((e.app.as_str(), e.name.as_str())), Item::Type(t) => Some((t.app.as_str(), t.name.as_str())), _ => None });
         let unions = items.iter().filter_map(|i| match i { Item::Union(u) => Some((u.app.as_str(), u.name.as_str())), _ => None });

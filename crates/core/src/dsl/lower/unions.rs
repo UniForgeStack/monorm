@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::super::syntax::{self, err, Item, Pos, Result, Value};
+use super::super::syntax::{self, err, quoted, Item, Pos, Result, UnionMember, Value};
 use super::{builtin_type, Attr, Member, Scopes};
 use crate::model_ref::{identity, Identity};
 
@@ -21,6 +21,30 @@ impl Union {
 
 enum Kind { Model, Named, Union }
 
+/// The grammar has string literals and attributes of a union; a schema has neither.
+pub(super) fn refuse_literals_and_attributes(items: &[Item]) -> Result<()> {
+    for item in items {
+        match item {
+            Item::Model(m) | Item::Type(m) => for member in &m.members {
+                let Some(text) = &member.ty.literal else { continue };
+                let (field, text) = (&member.name, quoted(text));
+                let name = syntax::union_name(&m.name, field);
+                return err(member.ty.pos, format!("{}.{field}: the string literal {text} is not a field type; declare an enum with this value, for example `enum {name}`, and write `{field} {name}`", m.name));
+            },
+            Item::Union(u) => {
+                if let Some((pos, text)) = u.members.iter().find_map(|(pos, m)| if let UnionMember::Literal(text) = m { Some((*pos, quoted(text))) } else { None }) {
+                    return err(pos, format!("type {0}: the string literal {text} is not a member of a union of models; declare the values in an enum: `enum {0}`", u.name));
+                }
+                if let Some(a) = u.attrs.first() {
+                    return err(a.pos, format!("type {}: @{}: a union of models takes no attributes", u.name, a.name));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Check each union and resolve its members, keyed by the identity of the union.
 pub(super) fn resolve(items: &[Item], scopes: &Scopes) -> Result<HashMap<String, Union>> {
     let types: HashSet<String> = items.iter().filter_map(|i| if let Item::Type(t) = i { Some(t.identity()) } else { None }).collect();
@@ -34,7 +58,8 @@ pub(super) fn resolve(items: &[Item], scopes: &Scopes) -> Result<HashMap<String,
         let mut members: Vec<String> = vec![];
         // The first member that is no model: its position, its name and whether it is a `type`.
         let mut other: Option<(Pos, &str, bool)> = None;
-        for (pos, written) in &u.members {
+        for (pos, member) in &u.members {
+            let UnionMember::Name(written) = member else { continue };
             let is_type = match find(scopes, &u.app, written) {
                 Ok(Some((Kind::Model, model))) => {
                     if members.contains(&model) {

@@ -155,6 +155,7 @@ model Tag {
 * The order of the members has no effect, and one member is allowed.
 * `null` is not a member: write `Taggable?` on the field.
 * A field of a union type needs an attribute that takes a union, such as [`@generic.relation`](generic-identities.md).
+* A string literal is not a member and not a field type: declare an `enum`.
 * A union of types, enums or scalars is not supported yet. A mix of a model and a type is always an error.
 * A field cannot hold the union itself: `target Post | Photo` is an error that shows the `type` line to write.
 

@@ -1089,6 +1089,21 @@ fn the_suggested_union_name_is_one_that_the_app_does_not_declare() {
 }
 
 #[test]
+fn a_string_literal_type_suggests_an_enum() {
+    let compile = |source: &str| compile_project(source, None).map(|_| ()).unwrap_err();
+    for (source, message) in [
+        ("model A {\n id Int @id\n kind \"cat\"?\n}", "3:7: A.kind: the string literal \"cat\" is not a field type; declare an enum with this value, for example `enum AKind`, and write `kind AKind`"),
+        ("type T {\n kind \"cat\"\n}", "2:7: T.kind: the string literal \"cat\" is not a field type; declare an enum with this value, for example `enum TKind`, and write `kind TKind`"),
+        ("model A {\n id Int @id\n}\ntype S = A | \"b\"", "4:14: type S: the string literal \"b\" is not a member of a union of models; declare the values in an enum: `enum S`"),
+        ("model A {\n id Int @id\n}\ntype S = \"A\"", "4:10: type S: the string literal \"A\" is not a member of a union of models; declare the values in an enum: `enum S`"),
+        ("model A {\n id Int @id\n}\ntype S = A @x.y(kind)", "4:12: type S: @x.y: a union of models takes no attributes"),
+    ] {
+        let error = compile(source);
+        assert!(error.ends_with(message), "{source}: {error}");
+    }
+}
+
+#[test]
 fn a_union_holds_different_models_only() {
     let rest = "type Money {\n amount Int\n}\nenum Color {\n RED\n}\ntype Media = Photo\n";
     for (line, message) in [

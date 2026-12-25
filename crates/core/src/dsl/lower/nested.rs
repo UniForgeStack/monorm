@@ -80,7 +80,7 @@ pub(super) fn declare(items: &[Item], models: &HashMap<&str, &ModelDecl>, ctx: &
             if !seen.insert(member.name.as_str()) {
                 return err(member.pos, format!("{what} is declared twice"));
             }
-            let TypeRef { name, args, list, optional, pos } = &member.ty;
+            let TypeRef { name, args, list, optional, pos, .. } = &member.ty;
             if names.contains(name.as_str()) {
                 if !args.positional.is_empty() || !args.named.is_empty() {
                     return err(args.pos, format!("{what}: {name} takes no arguments"));
