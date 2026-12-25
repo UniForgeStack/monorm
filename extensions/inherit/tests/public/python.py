@@ -56,15 +56,40 @@ async def run(provider: str, url: str) -> None:
 
 def unknown_models() -> None:
     """A model-name argument that names no model fails at the name, one case for each kind."""
-    for attribute, position in (("@@inherit.override(\"Nope\")", "3:21"), ("@@inherit.extends(Nope)", "3:20"), ("@@inherit.extends([A, Nope])", "3:24")):
+    for attribute, position in (("@@inherit.override(\"Nope\")", "3:21"), ("...Nope", "3:2"), ("...B\n ...Nope", "4:2")):
         try:
-            monorm.loads(f"model A {{\n id Int @id\n {attribute}\n}}\n", registry=monorm.Registry())
+            monorm.loads(f"model A {{\n id Int @id\n {attribute}\n}}\nmodel B {{\n @@inherit.abstract\n}}\n", registry=monorm.Registry())
         except monorm.SchemaError as e:
             assert f":{position}: unknown model Nope" in str(e), (attribute, str(e))
         else:
             raise AssertionError(f"{attribute} must fail")
 
 
+def spread_errors() -> None:
+    """A spread that cannot work, and the attribute form, fail at the line."""
+    for lines, message in (
+        ("...Plain", ":3:2: ...main.Plain: `main.Plain` is not abstract; use `@@inherit.override(\"main.Plain\")`"),
+        ("...Address", ":3:2: model A: `...Address`: Address is a type or an enum; a spread of one in a model is not supported yet"),
+        ("@@inherit.extends([Plain, \"Other\"])", ":3:2: model A: @@inherit.extends is not written as an attribute; write the lines `...Plain` and `...Other`"),
+    ):
+        try:
+            monorm.loads(f"model A {{\n id Int @id\n {lines}\n}}\nmodel Plain {{\n id Int @id\n}}\ntype Address {{\n city String\n}}\n", registry=monorm.Registry())
+        except monorm.SchemaError as e:
+            assert message in str(e), (lines, str(e))
+        else:
+            raise AssertionError(f"{lines} must fail")
+
+
+def spread_place() -> None:
+    """The base columns come first in spread order, from any place in the model and through a base that spreads another."""
+    bases = "model Root {\n a Int\n @@inherit.abstract\n}\nmodel Mid {\n b Int\n ...Root\n @@inherit.abstract\n}\nmodel Other {\n c Int\n @@inherit.abstract\n}\n"
+    for body in ("...Mid\n ...Other\n id Int @id\n d Int", "id Int @id\n ...Mid\n d Int\n ...Other", "id Int @id\n d Int\n ...Mid\n ...Other"):
+        models = monorm.loads(f"{bases}model A {{\n {body}\n}}\n", registry=monorm.Registry())
+        assert list(models["A"]._meta.fields) == ["a", "b", "c", "id", "d"], (body, list(models["A"]._meta.fields))
+
+
 unknown_models()
+spread_place()
+spread_errors()
 asyncio.run(run("sqlite", "sqlite://:memory:"))
 print("inherit python ok")

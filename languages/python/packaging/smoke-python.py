@@ -40,8 +40,8 @@ SCHEMA = """model Base {
   @@locking.version("version")
 }
 model Note {
+  ...Base
   text String
-  @@inherit.extends(Base)
   @@query.filter("positive", id > 0)
 }
 enum Status {

@@ -367,6 +367,7 @@ A `ModelView` (`model`, `source`, `root`, `row_filter`, `insert_table`) makes `m
 A `ResultCheck` (`model`, `field`, `non_null`, `allowed`, `code`) makes the engine warn when a result row breaks the check. The warning carries `code`.
 An attribute with `view_source = true` declares the source model of a view. The DSL lowering finds views through this key, not through an attribute name.
 An attribute with `no_table = true` marks a model that has no table. `monorm identities` gives such a model no model identity. Only a model attribute takes `view_source` and `no_table`.
+An attribute with `spread = true` is written as `...Name` lines, not as `@@name(...)`.
 `define()` checks each binding: the model, the field and the dependency. When the manifest of the source is in the build, it also checks the point, and that the `input` and `output` types match the field type. When the build has no manifest of the source, the source must be in `Requirements.packages`; if it is in neither, the binding is an error that names the source.
 Schema contract 5.4 adds the pass phases `expansion` (before `declaration`) and `late_behavior` (after `behavior`), and `resolve` refuses an `after` id that is not a pass of the same manifest.
 An older host fails to parse a manifest that uses a new phase name, so a manifest that needs them declares 5.4. The IR is unchanged.
@@ -399,12 +400,18 @@ A pass that makes a model needs an `app` on the model that declares it once any 
 The `scope` extension allows one key name for one type only across apps. The `write_rules` records name the model by identity.
 Schema contract 5.19 adds `table_app` to a model in the IR: the label of the app whose migration history owns the table, when it is not `app`.
 The `inherit` extension sets it on an override model that lives in another app than its base, because the override keeps the table of the base.
-An IR in which any model has a non-empty `table_app` is stamped 5.19, and the `inherit` manifest declares 5.19. An older host fails to read the field, so update the ORM.
+An IR in which any model has a non-empty `table_app` is stamped 5.19. An older host fails to read the field, so update the ORM.
 Schema contract 5.20 adds the argument kind `union` to the manifest: `targets = { kind = "union", required = true }`.
 On a field attribute, the type of the field names the union, and the attribute itself does not take the argument. On a model attribute, the argument takes the union name.
 The pass reads the argument as a sorted list of model identities, so the member order has no effect.
 An attribute has at most one `union` argument, and it cannot combine it with `field_type` or `member = false`.
 The IR does not change, so no IR is stamped 5.20. An older host fails to read a manifest with this kind.
+Schema contract 5.21 adds the key `spread` to a model attribute in the manifest.
+The core turns all `...Name` lines of a model, in source order, into one declaration of that attribute, and its location is the first line.
+The attribute takes one positional argument of `kind = "model_list"` and no required named argument: one line gives a name, and several lines give a list.
+Two installed extensions with the key in one build are an error, and so is a spread when no installed extension has the key.
+The form `@@name(...)` of such an attribute is an error that shows the lines to write.
+The IR does not change, so no IR is stamped 5.21. The `inherit` manifest declares 5.21, and an older host fails to read it.
 
 A version fits when its major equals the engine major and its minor is at most the engine minor.
 This holds for `schema_contract` and for `abi`, and for the `abi` that the library reports.

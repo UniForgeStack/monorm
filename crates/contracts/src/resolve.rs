@@ -28,6 +28,7 @@ pub fn resolve(mut manifests: Vec<Manifest>, check_language: &dyn Fn(&Manifest, 
     let mut exports = BTreeSet::new();
     let mut passes = BTreeMap::new();
     let mut effects: Vec<Claim> = vec![];
+    let mut spread: Option<(&str, &str)> = None;
     for m in &manifests {
         m.check_contracts()?;
         if m.library.is_none() { return Err(format!("{}: a manifest needs `library`, the file name of the native library", m.id)); }
@@ -60,6 +61,17 @@ pub fn resolve(mut manifests: Vec<Manifest>, check_language: &dyn Fn(&Manifest, 
             }
             if a.no_table && a.target != AttributeTarget::Model {
                 return Err(format!("{}: attribute {} has `no_table`, which only a model attribute takes; set `target = \"model\"`", m.id, a.name));
+            }
+            if a.spread {
+                if a.target != AttributeTarget::Model {
+                    return Err(format!("{}: attribute {} has `spread`, which only a model attribute takes; set `target = \"model\"`", m.id, a.name));
+                }
+                if !matches!(a.positional.as_slice(), [arg] if arg.kind == ArgumentKind::ModelList) || a.arguments.values().any(|arg| arg.required) {
+                    return Err(format!("{}: attribute {} has `spread`, so it takes one positional argument of `kind = \"model_list\"` and no required named argument", m.id, a.name));
+                }
+                if let Some((owner, other)) = spread.replace((&m.id, &a.name)) {
+                    return Err(format!("a spread (`...Name`) in a model has two owners, {other} of {owner} and {} of {}; keep one of them", a.name, m.id));
+                }
             }
             let is_union = |arg: &&Argument| arg.kind == ArgumentKind::Union;
             if a.positional.iter().chain(&a.open_arguments).any(|arg| is_union(&arg)) || a.arguments.values().filter(is_union).count() > 1 {
@@ -181,6 +193,31 @@ mod tests {
         assert!(export(serde_json::json!({"id": "acme.lib.x", "point": 2})).unwrap_err().contains("needs an `input` type"));
         assert!(export(serde_json::json!({"id": "acme.lib.x", "point": 2, "input": "string"})).is_ok());
         assert!(export(serde_json::json!({"id": "acme.lib.x", "point": 6, "output": "json"})).is_ok());
+    }
+
+    #[test]
+    fn a_spread_key_has_one_owner_and_a_fixed_shape() {
+        let owner = |id: &str, attribute: serde_json::Value| -> Manifest {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "version": "1.0.0", "schema_contract": "5.0", "abi": "0.2", "library": "lib", "languages": [], "databases": [],
+                "attributes": [attribute],
+            })).unwrap()
+        };
+        let spread = |name: &str| serde_json::json!({"name": name, "target": "model", "spread": true, "positional": [{"kind": "model_list", "required": true}]});
+        assert!(resolve_all(vec![owner("acme.a", spread("a.x"))]).is_ok());
+        let error = resolve_all(vec![owner("acme.a", spread("a.x")), owner("acme.b", spread("b.y"))]).unwrap_err();
+        assert!(error.contains("has two owners, a.x of acme.a and b.y of acme.b"), "{error}");
+        for (key, value, message) in [
+            ("target", serde_json::json!("field"), "`spread`, which only a model attribute takes"),
+            ("positional", serde_json::json!([]), "one positional argument"),
+            ("positional", serde_json::json!([{"kind": "model"}]), "one positional argument"),
+            ("arguments", serde_json::json!({"to": {"kind": "string", "required": true}}), "no required named argument"),
+        ] {
+            let mut attribute = spread("a.x");
+            attribute[key] = value;
+            let error = resolve_all(vec![owner("acme.a", attribute)]).unwrap_err();
+            assert!(error.contains("acme.a") && error.contains(message), "{key}: {error}");
+        }
     }
 
     #[test]

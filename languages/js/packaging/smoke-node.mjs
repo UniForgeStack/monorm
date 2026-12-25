@@ -20,8 +20,8 @@ const EXTENDED = (provider) => `model Base {
 }
 
 model Note {
+  ...Base
   name String
-  @@inherit.extends(Base)
   @@query.filter("positive", id > 0)
 }
 

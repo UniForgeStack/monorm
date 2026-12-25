@@ -16,7 +16,7 @@ The optional first argument is the snake_case field name; the default is `update
 TypeScript shows the camelCase name.
 The column has the field name, or the `map:` argument: `@@soft_delete.deleted_at(map: "_deleted_at")` keeps a live column `_deleted_at`.
 A model that already has a field of that name, or a field on that column, fails the build with an error that names both fields.
-On an `abstract` or `extends` base (the inherit extension), the attribute reaches each concrete child.
+On an abstract base (the inherit extension), the attribute reaches each concrete child.
 A base that holds a creation time and the update time for many models is one abstract model:
 
 ```prisma
@@ -27,9 +27,9 @@ model Timestamped {
 }
 
 model Note {
+  ...Timestamped
   id    Int    @id
   title String
-  @@inherit.extends("Timestamped")
 }
 ```
 

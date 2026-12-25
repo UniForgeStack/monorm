@@ -19,7 +19,7 @@ model AbstractUser {
 }
 
 model User {
-  @@inherit.extends("AbstractUser")
+  ...AbstractUser
 }
 
 model Role {

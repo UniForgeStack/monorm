@@ -12,7 +12,7 @@ import { connect, load, Registry, useModelMethods } from "../src/index.js";
 
 restoreWorkingDirectory();
 
-const SCHEMA = 'model Account {\n  bio String?\n  @@inherit.extends("AbstractUser")\n}\n';
+const SCHEMA = 'model Account {\n  ...AbstractUser\n  bio String?\n}\n';
 
 test("the identity finds the user in the model of the user_model setting", async () => {
   const dir = mkdtempSync(join(tmpdir(), "monorm-admin-identity-"));

@@ -368,16 +368,17 @@ fn extending_a_concrete_model_names_the_override_attribute() {
         vec![model("Base", vec![key("id")]), model("Item", vec![key("id")])],
         vec![declare("inherit.extends", "Item", vec![json!("Base")])],
     );
-    assert!(rejected(ir).contains("`Base` is not abstract; use `@@inherit.override(\"Base\")`"));
+    let error = rejected(ir);
+    assert!(error.contains(": ...Base: `Base` is not abstract; use `@@inherit.override(\"Base\")`") && !error.contains("inherit.extends"), "{error}");
 }
 
 #[test]
-fn overriding_an_abstract_model_names_the_extends_attribute() {
+fn overriding_an_abstract_model_names_the_spread() {
     let ir = schema(
         vec![model("Base", vec![field("a", "int")]), model("Item", vec![key("id")])],
         vec![declare("inherit.abstract", "Base", vec![]), declare("inherit.override", "Item", vec![json!("Base")])],
     );
-    assert!(rejected(ir).contains("`Base` is abstract; use `@@inherit.extends`"));
+    assert!(rejected(ir).contains("`Base` is abstract; spread it: `...Base`"));
 }
 
 #[test]
@@ -399,7 +400,7 @@ fn an_extends_cycle_is_rejected() {
             declare("inherit.extends", "B", vec![json!("A")]),
         ],
     );
-    assert!(rejected(ir).contains("extends cycle: A -> B -> A"));
+    assert!(rejected(ir).contains("spread cycle: A -> B -> A"));
 }
 
 #[test]
@@ -408,7 +409,7 @@ fn extending_itself_is_rejected() {
         vec![model("A", vec![field("a", "int")])],
         vec![declare("inherit.abstract", "A", vec![]), declare("inherit.extends", "A", vec![json!("A")])],
     );
-    assert!(rejected(ir).contains("A extends itself"));
+    assert!(rejected(ir).contains("A spreads itself"));
 }
 
 #[test]
@@ -520,7 +521,7 @@ fn bad_arguments_are_rejected() {
         ("inherit.abstract", vec![json!("x")], "takes no arguments"),
         ("inherit.extends", vec![json!(3)], "takes a model name or a list"),
         ("inherit.extends", vec![json!([])], "takes a model name or a list"),
-        ("inherit.extends", vec![json!(["A", "A"])], "lists A twice"),
+        ("inherit.extends", vec![json!(["A", "A"])], "names A twice"),
         ("inherit.override", vec![json!(["A", "B"])], "takes one model"),
     ];
     for (attribute, positional, expected) in cases {
@@ -544,7 +545,7 @@ fn a_second_extends_on_one_model_is_rejected() {
             declare("inherit.extends", "Item", vec![json!("B")]),
         ],
     );
-    assert!(rejected(ir).contains("second @@inherit.extends"));
+    assert!(rejected(ir).contains("Item has two lists of bases"));
 }
 
 #[test]

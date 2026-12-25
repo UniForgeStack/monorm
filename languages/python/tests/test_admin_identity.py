@@ -5,7 +5,7 @@ from _settings import load_project
 from monorm_auth import UserMethods, make_password
 from monorm_auth.identity import IDENTITY
 
-SCHEMA = 'model Account {\n  bio String?\n  @@inherit.extends("AbstractUser")\n}\n'
+SCHEMA = 'model Account {\n  ...AbstractUser\n  bio String?\n}\n'
 
 
 async def test_the_identity_finds_the_user_in_the_model_of_the_user_model_setting(tmp_path):

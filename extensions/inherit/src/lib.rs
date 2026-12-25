@@ -6,8 +6,13 @@ use monorm::{
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The bases of an `inherit.extends` print as the schema writes them: `...A, ...B`.
 fn error(d: &Declaration, message: impl std::fmt::Display) -> String {
-    d.error_with("@@", message)
+    if d.attribute != "inherit.extends" { return d.error_with("@@", message); }
+    let bases = d.positional.iter().flat_map(|v| v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice)).filter_map(|v| v.as_str());
+    let spreads: Vec<String> = bases.map(|b| format!("...{b}")).collect();
+    let at = &d.location;
+    format!("{}:{}:{}: {}: {message}", at.file, at.line, at.column, if spreads.is_empty() { "...".into() } else { spreads.join(", ") })
 }
 
 /// Work on a candidate so a rejected declaration cannot partially mutate the schema.
@@ -35,7 +40,7 @@ fn names(d: &Declaration) -> Result<Vec<String>, String> {
     };
     if list.is_empty() || list.iter().any(String::is_empty) { return Err(usage()); }
     let mut seen = BTreeSet::new();
-    if let Some(twice) = list.iter().find(|n| !seen.insert(*n)) { return Err(error(d, format!("lists {twice} twice"))); }
+    if let Some(twice) = list.iter().find(|n| !seen.insert(*n)) { return Err(error(d, format!("names {twice} twice"))); }
     Ok(list)
 }
 
@@ -52,7 +57,7 @@ fn parse(ir: &SchemaIr) -> Result<Parsed, String> {
             "inherit.extends" => {
                 let bases = names(d)?;
                 if p.extends.insert(d.model.clone(), (d.clone(), bases)).is_some() {
-                    return Err(error(d, format!("{} has a second @@inherit.extends; list every base in one", d.model)));
+                    return Err(error(d, format!("{} has two lists of bases", d.model)));
                 }
             }
             "inherit.override" => {
@@ -117,7 +122,7 @@ fn validate(ir: &SchemaIr, p: &Parsed) -> Result<(), String> {
     }
     for (child, (d, bases)) in &p.extends {
         for base in bases {
-            if base == child { return Err(error(d, format!("{child} extends itself"))); }
+            if base == child { return Err(error(d, format!("{child} spreads itself"))); }
             if !ir.models.iter().any(|m| m.identity() == *base) { return Err(error(d, format!("unknown model {base}"))); }
             if !p.abstracts.contains_key(base) { return Err(error(d, format!("`{base}` is not abstract; use `@@inherit.override(\"{base}\")`"))); }
         }
@@ -126,7 +131,7 @@ fn validate(ir: &SchemaIr, p: &Parsed) -> Result<(), String> {
     for (child, (d, base)) in &p.overrides {
         if child == base { return Err(error(d, format!("{child} overrides itself"))); }
         if !ir.models.iter().any(|m| m.identity() == *base) { return Err(error(d, format!("unknown model {base}"))); }
-        if p.abstracts.contains_key(base) { return Err(error(d, format!("`{base}` is abstract; use `@@inherit.extends`"))); }
+        if p.abstracts.contains_key(base) { return Err(error(d, format!("`{base}` is abstract; spread it: `...{base}`"))); }
         if p.overrides.contains_key(base) { return Err(error(d, format!("{base} is itself an override; override the concrete model, not a chain"))); }
         if let Some(other) = taken.insert(base, child) { return Err(error(d, format!("{other} and {child} both override {base}"))); }
     }
@@ -474,7 +479,7 @@ fn run(ir: &mut SchemaIr) -> Result<(), String> {
 fn rewrite(ir: &mut SchemaIr, p: &Parsed) -> Result<BTreeSet<String>, String> {
     let sequence = order(p).map_err(|cycle| {
         let (d, _) = &p.extends[&cycle[0]];
-        error(d, format!("extends cycle: {}", cycle.join(" -> ")))
+        error(d, format!("spread cycle: {}", cycle.join(" -> ")))
     })?;
     let mut touched: BTreeSet<String> = BTreeSet::new();
     let mut generated = BTreeMap::new();

@@ -1333,7 +1333,7 @@ The audit page exists when the schema has the `AdminLogEntry` model.
 The role pages derive the permission model, the role model and the join model from the `permissions` and `roles` relations of the user model.
 The user model needs both relations, and the role model needs a `permissions` relation.
 The pages also use the field names of the auth app: `name` of the role, `label` and `codename` of the permission, and `username` of the user model.
-A user model that extends `AbstractUser` has all of them.
+A user model that spreads `AbstractUser` has all of them.
 A `register` call for one of them keeps its settings, except that the audit page stays read-only and its bulk delete stays off.
 They follow the permission strategy of the site, so each has its own names (`admin.read_role` and `admin.manage_role` in `page`).
 - `Role` holds the role name and a `permissions` picker.

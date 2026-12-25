@@ -92,7 +92,7 @@ fn every_combination_writes_its_files_and_passes_check() {
 fn the_schema_holds_one_use_of_each_picked_extension() {
     let schema = plan("python", "sqlite", "all").schema();
     for attribute in [
-        "@@timestamps.updated_at", "@@soft_delete.deleted_at", "@@locking.version", "@@inherit.extends", "@@query.filter",
+        "@@timestamps.updated_at", "@@soft_delete.deleted_at", "@@locking.version", "  ...Audited\n", "@@query.filter",
         "@generic.relation", "@@proxy.of", "@@composition.model", "@storage.file",
     ] {
         assert_eq!(schema.matches(attribute).count(), 1, "{attribute}");

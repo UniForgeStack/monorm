@@ -1105,7 +1105,7 @@ impl Lowering {
         for (k, v) in &self.settings { top.insert(k.clone(), v.clone()); }
         let mut ir: SchemaIr = serde_json::from_value(Value::Object(top)).map_err(|e| format!("the logical state is not a schema: {e}"))?;
         let used: BTreeSet<String> = ir.behavior.declarations.iter().filter_map(|d| d.attribute.split_once('.').map(|(n, _)| n.to_owned())).collect();
-        let plan = crate::loader::plan(&self.extensions, &used, &[], crate::behavior::manifests())?;
+        let plan = crate::loader::plan(&self.extensions, &used, false, &[], crate::behavior::manifests())?;
         crate::dsl::resume_logical(&mut ir, plan.as_ref(), self.language.as_deref())?;
         Ok(ir)
     }

@@ -2544,6 +2544,71 @@ pub(super) fn used_namespaces(items: &[Item]) -> std::collections::BTreeSet<Stri
     out
 }
 
+pub(super) fn has_spreads(items: &[Item]) -> bool {
+    items.iter().any(|i| matches!(i, Item::Model(m) if !m.spreads.is_empty()))
+}
+
+/// Only a model takes a spread. The parser rejects one in an enum.
+pub(super) fn check_spread_places(items: &[Item]) -> Result<()> {
+    for item in items {
+        let (kind, m) = match item {
+            Item::Type(t) => ("type", t),
+            Item::Model(m) if m.is_view => ("view", m),
+            _ => continue,
+        };
+        if let Some((pos, name)) = m.spreads.first() {
+            return err(*pos, format!("{kind} {}: `...{name}`: a spread in a {kind} is not supported yet", m.name));
+        }
+    }
+    Ok(())
+}
+
+/// One base is a plain name and several are a list: the two shapes of a `model_list`.
+fn spread_attribute(m: &mut ModelDecl, manifests: &[crate::behavior::Manifest], scopes: &Scopes) -> Result<Option<Attr>> {
+    let spreads = std::mem::take(&mut m.spreads);
+    let Some((first, name)) = spreads.first() else { return Ok(None) };
+    let first = *first;
+    let Some(owner) = crate::loader::spread_owner(manifests) else {
+        return err(first, format!("model {}: `...{name}`: no installed extension owns a spread in a model; install the package of an extension that does", m.name));
+    };
+    for (pos, name) in &spreads {
+        let own = crate::model_ref::identity(&m.app, name);
+        let model = scopes.models.find(&m.app, name);
+        // An ambiguous plain name is still a model name; a qualified name that fails names no model.
+        let no_model = match &model { Ok(found) => found.is_none(), Err(_) => name.contains('.') };
+        for (scope, kind) in [(&scopes.named, "a type or an enum"), (&scopes.unions, "a union")] {
+            let taken = match scope.find(&m.app, name) {
+                // A name of the own app wins over a model of another app.
+                Ok(Some(id)) => id == own || no_model,
+                Ok(None) => false,
+                Err(_) => matches!(model, Ok(None)),
+            };
+            if taken {
+                return err(*pos, format!("model {}: `...{name}`: {name} is {kind}; a spread of one in a model is not supported yet, spread a model", m.name));
+            }
+        }
+    }
+    let mut names: Vec<(Pos, Value)> = spreads.into_iter().map(|(pos, name)| (pos, Value::Str(name))).collect();
+    let bases = if names.len() == 1 { names.remove(0) } else { (first, Value::List(names)) };
+    Ok(Some(Attr { pos: first, name: owner.name.clone(), args: Args { pos: first, positional: vec![bases], ..Default::default() } }))
+}
+
+/// The error for a written attribute that the schema writes as spreads: it shows the lines to write.
+fn reject_attribute_form(m: &str, view: bool, attrs: &[Attr], sigil: &str, manifests: &[crate::behavior::Manifest]) -> Result<()> {
+    let Some(owner) = crate::loader::spread_owner(manifests) else { return Ok(()) };
+    let Some(a) = attrs.iter().find(|a| a.name == owner.name) else { return Ok(()) };
+    if view { return err(a.pos, format!("view {m}: {sigil}{}: a spread in a view is not supported yet", a.name)); }
+    let values = a.args.positional.iter().flat_map(|(pos, v)| list_items(*pos, v));
+    let mut lines: Vec<String> = values.filter_map(|(_, v)| match v {
+        Value::Str(s) => Some(format!("`...{s}`")),
+        Value::Path(path, None) => Some(format!("`...{}`", path.join("."))),
+        _ => None,
+    }).collect();
+    if lines.is_empty() { lines.push("`...Base`".into()); }
+    let (what, each) = if lines.len() == 1 { ("the line", "") } else { ("the lines", ", each on its own line") };
+    err(a.pos, format!("model {m}: {sigil}{} is not written as an attribute; write {what} {}{each}, in the model", a.name, lines.join(" and ")))
+}
+
 /// The `extensions = ["id", ...]` of every `generator` block.
 pub(super) fn generator_extensions(items: &[Item]) -> Result<Vec<String>> {
     let mut out = vec![];
@@ -2708,9 +2773,13 @@ pub(super) fn behavior_declarations(items: &mut [Item], file: &str, manifests: &
     };
     for item in items {
         if let Item::Model(m) = item {
+            reject_attribute_form(&m.name, m.is_view, &m.blocks, "@@", manifests)?;
+            // First in the model, so the place of the spreads does not change the schema.
+            if let Some(spread) = spread_attribute(m, manifests, scopes)? { m.blocks.insert(0, spread); }
             collect(&mut m.blocks, &m.app, &m.name, None)?;
             let mut members = vec![];
             for mut member in m.members.drain(..) {
+                reject_attribute_form(&m.name, m.is_view, &member.attrs, "@", manifests)?;
                 let ty = format!("{}{}{}", member.ty.name, if member.ty.list { "[]" } else { "" }, if member.ty.optional { "?" } else { "" });
                 // A manifest attribute can own the field's type (an extension pass builds the columns at
                 // this position) or take the field out of the model (the pass reads its declaration).

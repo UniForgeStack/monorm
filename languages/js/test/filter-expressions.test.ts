@@ -148,13 +148,13 @@ const shapes = `model FxBase {
 }
 
 model FxOne {
-  @@inherit.extends(["FxBase"])
+  ...FxBase
   @@map("fx_one")
 }
 
 model FxTwo {
+  ...FxBase
   note String
-  @@inherit.extends(["FxBase"])
   @@map("fx_two")
 }
 

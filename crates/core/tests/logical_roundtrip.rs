@@ -17,7 +17,8 @@ model AbstractUser {
   @@inherit.abstract
 }
 model User {
-  @@inherit.extends(["AbstractUser", "Timestamped"])
+  ...AbstractUser
+  ...Timestamped
 }
 model MyUser {
   bio String?

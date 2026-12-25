@@ -100,7 +100,7 @@ fn compile(name: &str, schema: &str, extensions: &[(&str, &Path)]) -> Result<Sch
 
 /// The plan of the package at `manifest` with the manifests of the artifact.
 fn plan(manifest: &Path) -> Plan {
-    monorm_core::loader::plan(&[(ID.to_owned(), manifest.to_path_buf())], &["outside".to_owned()].into(), &[], monorm_core::behavior::manifests()).unwrap().unwrap()
+    monorm_core::loader::plan(&[(ID.to_owned(), manifest.to_path_buf())], &["outside".to_owned()].into(), false, &[], monorm_core::behavior::manifests()).unwrap().unwrap()
 }
 
 #[test]
@@ -172,6 +172,19 @@ fn two_extensions_that_own_one_effect_conflict() {
     let schema = "generator client {\n extensions = [\"acme.outside\", \"acme.rival\"]\n}\nmodel Post {\n id Int @id\n}\n";
     let error = compile("conflict", schema, &[(ID, &manifest), ("acme.rival", &rival)]).unwrap_err();
     assert!(error.contains("models.outside") && error.contains(ID) && error.contains("acme.rival"), "{error}");
+}
+
+#[test]
+fn two_extensions_that_own_the_spread_conflict() {
+    let owner = |id: &str, name: &str| {
+        let path = scratch(id).join("monorm-extension.toml");
+        fs::write(&path, format!("id = \"acme.{id}\"\nversion = \"1.0.0\"\nschema_contract = \"5.21\"\nabi = \"0.2\"\nlibrary = \"none\"\nlanguages = [\"python\"]\ndatabases = [\"sqlite\"]\n[[attributes]]\nname = \"{name}\"\ntarget = \"model\"\nspread = true\n[[attributes.positional]]\nkind = \"model_list\"\nrequired = true\n")).unwrap();
+        path
+    };
+    let (one, two) = (owner("mixone", "one.of"), owner("mixtwo", "two.of"));
+    let schema = "model Base {\n id Int @id\n}\nmodel Post {\n ...Base\n}\n";
+    let error = compile("two-spreads", schema, &[("acme.mixone", &one), ("acme.mixtwo", &two)]).unwrap_err();
+    assert!(error.contains("two owners") && error.contains("one.of of acme.mixone") && error.contains("two.of of acme.mixtwo"), "{error}");
 }
 
 #[test]
@@ -259,7 +272,7 @@ fn the_passes_of_the_artifact_and_of_a_library_run_in_one_order() {
          [[passes]]\nid = \"acme.static.prep\"\nphase = \"expansion\"\neffects = [\"models.static_prep\"]\n\
          [[passes]]\nid = \"acme.static.late\"\nphase = \"logical\"\neffects = [\"models.static_late\"]\n"
     )).unwrap();
-    let plan = monorm_core::loader::plan(&[(ID.to_owned(), manifest)], &["outside".to_owned()].into(), &[], &[compiled]).unwrap().unwrap();
+    let plan = monorm_core::loader::plan(&[(ID.to_owned(), manifest)], &["outside".to_owned()].into(), false, &[], &[compiled]).unwrap().unwrap();
 
     // Each compiled pass records whether the library pass has run before it.
     let seen = RefCell::new(vec![]);
@@ -417,7 +430,7 @@ fn bind_plan(manifest: &Path) -> Plan {
          languages = [\"python\"]\ndatabases = [\"postgres\"]\n\
          [[passes]]\nid = \"acme.static.bind\"\nphase = \"declaration\"\neffects = [\"models.static_bind\"]\n"
     )).unwrap();
-    monorm_core::loader::plan(&[(ID.to_owned(), manifest.to_path_buf())], &["outside".to_owned()].into(), &[], &[compiled]).unwrap().unwrap()
+    monorm_core::loader::plan(&[(ID.to_owned(), manifest.to_path_buf())], &["outside".to_owned()].into(), false, &[], &[compiled]).unwrap().unwrap()
 }
 
 /// A hook of the library at `point` on the field `field` of `Post`.

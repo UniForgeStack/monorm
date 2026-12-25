@@ -13,12 +13,13 @@ model AbstractUser {
 }
 
 model User {
-  @@inherit.extends(["AbstractUser", "Timestamped"])
+  ...AbstractUser
+  ...Timestamped
 }
 
 model Admin {
+  ...AbstractUser
   level Int @default(1)
-  @@inherit.extends(["AbstractUser"])
 }
 
 model Role {

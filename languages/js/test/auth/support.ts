@@ -39,7 +39,7 @@ export interface Variant {
 export const VARIANTS: Readonly<Record<string, Variant>> = {
   plain: { schema: "", model: "User", base: "User", extends: false },
   override: { schema: 'model MyUser {\n  bio String?\n  @@inherit.override("User")\n}\n', model: "MyUser", base: "User", extends: false },
-  extends: { schema: 'model Account {\n  bio String?\n  @@inherit.extends("AbstractUser")\n}\n', model: "Account", base: "Account", extends: true },
+  extends: { schema: 'model Account {\n  ...AbstractUser\n  bio String?\n}\n', model: "Account", base: "Account", extends: true },
 };
 
 export class Auth {

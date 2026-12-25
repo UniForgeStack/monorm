@@ -40,7 +40,7 @@ SCHEMA = (TESTS / "package_consumer.prisma").read_text()
 DEMOS = ROOT / "examples/blog/demo"
 # Python names an installed app by its distribution, Node by its bundled name.
 APP = {"python": "monorm-auth", "node": "auth"}
-COPY_SCHEMA = 'model Base {\n  id Int @id\n  @@inherit.abstract\n  @@timestamps.updated_at("changed", mode: "application")\n}\nmodel Note {\n  text String\n  @@inherit.extends(Base)\n}\n'
+COPY_SCHEMA = 'model Base {\n  id Int @id\n  @@inherit.abstract\n  @@timestamps.updated_at("changed", mode: "application")\n}\nmodel Note {\n  ...Base\n  text String\n}\n'
 
 
 def run(*command, cwd=None, env=None, expect_failure=None):

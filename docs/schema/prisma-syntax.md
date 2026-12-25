@@ -158,6 +158,24 @@ model Tag {
 * A union of types, enums or scalars is not supported yet. A mix of a model and a type is always an error.
 * A field cannot hold the union itself: `target Post | Photo` is an error that shows the `type` line to write.
 
+### Spreads of models
+
+`...Name` or `...label.Name` on its own line in a model (ours) copies an abstract model into it.
+The extension that owns spreads gives the line its meaning: see [the inherit extension](../extensions/inherit.md).
+
+```prisma
+// (excerpt)
+model User {
+  ...Timestamped
+  ...common.Audited
+  id Int @id
+}
+```
+
+* A spread takes no arguments and no attributes.
+* The place of a spread has no effect on the column order.
+* A spread of a `type`, and a spread in a `type`, a `view` or an enum, are not supported yet.
+
 ### Relations
 
 Prisma requires both sides of a relation to be declared, which the blog example

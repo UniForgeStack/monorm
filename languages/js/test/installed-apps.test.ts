@@ -15,7 +15,7 @@ const POST = "model Post {\n  id Int @id\n}\n";
 const AUTH = 'app settings {\n  label = "acme"\n}\nmodel User {\n  id Int @id\n}\n';
 const BILLING = 'app settings {\n  label = "billing"\n}\nmodel Invoice {\n  id Int @id\n}\n';
 const COMMON = 'app settings {\n  label = "common"\n}\nmodel Timestamped {\n  created_at DateTime @default(now())\n  @@inherit.abstract\n}\n';
-const CHILD_POST = 'model Post {\n  id Int @id\n  @@inherit.extends("common.Timestamped")\n}\n';
+const CHILD_POST = 'model Post {\n  ...common.Timestamped\n  id Int @id\n}\n';
 
 function write(file: string, text: string): string {
   mkdirSync(dirname(file), { recursive: true });

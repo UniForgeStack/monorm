@@ -26,11 +26,12 @@ model Timestamped {
 }
 
 model User {
-  @@inherit.extends(["AbstractUser", "Timestamped"])
+  ...AbstractUser
+  ...Timestamped
 }
 
 model Admin {
-  @@inherit.extends("AbstractUser")
+  ...AbstractUser
 }
 
 model MyUser {
@@ -41,7 +42,10 @@ model MyUser {
 
 - `@@inherit.abstract`: no table, no migration, no runtime model.
   `@@map`, `@@renamed_from` and `@@partition` on an abstract model are errors, and so is a relation to it.
-- `@@inherit.extends("A")` or `@@inherit.extends(["A", "B"])`: the child copies fields, relations, indexes, constraints, `@@query_set` and `@@model_methods` of each abstract base.
+- `...A`, a spread: the child copies fields, relations, indexes, constraints, `@@query_set` and `@@model_methods` of the abstract model `A`.
+  Write one line for each base.
+  A spread takes no arguments and no attributes, and its place in the model has no effect on the column order.
+  The order of two spreads is the order of their fields.
   The child keeps its own table name.
   A field that two bases declare, or a class that two bases declare, is an error unless the child declares its own.
 - `{model}` in a relation name of an abstract model becomes the lower-case child name (`User` gives `Role.user_roles`).
@@ -50,7 +54,7 @@ model MyUser {
 - A list relation with no `through:` stays one-to-many.
   The target gets a nullable foreign key for each child (`Role.user_roles_id`).
   A role belongs to one user only.
-- An abstract model can extend another abstract model.
+- An abstract model can spread another abstract model.
   Declarations that other extensions add (for example `@@history.track`) are copied to each child with the rest of the base.
 - A child can redeclare a primary key field and change its type and default (`id String @id @default(uuid())`).
   A primary key on another field is an error.
@@ -58,14 +62,14 @@ model MyUser {
 
 ### A base in another app
 
-In a project with apps, `@@inherit.extends` takes the identity `label.Name` of a base in another app.
+In a project with apps, a spread takes the identity `label.Name` of a base in another app: `...common.Timestamped`.
 A plain name finds a base of the own app first, as every model name does.
 
 ```prisma
 // apps/shop/shop.prisma
 model Order {
+  ...common.Timestamped
   id Int @id
-  @@inherit.extends("common.Timestamped")
 }
 ```
 
@@ -243,17 +247,18 @@ In TypeScript, annotate `this`: `domain(this: AbstractUserData): string`.
 ## Errors
 
 The schema load fails with a message of this form:
-`extension monorm.inherit: pass monorm.inherit.expand: schema.prisma:5:2: @@inherit.extends: <text>`.
+`extension monorm.inherit: pass monorm.inherit.expand: schema.prisma:5:2: ...A, ...B: <text>`.
+The position is the first spread of the model.
 The table lists the `<text>` of the main causes.
 
 | Message | Fix |
 |---|---|
-| `extends cycle: A -> B -> A` | Remove one `@@inherit.extends`. |
+| `spread cycle: A -> B -> A` | Remove one spread. |
 | `` `U` is not abstract; use `@@inherit.override("U")` `` | Add `@@inherit.abstract` to `U`, or use `@@inherit.override`. |
-| `` `U` is abstract; use `@@inherit.extends` `` | An override takes a concrete model. |
+| `` `U` is abstract; spread it: `...U` `` | An override takes a concrete model. |
 | `M and N both override U` | A model has one override. |
 | `U is itself an override; override the concrete model, not a chain` | Override the model that holds the table. |
-| `C extends itself`, `C overrides itself` | Name another model. |
+| `C spreads itself`, `C overrides itself` | Name another model. |
 | `unknown model Nope` | Define the base in the same schema set. |
 | `A is abstract and has no table; @@map is not allowed on it` | Remove `@@map`, `@@renamed_from` or `@@partition` from the abstract model. |
 | `B.a: A is abstract and has no table; a relation to it is not allowed` | Relate to a child. |
@@ -269,8 +274,16 @@ The table lists the `<text>` of the main causes.
 | `A.r and C.r both generate T.c_r; put {model} in the relation name` | Two children generate the same back relation. Put `{model}` in the relation name. |
 | `A has an explicit index or constraint name "n" and two or more children; ...` | Remove the name. It would repeat in each child table. |
 | `inheritance across schema batches is not supported; declare the base and the child in one schema set` | Load the base and its children together. |
-| `lists A twice` | List each base once. |
-| `has a second @@inherit.extends; list every base in one` | Write one `@@inherit.extends([...])`. |
+| `names A twice` | Spread each base once. |
+
+The core gives these errors before the pass runs, at the exact spread:
+
+| Message | Fix |
+|---|---|
+| ``@@inherit.extends is not written as an attribute; write the line `...A`, in the model`` | Write the spread. |
+| ``model C: `...T`: T is a type or an enum; a spread of one in a model is not supported yet`` | Spread an abstract model. |
+| ``type T: `...A`: a spread in a type is not supported yet`` | Declare the fields. The same holds for a view and an enum. |
+| ``model C: `...A`: no installed extension owns a spread in a model; ...`` | Install the `inherit` extension. |
 
 `{model}` in a relation name or a `through:` name of a concrete model fails in the host, with no extension prefix:
 `relation C.ts: {model} in a relation name is only expanded in a relation that an extension pass derives; name this relation without it`.
@@ -278,7 +291,7 @@ The table lists the `<text>` of the main causes.
 ## Limits
 
 - Inheritance works inside one schema set.
-  A child cannot extend an abstract model that another batch loaded.
+  A child cannot spread an abstract model that another batch loaded.
 - An override of an override is an error: override the concrete model.
 - An abstract model cannot override a model.
 - The generated types carry fields only (see above).

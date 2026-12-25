@@ -1147,6 +1147,118 @@ fn a_union_field_needs_an_attribute_that_takes_a_union() {
     assert!(missing.contains("@absent.one: not compiled into this artifact and no installed extension owns it"), "{missing}");
 }
 
+/// The `spread` key under another name: the core reads the key.
+fn spread_manifest() -> crate::behavior::Manifest {
+    serde_json::from_value(serde_json::json!({
+        "id": "acme.mix", "version": "1", "schema_contract": "5.21", "languages": [], "databases": [],
+        "attributes": [{"name": "mix.in", "target": "model", "spread": true, "positional": [{"kind": "model_list", "required": true}]},
+                       {"name": "mix.note", "target": "model"}]
+    })).unwrap()
+}
+
+/// The declarations of a project of apps; the app `""` is a plain schema file.
+fn spread_apps(apps: &[(&str, &str)]) -> Result<Vec<crate::behavior::Declaration>, String> {
+    let located = |e: syntax::Error| format!("{}:{}: {}", e.pos.line, e.pos.col, e.msg);
+    let mut items = vec![];
+    for (app, source) in apps {
+        let mut parsed = syntax::parse(source).map_err(located)?;
+        for item in &mut parsed {
+            match item {
+                syntax::Item::Model(m) | syntax::Item::Type(m) => m.app = (*app).into(),
+                syntax::Item::Union(u) => u.app = (*app).into(),
+                syntax::Item::Enum(e) => e.app = (*app).into(),
+                _ => {}
+            }
+        }
+        items.extend(parsed);
+    }
+    super::lower::check_spread_places(&items).map_err(located)?;
+    behavior_decls(&mut items, "t.prisma", &[spread_manifest()]).map_err(located)
+}
+
+const SPREAD_BASES: &str = "model A {\n id Int @id\n}\nmodel B {\n id Int @id\n}\ntype T {\n x Int\n}\nenum E {\n X\n}\ntype U = A | B\n";
+
+fn spread(source: &str) -> Result<Vec<crate::behavior::Declaration>, String> {
+    spread_apps(&[("", &format!("{source}\n{SPREAD_BASES}"))])
+}
+
+#[test]
+fn the_spreads_of_a_model_become_one_declaration() {
+    let one = spread("model M {\n ...A\n}").unwrap();
+    assert_eq!((one.len(), one[0].attribute.as_str(), one[0].model.as_str(), &one[0].positional), (1, "mix.in", "M", &vec![serde_json::json!("A")]));
+    assert_eq!((one[0].location.line, one[0].location.column), (2, 2));
+    let shape = |source: &str| spread(source).unwrap().into_iter().map(|d| (d.attribute, d.positional)).collect::<Vec<_>>();
+    let expected = vec![("mix.in".to_owned(), vec![serde_json::json!(["B", "A"])]), ("mix.note".to_owned(), vec![])];
+    for source in [
+        "model M {\n ...B\n ...A\n id Int @id\n @@mix.note\n}",
+        "model M {\n id Int @id\n ...B\n @@mix.note\n ...A\n}",
+        "model M {\n @@mix.note\n id Int @id\n ...B\n ...A\n}",
+    ] {
+        assert_eq!(shape(source), expected, "{source}");
+    }
+}
+
+#[test]
+fn a_spread_resolves_its_name_in_the_scope_of_the_writer() {
+    let apps = |line: &str| spread_apps(&[("shop", &format!("model M {{\n {line}\n}}\nmodel Own {{\n id Int @id\n}}\ntype Mixed {{\n x Int\n}}")),
+        ("common", "model Audited {\n id Int @id\n}\nmodel Own {\n id Int @id\n}\nmodel Mixed {\n id Int @id\n}")]);
+    for (line, identity) in [("...Audited", "common.Audited"), ("...common.Audited", "common.Audited"), ("...Own", "shop.Own"), ("...common.Own", "common.Own"), ("...common.Mixed", "common.Mixed")] {
+        assert_eq!(apps(line).unwrap()[0].positional, [serde_json::json!(identity)], "{line}");
+    }
+    let error = apps("...Mixed").unwrap_err();
+    assert!(error.starts_with("2:2: ") && error.contains("a type or an enum") && error.contains("not supported yet"), "{error}");
+    let twin = "type Twin {\n x Int\n}";
+    let error = spread_apps(&[("shop", "model M {\n id Int @id\n ...Twin\n}"), ("a", twin), ("b", twin)]).unwrap_err();
+    assert!(error.starts_with("3:2: ") && error.contains("not supported yet"), "{error}");
+    let error = apps("...common.Nope").unwrap_err();
+    assert!(error.starts_with("2:2: ") && error.contains("unknown model Nope in app `common`"), "{error}");
+}
+
+#[test]
+fn a_spread_of_an_ambiguous_base_is_not_hidden_by_a_type_of_that_name() {
+    let base = "model Aud {\n id Int @id\n}";
+    let apps = |line: &str| {
+        let shop = format!("model M {{\n id Int @id\n {line}\n}}\ntype Own {{\n x Int\n}}");
+        spread_apps(&[("shop", &shop), ("a", base), ("b", base), ("c", "type Aud {\n x Int\n}")]).unwrap_err()
+    };
+    let error = apps("...Aud");
+    assert!(error.contains("Aud is ambiguous: write a.Aud or b.Aud"), "{error}");
+    for line in ["...c.Aud", "...shop.Own"] {
+        let error = apps(line);
+        assert!(error.contains("is a type or an enum; a spread of one in a model is not supported yet"), "{line}: {error}");
+    }
+}
+
+#[test]
+fn a_spread_that_cannot_work_is_an_error_at_its_line() {
+    for (source, at, message) in [
+        ("model M {\n ...A\n ...Nope\n}", "3:2", "unknown model Nope"),
+        ("model M {\n ...A\n ...T\n}", "3:2", "model M: `...T`: T is a type or an enum; a spread of one in a model is not supported yet"),
+        ("model M {\n ...E\n}", "2:2", "E is a type or an enum"),
+        ("model M {\n ...U\n}", "2:2", "U is a union"),
+        ("type V {\n ...A\n}", "2:2", "type V: `...A`: a spread in a type is not supported yet"),
+        ("view V {\n id Int @id\n ...A\n}", "3:2", "view V: `...A`: a spread in a view is not supported yet"),
+        ("enum V {\n ...A\n}", "2:2", "a spread in an enum is not supported yet"),
+        ("view V {\n id Int @id\n @@mix.in(A)\n}", "3:2", "view V: @@mix.in: a spread in a view is not supported yet"),
+        ("view V {\n id Int @id @mix.in(A)\n}", "2:13", "view V: @mix.in: a spread in a view is not supported yet"),
+        ("model M {\n id Int @id\n @@mix.in(A)\n}", "3:2", "model M: @@mix.in is not written as an attribute; write the line `...A`, in the model"),
+        ("model M {\n @@mix.in([\"A\", common.B])\n}", "2:2", "write the lines `...A` and `...common.B`, each on its own line, in the model"),
+        ("model M {\n ...B\n @@mix.in(\"A\")\n}", "3:2", "write the line `...A`"),
+        ("model M {\n @@mix.in\n}", "2:2", "write the line `...Base`"),
+        ("model M {\n id Int @id @mix.in(A)\n}", "2:13", "@mix.in is not written as an attribute; write the line `...A`"),
+    ] {
+        let error = spread(source).unwrap_err();
+        assert!(error.starts_with(&format!("{at}: ")) && error.contains(message), "{source}: {error}");
+    }
+}
+
+#[test]
+fn a_spread_with_no_owner_is_an_error() {
+    let source = "model A {\n id Int @id\n}\nmodel M {\n ...A\n}";
+    let error = compile(source, None).unwrap_err();
+    assert!(error.contains(":5:2: ") && error.contains("model M: `...A`: no installed extension owns a spread in a model"), "{error}");
+}
+
 #[test]
 fn an_attribute_asks_for_identities_in_its_manifest() {
     let manifest = owning_manifest();

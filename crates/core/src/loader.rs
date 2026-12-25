@@ -164,7 +164,11 @@ struct Header {
 }
 
 #[derive(Deserialize)]
-struct HeaderAttribute { name: String }
+struct HeaderAttribute {
+    name: String,
+    #[serde(default)]
+    spread: bool,
+}
 
 impl Header {
     /// The version errors of `Manifest::check_contracts`, from the header fields alone.
@@ -174,8 +178,8 @@ impl Header {
         Ok(())
     }
 
-    fn uses(&self, namespaces: &BTreeSet<String>) -> bool {
-        self.attributes.iter().any(|a| namespaces.contains(attribute_namespace(&a.name)))
+    fn uses(&self, namespaces: &BTreeSet<String>, spreads: bool) -> bool {
+        self.attributes.iter().any(|a| spreads && a.spread || namespaces.contains(attribute_namespace(&a.name)))
     }
 }
 
@@ -219,11 +223,17 @@ fn check_library(d: &Dynamic) -> Result<(), String> {
     Err(format!("extension {}: {} has no `abi`, so it has no library to load; add `abi` and `library`", d.manifest.id, d.path.display()))
 }
 
+/// The attribute that a `...Name` line stands for; `resolve` lets one manifest at most own it.
+pub(crate) fn spread_owner<'a>(manifests: impl IntoIterator<Item = &'a Manifest>) -> Option<&'a monorm::extension::Attribute> {
+    manifests.into_iter().flat_map(|m| &m.attributes).find(|a| a.spread)
+}
+
 /// Chooses the extensions of `available` that the schema uses (an attribute namespace in `used`) or names
 /// in `generator { extensions }`, then checks them with `statics`, the manifests of the artifact.
+/// `spreads`: a model has a `...Name` line, so the extension that owns spreads is in use too.
 /// A named id of `statics` selects nothing: the artifact has it.
 /// `None` when no library is selected: the artifact alone lowers the schema.
-pub fn plan(available: &[(String, PathBuf)], used: &BTreeSet<String>, named: &[String], statics: &[Manifest]) -> Result<Option<Plan>, String> {
+pub fn plan(available: &[(String, PathBuf)], used: &BTreeSet<String>, spreads: bool, named: &[String], statics: &[Manifest]) -> Result<Option<Plan>, String> {
     let mut seen: BTreeMap<&str, &Path> = BTreeMap::new();
     let mut selected: Vec<Dynamic> = vec![];
     let mut unreadable: Vec<String> = vec![];
@@ -234,7 +244,7 @@ pub fn plan(available: &[(String, PathBuf)], used: &BTreeSet<String>, named: &[S
         let wanted = named.iter().any(|n| n == id);
         // An unrelated package only has to show its attribute names: a broken or newer one never fails a compile.
         match read_header(id, path) {
-            Ok((text, header)) if wanted || header.uses(used) => {
+            Ok((text, header)) if wanted || header.uses(used, spreads) => {
                 let dynamic = parse_manifest(id, path, &text, &header)?;
                 check_library(&dynamic)?;
                 selected.push(dynamic);
@@ -248,6 +258,9 @@ pub fn plan(available: &[(String, PathBuf)], used: &BTreeSet<String>, named: &[S
         return Err(format!("generator names extension {missing}, which is not installed; install its package or pass --extension {missing}=<path to {MANIFEST_FILE}>"));
     }
     if !unreadable.is_empty() {
+        if spreads && spread_owner(statics.iter().chain(selected.iter().map(|d| &d.manifest))).is_none() {
+            return Err(format!("no installed extension owns a spread (`...Name`) in a model; these installed manifests do not parse, and one of them can be the owner: {}", unreadable.join("; ")));
+        }
         let owned: BTreeSet<&str> = statics.iter().chain(selected.iter().map(|d| &d.manifest))
             .flat_map(|m| &m.attributes).map(|a| attribute_namespace(&a.name)).collect();
         // A package that does not parse can own the namespace: the user sees why nothing owns it.
@@ -735,7 +748,7 @@ model Book {
     }
 
     fn select(available: &[(String, PathBuf)], used: &BTreeSet<String>, named: &[String]) -> Result<Option<Plan>, String> {
-        plan(available, used, named, &[])
+        plan(available, used, false, named, &[])
     }
 
     fn used(namespace: &str) -> BTreeSet<String> { [namespace.to_owned()].into() }
@@ -934,6 +947,23 @@ model Book {
     }
 
     #[test]
+    fn a_spread_selects_its_owner_and_names_the_manifests_that_can_own_it() {
+        let dir = scratch("spread");
+        let owner = "[[attributes]]\nname = \"mix.in\"\ntarget = \"model\"\nspread = true\n[[attributes.positional]]\nkind = \"model_list\"\nrequired = true\n";
+        let broken = dir.join("broken.toml");
+        let tag = install(&dir.join("a"), "acme.audit", TAG);
+        std::fs::write(&broken, "id = [").unwrap();
+        let broken = ("acme.broken".to_owned(), broken);
+        let available = [tag.clone(), install(&dir.join("b"), "acme.mix", owner), broken.clone()];
+        let ids = |spreads| plan(&available, &BTreeSet::new(), spreads, &[], &[]).unwrap().map(|p| p.manifests.iter().map(|m| m.id.clone()).collect::<Vec<_>>());
+        assert_eq!(ids(true), Some(vec!["acme.mix".to_owned()]));
+        assert_eq!(ids(false), None);
+        let error = plan(&[tag, broken], &BTreeSet::new(), true, &[], &[]).err().unwrap();
+        assert!(error.contains("spread") && error.contains("do not parse") && error.contains("acme.broken"), "{error}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn the_generator_key_selects_an_extension_without_an_attribute() {
         let dir = scratch("named");
         let available = [install(&dir, "acme.audit", TAG)];
@@ -946,7 +976,7 @@ model Book {
     #[test]
     fn the_generator_key_may_name_an_extension_that_the_artifact_has() {
         let compiled: Manifest = toml::from_str("id = \"acme.compiled\"\nversion = \"1.0.0\"\nschema_contract = \"5.0\"\nlanguages = []\ndatabases = []\n").unwrap();
-        assert!(plan(&[], &BTreeSet::new(), &["acme.compiled".into()], &[compiled]).unwrap().is_none());
+        assert!(plan(&[], &BTreeSet::new(), false, &["acme.compiled".into()], &[compiled]).unwrap().is_none());
     }
 
     #[test]

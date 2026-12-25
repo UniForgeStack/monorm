@@ -6,6 +6,7 @@ model Base {
   @@locking.version("version")
 }
 model Note {
+  ...Base
   text String
   start Int
   end Int
@@ -21,7 +22,6 @@ model Note {
   owner String?
   touched_by String?
   secret String
-  @@inherit.extends(Base)
   @@outside.tag("installed")
   @@query.filter("positive", id > 0)
   @@outside.guard

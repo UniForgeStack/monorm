@@ -854,16 +854,16 @@ model Base {{
   @@inherit.abstract
 }}
 model Mid {{
-  @@inherit.extends(["Base"])
+  ...Base
   @@inherit.abstract
 }}
 model Child {{
+  ...Base
   name String?
-  @@inherit.extends(["Base"])
   @@map("tracking_inherited_child")
 }}
 model Grandchild {{
-  @@inherit.extends(["Mid"])
+  ...Mid
   @@map("tracking_inherited_grandchild")
 }}
 """

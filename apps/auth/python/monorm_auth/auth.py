@@ -23,7 +23,7 @@ async def authenticate(
 ) -> Any | None:
     """The active user with this username and password, else `None`. An old hash is replaced by an argon2id hash.
 
-    `model` is the user model. The default is the model that overrides `User`, else `User`; an `@@inherit.extends` child needs it.
+    `model` is the user model. The default is the model that overrides `User`, else `User`; a model with `...AbstractUser` needs it.
     """
     User = model if model is not None else _active_model("User", registry)
     user = await User.objects.using(using).filter(User.username == username).first()

@@ -131,7 +131,7 @@ app settings {
 ## A shared base in an installed app
 
 An installed app can hold only abstract models.
-A project app extends one of them with the identity `label.Name`:
+A project app spreads one of them with the identity `label.Name`:
 
 ```prisma
 // monorm_common/schema.prisma, the package that holds the app
@@ -153,8 +153,8 @@ common = "app:monorm-common"     # on Node write "app:<npm package>"
 ```prisma
 // schema.prisma, app main
 model Post {
+  ...common.Timestamped
   id Int @id
-  @@inherit.extends("common.Timestamped")
 }
 ```
 

@@ -49,8 +49,24 @@ async function run(provider, url) {
 }
 
 // A model-name argument that names no model fails at the name, one case for each kind.
-for (const [attribute, position] of [['@@inherit.override("Nope")', '3:21'], ['@@inherit.extends(Nope)', '3:20'], ['@@inherit.extends([A, Nope])', '3:24']]) {
-  assert.throws(() => loads(`model A {\n id Int @id\n ${attribute}\n}\n`, { registry: new Registry() }), (e) => e.message.includes(`:${position}: unknown model Nope`), attribute);
+for (const [attribute, position] of [['@@inherit.override("Nope")', '3:21'], ['...Nope', '3:2'], ['...B\n ...Nope', '4:2']]) {
+  assert.throws(() => loads(`model A {\n id Int @id\n ${attribute}\n}\nmodel B {\n @@inherit.abstract\n}\n`, { registry: new Registry() }), (e) => e.message.includes(`:${position}: unknown model Nope`), attribute);
+}
+
+// A spread that cannot work, and the attribute form, fail at the line.
+for (const [lines, message] of [
+  ['...Plain', ':3:2: ...Plain: `Plain` is not abstract; use `@@inherit.override("Plain")`'],
+  ['...Address', ':3:2: model A: `...Address`: Address is a type or an enum; a spread of one in a model is not supported yet'],
+  ['@@inherit.extends([Plain, "Other"])', ':3:2: model A: @@inherit.extends is not written as an attribute; write the lines `...Plain` and `...Other`'],
+]) {
+  assert.throws(() => loads(`model A {\n id Int @id\n ${lines}\n}\nmodel Plain {\n id Int @id\n}\ntype Address {\n city String\n}\n`, { registry: new Registry() }), (e) => e.message.includes(message), lines);
+}
+
+// The base columns come first in spread order, from any place in the model and through a base that spreads another.
+const bases = 'model Root {\n a Int\n @@inherit.abstract\n}\nmodel Mid {\n b Int\n ...Root\n @@inherit.abstract\n}\nmodel Other {\n c Int\n @@inherit.abstract\n}\n';
+for (const body of ['...Mid\n ...Other\n id Int @id\n d Int', 'id Int @id\n ...Mid\n d Int\n ...Other', 'id Int @id\n d Int\n ...Mid\n ...Other']) {
+  const { A } = loads(`${bases}model A {\n ${body}\n}\n`, { registry: new Registry() });
+  assert.deepEqual([...A._meta.fields.keys()], ['a', 'b', 'c', 'id', 'd'], body);
 }
 
 await run('sqlite', 'sqlite://:memory:');

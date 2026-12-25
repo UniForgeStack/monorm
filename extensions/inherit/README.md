@@ -1,7 +1,7 @@
 # monorm.inherit
 
 Shares model shape between models and lets one model replace another.
-It adds the attributes `@@inherit.abstract`, `@@inherit.extends` and `@@inherit.override`.
+It adds the attributes `@@inherit.abstract` and `@@inherit.override`, and it owns the spread `...Base` in a model.
 
 ## Install
 
@@ -20,9 +20,9 @@ model Timestamped {
 }
 
 model Note {
+  ...Timestamped
   id    Int    @id @default(autoincrement())
   title String
-  @@inherit.extends("Timestamped")
 }
 ```
 

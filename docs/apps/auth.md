@@ -38,7 +38,7 @@ Run `monorm generate` and `monorm makemigrations` as usual.
 | `Permission` | `label` (the part before the dot in a permission name: the app label of the model, for example `blog`), `codename`, `name`. The pair `label` and `codename` is unique. |
 | `RolePermission`, `UserRole`, `UserPermission` | The join models. |
 
-`User` extends the abstract model `AbstractUser`.
+`User` spreads the abstract model `AbstractUser`.
 The join models `UserRole` and `UserPermission` come from the `{model}` template in the `through:` option.
 
 ## Migrations
@@ -79,8 +79,8 @@ Use this way when you want a separate model and separate join models:
 
 ```prisma
 model Account {
+  ...AbstractUser
   bio String?
-  @@inherit.extends("AbstractUser")
 }
 ```
 

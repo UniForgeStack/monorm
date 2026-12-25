@@ -17,6 +17,7 @@
 //! prop      := IDENT "=" value
 //! member    := IDENT type attr*                  (a field or relation, on one line)
 //!            | "@@" NAME args?                    (a model attribute, on one line)
+//!            | "..." NAME                         (a spread of `Name` or `label.Name`, on one line)
 //! type      := IDENT args? "[]"? "?"?
 //! attr      := "@" NAME args?
 //! NAME      := IDENT ("." IDENT)*                 (`map`, `db.VarChar`)
@@ -186,7 +187,7 @@ impl<'a> Lexer<'a> {
             return Ok((pos, Tok::Str(s)));
         }
         for p in [
-            "@@", "[]", "==", "!=", "<=", ">=", "@", "{", "}", "(", ")", "[", "]", ",", ":", "?", ".", "=", "-", "<", ">", "&", "|",
+            "@@", "[]", "==", "!=", "<=", ">=", "@", "{", "}", "(", ")", "[", "]", ",", ":", "?", "...", ".", "=", "-", "<", ">", "&", "|",
             "~", "+", "*", "/",
         ] {
             if self.rest.starts_with(p) {
@@ -358,6 +359,8 @@ pub struct ModelDecl {
     pub members: Vec<Member>,
     /// `@@...` attributes
     pub blocks: Vec<Attr>,
+    /// `...Name` lines in source order: the name as written, at the position of the `...`.
+    pub spreads: Vec<(Pos, String)>,
     /// A `view` block: a SQL view. The compiler reads its body from the sidecar file.
     pub is_view: bool,
     /// The SQL body of a view, set by the compiler from `views/<db schema>/<Name>.sql`.
@@ -722,9 +725,22 @@ impl<'a> Parser<'a> {
         Ok(format!("{model}.{field}: a field type is one name, not a union; add the line `type {name} = {}` outside the model and write `{field} {name}{mark}`", members.join(" | ")))
     }
 
+    /// `...Name` or `...label.Name`, with nothing after it on the line.
+    fn spread(&mut self, owner: &str) -> Result<(Pos, String)> {
+        let pos = self.expect("...")?;
+        if !matches!(self.tok, Tok::Ident(_)) || self.pos.line != pos.line || self.pos.col != self.prev_end.col {
+            return err(pos, format!("{owner}: write a spread as `...Name` or `...label.Name`, with no space after the `...`"));
+        }
+        let (_, name) = self.type_name(owner, "a name after `...`")?;
+        if self.pos.line == pos.line && !self.is("}") && self.tok != Tok::Eof {
+            return err(self.pos, format!("{owner}: `...{name}` takes no arguments and no attributes; write only `...{name}` on the line"));
+        }
+        Ok((pos, name))
+    }
+
     fn model(&mut self, pos: Pos, name: String, kind: &str) -> Result<ModelDecl> {
         self.expect("{")?;
-        let (mut members, mut blocks) = (vec![], vec![]);
+        let (mut members, mut blocks, mut spreads) = (vec![], vec![], vec![]);
         let mut last_line = 0;
         loop {
             if self.eat("}")? {
@@ -740,8 +756,11 @@ impl<'a> Parser<'a> {
             let what = if self.is("@@") {
                 blocks.push(self.attr("@@")?);
                 "an attribute"
+            } else if self.is("...") {
+                spreads.push(self.spread(&format!("{kind} {name}"))?);
+                "a spread"
             } else {
-                let (mpos, mname) = self.ident("a field name, `@@` or `}`")?;
+                let (mpos, mname) = self.ident("a field name, `@@`, `...` or `}`")?;
                 let (tpos, tname) = self.type_name(&format!("{kind} {name}"), "a type")?;
                 let targs = if self.is("(") { self.args()? } else { Args { pos: tpos, ..Default::default() } };
                 let list = self.eat("[]")?;
@@ -767,7 +786,7 @@ impl<'a> Parser<'a> {
             last_line = start.line;
         }
         let mapped = blocks.iter().any(|a| a.name == "map");
-        Ok(ModelDecl { app: String::new(), pos, name, members, blocks, mapped, managed_override: None, is_view: false, sql_body: None })
+        Ok(ModelDecl { app: String::new(), pos, name, members, blocks, spreads, mapped, managed_override: None, is_view: false, sql_body: None })
     }
 
     fn enum_block(&mut self, pos: Pos, name: String) -> Result<EnumDecl> {
@@ -784,6 +803,9 @@ impl<'a> Parser<'a> {
             let start = self.pos;
             if start.line == last_line {
                 return err(start, format!("enum {name}: one value or attribute per line"));
+            }
+            if self.is("...") {
+                return err(start, format!("enum {name}: a spread in an enum is not supported yet"));
             }
             if self.is("@@") {
                 blocks.push(self.attr("@@")?);
@@ -1117,6 +1139,44 @@ mod tests {
             let e = parse(source).unwrap_err();
             assert!(e.pos.line == line && e.msg.contains(message), "{source}: {} {}", e.pos, e.msg);
         }
+    }
+
+    #[test]
+    fn parses_spreads_with_their_positions() {
+        let items = parse("model User {\n  ...Timestamped // note\n  id Int @id\n  ...common.Audited\n}\ntype T {\n  ...Base\n}\nview V {\n  ...Base }").unwrap();
+        let Item::Model(m) = &items[0] else { panic!() };
+        let spreads: Vec<_> = m.spreads.iter().map(|(p, n)| (p.line, p.col, n.as_str())).collect();
+        assert_eq!(spreads, [(2, 3, "Timestamped"), (4, 3, "common.Audited")]);
+        assert_eq!((m.members.len(), m.blocks.len()), (1, 0));
+        let Item::Type(t) = &items[1] else { panic!() };
+        assert_eq!(t.spreads.len(), 1);
+        let Item::Model(v) = &items[2] else { panic!() };
+        assert_eq!((v.is_view, v.spreads.len()), (true, 1));
+    }
+
+    #[test]
+    fn rejects_a_malformed_spread() {
+        for (line, col, message) in [
+            ("... Base", 3, "with no space after the `...`"),
+            ("...", 3, "with no space after the `...`"),
+            ("...\"Base\"", 3, "with no space after the `...`"),
+            ("...Base(1)", 10, "`...Base` takes no arguments and no attributes"),
+            ("...Base @id", 11, "takes no arguments and no attributes"),
+            ("...Base id Int", 11, "takes no arguments and no attributes"),
+            ("...a.Base @@map(\"x\")", 13, "`...a.Base` takes no arguments"),
+            ("...a .Base", 8, "with no space around the `.`"),
+            ("...a.b.Base", 9, "more than one `.`"),
+            ("id Int ...Base", 10, "one field or attribute per line"),
+        ] {
+            let e = parse(&format!("model A {{\n  {line}\n}}")).unwrap_err();
+            assert_eq!((e.pos.line, e.pos.col), (2, col), "{line}: {}", e.msg);
+            assert!(e.msg.contains(message), "{line}: {}", e.msg);
+        }
+        let e = parse("model A {\n  ...Base\n    @id\n}").unwrap_err();
+        assert!(e.msg.contains("a spread must be on one line"), "{}", e.msg);
+        let e = parse("enum E {\n  ...Base\n}").unwrap_err();
+        assert_eq!((e.pos.line, e.pos.col), (2, 3));
+        assert!(e.msg.contains("a spread in an enum is not supported yet"), "{}", e.msg);
     }
 
     #[test]

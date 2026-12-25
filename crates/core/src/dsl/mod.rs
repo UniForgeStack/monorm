@@ -555,6 +555,7 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
             prefix: block.and_then(|b| b.prefix.clone()).unwrap_or_default(), managed: block.and_then(|b| b.managed),
             migrations: block.and_then(|b| b.migrations.as_ref()).map(|dir| origin.parent().unwrap_or(Path::new("")).join(dir)) });
     }
+    lower::check_spread_places(&items).map_err(|e| loader.located(e))?;
     let sidecars = view_bodies(&mut items, &loader, installed.database.as_ref())?;
     let mut declared = std::collections::HashMap::new();
     // `nested::declare` reports every other repeated `type`.
@@ -576,7 +577,7 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
     lower::resolve_references(&mut items, &scopes).map_err(|e| loader.located(e))?;
     let label = origin.display().to_string();
     let named = lower::generator_extensions(&items).map_err(|e| loader.located(e))?;
-    let plan = crate::loader::plan(&installed.extensions, &lower::used_namespaces(&items), &named, crate::behavior::manifests())?;
+    let plan = crate::loader::plan(&installed.extensions, &lower::used_namespaces(&items), lower::has_spreads(&items), &named, crate::behavior::manifests())?;
     let manifests = plan.as_ref().map_or(crate::behavior::manifests(), |p| &p.manifests);
     let mut declarations = lower::behavior_declarations(&mut items, &label, manifests, &scopes).map_err(|e| loader.located(e))?;
     for declaration in &mut declarations {

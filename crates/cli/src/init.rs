@@ -75,7 +75,7 @@ pub struct Ext {
     /// The short name that `--ext` takes.
     pub name: &'static str,
     label: &'static str,
-    user_attrs: &'static str,
+    user_spread: &'static str,
     post_attrs: &'static str,
     model: Option<Model>,
     /// Whether the extension needs `monorm.identities.json`: it stores the id of a model.
@@ -83,22 +83,22 @@ pub struct Ext {
 }
 
 pub const EXTENSIONS: [Ext; 10] = [
-    Ext { name: "timestamps", label: "timestamps: an updated_at column", user_attrs: "", post_attrs: "  @@timestamps.updated_at(\"updated_at\")\n", model: None, needs_identities: false },
-    Ext { name: "soft-delete", label: "soft-delete: delete rows with a deleted_at column", user_attrs: "", post_attrs: "  @@soft_delete.deleted_at(\"deleted_at\")\n", model: None, needs_identities: false },
-    Ext { name: "locking", label: "locking: a version column for optimistic locking", user_attrs: "", post_attrs: "  @@locking.version\n", model: None, needs_identities: false },
+    Ext { name: "timestamps", label: "timestamps: an updated_at column", user_spread: "", post_attrs: "  @@timestamps.updated_at(\"updated_at\")\n", model: None, needs_identities: false },
+    Ext { name: "soft-delete", label: "soft-delete: delete rows with a deleted_at column", user_spread: "", post_attrs: "  @@soft_delete.deleted_at(\"deleted_at\")\n", model: None, needs_identities: false },
+    Ext { name: "locking", label: "locking: a version column for optimistic locking", user_spread: "", post_attrs: "  @@locking.version\n", model: None, needs_identities: false },
     Ext {
         name: "inherit",
         label: "inherit: abstract base models",
-        user_attrs: "  @@inherit.extends(\"Audited\")\n",
+        user_spread: "  ...Audited\n",
         post_attrs: "",
         model: Some(Model { name: "Audited", text: "model Audited {\n  created_at DateTime @default(now())\n  @@inherit.abstract\n}\n", stored: false }),
         needs_identities: false,
     },
-    Ext { name: "query-defaults", label: "query-defaults: a named filter on a model", user_attrs: "", post_attrs: "  @@query.filter(\"published_only\", published == true)\n", model: None, needs_identities: false },
+    Ext { name: "query-defaults", label: "query-defaults: a named filter on a model", user_spread: "", post_attrs: "  @@query.filter(\"published_only\", published == true)\n", model: None, needs_identities: false },
     Ext {
         name: "generic",
         label: "generic: a relation to one of several models",
-        user_attrs: "",
+        user_spread: "",
         post_attrs: "",
         model: Some(Model { name: "Comment", text: "type Commentable = User | Post\n\nmodel Comment {\n  id     Int          @id @default(autoincrement())\n  body   String\n  target Commentable? @generic.relation\n}\n", stored: true }),
         needs_identities: true,
@@ -106,7 +106,7 @@ pub const EXTENSIONS: [Ext; 10] = [
     Ext {
         name: "proxy",
         label: "proxy: a model that reads the table of another model",
-        user_attrs: "",
+        user_spread: "",
         post_attrs: "",
         model: Some(Model { name: "PostView", text: "model PostView {\n  @@proxy.of(Post)\n}\n", stored: false }),
         needs_identities: false,
@@ -114,7 +114,7 @@ pub const EXTENSIONS: [Ext; 10] = [
     Ext {
         name: "composition",
         label: "composition: a model that adds fields to a parent model",
-        user_attrs: "",
+        user_spread: "",
         post_attrs: "",
         model: Some(Model { name: "Profile", text: "model Profile {\n  bio String\n  @@composition.model(parent: \"User\", parentRef: \"user\", childRef: \"profile\")\n  @@map(\"profiles\")\n}\n", stored: true }),
         needs_identities: false,
@@ -122,7 +122,7 @@ pub const EXTENSIONS: [Ext; 10] = [
     Ext {
         name: "file-storage",
         label: "file-storage: a file field that lives in a storage",
-        user_attrs: "",
+        user_spread: "",
         post_attrs: "",
         model: Some(Model { name: "Attachment", text: "model Attachment {\n  id   Int   @id @default(autoincrement())\n  file Json? @storage.file(storage: \"attachments\")\n}\n", stored: true }),
         needs_identities: false,
@@ -130,7 +130,7 @@ pub const EXTENSIONS: [Ext; 10] = [
     Ext {
         name: "proto",
         label: "proto: a Bytes field that holds a protobuf message",
-        user_attrs: "",
+        user_spread: "",
         post_attrs: "",
         model: Some(Model { name: "Event", text: "model Event {\n  id      Int    @id @default(autoincrement())\n  payload Bytes? @proto.message(\"acme.Payload\")\n}\n", stored: true }),
         needs_identities: false,
@@ -338,10 +338,10 @@ impl Plan {
 
     /// The example schema: `User` and `Post`, and one small use of each picked extension.
     pub fn schema(&self) -> String {
-        let user_attrs: String = self.ext.iter().map(|e| e.user_attrs).collect();
+        let user_spreads: String = self.ext.iter().map(|e| e.user_spread).collect();
         let post_attrs: String = self.ext.iter().map(|e| e.post_attrs).collect();
         let mut out = format!(
-            "model User {{\n  id    Int    @id @default(autoincrement())\n  name  String\n  posts Post[]\n{user_attrs}}}\n\n\
+            "model User {{\n{user_spreads}  id    Int    @id @default(autoincrement())\n  name  String\n  posts Post[]\n}}\n\n\
              model Post {{\n  id        Int     @id @default(autoincrement())\n  title     String\n  published Boolean\n  author_id Int\n  author    User    @relation(fields: [author_id], references: [id])\n{post_attrs}}}\n"
         );
         for model in self.ext.iter().filter_map(|e| e.model) {

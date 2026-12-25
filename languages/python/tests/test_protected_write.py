@@ -235,9 +235,9 @@ model Base {
   @@write_rules.protect(operation: [update])
 }
 model Child {
+  ...Base
   id Int @id
   note String
-  @@inherit.extends("Base")
   @@map("wr_py_child")
 }
 """
