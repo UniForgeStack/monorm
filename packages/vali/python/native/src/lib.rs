@@ -11,42 +11,9 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList, PyString, PyType};
 
 use vali::json::{self, Direction};
-use vali::{cli, codegen, Issue, Mode, Options, PathPart, TypeId, TypeKind, Value, TOOL};
+use vali::{cli, codegen, Mode, Options, TypeId, TypeKind, Value, TOOL};
 
-/// The error of a conversion.
-enum Fail {
-    Issues(Vec<Issue>),
-    Python(PyErr),
-}
-
-impl From<PyErr> for Fail {
-    fn from(e: PyErr) -> Self {
-        Fail::Python(e)
-    }
-}
-
-impl From<Issue> for Fail {
-    fn from(issue: Issue) -> Self {
-        Fail::Issues(vec![issue])
-    }
-}
-
-impl From<Vec<Issue>> for Fail {
-    fn from(issues: Vec<Issue>) -> Self {
-        Fail::Issues(issues)
-    }
-}
-
-impl Fail {
-    /// The same error of a part that is at `part` of the whole.
-    fn at(mut self, part: impl FnOnce() -> PathPart) -> Self {
-        if let Fail::Issues(issues) = &mut self {
-            let part = part();
-            issues.iter_mut().for_each(|issue| issue.path.insert(0, part.clone()));
-        }
-        self
-    }
-}
+type Fail = vali::host::Fail<PyErr>;
 
 /// The class of an object type.
 struct Class {
@@ -71,7 +38,7 @@ struct Schema {
 impl Schema {
     fn raised(&self, py: Python, fail: Fail) -> PyErr {
         let issues = match fail {
-            Fail::Python(e) => return e,
+            Fail::Host(e) => return e,
             Fail::Issues(issues) => issues,
         };
         let error = || {
@@ -148,7 +115,7 @@ impl Type {
     fn typed(&self, value: &Bound<PyAny>) -> Result<Value, Fail> {
         let host = self.schema.get();
         let tree = input::tree(host, self.id, value)?;
-        Ok(host.schema.check(self.id, tree, Options { shape_only: true, mode: Some(Mode::Strict) })?)
+        host.schema.check(self.id, tree, Options { shape_only: true, mode: Some(Mode::Strict) }).map_err(Fail::Issues)
     }
 }
 
@@ -160,7 +127,8 @@ impl Type {
         let options = Options { shape_only, mode: mode.map(read_mode).transpose()? };
         let run = || {
             let tree = input::tree(host, self.id, value)?;
-            output::object(host, py, self.id, class, host.schema.check(self.id, tree, options)?)
+            let value = host.schema.check(self.id, tree, options).map_err(Fail::Issues)?;
+            output::object(host, py, self.id, class, value)
         };
         run().map_err(|fail| host.raised(py, fail))
     }
@@ -185,7 +153,7 @@ impl Type {
             return Err(PyTypeError::new_err("the JSON text must be `str` or `bytes`"));
         };
         let value = py.detach(|| host.schema.check(self.id, json::read(bytes).map_err(|issue| vec![issue])?, options));
-        value.map_err(Fail::from).and_then(|value| output::object(host, py, self.id, class, value)).map_err(|fail| host.raised(py, fail))
+        value.map_err(Fail::Issues).and_then(|value| output::object(host, py, self.id, class, value)).map_err(|fail| host.raised(py, fail))
     }
 
     fn dump<'py>(&self, value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
@@ -215,7 +183,7 @@ impl Type {
 }
 
 fn read_mode(name: &str) -> PyResult<Mode> {
-    Mode::from_name(name).ok_or_else(|| PyValueError::new_err("the mode must be \"strict\" or \"lax\""))
+    Mode::read(name).map_err(PyValueError::new_err)
 }
 
 /// Run a command. The result is the exit code, the output and the error output.

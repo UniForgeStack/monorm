@@ -171,11 +171,11 @@ StatusType: _typing.Final[_runtime.Type[Status]] = _module.type("Status")
 PetType: _typing.Final[_runtime.Type[Pet]] = _module.type("Pet")
 
 __types__: _typing.Final[dict[str, _runtime.Type[_typing.Any]]] = {
-    "Role": _module.type("Role"),
-    "Status": _module.type("Status"),
-    "Pet": _module.type("Pet"),
-    "Cat": _module.type("Cat"),
-    "Dog": _module.type("Dog"),
-    "Order": _module.type("Order"),
-    "Empty": _module.type("Empty"),
+    "Role": RoleType,
+    "Status": StatusType,
+    "Pet": PetType,
+    "Cat": Cat.__type__,
+    "Dog": Dog.__type__,
+    "Order": Order.__type__,
+    "Empty": Empty.__type__,
 }

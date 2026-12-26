@@ -5,6 +5,9 @@ import { fileURLToPath } from "node:url";
 
 import type { Issue } from "./errors.js";
 
+/** The name of the package and of its command. */
+export const TOOL = "vali";
+
 export type Mode = "strict" | "lax";
 
 export interface NativeSchema {
@@ -20,17 +23,19 @@ export interface NativeSchema {
 export interface Native {
   readonly FORMAT: number;
   readonly Schema: new (text: string, mode: Mode, decimal: unknown, duration: unknown, error: (issues: Issue[]) => Error) => NativeSchema;
+  /** The microseconds of the text of a duration, and nothing for another text. */
+  duration(text: string): bigint | null;
   run(program: string, args: string[]): { code: number; stdout: string; stderr: string };
 }
 
 const open = (): Native => {
   const platform = `${process.platform}-${process.arch}`;
   // This file is `dist/src/native.js` of the package.
-  const path = fileURLToPath(new URL(`../../prebuilt/${platform}/vali.node`, import.meta.url));
+  const path = fileURLToPath(new URL(`../../prebuilt/${platform}/${TOOL}.node`, import.meta.url));
   try {
     return createRequire(import.meta.url)(path) as Native;
   } catch (cause) {
-    throw new Error(`vali has no library for ${platform} that this program can open (${path})`, { cause });
+    throw new Error(`${TOOL} has no library for ${platform} that this program can open (${path})`, { cause });
   }
 };
 

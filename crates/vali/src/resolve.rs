@@ -88,16 +88,20 @@ impl<'a> Names<'a> {
     /// The type without what needs the other types: the fields of an object type and the discriminator of a union.
     fn resolve(&self, item: &Item) -> Result<TypeDecl> {
         let (mut extra, mut mode) = (Extra::default(), None);
+        let mut value_places = vec![];
         let (pos, name, kind) = match item {
             Item::Type(t) => {
                 (extra, mode) = object_options(t)?;
                 (t.pos, &t.name, TypeKind::Object(vec![]))
             }
-            Item::Enum(e) => (e.pos, &e.name, enum_values(e)?),
+            Item::Enum(e) => {
+                value_places = e.values.iter().map(|(pos, ..)| *pos).collect();
+                (e.pos, &e.name, enum_values(e)?)
+            }
             Item::Union(u) => (u.pos, &u.name, self.union(u)?),
             _ => unreachable!("`Names::of` refuses each other item"),
         };
-        Ok(TypeDecl { pos, name: name.clone(), kind, extra, mode, checks: vec![] })
+        Ok(TypeDecl { pos, name: name.clone(), kind, extra, mode, checks: vec![], value_places })
     }
 
     /// The own fields, without their attributes.

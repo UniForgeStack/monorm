@@ -67,6 +67,14 @@ python -m vali json-schema User --output-mode   # print the JSON Schema of what 
 Each command reads `vali.toml` in the current folder, or the file of `--settings <file>`.
 The module holds the schema, so the program does not read the schema file.
 
+## Limits
+
+A check has fixed limits, so that a hostile value cannot use all the memory or the stack.
+
+- 128 levels of lists and objects. A deeper value, or a cycle, gives one issue with the code `depth`.
+- 10,000,000 values in the lists and objects that `parse`, `dump` and `dump_json` (`dumpJson`) take. A list that is in two places counts two times, and each item of a sparse array counts. More values give one issue with the code `size`.
+- 1,000 issues in one result. The check stops there.
+
 ## Parse and dump in Python
 
 ```python
@@ -89,6 +97,8 @@ Each other type has an object `<Name>Type` with the same functions.
 - `parse` takes a dict or an instance, runs all rules and gives a new instance.
 - `mode="lax"` replaces the mode for one call, and `shape_only=True` checks the types but not the rules.
 - The constructor does not check its arguments, and an attribute can change. `dump` and `dump_json` check the types, but not the rules. `parse` of an instance runs all rules.
+- The keys of a dict are the names of the data, so with `@alias` they are not the names of the fields. Use `dump` before a second `parse` of a dict that has the names of the fields.
+- An exception that the code of a value raises, such as one of a property, goes out of `parse` as it is.
 
 | Schema | Python |
 |---|---|
@@ -102,6 +112,9 @@ Each other type has an object `<Name>Type` with the same functions.
 | `Uuid` | `uuid.UUID` |
 | `Bytes` | `bytes` |
 | `Json` | `dict`, `list`, `str`, `int`, `float`, `bool` or `None` |
+
+A value that the core cannot hold gives an issue with the code `type`.
+Examples are `timedelta.max`, because a `Duration` has 64 bits of microseconds, and `Decimal("1E+1000")`.
 
 ### Errors
 
@@ -118,6 +131,7 @@ except ValidationError as error:
 
 `ValidationError` is a `ValueError`.
 Its text has one line for each issue, and it does not hold the input value.
+A key that is not a plain name is in quotation marks in the text.
 
 ## Parse and dump in TypeScript
 
@@ -147,6 +161,7 @@ An enum is an object of its members, so its functions are in `<Name>$Type`.
 `types` gives the object of each type by its name.
 
 - `parse` takes `unknown` and gives a new plain object. `<Name>Input` is the type of the data: a field with a default can be absent, and a key is the one of `@alias`.
+- A value that `parse` gave has the names of the fields. With `@alias`, use `dump` before a second `parse`.
 - The options are `{ mode: "lax", shapeOnly: true }`.
 - `dump` and `dumpJson` check the types, but not the rules.
 - A property with the value `undefined` is absent. A class instance, a `Map` and a `Set` are not objects of the data.
@@ -159,10 +174,12 @@ An enum is an object of its members, so its functions are in `<Name>$Type`.
 | `Boolean`, `String`, `Uuid` | `boolean`, `string`, `string` |
 | `DateTime` | `Date` |
 | `Date`, `Time` | `Date` at midnight UTC, and `Date` on 1970-01-01 UTC |
-| `Duration` | `Duration` of `vali`: `micros`, `Duration.parse(text)`, `toString()` |
+| `Duration` | `Duration` of `vali`: `micros`, `Duration.parse(text)`, `Duration.fromMicros(micros)`, `toString()`, `toJSON()` |
 | `Bytes` | `Uint8Array` |
 | `Json` | `JsonValue` of `vali` |
 
 A `Date` has milliseconds, so `parseJson` cuts the microseconds of a `DateTime` and a `Time`.
 `decimal.js` does not keep the zeros at the end: `"1.50"` goes out as `"1.5"`. Python keeps them.
 A number in a `Json` value is the one of `JSON.parse`, so a number with more digits than a `number` has loses them.
+Also, `parseJson` reads `1e999` in a `Json` value as `Infinity`, and `dumpJson` of that value then throws a `ValidationError`.
+JavaScript puts the keys of an object that look like an index, such as `"10"`, first and in the order of the numbers. So a `Json` object can come out of `dumpJson` in another order.

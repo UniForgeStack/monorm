@@ -12,6 +12,8 @@ interface Case {
   input: string;
   mode?: Mode;
   shapeOnly?: boolean;
+  /** The languages whose own reader of JSON changes or refuses the input. */
+  onlyText?: string[];
   output?: string;
   issues?: { path: (string | number)[]; code: string; message: string }[];
 }
@@ -23,14 +25,17 @@ for (const file of readdirSync(folder)) {
   const { cases } = JSON.parse(readFileSync(new URL(file, folder), "utf8")) as { cases: Case[] };
   const { types } = (await import(`./generated/cases/${file.replace(/json$/, "js")}`)) as { types: Record<string, Type<unknown>> };
   test(`each case of ${file} gives its JSON or its issues`, () => {
-    for (const { name, type, input, mode, shapeOnly, output, issues } of cases) {
+    for (const { name, type, input, mode, shapeOnly, onlyText, output, issues } of cases) {
       const target = types[type]!;
-      try {
-        const text = target.dumpJson(target.parseJson(input, { mode, shapeOnly }));
-        assert.deepEqual({ output: text }, { output }, name);
-      } catch (error) {
-        if (!(error instanceof ValidationError)) throw error;
-        assert.deepEqual({ issues: error.issues.map(({ path, code, message }) => ({ path, code, message })) }, { issues }, name);
+      const runs = [() => target.parseJson(input, { mode, shapeOnly })];
+      if (!onlyText?.includes("js")) runs.push(() => target.parse(JSON.parse(input), { mode, shapeOnly }));
+      for (const run of runs) {
+        try {
+          assert.deepEqual({ output: target.dumpJson(run()) }, { output }, name);
+        } catch (error) {
+          if (!(error instanceof ValidationError)) throw error;
+          assert.deepEqual({ issues: error.issues.map(({ path, code, message }) => ({ path, code, message })) }, { issues }, name);
+        }
       }
     }
   });

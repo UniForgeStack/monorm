@@ -4,10 +4,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use bigdecimal::BigDecimal;
 use chrono::NaiveTime;
 
-use vali::{json, Code, FieldType, Issue, PathPart, Tree, TypeId, TypeKind, Value};
+use vali::host::decimal_text;
+use vali::{json, Code, FieldType, Issue, PathPart, Tree, TypeId, Value};
 
 use crate::input::Names;
 use crate::js::{Js, V};
@@ -15,7 +15,7 @@ use crate::{Fail, Schema};
 
 pub(crate) fn value(host: &Schema, js: Js, id: TypeId, value: Value, names: Names) -> Result<V, Fail> {
     let writer = Writer { host, js, names, keys: RefCell::default() };
-    Ok(writer.declared(id, value)?)
+    writer.declared(id, value)
 }
 
 pub(crate) fn json_schema(host: &Schema, js: Js, found: &json::JsonSchema) -> napi::Result<V> {
@@ -63,25 +63,16 @@ struct Writer<'a> {
 }
 
 impl Writer<'_> {
-    fn declared(&self, id: TypeId, value: Value) -> napi::Result<V> {
-        match (&self.host.schema.get(id).kind, value) {
-            (TypeKind::Object(_), Value::Object(keys)) => self.object(id, keys),
-            (TypeKind::Union { members, discriminator }, Value::Object(keys)) => {
-                let member = discriminator.as_ref().and_then(|by| {
-                    let (_, kind) = keys.iter().find(|(name, _)| *name == by.field)?;
-                    let index = by.literals.iter().position(|text| matches!(kind, Value::String(kind) if kind == text))?;
-                    members.get(index)
-                });
-                self.object(member.copied().unwrap_or(members[0]), keys)
-            }
-            (_, value) => scalar(self.host, self.js, &value),
+    fn declared(&self, id: TypeId, value: Value) -> Result<V, Fail> {
+        let id = self.host.schema.member_of(id, &value)?;
+        match value {
+            Value::Object(keys) => self.object(id, keys),
+            value => Ok(scalar(self.host, self.js, &value)?),
         }
     }
 
-    fn object(&self, id: TypeId, keys: Vec<(String, Value)>) -> napi::Result<V> {
-        let TypeKind::Object(fields) = &self.host.schema.get(id).kind else {
-            unreachable!("only an object type has an object as its value");
-        };
+    fn object(&self, id: TypeId, keys: Vec<(String, Value)>) -> Result<V, Fail> {
+        let fields = self.host.schema.fields(id);
         let names = self.names_of(id)?;
         let out = self.js.object()?;
         let mut keys = keys.into_iter().peekable();
@@ -91,7 +82,10 @@ impl Writer<'_> {
                 continue;
             };
             let made = match value {
-                Value::List(items) if field.list => self.js.list(items.into_iter().map(|item| self.item(&field.ty, item)))?,
+                Value::List(items) if field.list => {
+                    let items = items.into_iter().map(|item| self.item(&field.ty, item)).collect::<Result<Vec<_>, _>>()?;
+                    self.js.list(items.into_iter().map(Ok))?
+                }
                 value => self.item(&field.ty, value)?,
             };
             if field.wire_name() == "__proto__" {
@@ -107,20 +101,17 @@ impl Writer<'_> {
         if let Some(names) = self.keys.borrow().get(&id) {
             return Ok(names.clone());
         }
-        let TypeKind::Object(fields) = &self.host.schema.get(id).kind else {
-            return Ok(Rc::new([]));
-        };
-        let names = fields.iter().map(|field| self.js.str(if self.names == Names::Wire { field.wire_name() } else { &field.name }));
+        let names = self.host.schema.fields(id).iter().map(|field| self.js.str(if self.names == Names::Wire { field.wire_name() } else { &field.name }));
         let names: Rc<[V]> = names.collect::<Result<Vec<_>, _>>()?.into();
         self.keys.borrow_mut().insert(id, names.clone());
         Ok(names)
     }
 
-    fn item(&self, ty: &FieldType, value: Value) -> napi::Result<V> {
+    fn item(&self, ty: &FieldType, value: Value) -> Result<V, Fail> {
         match (ty, value) {
-            (_, Value::Null) => self.js.null(),
+            (_, Value::Null) => Ok(self.js.null()?),
             (FieldType::Type(id), value) => self.declared(*id, value),
-            (_, value) => scalar(self.host, self.js, &value),
+            (_, value) => Ok(scalar(self.host, self.js, &value)?),
         }
     }
 }
@@ -174,10 +165,4 @@ fn tree(host: &Schema, js: Js, value: &Tree) -> napi::Result<V> {
         }
         Tree::Scalar(value) => scalar(host, js, value),
     }
-}
-
-/// The exact digits, in a short form also with a large exponent.
-fn decimal_text(n: &BigDecimal) -> String {
-    let (digits, scale) = n.as_bigint_and_exponent();
-    format!("{digits}E{}", -scale)
 }

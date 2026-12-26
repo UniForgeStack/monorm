@@ -2,7 +2,7 @@ import { Decimal } from "decimal.js";
 
 import { Duration } from "./duration.js";
 import { ValidationError } from "./errors.js";
-import { native, type Mode, type NativeSchema } from "./native.js";
+import { native, TOOL, type Mode, type NativeSchema } from "./native.js";
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
@@ -46,7 +46,13 @@ export interface GeneratedModule {
   readonly schema: string;
 }
 
-const read = (options: ParseOptions | number | undefined): ParseOptions => (typeof options === "object" && options !== null ? options : {});
+const read = (options: ParseOptions | number | undefined): ParseOptions => {
+  if (options === undefined || typeof options === "number") return {};
+  if (typeof options !== "object" || options === null) throw new TypeError("the options must be an object, such as { mode: \"lax\" }");
+  const { mode } = options;
+  if (mode !== undefined && mode !== "strict" && mode !== "lax") throw new TypeError("the mode must be \"strict\" or \"lax\"");
+  return options;
+};
 
 const make = <T>(schema: NativeSchema, name: string): Type<T> => {
   const target = schema.type(name);
@@ -69,7 +75,7 @@ const make = <T>(schema: NativeSchema, name: string): Type<T> => {
 
 /** For generated modules only. */
 export const load = ({ format, mode, schema }: GeneratedModule): { type<T>(name: string): Type<T> } => {
-  if (format !== native.FORMAT) throw new Error("another version of vali made this module: generate it again");
+  if (format !== native.FORMAT) throw new Error(`another version of ${TOOL} made this module: generate it again`);
   const loaded = new native.Schema(schema, mode, Decimal, Duration, (issues) => new ValidationError(issues));
   return { type: (name) => make(loaded, name) };
 };

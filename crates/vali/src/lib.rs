@@ -95,11 +95,20 @@
 //! A number keeps its exact digits, so `price == count * 0.1` calculates exactly. It becomes a `Float` only when it meets a `Float` in the same operation or comparison.
 //! A whole number can have any size, and an exponent has at most 3 digits. `coalesce` gives the value that it finds, with its own type.
 //! An expression has at most 500 nested levels; the chain `a | b | c` has one level for each operator.
+//!
+//! # Limits
+//!
+//! | Limit | Result |
+//! |---|---|
+//! | [`MAX_DEPTH`], 128 levels of objects and lists | the one issue `depth` |
+//! | [`MAX_VALUES`], 10,000,000 values in an object of a host | the one issue `size`; JSON text has no such limit, because its length is the limit |
+//! | [`MAX_ISSUES`], 1,000 issues | the check stops, and the result has these issues |
 
 mod check;
 pub mod cli;
 pub mod codegen;
 mod expr;
+pub mod host;
 mod issue;
 pub mod json;
 mod resolve;
@@ -112,7 +121,7 @@ mod tree;
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 
-pub use check::{Options, MAX_DEPTH};
+pub use check::{Options, MAX_DEPTH, MAX_ISSUES, MAX_VALUES};
 pub use issue::{Code, Issue, PathPart};
 pub use resolve::parse;
 pub use rules::{Bounds, FieldDefault, Pattern, Rules};
@@ -226,6 +235,18 @@ pub struct TypeDecl {
     pub mode: Option<Mode>,
     /// The checks of an object type, in the order in which they run.
     pub(crate) checks: Vec<expr::Check>,
+    /// The place of each value of an enum.
+    pub(crate) value_places: Vec<Pos>,
+}
+
+impl TypeDecl {
+    /// The fields of an object type, and none for another type.
+    pub(crate) fn fields(&self) -> &[Field] {
+        match &self.kind {
+            TypeKind::Object(fields) => fields,
+            _ => &[],
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

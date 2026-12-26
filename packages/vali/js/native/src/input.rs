@@ -4,7 +4,8 @@ use bigdecimal::BigDecimal;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Utc};
 use napi::sys;
 
-use vali::{Discriminator, Field, FieldType, Issue, Number, Scalar, Tree, TypeId, TypeKind, Value, MAX_DEPTH};
+use vali::host::{foreign, Budget};
+use vali::{Discriminator, Field, FieldType, Issue, Number, Scalar, Tree, TypeId, Value, MAX_DEPTH};
 
 use crate::js::{Js, V};
 use crate::{Fail, Schema};
@@ -19,7 +20,7 @@ pub(crate) enum Names {
 }
 
 pub(crate) fn tree(host: &Schema, js: Js, id: TypeId, value: V, names: Names) -> Result<Tree, Fail> {
-    Reader { host, js, names }.any(Some(&FieldType::Type(id)), value, MAX_DEPTH)
+    Reader { host, js, names, budget: Budget::default() }.any(Some(&FieldType::Type(id)), value, MAX_DEPTH)
 }
 
 /// The bytes of a text that is not UTF-16. The reader of JSON refuses them at their place.
@@ -37,15 +38,11 @@ pub(crate) fn encoded(units: &[u16]) -> Vec<u8> {
     out
 }
 
-/// A value that has the type of no field, so each check gives an issue with the code `type` for it.
-fn foreign() -> Tree {
-    Tree::Scalar(Value::List(vec![]))
-}
-
 struct Reader<'a> {
     host: &'a Schema,
     js: Js,
     names: Names,
+    budget: Budget,
 }
 
 impl<'a> Reader<'a> {
@@ -80,14 +77,18 @@ impl<'a> Reader<'a> {
     }
 
     fn list(&self, expected: Option<&'a FieldType>, value: V, levels: usize) -> Result<Tree, Fail> {
-        (0..self.js.len(value)?).map(|index| self.any(expected, self.js.item(value, index)?, levels)).collect::<Result<_, _>>().map(Tree::List)
+        let len = self.js.len(value)?;
+        self.budget.take(len as usize)?;
+        (0..len).map(|index| self.any(expected, self.js.item(value, index)?, levels)).collect::<Result<_, _>>().map(Tree::List)
     }
 
     fn object(&self, expected: Option<&'a FieldType>, value: V, levels: usize) -> Result<Tree, Fail> {
         let js = self.js;
         let keys = js.keys(value)?;
+        let len = js.len(keys)?;
+        self.budget.take(len as usize)?;
         let mut found = vec![];
-        for index in 0..js.len(keys)? {
+        for index in 0..len {
             let key = js.item(keys, index)?;
             let item = js.get(value, key)?;
             if js.type_of(item)? == sys::ValueType::napi_undefined {
@@ -131,26 +132,20 @@ impl<'a> Reader<'a> {
     /// The fields of the object type that the keys select, and what selects it.
     #[allow(clippy::type_complexity)]
     fn shape(&self, id: TypeId, keys: &[(String, V)]) -> Result<(Option<&'a [Field]>, Option<&'a Discriminator>), Fail> {
-        let host = self.host;
-        let fields = |id: TypeId| match &host.schema.get(id).kind {
-            TypeKind::Object(fields) => Some(&fields[..]),
-            _ => None,
-        };
-        let TypeKind::Union { members, discriminator } = &host.schema.get(id).kind else {
-            return Ok((fields(id), None));
-        };
-        let Some(by) = discriminator else {
-            return Ok((members.first().and_then(|id| fields(*id)), None));
-        };
-        let name = if self.names == Names::Wire { &by.key } else { &by.field };
-        let member = match keys.iter().find(|(key, _)| key == name) {
-            Some((_, kind)) if self.js.type_of(*kind)? == sys::ValueType::napi_string => {
-                let kind = self.js.string(*kind)?.ok();
-                by.literals.iter().position(|text| kind.as_ref() == Some(text)).and_then(|index| members.get(index))
+        let schema = &self.host.schema;
+        let by = schema.discriminator(id);
+        let kind = match by {
+            Some(by) => {
+                let name = if self.names == Names::Wire { &by.key } else { &by.field };
+                match keys.iter().find(|(key, _)| key == name) {
+                    Some((_, kind)) if self.js.type_of(*kind)? == sys::ValueType::napi_string => self.js.string(*kind)?.ok(),
+                    _ => None,
+                }
             }
-            _ => None,
+            None => None,
         };
-        Ok((member.and_then(|id| fields(*id)), Some(by)))
+        let member = schema.member(id, |_| kind.as_deref()).ok();
+        Ok((member.map(|id| schema.fields(id)), by))
     }
 
     /// The scalar in an instance of a class; `None` for another class, or when `scalar` cannot hold it.
@@ -164,6 +159,10 @@ impl<'a> Reader<'a> {
         }
         if js.is_instance(value, self.host.duration)? {
             let micros = js.get(value, js.str("micros")?)?;
+            // An object with the prototype of `Duration` that its constructor did not make.
+            if js.type_of(micros)? != sys::ValueType::napi_bigint {
+                return Ok(None);
+            }
             return Ok(js.bigint(micros)?.map(Value::Duration));
         }
         if self.is_decimal(value)? {

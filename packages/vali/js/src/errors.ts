@@ -7,8 +7,17 @@ export interface Issue {
   readonly message: string;
 }
 
+/** Another key can have a line break, and one issue is one line. */
+const quoted = (key: string): string =>
+  JSON.stringify(key).replace(/[\u007f-\uffff]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+const step = (part: string | number): string => {
+  if (typeof part === "number") return `[${part}]`;
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(part) ? `.${part}` : `[${quoted(part)}]`;
+};
+
 const line = ({ path, message }: Issue): string => {
-  const place = path.map((part) => (typeof part === "number" ? `[${part}]` : `.${part}`)).join("");
+  const place = path.map(step).join("");
   return place ? `${place.replace(/^\./, "")}: ${message}` : message;
 };
 

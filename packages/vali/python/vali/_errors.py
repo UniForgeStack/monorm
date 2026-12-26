@@ -1,8 +1,17 @@
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
+
+
+def _place(part: str | int) -> str:
+    if isinstance(part, int):
+        return f"[{part}]"
+    # Another key can have a line break, and one issue is one line.
+    return f".{part}" if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", part) else f"[{json.dumps(part)}]"
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,7 +27,7 @@ class Issue:
     """English text, without the path."""
 
     def __str__(self) -> str:
-        path = "".join(f"[{part}]" if isinstance(part, int) else f".{part}" for part in self.path).removeprefix(".")
+        path = "".join(map(_place, self.path)).removeprefix(".")
         return f"{path}: {self.message}" if path else self.message
 
 

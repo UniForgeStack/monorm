@@ -37,14 +37,6 @@ pub(crate) fn argument(field: &Field) -> Argument<'_> {
     }
 }
 
-/// The fields of an object type, and none for another type.
-pub(crate) fn fields(target: &TypeDecl) -> &[Field] {
-    match &target.kind {
-        TypeKind::Object(fields) => fields,
-        _ => &[],
-    }
-}
-
 /// The names that a language does not allow. Each function gives the reason for a name, such as "is a keyword of Python".
 pub(crate) struct Names {
     pub any: fn(&str) -> Option<&'static str>,
@@ -70,7 +62,7 @@ pub(crate) fn check_names(schema: &Schema, names: &Names) -> Result<()> {
         if let Some(other) = schema.types().iter().find(|other| (names.second)(other).as_ref() == Some(name)) {
             return wrong(target.pos, format!("type `{name}`: the {} of the type `{}` has this name; give one of them another name", names.second_is, other.name));
         }
-        for field in fields(target) {
+        for field in target.fields() {
             let reason = (names.any)(&field.name).or_else(|| (names.fields)(&field.name)).map(String::from);
             let reason = reason.or_else(|| schema.find(&field.name).filter(|_| names.fields_hide_types).map(|_| "is also the name of a type".into()));
             if let Some(reason) = reason {
@@ -79,9 +71,9 @@ pub(crate) fn check_names(schema: &Schema, names: &Names) -> Result<()> {
             }
         }
         if let TypeKind::Enum(values) = &target.kind {
-            for value in values {
+            for (value, pos) in values.iter().zip(&target.value_places) {
                 if let Some(reason) = (names.any)(value).or_else(|| (names.enum_values)(value)) {
-                    return wrong(target.pos, format!("{name}.{value}: the name `{value}` {reason}; use a type of string literals for this value"));
+                    return wrong(*pos, format!("{name}.{value}: the name `{value}` {reason}; use a type of string literals for this value"));
                 }
             }
         }

@@ -321,13 +321,27 @@ fn no_issue_holds_the_input() {
 }
 
 #[test]
+fn a_check_stops_after_the_last_issue_that_a_result_can_have() {
+    let types = "type A {\n x Int[]\n y String[] @length(max: 1) @pattern(\"^a$\")\n z Int\n @@extra(forbid)\n}";
+    let many = |item: &str, count: usize| vec![item; count].join(",");
+    let paths = |json: &str| bad(types, "A", json);
+    let wrong = paths(&format!(r#"{{"x": [{}], "y": [], "w": 1}}"#, many("null", MAX_ISSUES + 5)));
+    assert_eq!((wrong.len(), wrong.last().unwrap().as_str()), (MAX_ISSUES, "x.999 null_not_allowed {} must not be null"));
+    let rules = paths(&format!(r#"{{"x": [], "y": [{}], "z": 1}}"#, many("\"b\"", MAX_ISSUES + 5)));
+    assert_eq!(rules.len(), MAX_ISSUES);
+    let extra: String = (0..MAX_ISSUES + 5).map(|i| format!(r#", "e{i}": 1"#)).collect();
+    assert_eq!(paths(&format!(r#"{{"x": [], "y": [], "z": 1{extra}}}"#)).len(), MAX_ISSUES);
+    assert_eq!(paths(&format!(r#"{{"x": [{}], "y": [], "z": 1}}"#, many("null", MAX_ISSUES - 1))).len(), MAX_ISSUES - 1);
+}
+
+#[test]
 fn the_codes_are_stable() {
     let codes = Code::ALL.map(Code::as_str);
-    assert_eq!(codes, ["required", "null_not_allowed", "type", "not_accepted", "discriminator", "length", "range", "pattern", "depth", "check", "extra", "json"]);
+    assert_eq!(codes, ["required", "null_not_allowed", "type", "not_accepted", "discriminator", "length", "range", "pattern", "depth", "size", "check", "extra", "json"]);
     // A new code fails to compile here until it is in the list above.
     for code in Code::ALL {
         match code {
-            Code::Required | Code::NullNotAllowed | Code::Type | Code::NotAccepted | Code::Discriminator | Code::Length | Code::Range | Code::Pattern | Code::Depth | Code::Check | Code::Extra | Code::Json => {}
+            Code::Required | Code::NullNotAllowed | Code::Type | Code::NotAccepted | Code::Discriminator | Code::Length | Code::Range | Code::Pattern | Code::Depth | Code::Size | Code::Check | Code::Extra | Code::Json => {}
         }
     }
 }

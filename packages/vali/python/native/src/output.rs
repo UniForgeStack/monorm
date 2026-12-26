@@ -1,11 +1,11 @@
 //! From a checked value to the objects of Python.
 
-use bigdecimal::BigDecimal;
 use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDate, PyDateTime, PyDelta, PyDict, PyFloat, PyInt, PyList, PyString, PyTime, PyTuple, PyType, PyTzInfo};
 use pyo3::IntoPyObjectExt;
 
+use vali::host::decimal_text;
 use vali::{Code, FieldType, Issue, PathPart, Tree, TypeId, TypeKind, Value};
 
 use crate::{Fail, Schema};
@@ -49,26 +49,16 @@ struct Writer<'a, 'py> {
 
 impl<'py> Writer<'_, 'py> {
     fn declared(&self, id: TypeId, class: Option<&Bound<'py, PyType>>, value: Value) -> Made<'py> {
-        let target = self.host.schema.get(id);
-        match (&target.kind, value) {
+        let id = self.host.schema.member_of(id, &value)?;
+        match (&self.host.schema.get(id).kind, value) {
             (TypeKind::Object(_), Value::Object(keys)) => self.object(id, class, keys),
-            (TypeKind::Union { members, discriminator }, Value::Object(keys)) => {
-                let member = discriminator.as_ref().and_then(|by| {
-                    let (_, kind) = keys.iter().find(|(name, _)| *name == by.field)?;
-                    let index = by.literals.iter().position(|text| matches!(kind, Value::String(kind) if kind == text))?;
-                    members.get(index)
-                });
-                self.object(member.copied().unwrap_or(members[0]), None, keys)
-            }
             (TypeKind::Enum(_), Value::String(text)) if !self.plain => Ok(self.host.enums[&id].bind(self.py).call1((text,))?),
             (_, value) => self.scalar(value),
         }
     }
 
     fn object(&self, id: TypeId, class: Option<&Bound<'py, PyType>>, keys: Vec<(String, Value)>) -> Made<'py> {
-        let TypeKind::Object(fields) = &self.host.schema.get(id).kind else {
-            unreachable!("only an object type has an object as its value");
-        };
+        let fields = self.host.schema.fields(id);
         let object = &self.host.objects[&id];
         let out = PyDict::new(self.py);
         let mut keys = keys.into_iter().peekable();
@@ -188,12 +178,6 @@ fn number<'py>(py: Python<'py>, text: &str) -> Option<Bound<'py, PyAny>> {
 fn too_large() -> Issue {
     let parameters = vec![("expected", Value::String("Json".into()))];
     Issue { path: vec![], code: Code::Type, parameters, message: "must be a number that Python can hold".into() }
-}
-
-/// The exact digits, in a short form also with a large exponent.
-fn decimal_text(n: &BigDecimal) -> String {
-    let (digits, scale) = n.as_bigint_and_exponent();
-    format!("{digits}E{}", -scale)
 }
 
 fn date(at: NaiveDate) -> (i32, u8, u8) {

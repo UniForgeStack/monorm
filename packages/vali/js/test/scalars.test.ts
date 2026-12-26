@@ -57,16 +57,16 @@ test("a value that does not fit is an issue in each function", () => {
     ["DateTime", [new Date(NaN), at("0000-01-01T00:00:00Z"), at("+010000-01-01T00:00:00Z"), 5]],
     ["Date", [new Date(NaN), at("2026-01-02T03:04:05Z")]],
     ["Time", [new Date(NaN), at("1970-01-02T00:00:00Z")]],
-    ["Duration", [5, 5n, at("1970-01-01T00:00:00Z")]],
+    ["Duration", [5, 5n, at("1970-01-01T00:00:00Z"), Object.create(Duration.prototype)]],
     ["Uuid", [5]],
     ["Bytes", [new Uint16Array(1), new ArrayBuffer(1), [1]]],
     ["Json", [NaN, 1n, at("2026-01-02T00:00:00Z"), new Map(), new Set(), Symbol("a"), () => 1, new Decimal(1), new Uint8Array(1), Duration.fromMicros(1n)]],
   ];
   for (const [name, values] of wrong) {
-    for (const v of values) {
+    for (const [index, v] of values.entries()) {
       const target = box(name);
       for (const run of [() => target.parse({ v }), () => target.dump({ v }), () => target.dumpJson({ v })]) {
-        assert.deepEqual(issues(run), [["v", "type"]], `${name} ${String(v)}`);
+        assert.deepEqual(issues(run), [["v", "type"]], `${name} ${index}`);
       }
     }
   }
@@ -136,7 +136,8 @@ test("Duration", () => {
     assert.equal(JSON.stringify(made), `"${same}"`);
     assert.equal(types.DurationBox.parse({ v: String(made) }).v.micros, micros);
   }
-  for (const text of ["", "PT", "PTS", "1:30", "00:60:00", "PT1H\n", "1 PT1H"]) assert.throws(() => Duration.parse(text), RangeError);
+  for (const text of ["", "PT", "PTS", "1:30", "00:60:00", "PT1H\n", "1 PT1H", "Pt1h"]) assert.throws(() => Duration.parse(text), RangeError);
+  for (const text of ["pt1h", "PT1h"]) assert.equal(Duration.parse(text).micros, 3_600_000_000n);
   assert.throws(() => Duration.fromMicros(2n ** 63n), RangeError);
   assert.equal(Duration.fromMicros(-(2n ** 63n)).micros, -(2n ** 63n));
 });

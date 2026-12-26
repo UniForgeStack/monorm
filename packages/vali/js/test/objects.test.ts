@@ -93,6 +93,10 @@ test("the options", () => {
   assert.equal(Cat.parse(text, { mode: "lax" }).lives, 3);
   assert.equal(Cat.parse({ kind: "cat", lives: 0 }, { shapeOnly: true }).lives, 0);
   assert.throws(() => Cat.parse({}, { mode: "loose" as "lax" }), /strict/);
+  for (const options of ["lax", null, true, { mode: 5 }, { mode: null }]) {
+    assert.throws(() => Cat.parse({}, options as unknown as { mode: "lax" }), { name: "TypeError", message: /must be/ });
+    assert.throws(() => Cat.parseJson("{}", options as unknown as { mode: "lax" }), { name: "TypeError", message: /must be/ });
+  }
 });
 
 test("the mode of the settings", () => {
@@ -205,6 +209,33 @@ test("a cycle ends in the depth issue", () => {
   const items: unknown[] = [];
   items.push(items);
   assert.deepEqual(issues(() => Node.parse({ value: 1, other: items })), [["", "depth"]]);
+});
+
+test("too many values end in the size issue", () => {
+  const shared = new Array<null>(5_000_000).fill(null);
+  // A sparse array has a large length and no items; each place of a shared child counts.
+  for (const other of [new Array(4_000_000_000), [shared, shared], { a: shared, b: shared }]) {
+    assert.deepEqual(issues(() => Node.parse({ value: 1, other })), [["", "size"]]);
+    assert.deepEqual(issues(() => Node.dump({ value: 1, other } as unknown as Node)), [["", "size"]]);
+  }
+});
+
+test("a result has a limit of issues", () => {
+  const user = { ...ADA, tags: new Array<number>(1_001).fill(5) };
+  const wanted = Array.from({ length: 1_000 }, (_, index) => [`tags.${index}`, "type"]);
+  assert.deepEqual(issues(() => User.parse(user)), wanted);
+  assert.deepEqual(issues(() => User.parseJson(JSON.stringify(user))), wanted);
+});
+
+test("the text of an error has one line for each issue", () => {
+  const texts: [(string | number)[], string][] = [
+    [["a", 0, "b_1"], "a[0].b_1: wrong"],
+    [["a\nb: fine", "x"], '["a\\nb: fine"].x: wrong'],
+    [["a", 'q"\u2028é'], 'a["q\\"\\u2028\\u00e9"]: wrong'],
+    [["", "1"], '[""]["1"]: wrong'],
+    [[], "wrong"],
+  ];
+  for (const [path, text] of texts) assert.equal(new ValidationError([{ path, code: "type", parameters: {}, message: "wrong" }]).message, text);
 });
 
 test("JSON text that cannot be read", () => {

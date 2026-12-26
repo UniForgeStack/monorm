@@ -4,7 +4,7 @@
 
 use std::fmt::Write;
 
-use super::{argument, check_names, fields, string, Argument, Names, FORMAT};
+use super::{argument, check_names, string, Argument, Names, FORMAT};
 use crate::{Field, FieldType, Mode, Result, Scalar, Schema, TypeKind, TOOL};
 
 const RESERVED: [&str; 50] = [
@@ -66,8 +66,8 @@ fn write(out: &mut String, schema: &Schema, text: &str, mode: Mode) -> std::fmt:
         out.push('\n');
         match &target.kind {
             TypeKind::Object(_) => {
-                write_object(out, schema, name, fields(target), false)?;
-                write_object(out, schema, &format!("{name}Input"), fields(target), true)?;
+                write_object(out, schema, name, target.fields(), false)?;
+                write_object(out, schema, &format!("{name}Input"), target.fields(), true)?;
             }
             TypeKind::Union { members, .. } => {
                 for suffix in ["", "Input"] {

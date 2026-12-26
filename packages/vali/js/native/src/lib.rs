@@ -11,32 +11,10 @@ use napi_derive::napi;
 use input::Names;
 use js::{Js, V};
 use vali::json::{self, Direction};
-use vali::{cli, codegen, Issue, Mode, Options, TypeId, Value};
+use vali::{cli, codegen, host, Mode, Options, Tree, TypeId, Value};
 
-/// The error of a conversion.
-enum Fail {
-    Issues(Vec<Issue>),
-    /// The code of a value threw, or a call of Node-API failed.
-    Js(napi::Error),
-}
-
-impl From<napi::Error> for Fail {
-    fn from(e: napi::Error) -> Self {
-        Fail::Js(e)
-    }
-}
-
-impl From<Issue> for Fail {
-    fn from(issue: Issue) -> Self {
-        Fail::Issues(vec![issue])
-    }
-}
-
-impl From<Vec<Issue>> for Fail {
-    fn from(issues: Vec<Issue>) -> Self {
-        Fail::Issues(issues)
-    }
-}
+/// The host error is an exception of the code of a value, or a failed call of Node-API.
+type Fail = vali::host::Fail<napi::Error>;
 
 /// Any value of JavaScript, with no conversion.
 pub struct Raw(V);
@@ -85,7 +63,7 @@ impl Schema {
         let (js, id, options) = (Js(env.raw()), self.id(target)?, options(mode, shape_only)?);
         self.finish(js, || {
             let tree = input::tree(self, js, id, value.0, Names::Wire)?;
-            output::value(self, js, id, self.schema.check(id, tree, options)?, Names::Field)
+            output::value(self, js, id, self.check(id, tree, options)?, Names::Field)
         })
     }
 
@@ -99,7 +77,7 @@ impl Schema {
             } else {
                 js.uint8array(data.0)?.ok_or_else(|| napi::Error::from_reason("the JSON text must be a string or a `Uint8Array`"))?
             };
-            output::value(self, js, id, self.schema.check(id, json::read(&bytes)?, options)?, Names::Field)
+            output::value(self, js, id, self.check(id, json::read(&bytes)?, options)?, Names::Field)
         })
     }
 
@@ -135,10 +113,14 @@ impl Schema {
         target.and_then(|target| self.schema.id(&target.name)).ok_or_else(|| napi::Error::from_reason("no such type in the schema"))
     }
 
+    fn check(&self, id: TypeId, tree: Tree, options: Options) -> Result<Value, Fail> {
+        self.schema.check(id, tree, options).map_err(Fail::Issues)
+    }
+
     /// The checked value of a value of JavaScript that has the types of its fields.
     fn typed(&self, js: Js, id: TypeId, value: V) -> Result<Value, Fail> {
         let tree = input::tree(self, js, id, value, Names::Field)?;
-        Ok(self.schema.check(id, tree, Options { shape_only: true, mode: Some(Mode::Strict) })?)
+        self.check(id, tree, Options { shape_only: true, mode: Some(Mode::Strict) })
     }
 
     /// napi-rs replaces an exception that the code of a value threw, so that one stays pending and the result has no meaning.
@@ -146,7 +128,7 @@ impl Schema {
         let thrown = match run() {
             Ok(value) => return Ok(Raw(value)),
             Err(Fail::Issues(issues)) => output::issues(self, js, &issues).and_then(|issues| js.throw(js.call(js.deref(self.error)?, issues)?)),
-            Err(Fail::Js(e)) => Err(e),
+            Err(Fail::Host(e)) => Err(e),
         };
         match thrown {
             Err(e) if !js.is_throwing()? => Err(e),
@@ -160,11 +142,17 @@ fn options(mode: Option<String>, shape_only: bool) -> napi::Result<Options> {
 }
 
 fn read_mode(name: &str) -> napi::Result<Mode> {
-    Mode::from_name(name).ok_or_else(|| napi::Error::from_reason("the mode must be \"strict\" or \"lax\""))
+    Mode::read(name).map_err(napi::Error::from_reason)
 }
 
 #[napi]
 pub const FORMAT: u32 = codegen::FORMAT;
+
+/// The microseconds of the text of a duration, and nothing for another text.
+#[napi(ts_return_type = "bigint | null")]
+pub fn duration(env: Env, text: String) -> napi::Result<Option<Raw>> {
+    host::duration(&text).map(|micros| Js(env.raw()).new_bigint(micros).map(Raw)).transpose()
+}
 
 /// What a command gives.
 #[napi(object)]

@@ -10,6 +10,12 @@ use crate::{scalar, Code, Extra, Field, FieldType, Issue, Mode, PathPart, Schema
 /// The limit covers a key that the type does not have, and the content of a `Json` field.
 pub const MAX_DEPTH: usize = 128;
 
+/// The most values in an object of a host. The host stops there, while it builds a [`Tree`].
+pub const MAX_VALUES: usize = 10_000_000;
+
+/// The most issues in one result. The check stops there.
+pub const MAX_ISSUES: usize = 1_000;
+
 /// How to check a value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Options {
@@ -71,11 +77,19 @@ struct Walker<'a> {
 
 impl<'a> Walker<'a> {
     fn report(&mut self, mut issue: Issue) {
-        issue.path = self.path.iter().map(|step| match step {
+        if self.is_full() {
+            return;
+        }
+        let place = self.path.iter().map(|step| match step {
             Step::Key(key) => PathPart::Key(key.to_string()),
             Step::Index(i) => PathPart::Index(*i),
-        }).collect();
+        });
+        issue.path.splice(..0, place);
         self.issues.push(issue);
+    }
+
+    fn is_full(&self) -> bool {
+        self.issues.len() >= MAX_ISSUES
     }
 
     fn wrong(&mut self, issue: Issue) -> Checked {
@@ -95,13 +109,11 @@ impl<'a> Walker<'a> {
         match &target.kind {
             TypeKind::Object(fields) => self.object(target, fields, input),
             TypeKind::Enum(accepted) | TypeKind::Literals(accepted) => self.one_of(accepted, input),
-            TypeKind::Union { members, discriminator } => {
+            TypeKind::Union { .. } => {
                 let Tree::Object(keys) = &input else { return self.wrong(Issue::object()) };
-                let Some(d) = discriminator else { return self.declared(members[0], input) };
-                let found = keys.iter().rev().find(|(key, _)| *key == d.key).and_then(|(_, item)| item.as_text()).and_then(|text| d.literals.iter().position(|l| l == text));
-                match found {
-                    Some(i) => self.declared(members[i], input),
-                    None => self.at(Step::Key((&d.key).into()), |c| c.wrong(Issue::not_one_of(Code::Discriminator, &d.literals))),
+                match self.schema.member(id, |d| keys.iter().rev().find(|(key, _)| *key == d.key).and_then(|(_, item)| item.as_text())) {
+                    Ok(member) => self.declared(member, input),
+                    Err(issue) => self.wrong(issue),
                 }
             }
         }
@@ -136,6 +148,9 @@ impl<'a> Walker<'a> {
         let mut values = Vec::with_capacity(fields.len());
         let mut absent = vec![false; fields.len()];
         for (i, (field, input)) in fields.iter().zip(inputs).enumerate() {
+            if self.is_full() {
+                return Err(Fault::Here);
+            }
             if input.is_none() && field.optional {
                 absent[i] = true;
                 // A check reads it as null.
@@ -148,6 +163,9 @@ impl<'a> Walker<'a> {
         }
         if target.extra == Extra::Forbid {
             for key in extra {
+                if self.is_full() {
+                    return Err(Fault::Here);
+                }
                 self.at(Step::Key(key.into()), |c| c.report(Issue::extra()));
             }
         }
@@ -198,6 +216,9 @@ impl<'a> Walker<'a> {
         let mut out = Vec::with_capacity(count);
         let mut fault = None;
         for (i, item) in items.into_iter().enumerate() {
+            if self.is_full() {
+                return Err(Fault::Here);
+            }
             let item = self.at(Step::Index(i), |c| if item.is_null() { c.wrong(Issue::null_not_allowed()) } else { c.item(&field.ty, item) });
             match item {
                 Ok(value) => out.push(value),
@@ -208,6 +229,9 @@ impl<'a> Walker<'a> {
             out = out.into_iter().map(|item| field.rules.clean(item)).collect();
             field.rules.of_count(count).into_iter().for_each(|issue| self.report(issue));
             for (i, value) in out.iter().enumerate() {
+                if self.is_full() {
+                    return Err(Fault::Here);
+                }
                 let issues = field.rules.of_item(value);
                 self.at(Step::Index(i), |c| issues.into_iter().for_each(|issue| c.report(issue)));
             }

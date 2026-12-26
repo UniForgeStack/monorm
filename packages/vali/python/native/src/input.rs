@@ -2,81 +2,123 @@
 
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
+use pyo3::exceptions::PyAttributeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDate, PyDateAccess, PyDateTime, PyDelta, PyDeltaAccess, PyDict, PyFloat, PyInt, PyList, PyString, PyTime, PyTimeAccess, PyTuple};
 
+use vali::host::{foreign, Budget};
 use vali::{FieldType, Issue, Number, Tree, TypeId, TypeKind, Value, MAX_DEPTH};
 
 use crate::{Fail, Schema};
 
 pub(crate) fn tree(host: &Schema, id: TypeId, value: &Bound<PyAny>) -> Result<Tree, Fail> {
-    any(host, Some(id), value, MAX_DEPTH)
+    Reader { host, budget: Budget::default() }.any(Some(id), value, MAX_DEPTH)
 }
 
-/// A value that has the type of no field, so each check gives an issue with the code `type` for it.
-fn foreign() -> Tree {
-    Tree::Scalar(Value::List(vec![]))
+struct Reader<'a> {
+    host: &'a Schema,
+    budget: Budget,
 }
 
-/// `expected` is the type at this place, for an instance of a class. `levels` is how many levels are left.
-fn any(host: &Schema, expected: Option<TypeId>, value: &Bound<PyAny>, levels: usize) -> Result<Tree, Fail> {
-    if let Some(tree) = scalar(host, value)? {
-        return Ok(tree);
-    }
-    let next = || levels.checked_sub(1).ok_or_else(Issue::depth);
-    if let Ok(items) = value.cast::<PyList>() {
-        let levels = next()?;
-        return items.iter().map(|item| any(host, expected, &item, levels)).collect::<Result<_, _>>().map(Tree::List);
-    }
-    if let Ok(items) = value.cast::<PyTuple>() {
-        let levels = next()?;
-        return items.iter().map(|item| any(host, expected, &item, levels)).collect::<Result<_, _>>().map(Tree::List);
-    }
-    if let Ok(keys) = value.cast::<PyDict>() {
-        return dict(host, expected, keys, next()?);
-    }
-    match expected.and_then(|id| instance_type(host, id, value).map(|found| (id, found))) {
-        Some((id, found)) => instance(host, id, found, value, next()?),
-        None => Ok(foreign()),
-    }
-}
-
-fn dict(host: &Schema, expected: Option<TypeId>, keys: &Bound<PyDict>, levels: usize) -> Result<Tree, Fail> {
-    let object = expected.and_then(|id| match &host.schema.get(id).kind {
-        TypeKind::Object(_) => Some(id),
-        TypeKind::Union { members, discriminator: None } => members.first().copied(),
-        TypeKind::Union { members, discriminator: Some(by) } => {
-            let kind = keys.get_item(&by.key).ok()??;
-            let kind = kind.cast::<PyString>().ok()?;
-            let index = by.literals.iter().position(|text| kind.to_str().is_ok_and(|kind| kind == text))?;
-            members.get(index).copied()
+impl Reader<'_> {
+    /// `expected` is the type at this place, for an instance of a class. `levels` is how many levels are left.
+    fn any(&self, expected: Option<TypeId>, value: &Bound<PyAny>, levels: usize) -> Result<Tree, Fail> {
+        if let Some(tree) = scalar(self.host, value)? {
+            return Ok(tree);
         }
-        _ => None,
-    });
-    let fields = object.map_or(&[][..], |id| fields_of(host, id));
-    let mut out = Vec::with_capacity(keys.len());
-    // A copy, because the code of a value can change the dict.
-    for pair in keys.items() {
-        let (key, item) = pair.extract::<(Bound<PyAny>, Bound<PyAny>)>()?;
-        let Some(key) = key.cast::<PyString>().ok().and_then(|key| key.to_str().ok()) else {
-            return Ok(foreign());
-        };
-        let tree = match scalar(host, &item)? {
-            Some(tree) => tree,
-            None => {
-                let field = fields.iter().find(|field| field.wire_name() == key);
-                any(host, field.and_then(|field| declared(&field.ty)), &item, levels)?
+        let next = || levels.checked_sub(1).ok_or_else(Issue::depth);
+        if let Ok(items) = value.cast::<PyList>() {
+            return self.list(expected, items.len(), items.iter(), next()?);
+        }
+        if let Ok(items) = value.cast::<PyTuple>() {
+            return self.list(expected, items.len(), items.iter(), next()?);
+        }
+        if let Ok(keys) = value.cast::<PyDict>() {
+            return self.dict(expected, keys, next()?);
+        }
+        if let Some(union) = expected {
+            if let Some(id) = self.instance_type(union, value)? {
+                return self.instance(union, id, value, next()?);
             }
-        };
-        out.push((key.to_owned(), tree));
+        }
+        Ok(foreign())
     }
-    Ok(Tree::Object(out))
-}
 
-fn fields_of(host: &Schema, id: TypeId) -> &[vali::Field] {
-    match &host.schema.get(id).kind {
-        TypeKind::Object(fields) => fields,
-        _ => &[],
+    fn list<'py>(&self, expected: Option<TypeId>, len: usize, items: impl Iterator<Item = Bound<'py, PyAny>>, levels: usize) -> Result<Tree, Fail> {
+        self.budget.take(len)?;
+        items.map(|item| self.any(expected, &item, levels)).collect::<Result<_, _>>().map(Tree::List)
+    }
+
+    fn dict(&self, expected: Option<TypeId>, keys: &Bound<PyDict>, levels: usize) -> Result<Tree, Fail> {
+        self.budget.take(keys.len())?;
+        let schema = &self.host.schema;
+        let kind = match expected.and_then(|id| schema.discriminator(id)) {
+            Some(by) => keys.get_item(&by.key)?,
+            None => None,
+        };
+        let object = expected.and_then(|id| schema.member(id, |_| kind.as_ref()?.cast::<PyString>().ok()?.to_str().ok()).ok());
+        let fields = object.map_or(&[][..], |id| schema.fields(id));
+        let mut out = Vec::with_capacity(keys.len());
+        // A copy, because the code of a value can change the dict.
+        for pair in keys.items() {
+            let (key, item) = pair.extract::<(Bound<PyAny>, Bound<PyAny>)>()?;
+            let Some(key) = key.cast::<PyString>().ok().and_then(|key| key.to_str().ok()) else {
+                return Ok(foreign());
+            };
+            let tree = match scalar(self.host, &item)? {
+                Some(tree) => tree,
+                None => {
+                    let field = fields.iter().find(|field| field.wire_name() == key);
+                    self.any(field.and_then(|field| declared(&field.ty)), &item, levels)?
+                }
+            };
+            out.push((key.to_owned(), tree));
+        }
+        Ok(Tree::Object(out))
+    }
+
+    /// The object type of an instance, when it is `id` or a member of it.
+    fn instance_type(&self, id: TypeId, value: &Bound<PyAny>) -> PyResult<Option<TypeId>> {
+        let members = match &self.host.schema.get(id).kind {
+            TypeKind::Union { members, .. } => members,
+            _ => std::slice::from_ref(&id),
+        };
+        for id in members {
+            if let Some(object) = self.host.objects.get(id) {
+                if value.is_instance(object.class.bind(value.py()))? {
+                    return Ok(Some(*id));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// `expected` is `id`, or a union with the member `id`.
+    fn instance(&self, expected: TypeId, id: TypeId, value: &Bound<PyAny>, levels: usize) -> Result<Tree, Fail> {
+        let (py, host) = (value.py(), self.host);
+        let fields = host.schema.fields(id);
+        self.budget.take(fields.len())?;
+        let selects = host.schema.discriminator(expected).map(|by| by.field.as_str());
+        let object = &host.objects[&id];
+        let mut out = Vec::with_capacity(fields.len());
+        for (field, name) in fields.iter().zip(&object.names) {
+            let item = match value.getattr(name) {
+                Ok(item) => item,
+                // The attribute of the generated class has no value. Any other attribute raised the error itself.
+                Err(e) if e.is_instance_of::<PyAttributeError>(py) && value.get_type().getattr(name)?.is(&object.class.bind(py).getattr(name)?) => continue,
+                Err(e) => return Err(e.into()),
+            };
+            if field.optional && item.is(host.unset.bind(py)) {
+                continue;
+            }
+            let mut tree = self.any(declared(&field.ty), &item, levels)?;
+            // The discriminator of another member must not select that member for this class.
+            if selects == Some(field.name.as_str()) && !matches!((&tree, &field.ty), (Tree::Text(text), FieldType::Literal(literal)) if text == literal) {
+                tree = foreign();
+            }
+            out.push((field.wire_name().to_owned(), tree));
+        }
+        Ok(Tree::Object(out))
     }
 }
 
@@ -85,42 +127,6 @@ fn declared(ty: &FieldType) -> Option<TypeId> {
         FieldType::Type(id) => Some(*id),
         _ => None,
     }
-}
-
-/// The object type of an instance, when it is `id` or a member of it.
-fn instance_type(host: &Schema, id: TypeId, value: &Bound<PyAny>) -> Option<TypeId> {
-    let is_instance = |id: &TypeId| host.objects.get(id).is_some_and(|object| value.is_instance(object.class.bind(value.py())).unwrap_or(false));
-    match &host.schema.get(id).kind {
-        TypeKind::Object(_) => Some(id).filter(is_instance),
-        TypeKind::Union { members, .. } => members.iter().copied().find(is_instance),
-        _ => None,
-    }
-}
-
-/// `expected` is `id`, or a union with the member `id`.
-fn instance(host: &Schema, expected: TypeId, id: TypeId, value: &Bound<PyAny>, levels: usize) -> Result<Tree, Fail> {
-    let py = value.py();
-    let fields = fields_of(host, id);
-    let selects = match &host.schema.get(expected).kind {
-        TypeKind::Union { discriminator: Some(by), .. } => Some(by.field.as_str()),
-        _ => None,
-    };
-    let mut out = Vec::with_capacity(fields.len());
-    for (field, name) in fields.iter().zip(&host.objects[&id].names) {
-        let Some(item) = value.getattr_opt(name)? else {
-            continue;
-        };
-        if field.optional && item.is(host.unset.bind(py)) {
-            continue;
-        }
-        let mut tree = any(host, declared(&field.ty), &item, levels)?;
-        // The discriminator of another member must not select that member for this class.
-        if selects == Some(field.name.as_str()) && !matches!((&tree, &field.ty), (Tree::Text(text), FieldType::Literal(literal)) if text == literal) {
-            tree = foreign();
-        }
-        out.push((field.wire_name().to_owned(), tree));
-    }
-    Ok(Tree::Object(out))
 }
 
 /// `None` for a list, a dict and an object of another class.
@@ -151,7 +157,7 @@ fn scalar(host: &Schema, value: &Bound<PyAny>) -> PyResult<Option<Tree>> {
         return Ok(None);
     }
     if let Ok(at) = value.cast::<PyDateTime>() {
-        return typed(instant(at));
+        return typed(instant(at)?);
     }
     if let Ok(day) = value.cast::<PyDate>() {
         return typed(date(day).map(Value::Date));
@@ -176,7 +182,7 @@ fn scalar(host: &Schema, value: &Bound<PyAny>) -> PyResult<Option<Tree>> {
 
 /// Python refuses to write a very long `int`.
 fn int_text(n: &Bound<PyInt>) -> Option<String> {
-    n.call_method0("__repr__").ok()?.extract().ok()
+    n.py().get_type::<PyInt>().call_method1("__repr__", (n,)).ok()?.extract().ok()
 }
 
 fn date(value: &impl PyDateAccess) -> Option<NaiveDate> {
@@ -193,9 +199,11 @@ fn micros(value: &Bound<PyDelta>) -> Option<i64> {
 }
 
 /// `None` with no offset, because the instant is not known.
-fn instant(value: &Bound<PyDateTime>) -> Option<Value> {
-    let offset = value.call_method0("utcoffset").ok()?;
-    let offset = TimeDelta::microseconds(micros(offset.cast::<PyDelta>().ok()?)?);
-    let at = NaiveDateTime::new(date(value)?, time(value)?).checked_sub_signed(offset)?;
-    Some(Value::DateTime(DateTime::from_naive_utc_and_offset(at, chrono::Utc)))
+fn instant(value: &Bound<PyDateTime>) -> PyResult<Option<Value>> {
+    let offset = value.call_method0("utcoffset")?;
+    let at = || {
+        let offset = TimeDelta::microseconds(micros(offset.cast::<PyDelta>().ok()?)?);
+        NaiveDateTime::new(date(value)?, time(value)?).checked_sub_signed(offset)
+    };
+    Ok(at().map(|at| Value::DateTime(DateTime::from_naive_utc_and_offset(at, chrono::Utc))))
 }

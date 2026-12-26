@@ -7,7 +7,7 @@ import math
 import pickle
 import weakref
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from decimal import Decimal
 from types import ModuleType
 
@@ -175,6 +175,8 @@ def test_the_types_table_has_each_type(m: ModuleType) -> None:
     assert all(isinstance(target, vali.Type) and target.name == name for name, target in m.__types__.items())
     assert m.__types__["User"].parse(ADA).name == "Ada"
     assert repr(m.__types__["User"]) == "<Type User>"
+    assert m.__types__["Pet"] is m.PetType and m.__types__["Role"] is m.RoleType
+    assert m.__types__["User"] is m.User.__type__
 
 
 def test_json_schema(m: ModuleType, generate: Generate) -> None:
@@ -238,6 +240,21 @@ def test_a_cycle_ends_in_the_depth_issue(m: ModuleType) -> None:
     assert issues(m.Node.parse, {"value": 1, "other": items}) == [((), "depth")]
 
 
+def test_too_many_values_end_in_the_size_issue(m: ModuleType) -> None:
+    shared = [None] * 5_000_000
+    # Each place of a shared child counts.
+    for other in ([None] * 10_000_001, [shared, shared], {"a": shared, "b": tuple(shared)}):
+        assert issues(m.Node.parse, {"value": 1, "other": other}) == [((), "size")]
+        assert issues(m.Node.dump, m.Node(value=1, other=other)) == [((), "size")]
+
+
+def test_a_result_has_a_limit_of_issues(m: ModuleType) -> None:
+    user = {**ADA, "tags": [5] * 1_001}
+    wanted = [(("tags", index), "type") for index in range(1_000)]
+    assert issues(m.User.parse, user) == wanted
+    assert issues(m.User.parse_json, json.dumps(user)) == wanted
+
+
 def test_the_mode_of_one_call_replaces_the_mode_of_the_settings(m: ModuleType, generate: Generate) -> None:
     assert issues(m.Cat.parse, {"kind": "cat", "lives": "3"}) == [(("lives",), "type")]
     assert m.Cat.parse({"kind": "cat", "lives": "3"}, mode="lax").lives == 3
@@ -259,6 +276,57 @@ def test_an_error_of_the_code_of_a_value_goes_to_the_caller(m: ModuleType) -> No
 
     with pytest.raises(RuntimeError, match="broken"):
         m.Cat.parse(Broken())
+
+
+def test_an_attribute_error_of_a_property_goes_to_the_caller(m: ModuleType) -> None:
+    class Broken(m.Cat):  # type: ignore[misc, name-defined]
+        @property
+        def lives(self) -> int:
+            raise AttributeError("no heart")
+
+        @lives.setter
+        def lives(self, value: int) -> None: ...
+
+    for run in (m.Cat.parse, m.PetType.parse, m.Cat.dump):
+        with pytest.raises(AttributeError, match="no heart"):
+            run(Broken())
+
+
+def test_an_error_of_a_key_or_a_time_zone_goes_to_the_caller(m: ModuleType, generate: Generate) -> None:
+    class Key:
+        def __hash__(self) -> int:
+            return hash("kind")
+
+        def __eq__(self, other: object) -> bool:
+            raise RuntimeError("broken")
+
+    with pytest.raises(RuntimeError, match="broken"):
+        m.PetType.parse({Key(): "cat"})
+
+    class Zone(tzinfo):
+        def utcoffset(self, at: datetime | None) -> timedelta:
+            raise RuntimeError("broken")
+
+        def dst(self, at: datetime | None) -> None:
+            return None
+
+        def tzname(self, at: datetime | None) -> None:
+            return None
+
+    with pytest.raises(RuntimeError, match="broken"):
+        generate("type Box {\n  at DateTime\n}\n").Box.parse({"at": datetime(2026, 1, 2, tzinfo=Zone())})
+
+
+def test_the_text_of_an_error_has_one_line_for_each_issue() -> None:
+    texts = {
+        ("a", 0, "b_1"): "a[0].b_1: wrong",
+        ("a\nb: fine", "x"): '["a\\nb: fine"].x: wrong',
+        ("a", 'q"\u2028é'): 'a["q\\"\\u2028\\u00e9"]: wrong',
+        ("", "1"): '[""]["1"]: wrong',
+        (): "wrong",
+    }
+    for path, text in texts.items():
+        assert str(vali.Issue(path, "type", {}, "wrong")) == text
 
 
 def test_unset_is_one_falsy_object() -> None:

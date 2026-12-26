@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use chrono::{Datelike, Timelike};
 
-use super::{argument, check_names, escaped, fields, string, Argument, Names, FORMAT};
+use super::{argument, check_names, escaped, string, Argument, Names, FORMAT};
 use crate::{scalar, Field, FieldType, Mode, Result, Scalar, Schema, TypeDecl, TypeKind, Value, TOOL};
 
 const KEYWORDS: [&str; 35] = [
@@ -82,7 +82,7 @@ fn write(out: &mut String, schema: &Schema, text: &str, mode: Mode) -> std::fmt:
         }
     }
     for target in of_kind(|kind| matches!(kind, TypeKind::Object(_))) {
-        write_class(&mut body, schema, &target.name, fields(target))?;
+        write_class(&mut body, schema, &target.name, target.fields())?;
     }
     for target in schema.types() {
         if let TypeKind::Union { members, .. } = &target.kind {
@@ -100,7 +100,11 @@ fn write(out: &mut String, schema: &Schema, text: &str, mode: Mode) -> std::fmt:
     }
     body += "\n__types__: _typing.Final[dict[str, _runtime.Type[_typing.Any]]] = {\n";
     for target in schema.types() {
-        writeln!(body, "    \"{0}\": _module.type(\"{0}\"),", target.name)?;
+        let name = &target.name;
+        match target.kind {
+            TypeKind::Object(_) => writeln!(body, "    \"{name}\": {name}.__type__,")?,
+            _ => writeln!(body, "    \"{name}\": {},", runtime_name(name))?,
+        }
     }
     body += "}\n";
 

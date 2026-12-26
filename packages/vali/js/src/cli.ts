@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { native } from "./native.js";
+import { native, TOOL } from "./native.js";
 
-const ran = native.run("vali", process.argv.slice(2));
+const ran = native.run(TOOL, process.argv.slice(2));
 process.stdout.write(ran.stdout);
 process.stderr.write(ran.stderr);
 process.exitCode = ran.code;

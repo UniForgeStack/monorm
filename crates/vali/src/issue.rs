@@ -4,7 +4,7 @@ use std::fmt;
 
 use schema_syntax::quoted;
 
-use crate::{expr, Scalar, Value, MAX_DEPTH};
+use crate::{expr, Scalar, Value, MAX_DEPTH, MAX_VALUES};
 
 /// The kind of an issue. Its text form is stable, so that a host can translate by code and parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,6 +27,8 @@ pub enum Code {
     Pattern,
     /// The value has too many levels of objects and lists; nothing else of it is checked. `max`: the limit.
     Depth,
+    /// An object of a host has too many values; nothing of it is checked. `max`: the limit.
+    Size,
     /// The value does not pass a `@check` or `@@check`. `expression`: the text of the schema; `fields`: the names that it uses.
     Check,
     /// The type has `@@extra(forbid)` and no field with this key. No parameters.
@@ -36,8 +38,8 @@ pub enum Code {
 }
 
 impl Code {
-    pub const ALL: [Code; 12] =
-        [Code::Required, Code::NullNotAllowed, Code::Type, Code::NotAccepted, Code::Discriminator, Code::Length, Code::Range, Code::Pattern, Code::Depth, Code::Check, Code::Extra, Code::Json];
+    pub const ALL: [Code; 13] =
+        [Code::Required, Code::NullNotAllowed, Code::Type, Code::NotAccepted, Code::Discriminator, Code::Length, Code::Range, Code::Pattern, Code::Depth, Code::Size, Code::Check, Code::Extra, Code::Json];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -50,6 +52,7 @@ impl Code {
             Code::Range => "range",
             Code::Pattern => "pattern",
             Code::Depth => "depth",
+            Code::Size => "size",
             Code::Check => "check",
             Code::Extra => "extra",
             Code::Json => "json",
@@ -133,6 +136,11 @@ impl Issue {
     /// A host gives it when it stops while it builds a [`Tree`](crate::Tree).
     pub fn depth() -> Self {
         Self::new(Code::Depth, vec![("max", Value::BigInt(MAX_DEPTH as i64))], format!("must have {MAX_DEPTH} levels of objects and lists or fewer"))
+    }
+
+    /// The walk of a host object found more than [`MAX_VALUES`] values. It has no path, because the limit is on the whole value.
+    pub fn size() -> Self {
+        Self::new(Code::Size, vec![("max", Value::BigInt(MAX_VALUES as i64))], format!("must have {MAX_VALUES} values or fewer"))
     }
 
     pub(crate) fn json(line: usize, column: usize, reason: &str) -> Self {

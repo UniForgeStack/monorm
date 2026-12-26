@@ -45,18 +45,8 @@ impl Writer<'_> {
         match &schema.get(id).kind {
             TypeKind::Object(fields) => self.object(fields, value, levels),
             TypeKind::Enum(accepted) | TypeKind::Literals(accepted) => self.one_of(accepted, value),
-            TypeKind::Union { members, discriminator } => {
-                let Value::Object(entries) = value else { return Err(Issue::object()) };
-                let Some(d) = discriminator else { return self.declared(members[0], value, levels) };
-                let found = match entry(entries, &d.field) {
-                    Some(Value::String(text)) => d.literals.iter().position(|l| l == text),
-                    _ => None,
-                };
-                match found {
-                    Some(i) => self.declared(members[i], value, levels),
-                    None => under(|| PathPart::Key(d.key.clone()), Err(Issue::not_one_of(Code::Discriminator, &d.literals))),
-                }
-            }
+            TypeKind::Union { .. } if !matches!(value, Value::Object(_)) => Err(Issue::object()),
+            TypeKind::Union { .. } => self.declared(schema.member_of(id, value)?, value, levels),
         }
     }
 
