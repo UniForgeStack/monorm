@@ -375,6 +375,25 @@ async def test_a_member_of_an_enum_with_no_check_needs_no_migration(history):
     assert [(type(r.phase) is str, r.phase) for r in rows] == [(False, "open_v"), (True, "late")]
 
 
+@pytest.mark.case("portable_migrations::a_member_of_an_int_enum_with_no_check_needs_no_migration")
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
+async def test_a_member_of_an_int_enum_with_no_check_needs_no_migration(history):
+    def source(members):
+        return f"enum Level {{\n{members}\n  @@storage(int, check: false)\n}}\nmodel Job {{\n  id Int @id\n  level Level @default(low)\n  @@map(\"pt_jobs\")\n}}\n"
+    low, high, top = "  low @value(10)\n", "  high @value(20)\n", "  top @value(30)\n"
+    assert await history.on(source(low + high), "initial") is not None
+    await history.migrator.upgrade()
+    assert await history.enum_checks() == 0
+    await history.jobs.insert_many([{"id": 1}, {"id": 2, "level": 20}])
+    for members in [low + high + top, top + high + low, low]:
+        assert await history.on(source(members)) is None, members
+        assert await history.migrator.upgrade() == []
+        assert not await history.migrator.drift()
+    # `high` left the enum: its row reads back as the plain value
+    rows = await history.jobs.order_by(history.job.id)
+    assert [(type(r.level) is int, r.level) for r in rows] == [(False, 10), (True, 20)]
+
+
 @pytest.mark.case("portable_migrations::a_column_of_an_enum_with_no_check_still_migrates")
 @pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
 async def test_a_column_of_an_enum_with_no_check_still_migrates(history):

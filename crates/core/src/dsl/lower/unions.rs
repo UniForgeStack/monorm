@@ -22,7 +22,7 @@ impl Union {
 enum Kind { Model, Named, Union }
 
 /// The grammar has string literals and attributes of a union; a schema has neither.
-pub(super) fn refuse_literals_and_attributes(items: &[Item]) -> Result<()> {
+pub(in crate::dsl) fn refuse_literals_and_attributes(items: &[Item]) -> Result<()> {
     for item in items {
         match item {
             Item::Model(m) | Item::Type(m) => for member in &m.members {

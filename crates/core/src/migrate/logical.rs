@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::dialect::Dialect;
+use crate::dsl::Expression;
 use crate::ir::SchemaIr;
 
 /// The label and the plain name of a model identity; the label is empty for a model with no app.
@@ -400,22 +401,17 @@ fn content(v: &Value) -> Value {
             _ => {}
         }
     }
-    fn walk(v: &mut Value) {
-        match v {
-            Value::String(text) => if let Some(mut expression) = crate::dsl::native_slot(text) { unplaced(&mut expression); *v = expression; },
-            Value::Array(list) => list.iter_mut().for_each(walk),
-            Value::Object(o) => match o.get_mut(crate::dsl::EXPRESSION_KEY).and_then(Value::as_object_mut) {
-                Some(expression) => {
-                    for key in ["file", "base", "pos"] { expression.remove(key); }
-                    expression.values_mut().for_each(unplaced);
-                }
-                None => o.values_mut().for_each(walk),
-            },
-            _ => {}
-        }
-    }
     let mut v = untag(v);
-    walk(&mut v);
+    crate::dsl::walk_expressions(&mut v, &mut |expression| match expression {
+        Expression::Slot(slot, mut source) => {
+            unplaced(&mut source);
+            *slot = source;
+        }
+        Expression::Argument(source) => {
+            for key in ["file", "base", "pos"] { source.remove(key); }
+            source.values_mut().for_each(unplaced);
+        }
+    });
     v
 }
 

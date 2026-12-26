@@ -70,7 +70,7 @@ fn offsets(source: &str, pos: Pos) -> Option<(usize, usize)> {
 /// Converts representable source spans. Unsupported spans remain byte-for-byte
 /// intact and yield a diagnostic with their source location.
 fn replacements(source: &str, ir: &SchemaIr, manifests: &[Manifest]) -> Result<(Vec<Replacement>, Vec<String>), String> {
-    let items = syntax::parse(source).map_err(|e| format!("{}: {}", e.pos, e.msg))?;
+    let items = syntax::parse_with(source, 1, syntax::LiteralHint::Enum).map_err(|e| format!("{}: {}", e.pos, e.msg))?;
     let mut replacements = vec![];
     let mut reports = vec![];
     for item in items {

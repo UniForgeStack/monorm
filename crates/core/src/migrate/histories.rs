@@ -757,7 +757,7 @@ pub fn next_in(layout: &Layout, project: &Project, opts: &MakeOptions) -> Result
     };
     existing.clone().for_each(|(history, op)| note(history, op));
     operations.iter().for_each(|op| note(None, op));
-    let names_member = |op: &LOp, name: &str, flag: &CheckFlag| serde_json::to_value(op).is_ok_and(|v| crate::dsl::names_enum(&v, name, &flag.members));
+    let names_member = |op: &LOp, name: &str, flag: &CheckFlag| serde_json::to_value(op).is_ok_and(|mut v| crate::dsl::names_enum(&mut v, name, &flag.members));
     // files[(h, 0)]: the operations of history h; a split moves operations to (h, 1) and up
     let mut files: BTreeMap<Slot, Vec<Item>> = BTreeMap::new();
     for (at, op) in operations.into_iter().enumerate() {

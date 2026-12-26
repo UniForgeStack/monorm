@@ -383,6 +383,24 @@ for (const dialect of ["sqlite", "postgres"]) {
     assert.deepEqual(rows.map((r: { phase: string }) => r.phase), ["open_v", "late"]);
   }));
 
+  // case: portable_migrations::a_member_of_an_int_enum_with_no_check_needs_no_migration
+  test(`a member of an int enum with no check needs no migration (${dialect})`, () => withHistory(dialect, async (history) => {
+    const source = (members: string) => `enum Level {\n${members}\n  @@storage(int, check: false)\n}\nmodel Job {\n  id Int @id\n  level Level @default(low)\n  @@map("pt_jobs")\n}\n`;
+    const [low, high, top] = ["  low @value(10)\n", "  high @value(20)\n", "  top @value(30)\n"] as const;
+    assert.notEqual(await history.on(source(low + high), "initial"), null);
+    await history.migrator.upgrade();
+    assert.equal(await history.enumChecks(), 0);
+    await history.jobs.insertMany([{ id: 1 }, { id: 2, level: 20 }]);
+    for (const members of [low + high + top, top + high + low, low]) {
+      assert.equal(await history.on(source(members)), null, members);
+      assert.deepEqual(await history.migrator.upgrade(), []);
+      assert.equal(await history.drift(), 0);
+    }
+    // `high` left the enum: its row reads back as the plain value
+    const rows = await history.jobs.orderBy("id");
+    assert.deepEqual(rows.map((r: { level: number }) => r.level), [10, 20]);
+  }));
+
   // case: portable_migrations::a_column_of_an_enum_with_no_check_still_migrates
   test(`a column of an enum with no check still migrates (${dialect})`, () => withHistory(dialect, async (history) => {
     await history.on(uncheckedEnum(), "initial");

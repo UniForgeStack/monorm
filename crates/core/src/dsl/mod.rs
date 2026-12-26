@@ -29,7 +29,7 @@ pub mod native;
 pub(crate) mod expr_arg;
 mod lower;
 pub(crate) use expr_arg::KEY as EXPRESSION_KEY;
-pub(crate) use lower::{carry_members, is_native_slot, names_enum, native_slot, Hiding};
+pub(crate) use lower::{carry_members, is_native_slot, names_enum, walk_expressions, Expression, Hiding};
 mod render;
 use schema_syntax as syntax;
 
@@ -312,7 +312,7 @@ impl Loader<'_> {
         let offset = self.lines;
         self.lines += source.lines().count() as u32 + 1;
         self.locations.push((offset + 1, self.lines + 1, origin.display().to_string()));
-        let items = if offset == 0 { syntax::parse(source) } else { syntax::parse_at(source, offset + 1) }
+        let items = syntax::parse_with(source, offset + 1, syntax::LiteralHint::Enum)
             .map_err(|e| self.located(e))?;
         let block = self.block_of(&items, role)?;
         let mut root_options = None;
@@ -557,6 +557,8 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
             migrations: block.and_then(|b| b.migrations.as_ref()).map(|dir| origin.parent().unwrap_or(Path::new("")).join(dir)) });
     }
     lower::check_spread_places(&items).map_err(|e| loader.located(e))?;
+    // Before the checks of view bodies and of repeated names: an error in the source text itself comes first.
+    lower::refuse_literals_and_attributes(&items).map_err(|e| loader.located(e))?;
     let sidecars = view_bodies(&mut items, &loader, installed.database.as_ref())?;
     let mut declared = std::collections::HashMap::new();
     // `nested::declare` reports every other repeated `type`.

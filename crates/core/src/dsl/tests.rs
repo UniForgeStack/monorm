@@ -1097,10 +1097,37 @@ fn a_string_literal_type_suggests_an_enum() {
         ("model A {\n id Int @id\n}\ntype S = A | \"b\"", "4:14: type S: the string literal \"b\" is not a member of a union of models; declare the values in an enum: `enum S`"),
         ("model A {\n id Int @id\n}\ntype S = \"A\"", "4:10: type S: the string literal \"A\" is not a member of a union of models; declare the values in an enum: `enum S`"),
         ("model A {\n id Int @id\n}\ntype S = A @x.y(kind)", "4:12: type S: @x.y: a union of models takes no attributes"),
+        ("model A {\n id Int @id\n kinds \"cat\"[]\n}", "3:8: A.kinds: a string literal is not a field type; declare an enum with this value outside the model, for example `enum AKinds` with \"cat\", and write `kinds AKinds[]`"),
+        ("model A {\n id Int @id\n kind \"cat\" | \"dog\"\n}", "3:7: A.kind: a field type is one name, not a union; declare an enum with these values outside the model, for example `enum AKind` with \"cat\", \"dog\", and write `kind AKind`"),
+        ("type T {\n kind \"cat\" | \"dog\"\n}", "declare an enum with these values outside the type, for example `enum TKind` with \"cat\", \"dog\", and write `kind TKind`"),
+        ("model A {\n id Int @id\n}\nview V {\n kind \"cat\" | \"dog\"\n}", "5:7: V.kind: a field type is one name, not a union; declare an enum with these values outside the view, for example `enum VKind` with \"cat\", \"dog\", and write `kind VKind`"),
     ] {
         let error = compile(source);
         assert!(error.ends_with(message), "{source}: {error}");
     }
+}
+
+#[test]
+fn a_string_literal_is_refused_before_a_repeated_name_and_a_view_with_no_body() {
+    let compile = |source: &str| compile_project(source, None).map(|_| ()).unwrap_err();
+    for (rest, own) in [("model A {\n id Int @id\n}\n", "declared twice"), ("view V {\n id Int @id\n}\n", "view V")] {
+        let source = |ty: &str| format!("model A {{\n id Int @id\n}}\n{rest}model B {{\n id Int @id\n kind {ty}\n}}\n");
+        let error = compile(&source("Int"));
+        assert!(error.contains(own), "{error}");
+        let error = compile(&source("\"cat\""));
+        assert!(error.contains("9:7: B.kind: the string literal \"cat\" is not a field type"), "{error}");
+    }
+}
+
+#[test]
+fn walk_expressions_visits_each_expression_and_keeps_the_rest() {
+    let slot = |n: u8| format!("\u{2}{}", serde_json::json!({"value": {"Num": n}}));
+    let mut state = serde_json::json!({"check": slot(1), "sql": "a > 1", "broken": "\u{2}{", "list": [{EXPRESSION_KEY: {"pos": 1, "inner": slot(2)}}, {"where": slot(3)}, 4]});
+    walk_expressions(&mut state, &mut |e| match e {
+        Expression::Slot(slot, source) => *slot = source["value"]["Num"].clone(),
+        Expression::Argument(source) => { source.remove("pos"); }
+    });
+    assert_eq!(state, serde_json::json!({"check": 1, "sql": "a > 1", "broken": "\u{2}{", "list": [{EXPRESSION_KEY: {"inner": slot(2)}}, {"where": 3}, 4]}));
 }
 
 #[test]

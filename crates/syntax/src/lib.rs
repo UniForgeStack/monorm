@@ -459,6 +459,16 @@ pub enum Item {
     Import { pos: Pos, path: String, options: ImportOptions },
 }
 
+/// What an error about a string literal in the place of a field type tells the writer to declare.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LiteralHint {
+    /// A named union: the line `type Name = "a" | "b"`.
+    #[default]
+    Union,
+    /// An `enum`, for a schema that has no union of literals.
+    Enum,
+}
+
 struct Parser<'a> {
     lexer: Lexer<'a>,
     tok: Tok,
@@ -473,6 +483,7 @@ struct Parser<'a> {
     first_break: Option<Pos>,
     /// Inside a `datasource` block: an object key may be followed by `=`, as the keys of the block are.
     eq_keys: bool,
+    literal_hint: LiteralHint,
 }
 
 impl<'a> Parser<'a> {
@@ -481,7 +492,7 @@ impl<'a> Parser<'a> {
         let mut lexer = Lexer { chars: source.chars().peekable(), rest: source, pos: Pos { line, col: 1, len: 0 } };
         let (pos, tok) = lexer.next()?;
         let end = lexer.pos;
-        Ok(Parser { lexer, tok, pos, end, prev_end: Pos::default(), in_model: false, first_break: None, eq_keys: false })
+        Ok(Parser { lexer, tok, pos, end, prev_end: Pos::default(), in_model: false, first_break: None, eq_keys: false, literal_hint: LiteralHint::default() })
     }
 
     /// `start` with the source length up to the end of the last consumed token.
@@ -751,13 +762,15 @@ impl<'a> Parser<'a> {
 
     /// The error for `target Post | Photo` in a block: it shows the named union to write.
     fn inline_union(&mut self, (kind, model): (&str, &str), field: &str, first: UnionMember, mut list: bool, mut optional: bool) -> Result<String> {
-        let mut members: Vec<String> = vec![];
+        let (mut members, mut literals): (Vec<String>, Vec<String>) = (vec![], vec![]);
         let mut next = Some(first);
         while let Some(member) = next.take() {
+            let literal = matches!(member, UnionMember::Literal(_));
             let member = member.to_string();
             if member == "null" {
                 optional = true;
             } else if !members.contains(&member) {
+                if literal { literals.push(member.clone()); }
                 members.push(member);
             }
             // A token on a later line starts the next field.
@@ -772,6 +785,9 @@ impl<'a> Parser<'a> {
         }
         let name = union_name(model, field);
         let mark = if list { "[]" } else if optional { "?" } else { "" };
+        if self.literal_hint == LiteralHint::Enum && !literals.is_empty() {
+            return Ok(format!("{model}.{field}: a field type is one name, not a union; {}", enum_hint(&literals, kind, field, &name, mark)));
+        }
         Ok(format!("{model}.{field}: a field type is one name, not a union; add the line `type {name} = {}` outside the {kind} and write `{field} {name}{mark}`", members.join(" | ")))
     }
 
@@ -822,6 +838,9 @@ impl<'a> Parser<'a> {
                 if literal && list {
                     let union = union_name(&name, &mname);
                     let mark = if optional { "[]?" } else { "[]" };
+                    if self.literal_hint == LiteralHint::Enum {
+                        return err(tpos, format!("{name}.{mname}: a string literal is not a field type; {}", enum_hint(&[tname.to_string()], kind, &mname, &union, mark)));
+                    }
                     return err(tpos, format!("{name}.{mname}: a list of a string literal needs a named type; add the line `type {union} = {tname}` outside the {kind} and write `{mname} {union}{mark}`"));
                 }
                 let (tname, literal) = match tname {
@@ -1171,7 +1190,18 @@ pub fn parse_expression(text: &str) -> Result<(Pos, Value)> {
 
 /// Start each imported file in a distinct source-map line range.
 pub fn parse_at(source: &str, line: u32) -> Result<Vec<Item>> {
-    Parser::new(source, line)?.file()
+    parse_with(source, line, LiteralHint::default())
+}
+
+/// [`parse_at`] with the declaration that an error about a string literal suggests.
+pub fn parse_with(source: &str, line: u32, literal_hint: LiteralHint) -> Result<Vec<Item>> {
+    Parser { literal_hint, ..Parser::new(source, line)? }.file()
+}
+
+/// How to declare `values` as the enum `name` and use it in `field`.
+fn enum_hint(values: &[String], kind: &str, field: &str, name: &str, mark: &str) -> String {
+    let what = if values.len() == 1 { "this value" } else { "these values" };
+    format!("declare an enum with {what} outside the {kind}, for example `enum {name}` with {}, and write `{field} {name}{mark}`", values.join(", "))
 }
 
 #[cfg(test)]
@@ -1287,6 +1317,37 @@ mod tests {
         ] {
             let e = parse(&format!("model Tag {{\n id Int @id\n {field}\n}}")).unwrap_err();
             assert!(e.pos.line == 3 && e.msg.contains(&format!("`type {name}`")) && e.msg.contains(optional), "{}", e.msg);
+        }
+    }
+
+    #[test]
+    fn a_union_as_a_field_type_names_the_kind_that_it_stands_in() {
+        for (kind, hint, literal) in [
+            ("model", LiteralHint::Union, "add the line `type TagKind = \"a\" | \"b\"` outside the model and write `kind TagKind?`"),
+            ("type", LiteralHint::Union, "add the line `type TagKind = \"a\" | \"b\"` outside the type and write `kind TagKind?`"),
+            ("view", LiteralHint::Union, "add the line `type TagKind = \"a\" | \"b\"` outside the view and write `kind TagKind?`"),
+            ("model", LiteralHint::Enum, "declare an enum with these values outside the model, for example `enum TagKind` with \"a\", \"b\", and write `kind TagKind?`"),
+            ("type", LiteralHint::Enum, "declare an enum with these values outside the type, for example `enum TagKind` with \"a\", \"b\", and write `kind TagKind?`"),
+            ("view", LiteralHint::Enum, "declare an enum with these values outside the view, for example `enum TagKind` with \"a\", \"b\", and write `kind TagKind?`"),
+        ] {
+            let fails = |field: &str| parse_with(&format!("{kind} Tag {{\n {field}\n}}"), 1, hint).unwrap_err().msg;
+            assert_eq!(fails("kind \"a\" | \"b\"?"), format!("Tag.kind: a field type is one name, not a union; {literal}"));
+            // a union of names is a `type` line with each hint
+            assert_eq!(fails("kind Post | Photo"), format!("Tag.kind: a field type is one name, not a union; add the line `type TagKind = Post | Photo` outside the {kind} and write `kind TagKind`"));
+        }
+    }
+
+    #[test]
+    fn the_enum_hint_lists_the_string_values_once() {
+        for (field, message) in [
+            ("tags \"a\"[]", "Post.tags: a string literal is not a field type; declare an enum with this value outside the type, for example `enum PostTags` with \"a\", and write `tags PostTags[]`"),
+            ("tags \"a\"[]?", "write `tags PostTags[]?`"),
+            ("tags \"a\" | \"b\" | \"a\" | null", "with \"a\", \"b\", and write `tags PostTags?`"),
+            ("tags User | \"b\"", "an enum with this value outside the type, for example `enum PostTags` with \"b\", and write `tags PostTags`"),
+        ] {
+            let e = parse_with(&format!("type Post {{\n {field}\n}}"), 4, LiteralHint::Enum).unwrap_err();
+            assert_eq!((e.pos.line, e.pos.col), (5, 7));
+            assert!(e.msg.contains(message), "{field}: {}", e.msg);
         }
     }
 
