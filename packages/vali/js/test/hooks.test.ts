@@ -141,7 +141,8 @@ test("the arguments of all hooks have one limit", () => {
 
 test("the collector frees the hooks of a schema", async () => {
   const { bun } = process.versions;
-  const gc: ((force: boolean) => void) | undefined = bun === undefined ? globalThis.gc as never : (globalThis as { Bun?: { gc(force: boolean): void } }).Bun?.gc;
+  // In V8, an argument `true` can mean the young generation only.
+  const gc = bun === undefined ? globalThis.gc as (() => void) | undefined : () => (globalThis as unknown as { Bun: { gc(force: boolean): void } }).Bun.gc(true);
   assert.ok(gc, "run the tests with `--expose-gc`");
   const freed = new Set<number>();
   const registry = new FinalizationRegistry<number>((index) => freed.add(index));
@@ -156,7 +157,7 @@ test("the collector frees the hooks of a schema", async () => {
   const made = Array.from({ length: 50 }, (_, index) => one(index));
   for (let turn = 0; turn < 20 && freed.size < 45; turn += 1) {
     await new Promise((done) => setTimeout(done, 5));
-    gc(true);
+    gc();
   }
   // The stack can still hold the last ones.
   assert.ok(made.filter((hook) => hook.deref() === undefined).length >= 45, `${freed.size} of 50 are free`);
