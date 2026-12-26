@@ -31,7 +31,16 @@ SCHEMA = """model JsonOwner {
   pet   Json? @json.type("shop.Pet")
   role  Json? @json.type("shop.Role")
   plain Json?
+  tagId Int?
+  tag   JsonTag? @relation(fields: [tagId], references: [id])
   @@map("json_owner")
+}
+
+model JsonTag {
+  id    Int   @id
+  pet   Json  @json.type("shop.Pet")
+  owners JsonOwner[]
+  @@map("json_tag")
 }"""
 SETTINGS = '[json.python]\n"shop" = "shop_types"\n'
 SECRET = "hunter2-secret"
@@ -254,6 +263,37 @@ async def test_null_skips_the_validator(owner):
     assert await qs.filter(Owner.pet.is_null()).select(Owner.id).scalars() == [1]
 
 
+async def test_a_required_field_takes_no_null_and_refuses_a_stored_json_null(owner):
+    _, _, db = owner
+    Tag = db.registry.get("main.JsonTag")
+    qs = Tag.objects.using(db)
+    await qs.insert_many([{"id": 1, "pet": Cat(lives=1)}, {"id": 2, "pet": Dog(name="Rex")}])
+    assert [type(row.pet) for row in await qs.order_by(Tag.id)] == [Cat, Dog]
+    with pytest.raises(JsonError, match=r"JsonTag\.pet: the value is not a valid shop\.Pet"):
+        await qs.insert(id=3, pet={"kind": "cat"})
+    with pytest.raises(monorm.DatabaseError):
+        await qs.insert(id=3, pet=None)
+    await db.execute("UPDATE json_tag SET pet = 'null' WHERE id = 1")
+    with pytest.raises(JsonError, match=r"JsonTag\.pet: the stored JSON does not have the shape of shop\.Pet"):
+        _ = (await qs.get(Tag.id == 1)).pet
+    assert isinstance((await qs.get(Tag.id == 2)).pet, Dog)
+
+
+async def test_an_absent_relation_with_a_required_field_loads_as_null(owner):
+    Owner, qs, db = owner
+    await db.registry.get("main.JsonTag").objects.using(db).insert(id=1, pet=Cat(lives=1))
+    await qs.insert_many([{"id": 1, "tagId": 1}, {"id": 2, "tagId": None}])
+    rows = await qs.load(Owner.tag).order_by(Owner.id)
+    assert [row.tag and row.tag.pet for row in rows] == [Cat(lives=1), None]
+
+
+async def test_a_json_null_of_a_nullable_field_loads_as_null(owner):
+    Owner, qs, db = owner
+    await qs.insert(id=1, pet=Cat(lives=1))
+    await db.execute("UPDATE json_owner SET pet = 'null'")
+    assert (await qs.get(Owner.id == 1)).pet is None
+
+
 async def test_json_filters_work_and_an_expression_write_is_refused(owner):
     Owner, qs, db = owner
     await qs.insert_many([{"id": 1, "pet": Cat(lives=9)}, {"id": 2, "pet": Dog(name="Rex")}])
@@ -356,6 +396,7 @@ def test_the_generated_stub_types_the_field_as_the_generated_type(tmp_path):
     stub = (built.root / "schema.pyi").read_text()
     assert "import shop_types as _pm0" in stub
     assert "pet: f.Json[_pm0.Pet | None]" in stub and "role: f.Json[_pm0.Role | None]" in stub
+    assert "pet: f.Json[_pm0.Pet]" in stub
 
 
 def test_the_generated_types_are_current():

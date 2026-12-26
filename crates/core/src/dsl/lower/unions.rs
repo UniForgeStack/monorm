@@ -21,7 +21,7 @@ impl Union {
 
 enum Kind { Model, Named, Union }
 
-/// The grammar has string literals, attributes of a union and type operators; a schema has none of them.
+/// The grammar has string literals and attributes of a union; a schema has none of them. The parser refuses the type operators.
 pub(in crate::dsl) fn refuse_foreign_forms(items: &[Item]) -> Result<()> {
     for item in items {
         match item {
@@ -39,7 +39,6 @@ pub(in crate::dsl) fn refuse_foreign_forms(items: &[Item]) -> Result<()> {
                     return err(a.pos, format!("type {}: @{}: a union of models takes no attributes", u.name, a.name));
                 }
             }
-            Item::Operator(o) => return err(o.operator.pos, format!("type {}: a schema has no type operators such as `{}`; write the fields in `type {0} {{ ... }}`", o.name, o.operator.name)),
             _ => {}
         }
     }

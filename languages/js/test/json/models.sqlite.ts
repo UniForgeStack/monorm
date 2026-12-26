@@ -18,7 +18,23 @@ const SCHEMA: SchemaIR = {
     {"name":"id","column":"id","type":"int","primary_key":true},
     {"name":"pet","column":"pet","type":"json","nullable":true},
     {"name":"role","column":"role","type":"json","nullable":true},
-    {"name":"plain","column":"plain","type":"json","nullable":true}
+    {"name":"plain","column":"plain","type":"json","nullable":true},
+    {"name":"tagId","column":"tagId","type":"int","nullable":true}
+   ],
+   "relations":[
+    {"name":"tag","kind":"one","target":"JsonTag","from":"tagId","to":"id","foreign_key":true}
+   ]
+  },
+  {
+   "name":"JsonTag",
+   "table":"json_tag",
+   "mapped":true,
+   "fields":[
+    {"name":"id","column":"id","type":"int","primary_key":true},
+    {"name":"pet","column":"pet","type":"json"}
+   ],
+   "relations":[
+    {"name":"owners","kind":"many","target":"JsonOwner","from":"id","to":"tagId"}
    ]
   }
  ],
@@ -45,6 +61,16 @@ const SCHEMA: SchemaIR = {
     "positional":["shop.Role"],
     "location":{"file":"schema.prisma","line":4,"column":15},
     "lowered":true
+   },
+   {
+    "attribute":"json.type",
+    "model":"JsonTag",
+    "field":"pet",
+    "field_type":"Json",
+    "arguments":{},
+    "positional":["shop.Pet"],
+    "location":{"file":"schema.prisma","line":13,"column":15},
+    "lowered":true
    }
   ],
   "packages":{
@@ -60,12 +86,14 @@ const SCHEMA: SchemaIR = {
    }
   },
   "lowered_models":[
-   "JsonOwner"
+   "JsonOwner",
+   "JsonTag"
   ],
   "result_fields":[],
   "storage":{
    "models":[
-    {"name":"JsonOwner","table":"json_owner","mapped":true,"fields":[{"name":"id","column":"id","type":"int","primary_key":true},{"name":"pet","column":"pet","type":"json","nullable":true},{"name":"role","column":"role","type":"json","nullable":true},{"name":"plain","column":"plain","type":"json","nullable":true}]}
+    {"name":"JsonOwner","table":"json_owner","mapped":true,"fields":[{"name":"id","column":"id","type":"int","primary_key":true},{"name":"pet","column":"pet","type":"json","nullable":true},{"name":"role","column":"role","type":"json","nullable":true},{"name":"plain","column":"plain","type":"json","nullable":true},{"name":"tagId","column":"tagId","type":"int","nullable":true}],"relations":[{"name":"tag","kind":"one","target":"JsonTag","from":"tagId","to":"id","foreign_key":true}]},
+    {"name":"JsonTag","table":"json_tag","mapped":true,"fields":[{"name":"id","column":"id","type":"int","primary_key":true},{"name":"pet","column":"pet","type":"json"}],"relations":[{"name":"owners","kind":"many","target":"JsonOwner","from":"id","to":"tagId"}]}
    ]
   },
   "field_storage":[],
@@ -82,6 +110,12 @@ const SCHEMA: SchemaIR = {
     "field":"role",
     "adapter":"json.type.v1",
     "options":{"type":"shop.Role"}
+   },
+   {
+    "model":"JsonTag",
+    "field":"pet",
+    "adapter":"json.type.v1",
+    "options":{"type":"shop.Pet"}
    }
   ]
  }
@@ -91,7 +125,7 @@ const models = define(SCHEMA, { requiredCapabilities: ["reference-loading"] });
 
 import * as _pm0 from "./shop-types.js";
 import { install as _fa0 } from "monorm/extensions/json/model";
-const _FA0 = [_fa0(models["JsonOwner"]!, new Map([["pet", { options: {"type":"shop.Pet", module: _pm0, symbol: "Pet"}, nullable: true }], ["role", { options: {"type":"shop.Role", module: _pm0, symbol: "Role"}, nullable: true }]]))];
+const _FA0 = [_fa0(models["JsonOwner"]!, new Map([["pet", { options: {"type":"shop.Pet", module: _pm0, symbol: "Pet"}, nullable: true }], ["role", { options: {"type":"shop.Role", module: _pm0, symbol: "Role"}, nullable: true }]])), _fa0(models["JsonTag"]!, new Map([["pet", { options: {"type":"shop.Pet", module: _pm0, symbol: "Pet"}, nullable: false }]]))];
 
 // -- JsonOwner -------------------------------------------------------------------------
 
@@ -101,6 +135,7 @@ export interface JsonOwnerData {
   readonly pet: _pm0.Pet | null;
   readonly role: _pm0.Role | null;
   readonly plain: JsonValue | null;
+  readonly tagId: number | null;
 }
 
 /** A JsonOwner row. To-one relations are typed on rows of queries that load them. */
@@ -112,6 +147,8 @@ export type JsonOwnerInsert = {
   pet?: _pm0.Pet | null;
   role?: _pm0.Role | null;
   plain?: In<JsonValue | null>;
+  tagId?: In<number | null>;
+  tag?: { readonly id: In<number> } | null;
 };
 
 export interface JsonOwnerUpdate {
@@ -119,6 +156,8 @@ export interface JsonOwnerUpdate {
   pet?: _pm0.Pet | null | Expression<Compat<_pm0.Pet | null>, "JsonOwner" | "~JsonOwner", {}>;
   role?: _pm0.Role | null | Expression<Compat<_pm0.Role | null>, "JsonOwner" | "~JsonOwner", {}>;
   plain?: In<JsonValue | null> | Expression<Compat<JsonValue | null>, "JsonOwner" | "~JsonOwner", {}>;
+  tagId?: In<number | null> | Expression<Compat<number | null>, "JsonOwner" | "~JsonOwner", {}>;
+  tag?: { readonly id: In<number> } | null;
 }
 
 export interface JsonOwnerUpdateRow {
@@ -126,6 +165,8 @@ export interface JsonOwnerUpdateRow {
   pet?: _pm0.Pet | null;
   role?: _pm0.Role | null;
   plain?: In<JsonValue | null>;
+  tagId?: In<number | null>;
+  tag?: { readonly id: In<number> } | null;
 }
 
 export interface JsonOwnerSpec {
@@ -140,9 +181,11 @@ export interface JsonOwnerSpec {
 
 export interface JsonOwnerFields<S extends string, H extends readonly Hop[], O extends boolean> {
   readonly id: Column<O extends true ? number | null : number, S, "id", H>;
-  readonly pet: Column<O extends true ? _pm0.Pet | null | null : _pm0.Pet | null, S, "pet", H>;
-  readonly role: Column<O extends true ? _pm0.Role | null | null : _pm0.Role | null, S, "role", H>;
+  readonly pet: Column<O extends true ? _pm0.Pet | null | null : _pm0.Pet | null, S, "pet", H> & { readonly "~json": true };
+  readonly role: Column<O extends true ? _pm0.Role | null | null : _pm0.Role | null, S, "role", H> & { readonly "~json": true };
   readonly plain: Column<O extends true ? JsonValue | null | null : JsonValue | null, S, "plain", H>;
+  readonly tagId: Column<O extends true ? number | null | null : number | null, S, "tagId", H>;
+  readonly tag: JsonTagPath<S, [...H, Hop<"tag", "opt", JsonTagSpec>], true>;
 }
 
 export interface JsonOwnerPath<S extends string, H extends readonly Hop[], O extends boolean>
@@ -155,4 +198,59 @@ export interface JsonOwnerPath<S extends string, H extends readonly Hop[], O ext
 export interface JsonOwnerModel extends ModelClass<JsonOwnerSpec>, JsonOwnerFields<"JsonOwner", [], false> {}
 
 export const JsonOwner = models["JsonOwner"] as unknown as JsonOwnerModel;
+
+// -- JsonTag ---------------------------------------------------------------------------
+
+/** The column values of a JsonTag row. */
+export interface JsonTagData {
+  readonly id: number;
+  readonly pet: _pm0.Pet;
+}
+
+/** A JsonTag row. To-one relations are typed on rows of queries that load them. */
+export interface JsonTag extends JsonTagData, Instance<JsonTagSpec> {
+  readonly owners: RelatedSet<JsonOwnerSpec, "tagId" | "tag">;
+}
+
+export type JsonTagInsert = {
+  id: In<number>;
+  pet: _pm0.Pet;
+};
+
+export interface JsonTagUpdate {
+  id?: In<number> | Expression<Compat<number>, "JsonTag" | "~JsonTag", {}>;
+  pet?: _pm0.Pet | Expression<Compat<_pm0.Pet>, "JsonTag" | "~JsonTag", {}>;
+}
+
+export interface JsonTagUpdateRow {
+  id: In<number>;
+  pet?: _pm0.Pet;
+}
+
+export interface JsonTagSpec {
+  readonly name: "JsonTag";
+  readonly row: JsonTag;
+  readonly data: JsonTagData;
+  readonly insert: JsonTagInsert;
+  readonly update: JsonTagUpdate;
+  readonly updateRow: JsonTagUpdateRow;
+  readonly pk: number;
+}
+
+export interface JsonTagFields<S extends string, H extends readonly Hop[], O extends boolean> {
+  readonly id: Column<O extends true ? number | null : number, S, "id", H>;
+  readonly pet: Column<O extends true ? _pm0.Pet | null : _pm0.Pet, S, "pet", H> & { readonly "~json": true };
+  readonly owners: JsonOwnerPath<S | Many, [...H, Hop<"owners", "many", JsonOwnerSpec>], O>;
+}
+
+export interface JsonTagPath<S extends string, H extends readonly Hop[], O extends boolean>
+  extends RelationPath<JsonTagSpec, S, H>,
+    JsonTagFields<S, H, O> {
+  /** The relation query set for `load()`: `JsonTag.objects` bound to this relation. */
+  readonly objects: QuerySetOf<JsonTagSpec, JsonTag, "JsonTag", {}, never, Via<H, undefined, false, S>>;
+}
+
+export interface JsonTagModel extends ModelClass<JsonTagSpec>, JsonTagFields<"JsonTag", [], false> {}
+
+export const JsonTag = models["JsonTag"] as unknown as JsonTagModel;
 

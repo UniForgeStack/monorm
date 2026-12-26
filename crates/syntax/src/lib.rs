@@ -489,13 +489,14 @@ pub enum Item {
     Import { pos: Pos, path: String, options: ImportOptions },
 }
 
-/// What an error about a string literal in the place of a field type tells the writer to declare.
+/// What the host declares for a set of string literals, and with it the forms of `type Name =` that the host has.
+/// An error about a string literal in the place of a field type names this declaration.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LiteralHint {
-    /// A named union: the line `type Name = "a" | "b"`.
+    /// A named union: the line `type Name = "a" | "b"`. The host also has the type operators.
     #[default]
     Union,
-    /// An `enum`, for a schema that has no union of literals.
+    /// An `enum`, for a schema that has no union of literals and no type operators.
     Enum,
 }
 
@@ -794,6 +795,10 @@ impl<'a> Parser<'a> {
             }
             match member {
                 UnionMember::Name(operator) if members.is_empty() && self.is("<") && self.pos.line == pos.line => {
+                    // Before the parts of the operator: a wrong part does not matter in a schema that refuses the form.
+                    if self.literal_hint == LiteralHint::Enum {
+                        return err(mpos, format!("{owner}: a schema has no type operators such as `{operator}`; write the fields in `{owner} {{ ... }}`"));
+                    }
                     let operator = self.operator(&owner, mpos, operator)?;
                     if self.pos.line == pos.line && self.tok != Tok::Eof {
                         return err(self.pos, format!("{owner}: expected the end of the line after the type operator, found {}", describe(&self.tok)));
@@ -1631,7 +1636,8 @@ mod tests {
             let e = parse(source).unwrap_err();
             assert_eq!((format!("{}:{}", e.pos.line, e.pos.col).as_str(), e.msg.as_str()), (at, msg), "{source}");
         }
-        assert!(parse("type A {\n  b Partial<B>\n}").is_err());
+        let e = parse("type A {\n  b Partial<B>\n}").unwrap_err();
+        assert_eq!((e.pos.line, e.pos.col, e.msg.as_str()), (2, 12, "type A: one field or attribute per line"));
     }
 
     /// `levels` nested copies of `open` and `close` around `inner`.

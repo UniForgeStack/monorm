@@ -17,7 +17,7 @@ const losesDigits = (json: string): boolean => (json.match(TOKEN) ?? []).some((t
 /** The field adapter of one typed Json field. The type resolves at first use, so a model module can load before its types. */
 export class JsonAdapter implements FieldAdapter {
   #type: CheckedType | undefined;
-  constructor(readonly model: string, readonly field: string, readonly typeName: string, private readonly module: object, private readonly symbol: string) {}
+  constructor(readonly model: string, readonly field: string, readonly typeName: string, private readonly module: object, private readonly symbol: string, private readonly nullable = true) {}
 
   get type(): CheckedType {
     if (this.#type) return this.#type;
@@ -64,7 +64,8 @@ export class JsonAdapter implements FieldAdapter {
   prepare(): Promise<unknown> { return Promise.reject(this.#error("a typed Json value never needs prepare")); }
 
   decode(stored: unknown): unknown {
-    if (stored === null) return null;
+    // The driver gives null for SQL NULL and for a JSON null; a required column has no SQL NULL.
+    if (stored === null && this.nullable) return null;
     const { type } = this;
     // A row that an older rule accepted must still load, so a read checks the shape only.
     return this.#run("the stored JSON does not have the shape of", () => type.parse(stored, { shapeOnly: true }));
@@ -73,5 +74,5 @@ export class JsonAdapter implements FieldAdapter {
 
 /** The generated-code entry for the `json.type.v1` adapter: `fields` maps a name to its options and nullability. */
 export function install(model: { readonly _meta: ModelMeta }, fields: ReadonlyMap<string, { options: { type: string; module: object; symbol: string }; nullable: boolean }>): void {
-  for (const [name, { options }] of fields) registerFieldAdapter(model._meta, name, new JsonAdapter(model._meta.name, name, options.type, options.module, options.symbol));
+  for (const [name, { options, nullable }] of fields) registerFieldAdapter(model._meta, name, new JsonAdapter(model._meta.name, name, options.type, options.module, options.symbol, nullable));
 }

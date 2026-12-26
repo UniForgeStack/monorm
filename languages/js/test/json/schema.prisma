@@ -3,5 +3,14 @@ model JsonOwner {
   pet   Json? @json.type("shop.Pet")
   role  Json? @json.type("shop.Role")
   plain Json?
+  tagId Int?
+  tag   JsonTag? @relation(fields: [tagId], references: [id])
   @@map("json_owner")
+}
+
+model JsonTag {
+  id    Int   @id
+  pet   Json  @json.type("shop.Pet")
+  owners JsonOwner[]
+  @@map("json_tag")
 }

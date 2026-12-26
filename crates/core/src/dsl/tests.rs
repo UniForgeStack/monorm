@@ -1092,9 +1092,11 @@ fn the_suggested_union_name_is_one_that_the_app_does_not_declare() {
 
 #[test]
 fn a_type_operator_is_refused_at_its_position() {
-    let source = "model A {\n id Int @id\n}\ntype Patch = Partial<Omit<A, id>>";
-    let error = compile_project(source, None).map(|_| ()).unwrap_err();
-    assert!(error.ends_with("4:14: type Patch: a schema has no type operators such as `Partial`; write the fields in `type Patch { ... }`"), "{error}");
+    // The parts of the operator do not matter, so a wrong form gets the same answer.
+    for operator in ["Partial<Omit<A, id>>", "Partial<A b>", "Partial<", "Partial<\n A, id>"] {
+        let error = compile_project(&format!("model A {{\n id Int @id\n}}\ntype Patch = {operator}"), None).map(|_| ()).unwrap_err();
+        assert!(error.ends_with("4:14: type Patch: a schema has no type operators such as `Partial`; write the fields in `type Patch { ... }`"), "{error}");
+    }
 }
 
 #[test]

@@ -103,8 +103,10 @@ The column stores the JSON of the validator, with the alias names.
 
 **Read.** A read checks the shape only.
 A row that breaks a rule still loads, for example an old row after you made a rule stricter. The next write of that value is refused.
-A stored JSON with a wrong shape, or a union member that the type does not have, raises an error when the row loads.
+A stored JSON with a wrong shape, or a union member that the type does not have, raises a `JsonError`.
+Python raises it at the first read of the attribute, so the load of the row still works. TypeScript raises it when the row loads.
 SQL `NULL` gives `None` or `null` with no check.
+A stored JSON `null` in a required column is a wrong shape. In a nullable column it reads as `None` or `null`, the same as SQL `NULL`.
 
 **Not checked.** A `@default`, raw SQL and a write of another program do not go through the validator.
 A change to a loaded value in place does not reach the database. Assign the value back and save.
@@ -132,6 +134,8 @@ If the validator is not installed, the import of your generated types fails with
 
 The filters are those of a `Json` column. A filter compares the stored JSON, so it uses the alias names and does not go through the validator.
 JSON path filters work on PostgreSQL only. `IS NULL` and `IS NOT NULL` work on both databases.
+The JSON operators take a typed field as they take a plain `Json` field, with no cast in TypeScript: `Owner.pet.get("kind").eq("cat")`.
+A column in a `select`, for example `select(Owner.pet)`, gives the raw JSON of the database: no check runs, and the value is not a generated value.
 
 ## Admin
 

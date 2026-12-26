@@ -32,7 +32,7 @@ const plain = (value: unknown): shop.Pet => value as shop.Pet;
 // A generated model carries its dialect and the default registry takes one dialect, so one process runs one provider:
 // the run for SQLite is `json-field-sqlite.test.ts`, which starts this file with the variable set.
 const provider = process.env["MONORM_JSON_PROVIDER"] === "sqlite" ? "sqlite" : "postgresql";
-const { JsonOwner } = (await import(provider === "sqlite" ? "./models.sqlite.js" : "./models.js")) as typeof pgModels;
+const { JsonOwner, JsonTag } = (await import(provider === "sqlite" ? "./models.sqlite.js" : "./models.js")) as typeof pgModels;
 const url = provider === "sqlite" ? "sqlite://:memory:" : (process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test");
 
 type Skip = { skip(why: string): void };
@@ -241,12 +241,45 @@ test(`null skips the validator (${provider})`, async (t) => {
   });
 });
 
+test(`a required field takes no null and refuses a stored json null (${provider})`, async (t) => {
+  await withOwner(t, async (_, db) => {
+    const qs = JsonTag.objects.using(db);
+    await qs.insertMany([{ id: 1, pet: cat(1) }, { id: 2, pet: dog("Rex") }]);
+    assert.deepEqual((await qs.orderBy(JsonTag.id)).map((row) => row.pet), [cat(1), dog("Rex")]);
+    await refused(() => qs.insert({ id: 3, pet: plain({ kind: "cat" }) }), /JsonTag\.pet: the value is not a valid shop\.Pet/);
+    await assert.rejects(async () => await qs.insert({ id: 3, pet: plain(null) }));
+    await db.execute("UPDATE json_tag SET pet = 'null' WHERE id = 1");
+    await refused(() => qs.get(JsonTag.id.eq(1)), /JsonTag\.pet: the stored JSON does not have the shape of shop\.Pet/);
+    assert.equal((await qs.get(JsonTag.id.eq(2)))!.pet.kind, "dog");
+  });
+});
+
+test(`an absent relation with a required field loads as null (${provider})`, async (t) => {
+  await withOwner(t, async (qs, db) => {
+    await JsonTag.objects.using(db).insert({ id: 1, pet: cat(1) });
+    await qs.insertMany([{ id: 1, tagId: 1 }, { id: 2, tagId: null }]);
+    const rows = await qs.load(JsonOwner.tag).orderBy(JsonOwner.id);
+    assert.deepEqual(rows.map((row) => row.tag && row.tag.pet), [cat(1), null]);
+  });
+});
+
+test(`a json null of a nullable field loads as null (${provider})`, async (t) => {
+  await withOwner(t, async (qs, db) => {
+    await qs.insert({ id: 1, pet: cat(1) });
+    await db.execute("UPDATE json_owner SET pet = 'null'");
+    assert.equal((await qs.get(JsonOwner.id.eq(1)))!.pet, null);
+  });
+});
+
 test(`json filters work and an expression write is refused (${provider})`, async (t) => {
   await withOwner(t, async (qs, db) => {
     await qs.insertMany([{ id: 1, pet: cat(9) }, { id: 2, pet: dog("Rex") }]);
-    const pet = JsonOwner.pet as any;
+    const { pet } = JsonOwner;
     if (provider === "postgresql") assert.deepEqual((await qs.filter(pet.get("kind").asText().eq("dog")).select({ id: JsonOwner.id }).all()).map((row) => row.id), [2]);
-    assert.equal(await qs.filter(JsonOwner.pet.isNotNull()).count(), 2);
+    assert.equal(await qs.filter(pet.isNotNull()).count(), 2);
+    assert.deepEqual((await qs.filter(pet.jsonContains({ kind: "dog" }).and(pet.hasKeys(["kind", "dogName"]))).select({ id: JsonOwner.id }).all()).map((row) => row.id), [2]);
+    assert.deepEqual((await qs.filter(pet.hasKey("lives").or(pet.hasAnyKeys(["lives", "no"])).or(pet.jsonContainedBy({ no: 1 }))).select({ id: JsonOwner.id }).all()).map((row) => row.id), [1]);
+    // @ts-expect-error An adapted field takes no expression.
     await assert.rejects(async () => await qs.filter(JsonOwner.id.eq(1)).update({ pet: pet.jsonMerge({ lives: 0 }) }), /takes no expression/);
     assert.deepEqual(await raw(db), { kind: "cat", lives: 9 });
   });
@@ -375,7 +408,8 @@ test("a module without the type names the type", () => {
   const { JsonBad } = loads("model JsonBad {\n id Int @id\n a Json?\n b Json?\n}", { database: { provider: "sqlite" }, registry: new Registry() }) as unknown as Record<string, any>;
   const field = (type: string, module: object, symbol: string) => ({ options: { type, module, symbol }, nullable: true });
   install(JsonBad, new Map([["a", field("shop.Bird", shop, "Bird")], ["b", field("hand.Pet", { Pet: {} }, "Pet")]]));
-  assert.throws(() => JsonBad.objects.insert({ id: 1, a: {} }).sql?.(), (error: Error) => error instanceof JsonError && /JsonBad\.a: the module of shop\.Bird has no type Bird/.test(error.message));
+  for (const [name, match] of [["a", /JsonBad\.a: the module of shop\.Bird has no type Bird/], ["b", /JsonBad\.b: the module of hand\.Pet is not a generated module of the validator/]] as const)
+    assert.throws(() => JsonBad.objects.insert({ id: 1, [name]: {} }).sql?.(), (error: Error) => error instanceof JsonError && match.test(error.message));
 });
 
 test("a type without a package map entry is a schema error", () => {

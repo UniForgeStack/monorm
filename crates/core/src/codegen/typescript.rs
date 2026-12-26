@@ -679,7 +679,9 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
         )
         .unwrap();
         for f in m.fields().iter().filter(|f| f.nested.is_none()) {
-            writeln!(body, "  readonly {}: Column<O extends true ? {} | null : {}, S, {}, H>;", camel(&f.name), field_type(m, f), field_type(m, f), quote(&camel(&f.name)))
+            // The value type of an adapted field need not be a JSON value; the mark keeps the JSON operators on its column.
+            let mark = if f.ty == ColType::Json && adapters.value(m, f, "null").is_some() { " & { readonly \"~json\": true }" } else { "" };
+            writeln!(body, "  readonly {}: Column<O extends true ? {} | null : {}, S, {}, H>{mark};", camel(&f.name), field_type(m, f), field_type(m, f), quote(&camel(&f.name)))
                 .unwrap();
         }
         for g in &groups {

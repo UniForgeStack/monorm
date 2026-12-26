@@ -185,6 +185,10 @@ export type Operand<T, S extends string, P> = In<T> | Expression<Compat<T>, S, P
 /** A `param()` placeholder, typed by what it is compared with or assigned to. */
 export type ParamValues<N extends string, T> = { [K in N]: T };
 
+/** What the JSON operators take: a JSON value, or the column of a typed `Json` field. The value type of a typed field
+ * can hold a `Date` or a `Decimal`, so the generated column carries the mark `~json`. */
+export type JsonSource<S extends string = never, P = {}> = Expression<JsonValue | null, S, P> | (Node & { readonly "~types"?: [any, S, P]; readonly "~json": true });
+
 /**
  * A SQL value expression whose value type is `T`. Comparisons are methods (`eq`, `lt`,
  * ...): `.eq(null)` is `IS NULL`.
@@ -350,7 +354,7 @@ export abstract class Expression<T, S extends string = never, P = {}> extends No
   /** JSON columns: the value under each key or 0-based array index in turn
    * (`meta.get("tags", 0)` is `meta -> 'tags' -> 0`), `null` when absent. It compares as
    * JSON; `.asText()` reads it as text. PostgreSQL only. */
-  get(this: Expression<JsonValue | null, S, P>, ...path: readonly (string | number)[]): JsonPath<S, P> {
+  get(this: JsonSource<S, P>, ...path: readonly (string | number)[]): JsonPath<S, P> {
     if (!path.length) {
       throw new TypeError("get() needs at least one key or index");
     }
@@ -358,18 +362,18 @@ export abstract class Expression<T, S extends string = never, P = {}> extends No
   }
 
   /** JSON: the value contains `value` at the top level (`col @> value`). On a path: PostgreSQL only. */
-  jsonContains(this: Expression<JsonValue | null, S, P>, value: Exclude<JsonValue, null> | ParamRef<string>): Condition<S, P> {
+  jsonContains(this: JsonSource<S, P>, value: Exclude<JsonValue, null> | ParamRef<string>): Condition<S, P> {
     return new Comparison("contains", this, jsonOperand(value, "jsonContains"));
   }
 
   /** JSON: `value` contains the value (`col <@ value`). On a path: PostgreSQL only. */
-  jsonContainedBy(this: Expression<JsonValue | null, S, P>, value: Exclude<JsonValue, null> | ParamRef<string>): Condition<S, P> {
+  jsonContainedBy(this: JsonSource<S, P>, value: Exclude<JsonValue, null> | ParamRef<string>): Condition<S, P> {
     return new Comparison("contained_by", this, jsonOperand(value, "jsonContainedBy"));
   }
 
   /** JSON: the object has the top-level key `key`, or the array the string element
    * (`col ? key`). On a path: PostgreSQL only. */
-  hasKey(this: Expression<JsonValue | null, S, P>, key: string): Condition<S, P> {
+  hasKey(this: JsonSource<S, P>, key: string): Condition<S, P> {
     if (typeof key !== "string") {
       throw new TypeError(`hasKey() takes a string, got ${typeof key}`);
     }
@@ -377,20 +381,20 @@ export abstract class Expression<T, S extends string = never, P = {}> extends No
   }
 
   /** JSON: every one of `keys` passes {@link hasKey} (`col ?& keys`); no keys is true. */
-  hasKeys(this: Expression<JsonValue | null, S, P>, keys: readonly string[]): Condition<S, P> {
+  hasKeys(this: JsonSource<S, P>, keys: readonly string[]): Condition<S, P> {
     return and(...jsonKeys(this, keys, "hasKeys")) as never;
   }
 
   /** JSON: some one of `keys` passes {@link hasKey} (`col ?| keys`); no keys is false. */
-  hasAnyKeys(this: Expression<JsonValue | null, S, P>, keys: readonly string[]): Condition<S, P> {
+  hasAnyKeys(this: JsonSource<S, P>, keys: readonly string[]): Condition<S, P> {
     return or(...jsonKeys(this, keys, "hasAnyKeys")) as never;
   }
 
   /** JSON: `col || value`, the objects merged (the keys of `value` win) or the arrays
    * joined: `update({ meta: Post.meta.jsonMerge({ seen: true }) })`. PostgreSQL only. */
   jsonMerge<S2 extends string = never, P2 = {}>(
-    this: Expression<JsonValue | null, S, P>,
-    value: Exclude<JsonValue, null> | Expression<JsonValue | null, S2, P2>,
+    this: JsonSource<S, P>,
+    value: Exclude<JsonValue, null> | JsonSource<S2, P2>,
   ): Expression<JsonValue, S | S2, P & P2> {
     notNull(value, "jsonMerge");
     return new Arith("json_merge", this, value instanceof Node ? value : new Literal(value)) as never;
@@ -659,11 +663,11 @@ function jsonOperand(value: unknown, method: string): Node {
   return wrap(value);
 }
 
-function jsonKeys(column: Expression<JsonValue | null, string, unknown>, keys: readonly string[], method: string): Condition<string, unknown>[] {
+function jsonKeys(column: Node, keys: readonly string[], method: string): Condition<string, unknown>[] {
   if (typeof keys === "string" || !Array.isArray(keys)) {
     throw new TypeError(`${method}() takes an array of keys`);
   }
-  return keys.map((k) => column.hasKey(k));
+  return keys.map((k) => (column as Expression<JsonValue | null, string, unknown>).hasKey(k));
 }
 
 function escapeLike(text: string): string {

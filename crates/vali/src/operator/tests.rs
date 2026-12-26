@@ -122,6 +122,22 @@ fn the_result_keeps_the_hooks() {
     let a = schema.find("A").unwrap();
     assert_eq!(a.hooks.len(), 2);
     assert_eq!(schema.find("B").unwrap().hooks.len(), 3);
+    let mut hooked = schema.check_with_hooks::<()>(schema.id("A").unwrap(), json::read(br#"{"x": 1}"#).unwrap(), Options::default());
+    let ran: Vec<_> = std::iter::from_fn(|| hooked.next_call()).map(|call| (schema.hooks(call.id)[call.hook].name.as_str(), call.path.len())).collect();
+    assert_eq!(ran, [("one", 1), ("all", 0)]);
+    assert!(hooked.finish().is_ok());
+}
+
+#[test]
+fn a_type_has_one_declaration() {
+    let (object, operator) = ("type A {\n x Int\n}\n", "type A = Partial<B>\n");
+    for (source, message) in [
+        (format!("{object}{operator}"), "4:1: A is declared twice; the first declaration is at 1:1"),
+        (format!("{operator}{object}"), "2:1: A is declared twice; the first declaration is at 1:1"),
+        (format!("{operator}{operator}"), "2:1: A is declared twice; the first declaration is at 1:1"),
+    ] {
+        assert_eq!(error(&format!("{source}type B {{\n y Int\n}}")), message);
+    }
 }
 
 #[test]
@@ -149,7 +165,7 @@ fn the_target_is_an_object_type() {
         assert!(message.contains(what) && message.contains(target), "{message}");
     }
     assert_eq!(error(&format!("{types}type A = Partial<U>")), "12:18: type A: `U` is a union; a type operator takes an object type");
-    assert!(error(&format!("{types}type A = Partial<L>")).starts_with("12:18: type A: `L` is "));
+    assert_eq!(error(&format!("{types}type A = Partial<L>")), "12:18: type A: `L` is a union; a type operator takes an object type");
 }
 
 #[test]
