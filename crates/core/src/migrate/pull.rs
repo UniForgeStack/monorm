@@ -807,6 +807,10 @@ pub fn pull_claims(db: &DbSchema, gaps: &[String], claimed: &[ClaimedRule], obje
     let mut enum_values: HashMap<String, Vec<(String, String)>> = HashMap::new();
     let mut enum_blocks = vec![];
     for e in &db.enums {
+        if dialect == Dialect::Postgres && super::pg_catalog::is_type(&e.name) {
+            gaps.push(format!("enum {} has the name of a type of PostgreSQL, which the schema can't declare; it is left out", e.name));
+            continue;
+        }
         let name = unique_name(pascal(&e.name), &mut type_names);
         let mut used = BTreeSet::new();
         let mut members = vec![];
@@ -1701,6 +1705,20 @@ mod tests {
             assert!(out.contains(line), "{line}: {out}");
         }
         crate::dsl::compile(&out, None).unwrap_or_else(|e| panic!("{e}\n{out}"));
+    }
+
+    #[test]
+    fn an_enum_with_the_name_of_a_postgres_type_is_a_gap() {
+        let columns = vec![col("id", "bigint"), col("born", "date"), col("kind", "\"date\""), col("kinds", "\"date\"[]"), col("mood", "\"Date\"")];
+        let mut t = Table { name: "t".into(), columns, ..Default::default() };
+        t.primary_key = Some(PrimaryKey { name: "t_pkey".into(), columns: vec!["id".into()] });
+        let enums = ["date", "Date"].map(|name| crate::migrate::model::EnumType { name: name.into(), values: vec!["a".into()], comment: None }).into();
+        let out = pull(&DbSchema { tables: vec![t], enums, version: 1, ..Default::default() }, &[]);
+        assert!(out.schema.contains("born Date\n") && out.schema.contains("mood Date2\n") && out.schema.contains("@@map(\"Date\")"), "{}", out.schema);
+        for gap in ["enum date has the name of a type of PostgreSQL", "column t.kind has type \"date\"", "column t.kinds has type \"date\"[]"] {
+            assert!(out.gaps.iter().any(|g| g.contains(gap)), "{gap}: {:?}", out.gaps);
+        }
+        crate::dsl::compile(&out.schema, None).unwrap_or_else(|e| panic!("{e}\n{}", out.schema));
     }
 
     /// A Django-made pair of tables: non-default constraint and index names, a check per column.

@@ -3044,3 +3044,18 @@ fn a_partition_bound_keeps_the_stored_value_of_a_member_with_no_check() {
     let (compiled, project) = compile_for(source, Postgres).unwrap();
     assert_eq!(super::snapshot(&crate::dsl::check(compiled.ir).unwrap().1).unwrap(), lowered_tables(&project));
 }
+
+#[test]
+fn no_statement_on_an_enum_type_names_a_type_of_postgres() {
+    use super::diff::Op;
+    let e = |values: &[&str]| super::model::EnumType { name: "date".into(), values: values.iter().map(|v| v.to_string()).collect(), comment: None };
+    let render = |op: &Op| super::pg::render(op, false);
+    let run = |sql: &str| format!("DO $orm$\nBEGIN\n    EXECUTE format({sql});\nEND\n$orm$");
+    let at = "%I.%I%s', current_schema(), 'date', ";
+    assert_eq!(render(&Op::DropEnum(e(&["a"]))), run(&format!("'DROP TYPE {at}''")));
+    assert_eq!(render(&Op::CommentOnType { name: "date".into(), comment: Some("it's 5%".into()) }), run(&format!("'COMMENT ON TYPE {at}' IS ''it''''s 5%'''")));
+    assert_eq!(render(&Op::CommentOnType { name: "date".into(), comment: None }), run(&format!("'COMMENT ON TYPE {at}' IS NULL'")));
+    assert_eq!(render(&Op::AddEnumValue { name: "date".into(), value: "c".into(), before: Some("b".into()) }), run(&format!("'ALTER TYPE {at}' ADD VALUE ''c'' BEFORE ''b'''")));
+    let recreate = render(&Op::RecreateEnum { from: e(&["a", "b"]), to: e(&["a"]), columns: vec![] });
+    assert!(recreate.starts_with(&run(&format!("'ALTER TYPE {at}' RENAME TO \"date_old\"'"))), "{recreate}");
+}

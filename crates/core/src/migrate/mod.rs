@@ -19,6 +19,7 @@ pub mod nested_copy;
 pub mod online;
 pub mod ops;
 pub mod pg;
+pub mod pg_catalog;
 pub mod pull;
 mod pull_checks;
 mod reconcile;
@@ -410,7 +411,7 @@ pub fn drop_all(schema: &Schema) -> Result<Vec<String>> {
     out.extend(
         current.functions.iter().map(|f| format!("DROP FUNCTION IF EXISTS {}({}) CASCADE", pg::ident(&f.name), f.args)),
     );
-    out.extend(current.enums.iter().map(|e| format!("DROP TYPE IF EXISTS {} CASCADE", e.sql())));
+    out.extend(current.enums.iter().map(|e| pg::drop_type(&e.name, "IF EXISTS ", " CASCADE")));
     Ok(out)
 }
 

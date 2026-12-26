@@ -1,6 +1,7 @@
 """The schema types `Date`, `Time` and `Uuid`: the values and the generated types of `DateTime @db.Date`, `DateTime @db.Time` and `String @db.Uuid`."""
 import datetime as dt
 import os
+import re
 import uuid
 
 import pytest
@@ -75,3 +76,72 @@ def test_the_short_types_generate_the_models_of_the_old_forms(tmp_path):
         made.append(_native.generate_python(str(schema)))
     assert made[0] == made[1]
     assert "ColumnRef[date]" in made[0][1]
+
+
+NOW_SCHEMA = '''
+model ShortNow {
+  id Int @id
+  day Date @default(now())
+  at Time @default(now())
+  old_day DateTime @db.Date @default(now())
+  old_at DateTime @db.Time @default(now())
+  made DateTime @default(now())
+  @@map("short_now")
+}
+'''
+
+
+async def test_now_as_a_sqlite_default_stores_only_the_date_or_the_time():
+    registry = monorm.Registry()
+    Row = monorm.loads(NOW_SCHEMA, registry=registry, database={"provider": "sqlite"})["ShortNow"]
+    db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
+    try:
+        await db.create_tables()
+        rows = Row.objects.using(db)
+        # the engine writes the default when only some rows of a batch omit the value; plain SQL takes the default of the column
+        made = dt.datetime(2020, 1, 2, 3, 4, 5, 6000, tzinfo=dt.timezone.utc)
+        day, at = made.date(), made.time()
+        await rows.insert_many([{"id": 1}, {"id": 3, "day": day, "at": at, "old_day": day, "old_at": at, "made": made}])
+        await db.execute("INSERT INTO short_now (id) VALUES (2)")
+        stored = await db.fetch("SELECT day, at, old_day, old_at FROM short_now ORDER BY id")
+        assert len(stored) == 3
+        for row in stored:
+            for day, at in ((row["day"], row["at"]), (row["old_day"], row["old_at"])):
+                assert dt.date.fromisoformat(day).isoformat() == day
+                assert re.fullmatch(r"\d\d:\d\d:\d\d\.\d{3}000", at)
+        for row in await rows.order_by(Row.id).all():
+            assert type(row.day) is type(row.old_day) is dt.date and type(row.at) is type(row.old_at) is dt.time
+            assert await rows.filter(Row.day == row.day, Row.at == row.at, Row.id == row.id).count() == 1
+            assert abs((dt.datetime.combine(row.day, row.at, dt.timezone.utc) - row.made).total_seconds()) < 5
+    finally:
+        await db.close()
+
+
+async def test_now_in_a_sqlite_write_stores_only_the_date_or_the_time():
+    registry = monorm.Registry()
+    Row = monorm.loads(NOW_SCHEMA, registry=registry, database={"provider": "sqlite"})["ShortNow"]
+    db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
+    now = monorm.func.now
+    try:
+        await db.create_tables()
+        rows = Row.objects.using(db)
+        old = dt.datetime(2020, 1, 2, 3, 4, 5, tzinfo=dt.timezone.utc)
+        await rows.insert_many([{"id": i, "day": old.date(), "at": old.time(), "old_day": old.date(), "old_at": old.time(), "made": old} for i in (1, 2)])
+        await rows.filter(Row.id == 1).update(day=now(), at=now(), old_day=now(), old_at=now(), made=now())
+        await rows.filter(Row.id == 2).update(day=monorm.func.coalesce(None, now()), at=monorm.func.coalesce(None, now()), old_day=monorm.func.case((Row.id == 2, now()), default=Row.day), old_at=now(), made=now())
+        for row in await db.fetch("SELECT day, at, old_day, old_at, made FROM short_now"):
+            for day, at in ((row["day"], row["at"]), (row["old_day"], row["old_at"])):
+                assert dt.date.fromisoformat(day).isoformat() == day
+                assert re.fullmatch(r"\d\d:\d\d:\d\d\.\d{3}000", at)
+            assert re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", row["made"])
+        # a comparison keeps the full `now()`, as on PostgreSQL: the date of today is before it
+        assert await rows.filter(Row.day < now()).count() == 2
+    finally:
+        await db.close()
+
+
+def test_an_enum_with_the_name_of_a_postgres_type_is_an_error():
+    schema = "enum Date {\n a\n}\nmodel ShortKind {\n id Int @id\n kind Date\n}\n"
+    with pytest.raises(monorm.SchemaError, match=r'enum Date: PostgreSQL has its own type "date".*@@map.*@@storage\(text\)'):
+        monorm.loads(schema, registry=monorm.Registry(), database={"provider": "postgresql"})
+    assert "ShortKind" in monorm.loads(schema, registry=monorm.Registry(), database={"provider": "sqlite"})

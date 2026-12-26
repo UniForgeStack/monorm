@@ -220,7 +220,7 @@ impl Destructive {
         match self.kind {
             DestructiveKind::DropTable => format!("drops table {}", self.table),
             DestructiveKind::DropColumn => format!("drops column {}.{column}", self.table),
-            DestructiveKind::AlterType => format!("changes the type of column {}.{column}", self.table),
+            DestructiveKind::AlterType => format!("changes the type of column {}.{column}, which can change or lose its values", self.table),
         }
     }
 }
@@ -1283,7 +1283,9 @@ fn diff_tables(old: &DbSchema, new: &DbSchema, renames: &Renames) -> Result<Vec<
                     if oc.identity && !nc.identity {
                         alters.push(Op::DropIdentity { table: t(), column: column.clone() });
                     }
-                    if oc.default.is_some() && oc.default != nc.default {
+                    // PostgreSQL keeps the old type in a default, or cannot cast it
+                    let reset_default = oc.default != nc.default || oc.ty != nc.ty;
+                    if oc.default.is_some() && reset_default {
                         alters.push(Op::DropDefault { table: t(), column: column.clone() });
                     }
                     if oc.ty != nc.ty {
@@ -1299,7 +1301,7 @@ fn diff_tables(old: &DbSchema, new: &DbSchema, renames: &Renames) -> Result<Vec<
                             to: nc.ty.clone(),
                         });
                     }
-                    if let Some(d) = nc.default.as_ref().filter(|_| oc.default != nc.default) {
+                    if let Some(d) = nc.default.as_ref().filter(|_| reset_default) {
                         alters.push(Op::SetDefault { table: t(), column: column.clone(), default: d.clone() });
                     }
                     if nc.identity && !oc.identity {

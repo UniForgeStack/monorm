@@ -359,7 +359,7 @@ impl<'s> Planner<'s> {
             let Ok(f) = root.field(&a.field) else {
                 match self.sub_ref(self.root, &a.field, &a.sub)? {
                     SubRef::Column(leaf) => {
-                        let v = self.value(&a.value, Hint { ty: Some(leaf.value_type()), field: Some(leaf) })?;
+                        let v = self.value(&a.value, Hint::stored(leaf))?;
                         out.push((leaf.column.clone(), v));
                     }
                     SubRef::Group(g) => {
@@ -372,7 +372,7 @@ impl<'s> Planner<'s> {
                             let rel = &leaf.nested.as_ref().unwrap().path[g.sub.len()..];
                             let v = match self.pick(&a.value, rel)? {
                                 None => SExpr::cust("NULL"),
-                                Some(e) => self.value(e, Hint { ty: Some(leaf.value_type()), field: Some(leaf) })?,
+                                Some(e) => self.value(e, Hint::stored(leaf))?,
                             };
                             out.push((leaf.column.clone(), v));
                         }

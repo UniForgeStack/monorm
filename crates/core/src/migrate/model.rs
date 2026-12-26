@@ -768,6 +768,16 @@ pub struct LevelLink {
     pub parent_key: String,
 }
 
+/// `now()` as the default of a SQLite column, in the text form that the engine writes for the type.
+pub fn sqlite_now(ty: ColType) -> &'static str {
+    match ty {
+        ColType::Date => "CURRENT_DATE",
+        // `%f` has three decimals; the engine writes six
+        ColType::Time => "strftime('%H:%M:%f000', 'now')",
+        _ => "CURRENT_TIMESTAMP",
+    }
+}
+
 impl Builder<'_> {
     fn require(&mut self, ext: Option<&str>, what: impl FnOnce() -> String) {
         if let Some(ext) = ext {
@@ -1002,7 +1012,7 @@ impl Builder<'_> {
                 self.require(Some(ext), || format!("column {t}.{}", f.column));
             }
             let default = if schema.dialect == crate::dialect::Dialect::Sqlite && f.default_now {
-                Some("CURRENT_TIMESTAMP".to_owned())
+                Some(sqlite_now(f.ty).to_owned())
             } else if schema.dialect == crate::dialect::Dialect::Sqlite && f.ty == ColType::Json {
                 f.default_sql.clone().or_else(|| f.default.as_ref().map(|v| quote_literal(&match v {
                     serde_json::Value::String(s) => s.clone(), v => v.to_string(),

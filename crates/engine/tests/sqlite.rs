@@ -220,3 +220,19 @@ fn rebuild_refuses_columns_that_differ_from_the_state() {
         }
     });
 }
+
+#[test]
+fn pull_does_not_find_the_date_time_and_uuid_types() {
+    runtime().block_on(async {
+        let source = "model Made {\n  id Int @id\n  day Date\n  at Time\n  key Uuid\n}";
+        let schema = dsl::check(dsl::compile_with_database(source, "provider = \"sqlite\"").unwrap()).unwrap().1;
+        let db = db::connect("sqlite://:memory:", 1).await.unwrap();
+        exec::run_schema_script(db.clone(), ddl::create_all(&schema).unwrap()).await.unwrap();
+        db.batch("CREATE TABLE other (id INTEGER PRIMARY KEY, sql_day DATE NOT NULL, sql_at TIME NOT NULL)".into()).await.unwrap();
+        let pulled = monorm_engine::introspect::pull(&*db, &Default::default()).await.unwrap().schema;
+        let words = pulled.lines().map(|l| l.split_whitespace().take(2).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>();
+        for field in ["day String", "at String", "key String", "sql_day DateTime", "sql_at DateTime"] {
+            assert!(words.iter().any(|w| w == field), "{field}: {pulled}");
+        }
+    });
+}

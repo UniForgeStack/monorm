@@ -116,6 +116,21 @@ fn a_database_made_by_the_orm_pulls_back_without_differences() {
 }
 
 #[test]
+fn an_enum_with_the_name_of_a_postgres_type_is_left_out_of_the_schema() {
+    with_database(
+        "CREATE TYPE public.date AS ENUM ('a'); CREATE TABLE t_shadow (id bigint PRIMARY KEY, born date, kind public.date, kinds public.date[])",
+        |conn, _, _| async move {
+            let pulled = pull(&*conn).await;
+            assert!(pulled.schema.contains("born Date?") && !pulled.schema.contains("\nenum "), "{}", pulled.schema);
+            for gap in ["enum date has the name of a type of PostgreSQL", "column t_shadow.kind has type", "column t_shadow.kinds has type"] {
+                assert!(pulled.gaps.iter().any(|g| g.contains(gap)), "{gap}: {:?}", pulled.gaps);
+            }
+            project(&pulled.schema);
+        },
+    );
+}
+
+#[test]
 fn add_identity_refuses_a_column_that_owns_a_sequence_but_defaults_to_another() {
     with_database(
         "CREATE SEQUENCE other_seq; CREATE TABLE t_owns (id serial PRIMARY KEY); ALTER TABLE t_owns ALTER COLUMN id SET DEFAULT nextval('other_seq')",

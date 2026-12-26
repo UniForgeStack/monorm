@@ -3247,6 +3247,22 @@ fn an_enum_name_two_other_apps_share_is_ambiguous_and_a_database_type_clash_name
 }
 
 #[test]
+fn a_declaration_of_another_app_wins_over_date_time_and_uuid_and_two_are_ambiguous() {
+    for name in ["Date", "Time", "Uuid"] {
+        let declared = format!("enum {name} {{\n a\n @@storage(text)\n}}\n");
+        let model = format!("model Sale {{\n id Int @id\n x {name}\n}}\n");
+        let project = two_apps("short-type-app", &[("orders.prisma", &declared), ("sales.prisma", &model)]).unwrap();
+        assert_eq!(project.ir.find_model("sales.Sale").unwrap().fields[1].enum_name, Some(format!("orders.{name}")));
+
+        let toml = format!("{DATABASE}[apps]\nbilling = \"billing.prisma\"\norders = \"orders.prisma\"\nsales = \"sales.prisma\"\n");
+        let (installed, anchor, dir) = apps_project("short-type-ambiguous", &toml, &[("billing.prisma", &declared), ("orders.prisma", &declared), ("sales.prisma", &model)]);
+        let error = apps_error(&installed, &anchor);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(error.contains(&format!("{name} is ambiguous")) && error.contains(&format!("billing.{name}")) && error.contains(&format!("orders.{name}")), "{error}");
+    }
+}
+
+#[test]
 fn tables_that_differ_only_in_case_clash_and_two_plain_models_cannot_share_a_table() {
     let error = two_apps("case-clash", &[
         ("orders.prisma", "model Order {\n id Int @id\n @@map(\"Items\")\n}\n"),
@@ -3424,12 +3440,12 @@ fn date_time_and_uuid_lower_to_the_old_ir_in_a_view_model() {
 fn date_time_and_uuid_refuse_the_db_attribute_of_another_type() {
     for (field, message) in [
         ("x Date @db.Time", "<schema>:3:10: A.x: @db.Time does not fit the type Date; use `Time @db.Time`"),
-        ("x Date @db.Timestamp(3)", "use `DateTime @db.Timestamp`"),
+        ("x Date @db.Timestamp(3)", "use `DateTime @db.Timestamp(3)`"),
         ("x Date @db.Date(3)", "@db.Date takes no arguments on a Date field"),
         ("x Time @db.Date", "@db.Date does not fit the type Time; use `Date @db.Date`"),
         ("x Time @db.Time(1, 2)", "@db.Time takes one precision on a Time field"),
         ("x Time @db.Timestamptz", "use `DateTime @db.Timestamptz`"),
-        ("x Uuid @db.VarChar(36)", "@db.VarChar does not fit the type Uuid; use `String @db.VarChar`"),
+        ("x Uuid @db.VarChar(36)", "@db.VarChar does not fit the type Uuid; use `String @db.VarChar(36)`"),
         ("x Uuid[] @db.Text", "use `String @db.Text`"),
         ("x Uuid @db.BigInt", "use `BigInt @db.BigInt`"),
         ("x Uuid @db.Nope", "unknown native type @db.Nope"),
@@ -3442,9 +3458,58 @@ fn date_time_and_uuid_refuse_the_db_attribute_of_another_type() {
 }
 
 #[test]
+fn an_enum_with_the_name_of_a_postgres_type_is_an_error() {
+    let source = |name: &str, extra: &str| format!("model A {{\n  id Int @id\n  x {name}\n}}\nenum {name} {{\n  a\n  b\n{extra}}}");
+    for name in ["Date", "Time", "Uuid", "Text", "Interval", "Point", "Pg_class", "_int4"] {
+        let error = fails(&source(name, ""));
+        let db = name.to_lowercase();
+        assert!(error.starts_with("<schema>:5:") && error.contains(&format!("enum {name}: PostgreSQL has its own type \"{db}\"")), "{error}");
+        assert!(error.contains("@@map(\"...\")") && error.contains("@@storage(text)"), "{error}");
+        ok(&source(name, "  @@map(\"kind\")\n"));
+        ok(&source(name, "  @@storage(text)\n"));
+        views(&format!("{}{}", db_mark("sqlite", ""), source(name, "")), &[]).unwrap_or_else(|e| panic!("{e}"));
+    }
+    assert!(fails(&source("Kind", "  @@map(\"date\")\n")).contains("enum Kind: PostgreSQL has its own type \"date\""));
+    // the type name in the database is case-sensitive
+    ok(&source("Kind", "  @@map(\"Date\")\n"));
+}
+
+#[test]
+fn a_time_default_with_a_date_is_an_error() {
+    let field = |f: &str| format!("model A {{\n  id Int @id\n  {f}\n}}");
+    for f in ["x Time @default(\"1970-01-01T10:20:30Z\")", "x DateTime @db.Time @default(\"1970-01-01T10:20:30Z\")", "x Time[] @default([\"10:20:30\", \"1970-01-01T10:20:30Z\"])",
+        "x Time @default(\"1970-1-1T10:20:30Z\")", "x Time @default(\"1970/01/01T10:20:30Z\")", "x Time @default(\"19700101T102030Z\")", "x Time @default(\"noon\")", "x Time @default(\"\")", "x Time @default(\"10:20:30+\")", "x Time @default(\"25:00\")", "x Time @default(\"10:20:30+é\")"] {
+        let error = fails(&field(f));
+        assert!(error.contains("A.x: a Time default takes a time without a date, for example \"10:20:30\""), "{f}: {error}");
+    }
+    for f in ["x Time @default(\"10:20:30\")", "x Time @db.Timetz @default(\"10:20:30+02\")", "x Time[] @default([\"10:20\"])", "x Time @default(\"10:20:30.123456\")", "x Time @db.Timetz @default(\"10:20:30-03:30\")", "x Time @db.Timetz @default(\"10:20Z\")", "x DateTime @default(\"1970-01-01T10:20:30Z\")"] {
+        ok(&field(f));
+    }
+}
+
+#[test]
+fn each_native_type_keeps_its_sql_type_and_its_field_type() {
+    // the attribute, the field type that takes it, and the column type when it is not the default of the field type
+    for (db, field, sql) in [
+        ("Text", "String", None), ("VarChar", "String", None), ("Char", "String", Some("char")), ("Bit", "String", Some("bit")),
+        ("VarBit", "String", Some("varbit")), ("Xml", "String", Some("xml")), ("Inet", "String", Some("inet")), ("Citext", "String", Some("citext")),
+        ("Integer", "Int", None), ("SmallInt", "Int", Some("smallint")), ("Oid", "Int", Some("oid")), ("BigInt", "BigInt", None),
+        ("Boolean", "Boolean", None), ("DoublePrecision", "Float", None), ("Real", "Float", Some("real")), ("Decimal", "Decimal", Some("numeric")),
+        ("Money", "Decimal", Some("money")), ("Timestamp", "DateTime", Some("timestamp")), ("Timestamptz", "DateTime", None),
+        ("Json", "Json", Some("json")), ("JsonB", "Json", None), ("ByteA", "Bytes", None),
+    ] {
+        let ir = ok(&format!("model A {{\n  id Int @id\n  x {field} @db.{db}\n}}"));
+        assert_eq!(ir.models[0].fields[1].db_type.as_deref(), sql, "{field} @db.{db}");
+        let error = fails(&format!("model A {{\n  id Int @id\n  x Uuid @db.{db}\n}}"));
+        assert!(error.contains(&format!("use `{field} @db.{db}`")), "{db}: {error}");
+    }
+    assert!(fails("model A {\n  id Int @id\n  x Int @db.Citext\n}").contains("unknown native type @db.Citext"));
+}
+
+#[test]
 fn a_declaration_named_date_time_or_uuid_keeps_its_meaning() {
     for name in ["Date", "Time", "Uuid"] {
-        let ir = ok(&format!("enum {name} {{\n  a\n  b\n}}\nmodel A {{\n  id Int @id\n  x {name}\n}}"));
+        let ir = ok(&format!("enum {name} {{\n  a\n  b\n  @@map(\"kind\")\n}}\nmodel A {{\n  id Int @id\n  x {name}\n}}"));
         assert_eq!(ir.models[0].fields[1].enum_name.as_deref(), Some(name));
 
         let ir = ok(&format!("type {name} {{\n  n Int\n}}\nmodel A {{\n  id Int @id\n  x {name}\n}}"));

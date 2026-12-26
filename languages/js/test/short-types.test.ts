@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { IntegrityError, Registry, connect, loads } from "../src/index.js";
+import { IntegrityError, Registry, connect, func, loads } from "../src/index.js";
 import { native } from "../src/native.js";
 import { DATABASE_URL } from "./helpers.js";
 
@@ -91,4 +91,83 @@ test("the short types generate the models of the old forms", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+const NOW_SCHEMA = `
+model ShortNow {
+  id Int @id
+  day Date @default(now())
+  at Time @default(now())
+  old_day DateTime @db.Date @default(now())
+  old_at DateTime @db.Time @default(now())
+  made DateTime @default(now())
+  @@map("short_now")
+}
+`;
+
+test("now as a SQLite default stores only the date or the time", async () => {
+  const registry = new Registry();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { ShortNow: Row } = loads(NOW_SCHEMA, { registry, database: { provider: "sqlite" } }) as any;
+  const db = await connect("sqlite://:memory:", { registry, default: false });
+  try {
+    await db.createTables();
+    const rows = Row.objects.using(db);
+    // the engine writes the default when only some rows of a batch omit the value; plain SQL takes the default of the column
+    const day = new Date("2020-01-02T00:00:00Z");
+    const at = new Date("1970-01-01T03:04:05.006Z");
+    const made = new Date("2020-01-02T03:04:05.006Z");
+    await rows.insertMany([{ id: 1 }, { id: 3, day, at, oldDay: day, oldAt: at, made }]);
+    await db.execute("INSERT INTO short_now (id) VALUES (2)");
+    const stored = await db.fetch("SELECT day, at, old_day, old_at FROM short_now ORDER BY id");
+    assert.equal(stored.length, 3);
+    for (const row of stored) {
+      for (const [day, at] of [[row.day, row.at], [row.old_day, row.old_at]]) {
+        assert.match(String(day), /^\d{4}-\d\d-\d\d$/);
+        assert.match(String(at), /^\d\d:\d\d:\d\d\.\d{3}000$/);
+      }
+    }
+    for (const row of await rows.orderBy(Row.id).all()) {
+      assert.match(row.day.toISOString(), /T00:00:00\.000Z$/);
+      assert.match(row.at.toISOString(), /^1970-01-01T/);
+      assert.equal(await rows.filter(Row.day.eq(row.day), Row.at.eq(row.at), Row.id.eq(row.id)).count(), 1);
+      assert.ok(Math.abs(row.day.getTime() + row.at.getTime() - row.made.getTime()) < 5000);
+    }
+  } finally {
+    await db.close();
+  }
+});
+
+test("now in a SQLite write stores only the date or the time", async () => {
+  const registry = new Registry();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { ShortNow: Row } = loads(NOW_SCHEMA, { registry, database: { provider: "sqlite" } }) as any;
+  const db = await connect("sqlite://:memory:", { registry, default: false });
+  const now = func.now;
+  try {
+    await db.createTables();
+    const rows = Row.objects.using(db);
+    const day = new Date("2020-01-02T00:00:00Z");
+    const at = new Date("1970-01-01T03:04:05Z");
+    await rows.insertMany([1, 2].map((id) => ({ id, day, at, oldDay: day, oldAt: at, made: day })));
+    await rows.filter(Row.id.eq(1)).update({ day: now(), at: now(), oldDay: now(), oldAt: now(), made: now() });
+    await rows.filter(Row.id.eq(2)).update({ day: func.coalesce(null as never, now()), at: func.coalesce(null as never, now()), oldDay: func.case([Row.id.eq(2), now()], { default: Row.day }), oldAt: now(), made: now() });
+    for (const row of await db.fetch("SELECT day, at, old_day, old_at, made FROM short_now")) {
+      for (const [day, at] of [[row.day, row.at], [row.old_day, row.old_at]]) {
+        assert.match(String(day), /^\d{4}-\d\d-\d\d$/);
+        assert.match(String(at), /^\d\d:\d\d:\d\d\.\d{3}000$/);
+      }
+      assert.match(String(row.made), /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
+    }
+    // a comparison keeps the full `now()`, as on PostgreSQL: the date of today is before it
+    assert.equal(await rows.filter(Row.day.lt(now())).count(), 2);
+  } finally {
+    await db.close();
+  }
+});
+
+test("an enum with the name of a postgres type is an error", () => {
+  const schema = "enum Date {\n a\n}\nmodel ShortKind {\n id Int @id\n kind Date\n}\n";
+  assert.throws(() => loads(schema, { registry: new Registry(), database: { provider: "postgresql" } }), /enum Date: PostgreSQL has its own type "date".*@@map.*@@storage\(text\)/);
+  assert.ok("ShortKind" in loads(schema, { registry: new Registry(), database: { provider: "sqlite" } }));
 });

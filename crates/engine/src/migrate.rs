@@ -732,6 +732,7 @@ pub async fn plan_up(conn: &dyn Executor, lowering: &Lowering, layout: impl Into
     let rows = applied(conn).await?;
     verify(&graph, &statuses, &rows)?;
     let mut held = done_counts(&statuses);
+    let before = replay_counts(&graph, &held);
     let mut plans = vec![];
     if let Some(slice) = slice {
         let name = target.ok_or_else(|| Error::Migration("--ops needs one named migration".into()))?;
@@ -770,6 +771,7 @@ pub async fn plan_up(conn: &dyn Executor, lowering: &Lowering, layout: impl Into
         }
     }
     check_end(&lowering, &graph, &held)?;
+    if lowering.dialect == Dialect::Postgres { check_new_enums(&graph, &before, &held)?; }
     for p in &plans {
         check_plan(conn, p, host)?;
     }
@@ -786,6 +788,20 @@ pub async fn plan_up(conn: &dyn Executor, lowering: &Lowering, layout: impl Into
 fn check_end(lowering: &Lowering, graph: &Graph, held: &[usize]) -> Result<()> {
     let end = replay_counts(graph, held);
     lowering.schema(&end).or_else(|_| lowering.schema(&graph.latest_state())).map(drop).map_err(Error::Migration)
+}
+
+/// Refuses a run that creates an enum type with the name of a type of PostgreSQL: a project with another `provider` can hold one.
+/// An old history that a later file corrects, or that the database already has, still runs.
+fn check_new_enums(graph: &Graph, before: &State, held: &[usize]) -> Result<()> {
+    let types = |state: &State| state.enums.iter().filter(|e| e["storage"] == "native").filter_map(|e| {
+        let text = |key: &str| Some(e.get(key)?.as_str()?.to_owned());
+        text("db_name").filter(|t| monorm_core::migrate::pg_catalog::is_type(t)).and_then(|t| Some((text("name")?, t)))
+    }).collect::<Vec<_>>();
+    let (before, last) = (types(before), types(&graph.latest_state()));
+    match types(&replay_counts(graph, held)).iter().find(|e| last.contains(e) && !before.contains(e)) {
+        Some((name, db_name)) => Err(Error::Migration(monorm_core::migrate::pg_catalog::enum_refusal(name, db_name))),
+        None => Ok(()),
+    }
 }
 
 /// The plans [`downgrade`] runs, newest migration first, after the checks. With `slice`, `down` is

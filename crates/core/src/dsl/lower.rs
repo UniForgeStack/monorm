@@ -243,68 +243,46 @@ fn builtin_type(name: &str) -> Option<ColType> {
     })
 }
 
+/// Prisma's Postgres native types: `X` of `@db.X`, the field type that takes it, its SQL type, and whether the field type
+/// already maps to that SQL type. `Citext` has no SQL type here: only a `String` field takes it, with the extension `citext`.
+const NATIVE_TYPES: &[(&str, &str, Option<&str>, bool)] = &[
+    ("Text", "String", Some("text"), false),
+    ("VarChar", "String", Some("varchar"), false),
+    ("Char", "String", Some("char"), false),
+    ("Bit", "String", Some("bit"), false),
+    ("VarBit", "String", Some("varbit"), false),
+    ("Xml", "String", Some("xml"), false),
+    ("Inet", "String", Some("inet"), false),
+    ("Citext", "String", None, false),
+    ("Uuid", "Uuid", Some("uuid"), false),
+    ("Boolean", "Boolean", Some("boolean"), true),
+    ("Integer", "Int", Some("integer"), true),
+    ("SmallInt", "Int", Some("smallint"), false),
+    ("Oid", "Int", Some("oid"), false),
+    ("BigInt", "BigInt", Some("bigint"), true),
+    ("DoublePrecision", "Float", Some("double precision"), true),
+    ("Real", "Float", Some("real"), false),
+    ("Decimal", "Decimal", Some("numeric"), true),
+    ("Money", "Decimal", Some("money"), false),
+    ("Timestamp", "DateTime", Some("timestamp"), false),
+    ("Timestamptz", "DateTime", Some("timestamptz"), true),
+    ("Date", "Date", Some("date"), false),
+    ("Time", "Time", Some("time"), false),
+    ("Timetz", "Time", Some("timetz"), false),
+    ("Json", "Json", Some("json"), false),
+    ("JsonB", "Json", Some("jsonb"), true),
+    ("ByteA", "Bytes", Some("bytea"), true),
+];
+
 /// The field type that takes `@db.{db}`, for an error message.
 fn field_type_of(db: &str) -> Option<&'static str> {
-    Some(match db {
-        "Date" => "Date",
-        "Time" | "Timetz" => "Time",
-        "Uuid" => "Uuid",
-        "Text" | "VarChar" | "Char" | "Bit" | "VarBit" | "Xml" | "Inet" | "Citext" => "String",
-        "Integer" | "SmallInt" | "Oid" => "Int",
-        "BigInt" => "BigInt",
-        "Boolean" => "Boolean",
-        "DoublePrecision" | "Real" => "Float",
-        "Decimal" | "Money" => "Decimal",
-        "Timestamp" | "Timestamptz" => "DateTime",
-        "Json" | "JsonB" => "Json",
-        "ByteA" => "Bytes",
-        _ => return None,
-    })
+    NATIVE_TYPES.iter().find(|(name, ..)| *name == db).map(|(_, field, ..)| *field)
 }
 
-/// Prisma's Postgres native types (`@db.X`) as SQL, and whether `X` is the SQL type
-/// the field type already maps to.
+/// `@db.{name}` as SQL, and whether it is the SQL type that the field type `ty` already maps to.
 fn native_type(name: &str, ty: ColType) -> Option<(&'static str, bool)> {
-    let sql = match name {
-        "Text" => "text",
-        "VarChar" => "varchar",
-        "Char" => "char",
-        "Bit" => "bit",
-        "VarBit" => "varbit",
-        "Uuid" => "uuid",
-        "Xml" => "xml",
-        "Inet" => "inet",
-        "Boolean" => "boolean",
-        "Integer" => "integer",
-        "SmallInt" => "smallint",
-        "Oid" => "oid",
-        "BigInt" => "bigint",
-        "DoublePrecision" => "double precision",
-        "Real" => "real",
-        "Decimal" => "numeric",
-        "Money" => "money",
-        "Timestamp" => "timestamp",
-        "Timestamptz" => "timestamptz",
-        "Date" => "date",
-        "Time" => "time",
-        "Timetz" => "timetz",
-        "Json" => "json",
-        "JsonB" => "jsonb",
-        "ByteA" => "bytea",
-        _ => return None,
-    };
-    let same = matches!(
-        (name, ty),
-        ("BigInt", ColType::BigInt)
-            | ("Integer", ColType::Int)
-            | ("DoublePrecision", ColType::Float)
-            | ("Boolean", ColType::Bool)
-            | ("Timestamptz", ColType::DateTime)
-            | ("JsonB", ColType::Json)
-            | ("Decimal", ColType::Decimal)
-            | ("ByteA", ColType::Bytes)
-    );
-    Some((sql, same))
+    let (_, field, sql, same) = NATIVE_TYPES.iter().find(|(db, ..)| *db == name)?;
+    Some(((*sql)?, *same && builtin_type(field) == Some(ty)))
 }
 
 /// A native expression of a check, filter or key. It waits until every model is lowered, so it can name any field.
@@ -543,6 +521,15 @@ impl Lowering<'_> {
             }
         }
         if let Some(dialect) = self.dialect { ir.dialect = dialect; }
+        if ir.dialect == crate::dialect::Dialect::Postgres {
+            for item in &items {
+                let Item::Enum(e) = item else { continue };
+                // PostgreSQL finds its own type first, so a column of the enum would get that type
+                if let Some(e_ir) = ctx.enums.get(&e.identity()).filter(|e| e.storage == EnumStorage::Native && crate::migrate::pg_catalog::is_type(&e.db_name)) {
+                    return err(e.pos, crate::migrate::pg_catalog::enum_refusal(&e.name, &e_ir.db_name));
+                }
+            }
+        }
 
         // fields first (relations need every model's primary key)
         let mut lowered: Vec<ModelIr> = vec![];
@@ -1040,6 +1027,15 @@ fn composite_id(ir: &mut ModelIr, a: &Attr) -> Result<()> {
     Ok(())
 }
 
+/// Whether the text is `10:20`, `10:20:30` or `10:20:30.5`, with or without an offset such as `Z`, `+02` or `+02:00`.
+fn is_time(text: &str) -> bool {
+    let (clock, offset) = text.find(['Z', 'z', '+', '-']).map_or((text, ""), |i| (text[..i].trim_end(), &text[i..]));
+    let offset_ok = matches!(offset, "" | "Z" | "z")
+        || ["%H:%M", "%H%M"].iter().any(|f| chrono::NaiveTime::parse_from_str(&offset[1..], f).is_ok())
+        || (offset.len() == 3 && offset[1..].parse::<u8>().is_ok_and(|h| h < 24));
+    offset_ok && clock.as_bytes().get(2) == Some(&b':') && ["%H:%M:%S%.f", "%H:%M"].iter().any(|f| chrono::NaiveTime::parse_from_str(clock, f).is_ok())
+}
+
 fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pendings>) -> Result<FieldIr> {
     let TypeRef { pos, name, args, list, optional, .. } = &member.ty;
     let what = format!("{}.{}", m.name, member.name);
@@ -1260,7 +1256,10 @@ fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pending
                     _ => {
                         return err(a.pos, match field_type_of(db) {
                             Some(fits) if fits == name => format!("{what}: @db.{db} takes {} on a {name} field", if name == "Time" { "one precision" } else { "no arguments" }),
-                            Some(fits) => format!("{what}: @db.{db} does not fit the type {name}; use `{fits} @db.{db}`"),
+                            Some(fits) => {
+                                let arguments = if values.is_empty() { String::new() } else { format!("({})", values.join(", ")) };
+                                format!("{what}: @db.{db} does not fit the type {name}; use `{fits} @db.{db}{arguments}`")
+                            }
                             None => format!("{what}: unknown native type @db.{db}"),
                         });
                     }
@@ -1434,6 +1433,13 @@ fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pending
     }
     if f.ty == ColType::Bytes && (f.default.is_some() || f.client_default.is_some()) {
         return err(*pos, format!("{what}: a Bytes field takes no literal default; use @default(dbgenerated(\"...\"))"));
+    }
+    if f.ty == ColType::Time {
+        // PostgreSQL refuses such a text only when `migrate` runs, and SQLite stores it
+        let wrong = |v: &serde_json::Value| v.as_str().is_some_and(|s| !is_time(s));
+        if f.default.as_ref().is_some_and(|v| wrong(v) || v.as_array().is_some_and(|list| list.iter().any(wrong))) {
+            return err(*pos, format!("{what}: a Time default takes a time without a date, for example \"10:20:30\""));
+        }
     }
     if f.ty == ColType::Duration && f.default.is_some() {
         return err(*pos, format!("{what}: a Duration field takes no literal default; use @default(dbgenerated(\"...\")) or a client default"));

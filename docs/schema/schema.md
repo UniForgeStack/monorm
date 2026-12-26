@@ -71,7 +71,9 @@ separate databases.
 Enums must choose `@@storage(text)` or `@@storage(int)` explicitly. JSON and UUID
 values use text storage; `Uuid` retains UUID conversion. Dates use
 `Date`, and timestamps round-trip in UTC. `now()` uses SQLite's
-`CURRENT_TIMESTAMP`. AUTOINCREMENT requires an integer primary key. Aggregates,
+`CURRENT_TIMESTAMP`.
+In a `Date` or `Time` field, as the default or as a value that a query writes, it stores only the date or the time.
+AUTOINCREMENT requires an integer primary key. Aggregates,
 windows, CTEs, sliced prefetch, bulk updates and `union()` / `union_all()` of
 `select()` queries use the shared query APIs.
 
@@ -334,7 +336,9 @@ The first app is [`monorm-auth`](../apps/auth.md): users, roles, permissions and
 `Date`, `Time` and `Uuid` are short names for `DateTime @db.Date`, `DateTime @db.Time` and `String @db.Uuid`, which stay valid.
 Both forms give the same column and the same values, so a change from one to the other needs no migration.
 The only `@db.*` types that they take are their own: `@db.Date`; `@db.Time(n)` and `@db.Timetz(n)`; `@db.Uuid`.
-An enum, a `type` or a model that you name `Date`, `Time` or `Uuid` has precedence in its app.
+An enum, a `type` or a model named `Date`, `Time` or `Uuid` wins over the built-in type in every app of the project, as for `DateTime` and `Json`.
+The declaration of the own app comes first, then the declaration of another app.
+When two other apps declare the name, a field with it is an error that names both.
 `pull` writes the short names.
 
 `Bytes` takes `=`, `!=`, `IN`, `NOT IN` and null checks. An order, a range, `LIKE` and an aggregate other than `count` raise `QueryError`.
@@ -1458,13 +1462,18 @@ out, printed, and listed at the end of the file as `// gap:` lines:
   identity, and drift reports `drop default` and `make ... an identity column`. The
   SQL for that conversion reseeds the new identity above the largest existing key
   (`setval(pg_get_serial_sequence(...))`), so the next insert does not collide;
+* on PostgreSQL: an enum type with the name of a type of PostgreSQL (`date`, `text`, ...), and its columns;
 * a primary key not named `<table>_pkey`; `GENERATED ALWAYS` identities (read as
   `BY DEFAULT`); constraint triggers that are not deferrable, and triggers that call a function of another schema;
 * row-level security, `UNLOGGED` tables, table storage options, `INCLUDE` columns of a
   unique constraint, foreign keys to a table of another schema;
 * on SQLite: triggers. A declared type becomes the type of its storage class
   (`INTEGER`, `REAL`, `TEXT`), except `BOOL...` (Boolean), `DATE...` and `TIME...`
-  (DateTime), and `DECIMAL` / `NUMERIC` (Float). Drift reports the declared type as a
+  (DateTime), and `DECIMAL` / `NUMERIC` (Float).
+  MonOrm makes `Date`, `Time` and `Uuid` columns as `TEXT`, so `pull` gives `String` for them;
+  a column that other SQL declares as `DATE` or `TIME` gives `DateTime`.
+  Write the short type in the pulled file by hand.
+  Drift reports the declared type as a
   difference.
 
 If the shadow check cannot run (no right to create a schema, or too few locks for a

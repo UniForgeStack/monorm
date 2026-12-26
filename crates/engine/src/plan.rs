@@ -224,11 +224,17 @@ pub enum Plan {
 struct Hint<'s> {
     ty: Option<ValueType>,
     field: Option<&'s FieldIr>,
+    /// The value goes into the column; a comparison keeps the full `now()`, as PostgreSQL does.
+    stored: bool,
 }
 
 impl<'s> Hint<'s> {
+    fn stored(f: &'s FieldIr) -> Self {
+        Hint { ty: Some(f.value_type()), field: Some(f), stored: true }
+    }
+
     fn ty(ty: ColType) -> Self {
-        Hint { ty: Some(ValueType::scalar(ty)), field: None }
+        Hint { ty: Some(ValueType::scalar(ty)), field: None, stored: false }
     }
 
     fn or(self, other: Hint<'s>) -> Self {
@@ -1926,30 +1932,30 @@ impl<'s> Planner<'s> {
     fn hint_of(&self, e: &Expr) -> Hint<'s> {
         match e {
             Expr::Col { path, name, sub, .. } => match self.walk(self.root, path).and_then(|m| self.sub_ref(m, name, sub)) {
-                Ok(SubRef::Column(f)) => Hint { ty: Some(f.value_type()), field: Some(f) },
-                Ok(SubRef::Json { ty, .. }) => Hint { ty: Some(ty), field: None },
+                Ok(SubRef::Column(f)) => Hint { ty: Some(f.value_type()), field: Some(f), stored: false },
+                Ok(SubRef::Json { ty, .. }) => Hint { ty: Some(ty), field: None, stored: false },
                 Ok(SubRef::Group(_)) => Hint::ty(ColType::Json),
                 Err(_) => Hint::default(),
             },
             Expr::Excluded { name } => {
                 let field = self.model(self.root).field(name).ok();
-                Hint { ty: field.map(|f| f.value_type()), field }
+                Hint { ty: field.map(|f| f.value_type()), field, stored: false }
             }
             Expr::Outer { depth, path, name } => {
                 let field = self.outer_field(*depth, path, name).ok().map(|(_, f)| f);
-                Hint { ty: field.map(|f| f.value_type()), field }
+                Hint { ty: field.map(|f| f.value_type()), field, stored: false }
             }
             Expr::CteCol { cte, name } => {
                 let field = self.model_idx(cte).ok().and_then(|m| self.model(m).field(name).ok());
-                Hint { ty: field.map(|f| f.value_type()), field }
+                Hint { ty: field.map(|f| f.value_type()), field, stored: false }
             }
             // Arithmetic results are plain values: no write_sql cast.
             Expr::Arith { op, l, r } => match self.temporal(*op, l, r) {
                 Ok(Some(t)) => Hint::ty(t.out),
-                _ => Hint { ty: self.hint_of(l).or(self.hint_of(r)).ty, field: None },
+                _ => Hint { ty: self.hint_of(l).or(self.hint_of(r)).ty, field: None, stored: false },
             },
             Expr::Func { .. } | Expr::Subquery { .. } | Expr::Window { .. } | Expr::Case { .. } | Expr::JsonPath { .. } => {
-                Hint { ty: self.expr_type(e).ok(), field: None }
+                Hint { ty: self.expr_type(e).ok(), field: None, stored: false }
             }
             _ => Hint::default(),
         }
@@ -1977,6 +1983,11 @@ impl<'s> Planner<'s> {
             return crate::ownership::column_at(self.schema, self.model(model), alias, position);
         }
         Ok(col(alias, &field.column))
+    }
+
+    /// Whether the value goes into a `Date` or `Time` column of SQLite, which has no assignment cast from a full `now()`.
+    fn stores_clock_part(&self, hint: Hint<'s>) -> bool {
+        hint.stored && self.target.dialect == Dialect::Sqlite && hint.ty.is_some_and(|t| !t.array && matches!(t.ty, ColType::Date | ColType::Time))
     }
 
     fn value(&mut self, e: &Expr, hint: Hint<'s>) -> Result<SExpr> {
@@ -2062,6 +2073,14 @@ impl<'s> Planner<'s> {
                 self.alias_ok = ok;
                 window?
             }
+            Expr::Func { name, args, .. } if name == "now" && args.is_empty() && self.stores_clock_part(hint) => {
+                SExpr::cust(monorm_core::migrate::model::sqlite_now(hint.ty.map_or(ColType::DateTime, |t| t.ty)))
+            }
+            Expr::Func { name, args, .. } if name == "coalesce" && !args.is_empty() && self.stores_clock_part(hint) => {
+                let parts = args.iter().map(|a| self.value(a, hint)).collect::<Result<Vec<_>>>()?;
+                let slots = (1..=parts.len()).map(|i| format!("${i}")).collect::<Vec<_>>().join(", ");
+                template(self.target.dialect, format!("COALESCE({slots})"), parts)
+            }
             Expr::Func { name, args, rel, distinct, filter, order_by } => {
                 let allowed = self.alias_ok && !is_aggregate(name);
                 let ok = std::mem::replace(&mut self.alias_ok, allowed);
@@ -2082,9 +2101,9 @@ impl<'s> Planner<'s> {
                 }
                 let inner = self.hint_of(l).or(self.hint_of(r));
                 let hint = match op {
-                    ArithOp::Concat => Hint { ty: Some(ValueType::scalar(ColType::Text)), field: None },
-                    ArithOp::JsonMerge => Hint { ty: Some(ValueType::scalar(ColType::Json)), field: None },
-                    _ => Hint { ty: inner.ty.or(hint.ty), field: None },
+                    ArithOp::Concat => Hint { ty: Some(ValueType::scalar(ColType::Text)), field: None, stored: false },
+                    ArithOp::JsonMerge => Hint { ty: Some(ValueType::scalar(ColType::Json)), field: None, stored: false },
+                    _ => Hint { ty: inner.ty.or(hint.ty), field: None, stored: false },
                 };
                 let l = self.value(l, hint)?;
                 let r = self.value(r, hint)?;
@@ -2269,6 +2288,7 @@ impl<'s> Planner<'s> {
         let hint = Hint {
             ty: hint.ty.or_else(|| self.case_type(whens, default)),
             field: hint.field.or_else(|| first.and_then(|v| self.hint_of(v).field)),
+            stored: hint.stored,
         };
         let mut parts = vec![];
         let mut sql = String::from("CASE");
@@ -2613,7 +2633,7 @@ impl<'s> Planner<'s> {
             return Err(Error::query("unnest() returns several rows: it can only be a select() column"));
         }
         let hint = args.first().map(|a| self.hint_of(a)).unwrap_or_default();
-        let hint = Hint { ty: if TEXT_FUNCS.contains(&name) { Some(ValueType::scalar(ColType::Text)) } else { hint.ty }, field: None };
+        let hint = Hint { ty: if TEXT_FUNCS.contains(&name) { Some(ValueType::scalar(ColType::Text)) } else { hint.ty }, field: None, stored: false };
         // Postgres rejects a set-returning function inside an aggregate or `COALESCE`.
         let allowed = self.allow_unnest && !(is_aggregate(name) || name == "coalesce");
         let planned = self.with_unnest(allowed, |p| args.iter().map(|a| p.value(a, hint)).collect::<Result<Vec<_>>>())?;
@@ -3537,7 +3557,7 @@ impl<'s> Planner<'s> {
         if root.hooks.is_none() {
             return set.iter().map(|a| {
                 let f = root.field(&a.field).map_err(query_err)?;
-                self.value(&a.value, Hint { ty: Some(f.value_type()), field: Some(f) })
+                self.value(&a.value, Hint::stored(f))
             }).collect();
         }
         let mut values = Vec::with_capacity(set.len());
@@ -3548,7 +3568,7 @@ impl<'s> Planner<'s> {
         crate::hooks::update_set(root, &positions, &mut values, self.params)?;
         set.iter().zip(values).map(|(a, value)| {
             let f = root.field(&a.field).map_err(query_err)?;
-            match value { Some(value) => Ok(bind(value, Some(f))), None => self.value(&a.value, Hint { ty: Some(f.value_type()), field: Some(f) }) }
+            match value { Some(value) => Ok(bind(value, Some(f))), None => self.value(&a.value, Hint::stored(f)) }
         }).collect()
     }
 
@@ -3585,7 +3605,7 @@ impl<'s> Planner<'s> {
             for (a, grouped) in set.iter().zip(&grouped) {
                 if *grouped {
                     let f = root.field(&a.field).map_err(query_err)?;
-                    sub.expr(self.value(&a.value, Hint { ty: Some(f.value_type()), field: Some(f) })?);
+                    sub.expr(self.value(&a.value, Hint::stored(f))?);
                     columns.push(f.column.clone());
                 }
             }
@@ -4559,7 +4579,7 @@ pub(crate) fn insert_statement(
                 (None, Some(e)) => e.clone(),
                 (None, None) if inline.is_some() => SExpr::cust(inline.clone().unwrap_or_default()),
                 (None, None) if target.dialect == Dialect::Sqlite => {
-                    let default = if c.default_now { "CURRENT_TIMESTAMP".to_owned() }
+                    let default = if c.default_now { monorm_core::migrate::model::sqlite_now(c.ty).to_owned() }
                     else if let Some(sql) = &c.default_sql { sql.clone() }
                     else if let Some(v) = &c.default {
                         match v {
@@ -4625,7 +4645,7 @@ pub(crate) fn insert_statement(
                         return Err(Error::query(COMPUTED_READ_ONLY));
                     }
                     let f = m.field(&a.field).map_err(query_err)?;
-                    let v = planner.value(&a.value, Hint { ty: Some(f.value_type()), field: Some(f) })?;
+                    let v = planner.value(&a.value, Hint::stored(f))?;
                     clause.value(Alias::new(&f.column), v);
                 }
                 for (column, expr) in maintained(m, AssignKind::Upsert, |name| update.iter().any(|u| u == name) || set.iter().any(|a| a.field == name), &mut planner)? {
@@ -4752,7 +4772,7 @@ pub fn plan_update_many(
                 let value = match shape(i) {
                     Some(e) => {
                         planner.row_source = Some(RowSource { slots: Some(slots.clone()), excluded: excluded(None) });
-                        let v = planner.value(e, Hint { ty: Some(c.value_type()), field: Some(c) });
+                        let v = planner.value(e, Hint::stored(c));
                         planner.row_source = None;
                         v?
                     }
@@ -4779,7 +4799,7 @@ pub fn plan_update_many(
                         Some(e) => {
                             let slots = chunk.slots.get(r).into_iter().flatten().cloned().map(RowCell::Bound).collect();
                             planner.row_source = Some(RowSource { slots: Some(slots), excluded: excluded(Some(row)) });
-                            let v = planner.value(e, Hint { ty: Some(c.value_type()), field: Some(c) });
+                            let v = planner.value(e, Hint::stored(c));
                             planner.row_source = None;
                             v?
                         }
@@ -4860,12 +4880,12 @@ pub(crate) fn maintained<'s>(m: &'s Model, kind: AssignKind, is_set: impl Fn(&st
             }
             AssignValue::Expr(_) => {
                 let expr = a.expr.as_ref().ok_or_else(|| Error::query(format!("{}.{}: the expression assignment is not prepared", m.ir.name, f.name)))?;
-                planner.value(expr, Hint { ty: Some(f.value_type()), field: Some(f) })?
+                planner.value(expr, Hint::stored(f))?
             }
             AssignValue::ExprHook { export } => {
                 let expr = crate::hooks::assignment_expression(m, a.field, kind == AssignKind::Insert, &contexts)?
                     .ok_or_else(|| Error::query(format!("{}.{}: hook {export} is not loaded", m.ir.name, f.name)))?;
-                planner.value(&expr, Hint { ty: Some(f.value_type()), field: Some(f) })?
+                planner.value(&expr, Hint::stored(f))?
             }
         };
         out.push((f.column.as_str(), v));
@@ -4883,7 +4903,7 @@ pub(crate) fn insert_default_expression<'s>(
     use monorm_core::client_default::ClientDefault;
 
     let field = &model.fields()[position];
-    let hint = Hint { ty: Some(field.value_type()), field: Some(field) };
+    let hint = Hint::stored(field);
     match default {
         ClientDefault::Expr(expr) => planner.value(expr, hint).map(Some),
         ClientDefault::Hook(export) => {

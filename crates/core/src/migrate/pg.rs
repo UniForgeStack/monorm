@@ -156,6 +156,26 @@ fn index_def(table: &str, ix: &Index, idempotent: bool, concurrently: bool) -> S
     s
 }
 
+/// Whether the column type is an enum with the name of a type of PostgreSQL. A schema can't declare one, but an old history can hold it.
+fn is_shadowed(ty: &str) -> bool {
+    let ty = ty.strip_suffix("[]").unwrap_or(ty);
+    ty.strip_prefix('"').and_then(|t| t.strip_suffix('"')).is_some_and(super::pg_catalog::is_type)
+}
+
+/// Drops an enum type.
+pub(crate) fn drop_type(name: &str, before: &str, after: &str) -> String {
+    on_type(&format!("DROP TYPE {before}"), name, after)
+}
+
+/// The statement `{before}{type}{after}`. The plain name of a type that PostgreSQL also has would name the type of PostgreSQL, so the statement then names the schema.
+fn on_type(before: &str, name: &str, after: &str) -> String {
+    if !super::pg_catalog::is_type(name) {
+        return format!("{before}{}{after}", ident(name));
+    }
+    let run = format!("BEGIN\n    EXECUTE format('{before}%I.%I%s', current_schema(), {}, {});\nEND", quote_literal(name), quote_literal(after));
+    format!("DO {}", dollar_quote(&run))
+}
+
 /// A dollar-quote tag that doesn't occur in `body`.
 fn dollar_quote(body: &str) -> String {
     let mut tag = "$orm$".to_owned();
@@ -291,18 +311,15 @@ pub fn render_with(op: &Op, idempotent: bool, online: Online) -> String {
                 create
             }
         }
-        Op::DropEnum(e) => format!("DROP TYPE {}", e.sql()),
+        Op::DropEnum(e) => drop_type(&e.name, "", ""),
         Op::AddEnumValue { name, value, before } => {
-            let mut s = format!("ALTER TYPE {} ADD VALUE {}", ident(name), quote_literal(value));
-            if let Some(b) = before {
-                s.push_str(&format!(" BEFORE {}", quote_literal(b)));
-            }
-            s
+            let before = before.as_ref().map_or(String::new(), |b| format!(" BEFORE {}", quote_literal(b)));
+            on_type("ALTER TYPE ", name, &format!(" ADD VALUE {}{before}", quote_literal(value)))
         }
         Op::RecreateEnum { from, to, columns } => {
             let old = format!("{}_old", from.name);
             let mut out = vec![
-                format!("ALTER TYPE {} RENAME TO {}", from.sql(), ident(&old)),
+                on_type("ALTER TYPE ", &from.name, &format!(" RENAME TO {}", ident(&old))),
                 format!("CREATE TYPE {} AS ENUM ({})", to.sql(), enum_values(&to.values)),
             ];
             for c in columns {
@@ -322,7 +339,7 @@ pub fn render_with(op: &Op, idempotent: bool, online: Online) -> String {
             out.push(format!("DROP TYPE {}", ident(&old)));
             out.join(";\n")
         }
-        Op::CommentOnType { name, comment: c } => format!("COMMENT ON TYPE {} IS {}", ident(name), comment(c)),
+        Op::CommentOnType { name, comment: c } => on_type("COMMENT ON TYPE ", name, &format!(" IS {}", comment(c))),
         Op::DropFunction(f) => format!("DROP FUNCTION {}", function_sig(f)),
         Op::CreateTable { table, foreign_keys } => {
             let mut lines: Vec<String> = if table.partition_of.is_some() { vec![] } else { table.columns.iter().map(column_def).collect() };
@@ -365,9 +382,11 @@ pub fn render_with(op: &Op, idempotent: bool, online: Online) -> String {
         }
         Op::RenameJsonKey { table, column, holder, lists, from, to } => super::json_sql::pg(table, column, holder, lists, &super::json_sql::Act::Rename { from, to }),
         Op::DropColumn { table, column, .. } => format!("{} DROP COLUMN {}", alter(table), ident(column)),
-        Op::AlterColumnType { table, column, to, .. } => {
+        Op::AlterColumnType { table, column, from, to } => {
             let c = ident(column);
-            format!("{} ALTER COLUMN {c} TYPE {to} USING {c}::{to}", alter(table))
+            // PostgreSQL has no cast between its own type and an enum of an old history that has the name of that type
+            let text = if is_shadowed(from) || is_shadowed(to) { if to.ends_with("[]") { "::text[]" } else { "::text" } } else { "" };
+            format!("{} ALTER COLUMN {c} TYPE {to} USING {c}{text}::{to}", alter(table))
         }
         Op::SetNotNull { table, column } => format!("{} ALTER COLUMN {} SET NOT NULL", alter(table), ident(column)),
         Op::DropNotNull { table, column } => format!("{} ALTER COLUMN {} DROP NOT NULL", alter(table), ident(column)),

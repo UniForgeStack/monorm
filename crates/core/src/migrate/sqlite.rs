@@ -133,6 +133,20 @@ pub fn steps(from: &DbSchema, to: &DbSchema, renames: &Renames) -> Result<Vec<St
     steps_with(from, to, renames, &[])
 }
 
+/// The value that a `Date` or `Time` column keeps when its default stops to store the full timestamp:
+/// only a text of exactly the form of `CURRENT_TIMESTAMP` loses its other part.
+fn clock_part(old: Option<&str>, new: Option<&str>, value: &str) -> Option<String> {
+    use crate::ir::ColType;
+    if old != Some(super::model::sqlite_now(ColType::DateTime)) { return None }
+    let part = match new? {
+        d if d == super::model::sqlite_now(ColType::Date) => format!("substr({value}, 1, 10)"),
+        d if d == super::model::sqlite_now(ColType::Time) => format!("substr({value}, 12) || '.000000'"),
+        _ => return None,
+    };
+    let form = "dddd-dd-dd dd:dd:dd".replace('d', "[0-9]");
+    Some(format!("CASE WHEN {value} GLOB '{form}' THEN {part} ELSE {value} END"))
+}
+
 /// `fills` are the data ops on json columns (`diff::json_key_renames`, `diff::json_backfills`), run after the rebuild.
 pub fn steps_with(from: &DbSchema, to: &DbSchema, renames: &Renames, fills: &[diff::Op]) -> Result<Vec<Step>> {
     let (ignored, projected) = diff::migration_pair(from, to, renames);
@@ -216,7 +230,10 @@ pub fn steps_with(from: &DbSchema, to: &DbSchema, renames: &Renames, fills: &[di
             // The database computes a generated column; an INSERT cannot name it.
             let copied_columns = t.columns.iter().filter(|c| c.generated.is_none()).collect::<Vec<_>>();
             let values = copied_columns.iter().map(|c| {
-                if let Some(col) = old_of(&c.name) { return super::nested_copy::old_column(to.dialect, old, &col) }
+                if let Some(col) = old_of(&c.name) {
+                    let value = super::nested_copy::old_column(to.dialect, old, &col);
+                    return clock_part(old.column(&col).and_then(|o| o.default.as_deref()), c.default.as_deref(), &value).unwrap_or(value);
+                }
                 if let Some((_, e)) = copied.iter().find(|(n, _)| *n == c.name) { return e.clone() }
                 match t.backfill(&c.name) {
                     Some(b) => {

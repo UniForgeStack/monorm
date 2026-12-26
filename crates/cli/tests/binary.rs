@@ -1180,6 +1180,255 @@ fn a_changed_setting_is_a_refresh_that_migrate_prints_and_drift_reports() {
     if let Err(panic) = outcome { std::panic::resume_unwind(panic) }
 }
 
+/// A migration file that an older version made: the enum `Date` is a native type with the name of a type of PostgreSQL.
+const OLD_ENUM_HISTORY: &str = r#"{
+  "version": 2,
+  "history": "main",
+  "operations": [
+    {"create_enum": {"enum": {"app": "main", "db_name": "date", "name": "Date", "storage": "native", "values": [{"name": "a", "value": "a"}, {"name": "b", "value": "b"}]}}},
+    {"create_model": {"model": {"name": "main.A", "fields": [
+      {"column": "id", "name": "id", "primary_key": true, "type": "int"},
+      {"column": "d", "db_type": "\"date\"", "enum": "main.Date", "name": "d", "nullable": true, "type": "string", "write_sql": "CAST({} AS \"date\")"},
+      {"array": true, "column": "l", "db_type": "\"date\"", "enum": "main.Date", "name": "l", "nullable": true, "type": "string", "write_sql": "CAST({} AS \"date\"[])"}
+    ]}}}
+  ]
+}
+"#;
+
+#[test]
+fn an_old_history_with_an_enum_named_as_a_postgres_type_can_be_corrected() {
+    let Ok(base_url) = std::env::var("ORM_RUST_TEST_POSTGRES_URL") else { return };
+    let Some((base, name)) = base_url.split('?').next().unwrap().rsplit_once('/') else { return };
+    let (admin_url, name) = (format!("{base}/postgres"), format!("{name}_cli_old_enum"));
+    let url = format!("{base}/{name}");
+    let schema = |fix: &str| format!("enum Date {{\n  a\n  b\n{fix}}}\nmodel A {{\n  id Int @id\n  d Date?\n  l Date[]?\n}}\n");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let admin = |sql: String| runtime.block_on(async {
+        let db = monorm_engine::db::connect(&admin_url, 1).await.unwrap();
+        db.batch(sql).await.unwrap();
+        db.close().await;
+    });
+    let sql = |sql: &str| runtime.block_on(async {
+        let db = monorm_engine::db::connect(&url, 1).await.unwrap();
+        let rows = db.query_text(sql.to_string()).await.unwrap();
+        db.close().await;
+        rows
+    });
+    admin(format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"));
+    admin(format!("CREATE DATABASE \"{name}\""));
+    let outcome = std::panic::catch_unwind(|| {
+        for (i, (fix, column)) in [("  @@map(\"day_kind\")\n", "day_kind"), ("  @@storage(text)\n", "text")].into_iter().enumerate() {
+            sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public");
+            let dir = project(&format!("old-enum-{i}"), &[("monorm.toml", "[database]\nprovider = \"postgresql\"\n[apps]\nmain = \"schema.prisma\"\n"), ("schema.prisma", &schema(fix)), ("migrations/0001_initial.json", OLD_ENUM_HISTORY)]);
+            let run = |args: &[&str]| {
+                let out = monorm(&dir, &[&["--url", url.as_str()][..], args].concat());
+                assert!(out.status.success(), "{fix}{args:?}: {}{}", text(&out.stdout), text(&out.stderr));
+                text(&out.stdout)
+            };
+            run(&["makemigrations", "--name", "fix"]);
+            run(&["migrate", "main/0001_initial"]);
+            let types = || sql("SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'a'::regclass AND attnum > 1 ORDER BY attnum").into_iter().map(|r| r[0].clone().unwrap()).collect::<Vec<_>>();
+            assert_eq!(types(), ["date", "date[]"], "PostgreSQL gave the column its own type");
+
+            // the schema without the correction is an error that names it
+            std::fs::write(dir.join("schema.prisma"), schema("")).unwrap();
+            let refused = monorm(&dir, &["makemigrations"]);
+            assert!(!refused.status.success() && text(&refused.stderr).contains("enum Date: PostgreSQL has its own type \"date\""), "{}", text(&refused.stderr));
+            std::fs::write(dir.join("schema.prisma"), schema(fix)).unwrap();
+
+            run(&["migrate", "--allow-destructive"]);
+            assert_eq!(types(), [column.to_string(), format!("{column}[]")]);
+            sql("INSERT INTO a (id, d, l) VALUES (1, 'a', '{a,b}')");
+            assert!(sql("SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = typnamespace WHERE typname = 'date' AND nspname = 'public'").is_empty());
+            run(&["drift"]);
+            sql("DELETE FROM a");
+            run(&["rollback"]);
+            assert_eq!(types(), ["date", "date[]"]);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    });
+    admin(format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"));
+    if let Err(panic) = outcome { std::panic::resume_unwind(panic) }
+}
+
+type Rows = Vec<Vec<Option<String>>>;
+
+/// Runs `test` with the URL of a database of its own and a function that runs SQL in it, then drops the database.
+fn with_database(suffix: &str, test: impl FnOnce(&str, &dyn Fn(&str) -> Rows)) {
+    let Ok(base_url) = std::env::var("ORM_RUST_TEST_POSTGRES_URL") else { return };
+    let Some((base, name)) = base_url.split('?').next().unwrap().rsplit_once('/') else { return };
+    let (admin_url, name) = (format!("{base}/postgres"), format!("{name}_{suffix}"));
+    let url = format!("{base}/{name}");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let run = |url: &str, sql: &str| runtime.block_on(async {
+        let db = monorm_engine::db::connect(url, 1).await.unwrap();
+        let rows = db.query_text(sql.to_string()).await;
+        db.close().await;
+        rows.unwrap()
+    });
+    run(&admin_url, &format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"));
+    run(&admin_url, &format!("CREATE DATABASE \"{name}\""));
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&url, &|sql| run(&url, sql))));
+    run(&admin_url, &format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"));
+    if let Err(panic) = outcome { std::panic::resume_unwind(panic) }
+}
+
+/// A PostgreSQL project with a schema that the test changes, and the commands that must succeed in it.
+struct EnumProject<'a> { dir: std::path::PathBuf, url: &'a str }
+
+impl<'a> EnumProject<'a> {
+    fn new(name: &str, url: &'a str, schema: &str) -> Self {
+        let dir = project(name, &[("monorm.toml", "[database]\nprovider = \"postgresql\"\n[apps]\nmain = \"schema.prisma\"\n"), ("schema.prisma", schema)]);
+        EnumProject { dir, url }
+    }
+
+    fn output(&self, args: &[&str]) -> Output {
+        monorm(&self.dir, &[&["--url", self.url][..], args].concat())
+    }
+
+    fn run(&self, args: &[&str]) -> String {
+        let out = self.output(args);
+        assert!(out.status.success(), "{args:?}: {}{}", text(&out.stdout), text(&out.stderr));
+        text(&out.stdout) + &text(&out.stderr)
+    }
+
+    /// Makes `0001_initial` with the enum type `plain_kind`, then gives the type the name that an older version accepted.
+    fn old_history(&self, type_name: &str) {
+        self.run(&["makemigrations", "--name", "initial"]);
+        let path = self.dir.join("migrations/0001_initial.json");
+        let file = std::fs::read_to_string(&path).unwrap();
+        assert!(file.contains("plain_kind"));
+        std::fs::write(path, file.replace("plain_kind", type_name)).unwrap();
+    }
+
+    fn correct(&self, schema: &str) {
+        std::fs::write(self.dir.join("schema.prisma"), schema).unwrap();
+        self.run(&["makemigrations", "--name", "fix"]);
+    }
+}
+
+#[test]
+fn the_comment_of_an_old_enum_does_not_go_to_the_postgres_type() {
+    with_database("enum_comment", |url, sql| {
+        let schema = |map: &str| format!("enum Date {{\n  a\n  b\n  @@map(\"{map}\")\n  @@comment(\"it's 5%s\")\n}}\nmodel A {{\n  id Int @id\n  d Date?\n}}\n");
+        let comments = || {
+            let row = sql("SELECT obj_description('pg_catalog.date'::regtype, 'pg_type'), (SELECT obj_description(t.oid, 'pg_type') FROM pg_type t JOIN pg_namespace n ON n.oid = typnamespace WHERE nspname = 'public' AND typname IN ('date', 'day_kind'))");
+            (row[0][0].clone(), row[0][1].clone())
+        };
+        let (own, mine) = (comments().0, Some("it's 5%s".to_string()));
+        assert!(own.is_some());
+        let p = EnumProject::new("enum-comment", url, &schema("plain_kind"));
+        p.old_history("date");
+        p.correct(&schema("day_kind"));
+        // the whole history on a new database, one step back, and forward again
+        for args in [&["migrate", "--allow-destructive"][..], &["rollback"], &["migrate", "--allow-destructive"]] {
+            p.run(args);
+            assert_eq!(comments(), (own.clone(), mine.clone()), "{args:?}");
+        }
+        p.run(&["drift"]);
+        let _ = std::fs::remove_dir_all(&p.dir);
+    });
+}
+
+const NATIVE: &str = "  @@map(\"kind\")\n";
+const STORED: &str = "  @@storage(text)\n";
+
+/// Each case is an enum, the name of its type in the old history, the correction, and the type and the default before and after it.
+fn check_default_change(suffix: &str, cases: &[(&str, Option<&str>, &str, &str, &str)]) {
+    with_database(suffix, |url, sql| {
+        let schema = |name: &str, end: &str| format!("enum {name} {{\n  t\n  u\n{end}}}\nmodel A {{\n  id Int @id\n  k {name} @default(t)\n}}\n");
+        let default = || sql("SELECT format_type(atttypid, atttypmod) || ' ' || pg_get_expr(adbin, adrelid) FROM pg_attribute a JOIN pg_attrdef d ON (adrelid, adnum) = (attrelid, attnum) WHERE attrelid = 'a'::regclass AND attname = 'k'")[0][0].clone().unwrap();
+        for (i, &(name, old, fix, before, after)) in cases.iter().enumerate() {
+            sql("DROP SCHEMA public CASCADE");
+            sql("CREATE SCHEMA public");
+            let first = match old { Some(_) => "  @@map(\"plain_kind\")\n", None if fix == NATIVE => STORED, None => NATIVE };
+            let p = EnumProject::new(&format!("{suffix}-{i}"), url, &schema(name, first));
+            match old { Some(old) => p.old_history(old), None => { p.run(&["makemigrations", "--name", "initial"]); } }
+            p.correct(&schema(name, fix));
+            p.run(&["migrate", "main/0001_initial"]);
+            assert_eq!(default(), before, "{name}");
+            sql("INSERT INTO a (id) VALUES (1)");
+            p.run(&["migrate", "--allow-destructive"]);
+            assert_eq!(default(), after, "{name}");
+            p.run(&["drift"]);
+            p.run(&["rollback", "--allow-destructive"]);
+            assert_eq!(default(), before, "{name}");
+            assert_eq!(sql("SELECT k::text FROM a"), [[Some("t".to_string())]]);
+            let _ = std::fs::remove_dir_all(&p.dir);
+        }
+    });
+}
+
+#[test]
+fn a_text_column_with_a_default_becomes_a_native_enum_and_back() {
+    check_default_change("enum_native", &[
+        ("Text", Some("text"), NATIVE, "text 't'::text", "kind 't'::kind"),
+        ("Kind", None, NATIVE, "text 't'::text", "kind 't'::kind"),
+    ]);
+}
+
+#[test]
+fn the_default_follows_the_column_to_text_and_back() {
+    check_default_change("enum_text", &[
+        ("Name", Some("name"), STORED, "name 't'::name", "text 't'::text"),
+        ("Char", Some("char"), STORED, "\"char\" 't'::\"char\"", "text 't'::text"),
+        ("Kind", None, STORED, "kind 't'::kind", "text 't'::text"),
+    ]);
+}
+
+#[test]
+fn a_new_enum_named_as_a_postgres_type_stops_migrate_on_postgres_for_each_provider() {
+    with_database("enum_refused", |url, sql| {
+        let schema = |map: &str| format!("enum Date {{\n  a\n  b\n{map}}}\nmodel A {{\n  id Int @id\n  d Date?\n}}\n");
+        let p = EnumProject::new("enum-refused", url, &schema(""));
+        std::fs::write(p.dir.join("monorm.toml"), "[database]\nprovider = \"sqlite\"\n[apps]\nmain = \"schema.prisma\"\n").unwrap();
+        p.run(&["makemigrations", "--name", "initial"]);
+        let refused = p.output(&["migrate"]);
+        assert!(!refused.status.success() && text(&refused.stderr).contains("enum Date: PostgreSQL has its own type \"date\"; give the enum another type name"), "{}", text(&refused.stderr));
+        assert_eq!(sql("SELECT to_regclass('a')::text"), [[None]]);
+        // SQLite has no such type
+        assert!(monorm(&p.dir, &["--url", "sqlite://a.db", "migrate"]).status.success());
+        // a later file corrects the name
+        p.correct(&schema("  @@map(\"day_kind\")\n"));
+        p.run(&["migrate", "--allow-destructive"]);
+        assert_eq!(sql("SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'a'::regclass AND attname = 'd'"), [[Some("day_kind".to_string())]]);
+        let _ = std::fs::remove_dir_all(&p.dir);
+    });
+}
+
+#[test]
+fn the_sqlite_refresh_keeps_only_the_date_or_the_time_of_an_old_now_default() {
+    let dir = project("sqlite-now", &[("monorm.toml", "[database]\nprovider = \"sqlite\"\n[apps]\nmain = \"schema.prisma\"\n"), ("schema.prisma", "model A {\n  id Int @id\n  day Date? @default(now())\n  at Time? @default(now())\n  made DateTime? @default(now())\n  note Date?\n}\n")]);
+    let run = |args: &[&str]| {
+        let out = monorm(&dir, &[&["--url", "sqlite://a.db"][..], args].concat());
+        assert!(out.status.success(), "{args:?}: {}{}", text(&out.stdout), text(&out.stderr));
+    };
+    run(&["makemigrations", "--name", "initial"]);
+    run(&["migrate"]);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let url = format!("sqlite://{}", dir.join("a.db").display());
+    let sql = |sql: &str| runtime.block_on(async {
+        let db = monorm_engine::db::connect(&url, 1).await.unwrap();
+        let rows = db.query_text(sql.to_string()).await.unwrap();
+        db.close().await;
+        rows
+    });
+    // the state and the rows of an older version: each default was `CURRENT_TIMESTAMP`
+    sql("UPDATE monorm_migration_state SET state = replace(replace(state, 'CURRENT_DATE', 'CURRENT_TIMESTAMP'), 'strftime(''%H:%M:%f000'', ''now'')', 'CURRENT_TIMESTAMP')");
+    assert_eq!(sql("SELECT state LIKE '%CURRENT_DATE%' OR state LIKE '%strftime%' FROM monorm_migration_state"), [[Some("0".to_string())]]);
+    let full = "2026-12-26 02:54:41";
+    let kept = ["2026-12-26T02:54:41", "2026-12-26 02:54:41.5", "2026-12-26 02:54:41Z", "2026-12-26", "02:54:41.000000", "x"];
+    let values = [full].iter().chain(&kept).enumerate().map(|(i, v)| format!("({i}, '{v}', '{v}', '{v}', '{v}')")).collect::<Vec<_>>().join(", ");
+    sql(&format!("INSERT INTO a (id, day, at, made, note) VALUES {values}, (99, NULL, NULL, NULL, NULL)"));
+    run(&["migrate"]);
+    let row = |r: [&str; 4]| r.map(|v| Some(v.to_string())).to_vec();
+    let mut expected = vec![row(["2026-12-26", "02:54:41.000000", full, full])];
+    expected.extend(kept.map(|v| row([v; 4])));
+    expected.push(vec![None; 4]);
+    assert_eq!(sql("SELECT day, at, made, note FROM a ORDER BY id"), expected);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A table that plain SQL made, the way Django makes a `choices` column; an enum with a `@db.*` type must match it.
 fn enum_storage_drift(dir: &Path, url: &str, provider: &str) {
     std::fs::write(dir.join("monorm.toml"), format!("[database]\nprovider = \"{provider}\"\n")).unwrap();

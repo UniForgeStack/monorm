@@ -382,10 +382,13 @@ Where the mapping above leaves something open:
 * `Date`, `Time` and `Uuid` are short names for `DateTime @db.Date`, `DateTime @db.Time` and `String @db.Uuid`.
   Both forms give the same column, so a change from one to the other needs no migration.
   Prisma's editor does not know the short names; write the native form where that matters.
-  An enum, a `type` or a model with one of these names has precedence in its app.
+  An enum, a `type` or a model with one of these names, in any app, wins over the built-in type.
+  Two of them in two other apps are an error that names both.
 * `Decimal` is `numeric`; values travel in Postgres' binary `numeric` format and become
   Python `Decimal`s, so no precision is lost.
 * `enum` blocks are Prisma's, and by default a Postgres enum type as in Prisma.
+  A name that PostgreSQL uses for its own type (`Date`, `Text`, `Point`, ...) is an error for such an enum:
+  give the type another name with `@@map("...")`, or use `@@storage(text)`.
   `@@storage(text)` / `@@storage(int)` (ours) store them in a text or integer column
   with a `CHECK` instead, and `check: false` (`@@storage(text, check: false)`) leaves the
   `CHECK` out; integer values are given with `@value(n)` (ours), labels with
