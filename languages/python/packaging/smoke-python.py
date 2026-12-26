@@ -30,6 +30,7 @@ BUILT_IN = {
     "monorm.composition": "monorm_composition",
     "monorm.file-storage": "monorm_file_storage",
     "monorm.proto": "monorm_proto",
+    "monorm.json": "monorm_json",
 }
 
 SCHEMA = """model Base {

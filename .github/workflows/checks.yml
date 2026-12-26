@@ -110,6 +110,11 @@ jobs:
       # The extension-package tests compile TypeScript with languages/js/node_modules/.bin/tsc.
       - run: npm install
         working-directory: languages/js
+      # The tests of the `json` extension use the validator.
+      - run: maturin develop
+        working-directory: packages/vali/python
+        env:
+          VIRTUAL_ENV: ${{ github.workspace }}/.venv
       - run: python -m pytest -q -n 4
       - run: mypy --strict languages/python/monorm && pyright languages/python/monorm
       - run: python -m pytest -q apps/auth/python/tests
@@ -164,7 +169,9 @@ jobs:
       - run: npm install && npm run assemble && npm run build
         working-directory: languages/js
       - if: contains(fromJSON(needs.affected.outputs.groups), 'node')
-        run: npm test && npm run test:bun && npm run typecheck
+        run: |
+          (cd ../../packages/vali/js && npm ci && npm run build:native && npm run build)   # the tests of the `json` extension use it
+          npm test && npm run test:bun && npm run typecheck
         working-directory: languages/js
       - if: contains(fromJSON(needs.affected.outputs.groups), 'create-monorm')
         run: npm test

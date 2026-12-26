@@ -23,6 +23,7 @@ psql -U postgres -h localhost -c 'CREATE DATABASE orm_docs' && export ORM_DOCS_D
 . .venv/bin/activate && uv pip install maturin pytest pytest-xdist 'pytest-asyncio>=1.1' pydantic 'protobuf>=7.36.2' mypy pyright   # the wheel builder and the test tools
 python languages/python/packaging/stage.py   # the extension libraries of this platform, for the one wheel
 maturin develop                   # the one `monorm` package: engine, built-in extensions and auth
+(cd packages/vali/python && maturin develop) && (cd packages/vali/js && npm ci && npm run build:native && npm run build)   # the validator: the Python and TypeScript tests of the `json` extension use it
 python -m pytest -q               # Python end-to-end, SQL shape and typing tests
 cargo test -q && cargo clippy -q -p schema-syntax -p vali -p vali-python -p vali-node -p monorm-core -p monorm-engine -p monorm-python -p monorm-node -p monorm -p monorm-extension-package -p monorm-admin
 mypy --strict languages/python/monorm && pyright languages/python/monorm

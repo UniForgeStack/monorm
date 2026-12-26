@@ -39,6 +39,7 @@ Start with the runnable [quickstart](../examples/quickstart) (Python and TypeScr
 | model-composition | `extensions/model-composition/` (`monorm/extensions/model-composition` on npm) | `@@composition.model(parent:, parentRef:, childRef:)` | [model-composition.md](extensions/model-composition.md) |
 | file-storage | `extensions/file-storage` (`monorm/extensions/file-storage` on npm) | `@storage.file(storage:)` | [file-storage.md](extensions/file-storage.md) |
 | proto | `extensions/proto` (`monorm/extensions/proto` on npm) | `@proto.message("<full name>")` | [proto.md](extensions/proto.md) |
+| json | `extensions/json` (`monorm/extensions/json` on npm) | `@json.type("<package>.<Type>")` | [json.md](extensions/json.md) |
 | generic | `extensions/generic` (`monorm/extensions/generic` on npm) | `@generic.relation(type:, key:, index:)`, `@@generic.relation`, `@generic.reverse` | [generic-identities.md](schema/generic-identities.md) |
 | write-rules | `extensions/write-rules` | `@@write_rules.protect`, `@write_rules.read_only` | [Write rules](extensions/write-rules.md) |
 | timestamps | `extensions/timestamps` (`monorm/extensions/timestamps` on npm) | `@@timestamps.updated_at(name, map:, mode:, upsert:)` | [schema-extensions.md](extensions/schema-extensions.md) |

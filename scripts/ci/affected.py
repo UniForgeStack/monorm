@@ -61,9 +61,9 @@ RULES: list[tuple[str, set[str]]] = [
     (r"^scripts/tests/rename/", {"names", "python"}),
     (r"^(docs/|LICENSE$|.*\.md$)", {"docs"}),
     # Rust crates and the bindings.
-    # Only the packages of the validator use the validator.
-    (r"^(crates/vali|packages/vali/(python|js)/native)/", {"rust", "vali"}),
-    (r"^packages/vali/", {"vali"}),
+    # The tests of the `json` extension use the Python and the npm package of the validator.
+    (r"^(crates/vali|packages/vali/(python|js)/native)/", {"rust", "vali", "python", "node"}),
+    (r"^packages/vali/", {"vali", "python", "node"}),
     (r"^crates/cli/", {"rust", "python", "node", "create-monorm", "packages"}),
     (r"^crates/admin/", {"rust", "python", "node", "packages"}),
     # `npm run assemble` builds and runs monorm-extension-package for each bundled extension.
