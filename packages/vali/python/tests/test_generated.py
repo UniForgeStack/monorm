@@ -55,6 +55,41 @@ type User {
 }
 '''
 
+HOOKED = '''
+type User {
+  name String  @hook("noReservedName")
+  note String? @optional @hook("noReservedName")
+  tags String[] @hook("goodTags")
+  @@hook("goodUser")
+}
+'''
+
+HOOKS = '''
+from collections.abc import Iterator
+
+from types_module import GoodTagsHook, GoodUserHook, NoReservedNameHook, User
+
+import vali
+
+
+def no_reserved_name(name: str, context: object) -> list[vali.Issue] | None:
+    return None
+
+
+def good_tags(tags: list[str], context: object) -> None:
+    return None
+
+
+def good_user(user: User, context: object) -> Iterator[vali.Issue]:
+    yield vali.Issue(("name",), "x", {}, user.name)
+
+
+_1: NoReservedNameHook = no_reserved_name
+_2: GoodTagsHook = good_tags
+_3: GoodUserHook = good_user
+User.parse({}, context=3)
+'''
+
 USE = '''
 from datetime import date, datetime
 from decimal import Decimal
@@ -125,6 +160,30 @@ def test_the_type_checkers_accept_a_module_and_its_use(tmp_path: Path, checker: 
     assert ran.returncode == 0, ran.stdout + ran.stderr
 
 
+@pytest.mark.parametrize("checker", [["mypy", "--strict"], ["pyright"]], ids=["mypy", "pyright"])
+def test_the_type_checkers_check_the_hooks(tmp_path: Path, checker: list[str]) -> None:
+    write(tmp_path, HOOKED, hooks="app_hooks")
+    (tmp_path / "pyrightconfig.json").write_text('{"typeCheckingMode": "strict"}')
+
+    def check(hooks: str) -> str:
+        (tmp_path / "app_hooks.py").write_text(hooks)
+        ran = subprocess.run([sys.executable, "-m", *checker, "types_module.py", "app_hooks.py"], cwd=tmp_path, capture_output=True, text=True)
+        assert (ran.returncode == 0) == (hooks == HOOKS), ran.stdout + ran.stderr
+        return ran.stdout
+
+    check(HOOKS)
+    # Without the lines that name the types, so only the generated module can have the error.
+    alone = HOOKS.split("_1:")[0].replace("GoodTagsHook, GoodUserHook, NoReservedNameHook, ", "")
+    for right, wrong in (
+        ("name: str,", "name: int,"),
+        ("user: User, context: object", "user: User"),
+        ("def good_tags", "async def good_tags"),
+        ("def good_tags", "def other_tags"),
+    ):
+        assert right in alone
+        assert "types_module.py" in check(alone.replace(right, wrong))
+
+
 def test_generate_and_check(tmp_path: Path) -> None:
     path = write(tmp_path, ALL)
     text = path.read_text()
@@ -167,6 +226,9 @@ def test_the_examples_of_the_readme_run(tmp_path: Path) -> None:
     (tmp_path / "vali.toml").write_text(settings)
     (tmp_path / "app").mkdir()
     (tmp_path / "src").mkdir()
+    [hooks] = [example for example in examples if example.startswith("# app/hooks.py\n")]
+    examples.remove(hooks)
+    (tmp_path / "app" / "hooks.py").write_text(hooks)
     assert command(tmp_path, "generate").returncode == 0
     ran = subprocess.run([sys.executable, "-c", "\n".join(examples)], cwd=tmp_path, capture_output=True, text=True)
     assert ran.returncode == 0, ran.stderr

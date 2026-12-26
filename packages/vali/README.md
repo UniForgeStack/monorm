@@ -30,6 +30,12 @@ type User {
   note  String? @optional
   pets  Pet[]   @default([])
 }
+
+type Invite {
+  name  String @hook("noReservedName")
+  email String @pattern("@")
+  @@hook("allowedDomain")
+}
 ```
 
 ## The settings
@@ -42,12 +48,16 @@ mode = "strict"
 
 [python]
 output = "app/shop_types.py"
+hooks = "app.hooks"
 
 [typescript]
 output = "src/shop-types.ts"
+hooks = "./hooks.js"
 ```
 
 Name one output or both.
+`hooks` is the module with the functions of the [hooks](#hooks), as an import in the generated module has it.
+A schema with a hook needs it for each output.
 
 The settings can also be in `[tool.vali]` of `pyproject.toml` or in `"vali"` of `package.json`, but in one of the three only.
 Each path starts at the folder of the settings file.
@@ -73,7 +83,7 @@ A check has fixed limits, so that a hostile value cannot use all the memory or t
 
 - 128 levels of lists and objects. A deeper value, or a cycle, gives one issue with the code `depth`.
 - 10,000,000 values in the lists and objects that `parse`, `dump` and `dump_json` (`dumpJson`) take. A list that is in two places counts two times, and each item of a sparse array counts. More values give one issue with the code `size`.
-- 1,000 issues in one result. The check stops there.
+- 1,000 issues in one result. The check and the hooks stop there.
 
 ## Parse and dump in Python
 
@@ -162,7 +172,7 @@ An enum is an object of its members, so its functions are in `<Name>$Type`.
 
 - `parse` takes `unknown` and gives a new plain object. `<Name>Input` is the type of the data: a field with a default can be absent, and a key is the one of `@alias`.
 - A value that `parse` gave has the names of the fields. With `@alias`, use `dump` before a second `parse`.
-- The options are `{ mode: "lax", shapeOnly: true }`.
+- The options are `{ mode: "lax", shapeOnly: true, context }`.
 - `dump` and `dumpJson` check the types, but not the rules.
 - A property with the value `undefined` is absent. A class instance, a `Map` and a `Set` are not objects of the data.
 
@@ -183,3 +193,76 @@ A `Date` has milliseconds, so `parseJson` cuts the microseconds of a `DateTime` 
 A number in a `Json` value is the one of `JSON.parse`, so a number with more digits than a `number` has loses them.
 Also, `parseJson` reads `1e999` in a `Json` value as `Infinity`, and `dumpJson` of that value then throws a `ValidationError`.
 JavaScript puts the keys of an object that look like an index, such as `"10"`, first and in the order of the numbers. So a `Json` object can come out of `dumpJson` in another order.
+
+## Hooks
+
+A hook is your function for a check that the schema cannot say.
+`@hook("noReservedName")` on a field gives it the value of the field, and `@@hook("allowedDomain")` on an object type gives it the object.
+Python looks for the function with the `snake_case` form of the name, and TypeScript for the name as it is.
+
+```python
+# app/hooks.py
+from collections.abc import Iterable
+
+import vali
+
+from app.shop_types import Invite
+
+
+def no_reserved_name(name: str, context: object) -> Iterable[vali.Issue] | None:
+    if name == "admin":
+        return [vali.Issue((), "reserved", {}, "the name is reserved")]
+    return None
+
+
+def allowed_domain(invite: Invite, context: object) -> Iterable[vali.Issue] | None:
+    if isinstance(context, str) and not invite.email.endswith("@" + context):
+        return [vali.Issue(("email",), "domain", {"allowed": context}, "the domain is not allowed")]
+    return None
+```
+
+```python
+from app.shop_types import Invite
+
+try:
+    Invite.parse({"name": "Ada", "email": "ada@other.org"}, context="example.com")
+except ValidationError as error:
+    assert error.issues[0].path == ("email",)
+```
+
+```ts
+// src/hooks.ts
+import type { Issue } from "vali";
+import type { Invite } from "./shop-types.js";
+
+export const noReservedName = (name: string): Issue[] | undefined => {
+  if (name === "admin") return [{ path: [], code: "reserved", parameters: {}, message: "the name is reserved" }];
+};
+
+export const allowedDomain = (invite: Invite, context: unknown): Issue[] | undefined => {
+  if (typeof context === "string" && !invite.email.endsWith(`@${context}`)) {
+    return [{ path: ["email"], code: "domain", parameters: { allowed: context }, message: "the domain is not allowed" }];
+  }
+};
+```
+
+```ts
+import { Invite } from "./shop-types.js";
+
+try {
+  Invite.parse({ name: "Ada", email: "ada@other.org" }, { context: "example.com" });
+} catch (error) {
+  if (!(error instanceof ValidationError) || error.issues[0]?.code !== "domain") throw error;
+}
+```
+
+- The result is nothing or a list of issues. The path of an issue starts at the value that the hook got, and has the names of the fields.
+- The second argument is the `context` of the call of `parse`: `None` or `undefined` without one.
+- A hook only checks. It gets its own copy of the value, so a change that it makes is not in the result of `parse`.
+- The hooks of an object run after its rules and checks. The hooks of the objects in it are first, then those of its fields, then its own.
+- A hook does not run when its value has an issue. A second hook of a value does not run after an issue of the first one. A hook of a field does not run for `null` or for an absent key.
+- A hook is synchronous. A coroutine, a promise or another wrong result is a `TypeError`. An exception that a hook raises goes out of `parse` as it is.
+- Only `parse` and `parse_json` (`parseJson`) run hooks. `dump`, `shape_only` (`shapeOnly`) and the commands do not.
+- The generated module has a type for each hook, such as `AllowedDomainHook`, and the type checkers compare your function with it.
+- Python imports the hooks at the first `parse` that needs them, so the module of the hooks can import the generated one.
+- A JSON Schema cannot say what a hook does, so each hook is one of its gaps.

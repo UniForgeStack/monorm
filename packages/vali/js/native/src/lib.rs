@@ -1,5 +1,6 @@
 //! Turns the values of JavaScript into the values of the validator, and back. The validator has all the rules.
 
+mod hooks;
 mod input;
 mod js;
 mod output;
@@ -39,16 +40,18 @@ pub struct Schema {
     duration: sys::napi_ref,
     /// Makes the error from a list of issues.
     error: sys::napi_ref,
+    /// Calls a hook with its name, the value and the context, and gives an array of new issues.
+    call_hook: sys::napi_ref,
 }
 
 #[napi]
 impl Schema {
     #[napi(constructor)]
-    pub fn new(env: Env, text: String, mode: String, decimal: Raw, duration: Raw, error: Raw) -> napi::Result<Self> {
+    pub fn new(env: Env, text: String, mode: String, decimal: Raw, duration: Raw, error: Raw, call_hook: Raw) -> napi::Result<Self> {
         let js = Js(env.raw());
         let schema = vali::parse(&text).map_err(|e| napi::Error::from_reason(format!("{}:{}: {}", e.pos.line, e.pos.col, e.msg)))?;
         let schema = schema.with_mode(read_mode(&mode)?);
-        Ok(Schema { schema, decimal: js.reference(decimal.0)?, duration: js.reference(duration.0)?, error: js.reference(error.0)? })
+        Ok(Schema { schema, decimal: js.reference(decimal.0)?, duration: js.reference(duration.0)?, error: js.reference(error.0)?, call_hook: js.reference(call_hook.0)? })
     }
 
     /// The number of a type, for the other methods.
@@ -59,17 +62,17 @@ impl Schema {
     }
 
     #[napi(catch_unwind)]
-    pub fn parse(&self, env: Env, target: u32, value: Raw, mode: Option<String>, shape_only: bool) -> napi::Result<Raw> {
+    pub fn parse(&self, env: Env, target: u32, value: Raw, mode: Option<String>, shape_only: bool, context: Raw) -> napi::Result<Raw> {
         let (js, id, options) = (Js(env.raw()), self.id(target)?, options(mode, shape_only)?);
         self.finish(js, || {
             let tree = input::tree(self, js, id, value.0, Names::Wire)?;
-            output::value(self, js, id, self.check(id, tree, options)?, Names::Field)
+            output::value(self, js, id, self.parsed(js, id, tree, options, context.0)?, Names::Field)
         })
     }
 
     /// `data` is a string or a `Uint8Array`.
     #[napi(catch_unwind)]
-    pub fn parse_json(&self, env: Env, target: u32, data: Raw, mode: Option<String>, shape_only: bool) -> napi::Result<Raw> {
+    pub fn parse_json(&self, env: Env, target: u32, data: Raw, mode: Option<String>, shape_only: bool, context: Raw) -> napi::Result<Raw> {
         let (js, id, options) = (Js(env.raw()), self.id(target)?, options(mode, shape_only)?);
         self.finish(js, || {
             let bytes = if js.type_of(data.0)? == sys::ValueType::napi_string {
@@ -77,7 +80,7 @@ impl Schema {
             } else {
                 js.uint8array(data.0)?.ok_or_else(|| napi::Error::from_reason("the JSON text must be a string or a `Uint8Array`"))?
             };
-            output::value(self, js, id, self.check(id, json::read(&bytes)?, options)?, Names::Field)
+            output::value(self, js, id, self.parsed(js, id, json::read(&bytes)?, options, context.0)?, Names::Field)
         })
     }
 
@@ -117,6 +120,14 @@ impl Schema {
         self.schema.check(id, tree, options).map_err(Fail::Issues)
     }
 
+    /// `check` and then the hooks.
+    fn parsed(&self, js: Js, id: TypeId, tree: Tree, options: Options, context: V) -> Result<Value, Fail> {
+        if options.shape_only || !self.schema.has_hooks(id) {
+            return self.check(id, tree, options);
+        }
+        hooks::run(self, js, self.schema.check_with_hooks(id, tree, options), context)
+    }
+
     /// The checked value of a value of JavaScript that has the types of its fields.
     fn typed(&self, js: Js, id: TypeId, value: V) -> Result<Value, Fail> {
         let tree = input::tree(self, js, id, value, Names::Field)?;
@@ -127,13 +138,19 @@ impl Schema {
     fn finish(&self, js: Js, run: impl FnOnce() -> Result<V, Fail>) -> napi::Result<Raw> {
         let thrown = match run() {
             Ok(value) => return Ok(Raw(value)),
-            Err(Fail::Issues(issues)) => output::issues(self, js, &issues).and_then(|issues| js.throw(js.call(js.deref(self.error)?, issues)?)),
-            Err(Fail::Host(e)) => Err(e),
+            Err(Fail::Issues(issues)) => self.throw(js, js.list(issues.iter().map(|issue| output::issue(self, js, issue)))),
+            Err(Fail::Host(e)) => e,
         };
-        match thrown {
-            Err(e) if !js.is_throwing()? => Err(e),
-            _ => Ok(Raw(std::ptr::null_mut())),
+        if js.is_throwing()? {
+            return Ok(Raw(std::ptr::null_mut()));
         }
+        Err(thrown)
+    }
+
+    /// Throw the error of the issues. The result is only for a failed call of Node-API.
+    fn throw(&self, js: Js, issues: napi::Result<V>) -> napi::Error {
+        let thrown = issues.and_then(|issues| js.throw(js.call(js.deref(self.error)?, [issues])?));
+        thrown.err().unwrap_or_else(|| napi::Error::from_reason("the value has issues"))
     }
 }
 
@@ -147,6 +164,9 @@ fn read_mode(name: &str) -> napi::Result<Mode> {
 
 #[napi]
 pub const FORMAT: u32 = codegen::FORMAT;
+
+#[napi]
+pub const MAX_ISSUES: u32 = vali::MAX_ISSUES as u32;
 
 /// The microseconds of the text of a duration, and nothing for another text.
 #[napi(ts_return_type = "bigint | null")]

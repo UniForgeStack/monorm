@@ -6,6 +6,8 @@ import { test } from "node:test";
 
 import { type Mode, type Type, ValidationError } from "vali";
 
+import type { Context } from "./hook-functions.js";
+
 interface Case {
   name: string;
   type: string;
@@ -14,6 +16,10 @@ interface Case {
   shapeOnly?: boolean;
   /** The languages whose own reader of JSON changes or refuses the input. */
   onlyText?: string[];
+  /** The paths of the issues that each hook gives. */
+  hooks?: Context["wrong"];
+  /** The hooks that run, in their order. */
+  ran?: string[];
   output?: string;
   issues?: { path: (string | number)[]; code: string; message: string }[];
 }
@@ -25,17 +31,21 @@ for (const file of readdirSync(folder)) {
   const { cases } = JSON.parse(readFileSync(new URL(file, folder), "utf8")) as { cases: Case[] };
   const { types } = (await import(`./generated/cases/${file.replace(/json$/, "js")}`)) as { types: Record<string, Type<unknown>> };
   test(`each case of ${file} gives its JSON or its issues`, () => {
-    for (const { name, type, input, mode, shapeOnly, onlyText, output, issues } of cases) {
+    for (const { name, type, input, mode, shapeOnly, onlyText, hooks = {}, ran = [], output, issues } of cases) {
       const target = types[type]!;
-      const runs = [() => target.parseJson(input, { mode, shapeOnly })];
-      if (!onlyText?.includes("js")) runs.push(() => target.parse(JSON.parse(input), { mode, shapeOnly }));
+      const context: Context = { wrong: hooks, ran: [] };
+      const options = { mode, shapeOnly, context };
+      const runs = [() => target.parseJson(input, options)];
+      if (!onlyText?.includes("js")) runs.push(() => target.parse(JSON.parse(input), options));
       for (const run of runs) {
+        context.ran = [];
         try {
           assert.deepEqual({ output: target.dumpJson(run()) }, { output }, name);
         } catch (error) {
           if (!(error instanceof ValidationError)) throw error;
           assert.deepEqual({ issues: error.issues.map(({ path, code, message }) => ({ path, code, message })) }, { issues }, name);
         }
+        assert.deepEqual(context.ran, ran, name);
       }
     }
   });

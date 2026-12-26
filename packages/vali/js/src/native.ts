@@ -13,8 +13,8 @@ export type Mode = "strict" | "lax";
 export interface NativeSchema {
   /** The number of a type, for the other methods. */
   type(name: string): number;
-  parse(target: number, value: unknown, mode: Mode | undefined, shapeOnly: boolean): unknown;
-  parseJson(target: number, data: string | Uint8Array, mode: Mode | undefined, shapeOnly: boolean): unknown;
+  parse(target: number, value: unknown, mode: Mode | undefined, shapeOnly: boolean, context: unknown): unknown;
+  parseJson(target: number, data: string | Uint8Array, mode: Mode | undefined, shapeOnly: boolean, context: unknown): unknown;
   dump(target: number, value: unknown): unknown;
   dumpJson(target: number, value: unknown): string;
   jsonSchema(target: number, output: boolean): unknown;
@@ -22,7 +22,15 @@ export interface NativeSchema {
 
 export interface Native {
   readonly FORMAT: number;
-  readonly Schema: new (text: string, mode: Mode, decimal: unknown, duration: unknown, error: (issues: Issue[]) => Error) => NativeSchema;
+  readonly MAX_ISSUES: number;
+  readonly Schema: new (
+    text: string,
+    mode: Mode,
+    decimal: unknown,
+    duration: unknown,
+    error: (issues: Issue[]) => Error,
+    callHook: (name: string, value: unknown, context: unknown) => Issue[],
+  ) => NativeSchema;
   /** The microseconds of the text of a duration, and nothing for another text. */
   duration(text: string): bigint | null;
   run(program: string, args: string[]): { code: number; stdout: string; stderr: string };

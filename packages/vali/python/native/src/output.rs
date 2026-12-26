@@ -6,7 +6,7 @@ use pyo3::types::{PyBool, PyBytes, PyDate, PyDateTime, PyDelta, PyDict, PyFloat,
 use pyo3::IntoPyObjectExt;
 
 use vali::host::decimal_text;
-use vali::{Code, FieldType, Issue, PathPart, Tree, TypeId, TypeKind, Value};
+use vali::{Code, Field, FieldType, Issue, PathPart, Tree, TypeId, TypeKind, Value};
 
 use crate::{Fail, Schema};
 
@@ -15,6 +15,11 @@ type Made<'py> = Result<Bound<'py, PyAny>, Fail>;
 /// With an instance for each object type. `class` is the class of the outer one, in place of the generated class.
 pub(crate) fn object<'py>(host: &Schema, py: Python<'py>, id: TypeId, class: Option<&Bound<'py, PyType>>, value: Value) -> Made<'py> {
     Writer { host, py, plain: false }.declared(id, class, value)
+}
+
+/// The value of one field, as `object` has it.
+pub(crate) fn field<'py>(host: &Schema, py: Python<'py>, field: &Field, value: Value) -> Made<'py> {
+    Writer { host, py, plain: false }.field(field, value)
 }
 
 /// With a dict for each object type, and a `str` for an enum.
@@ -28,17 +33,20 @@ pub(crate) fn tree<'py>(host: &Schema, py: Python<'py>, value: &Tree) -> Made<'p
 
 /// `(path, code, parameters, message)`
 pub(crate) fn issue<'py>(host: &Schema, py: Python<'py>, issue: &Issue) -> PyResult<Bound<'py, PyTuple>> {
-    let path = issue.path.iter().map(|part| match part {
-        PathPart::Key(key) => key.into_bound_py_any(py),
-        PathPart::Index(index) => index.into_bound_py_any(py),
-    });
-    let path = PyTuple::new(py, path.collect::<PyResult<Vec<_>>>()?)?;
     let parameters = PyDict::new(py);
     for (name, value) in &issue.parameters {
         let value = Writer { host, py, plain: true }.scalar(value.clone()).map_err(|fail| host.raised(py, fail))?;
         parameters.set_item(name, value)?;
     }
-    (path, issue.code.as_str(), parameters, &issue.message).into_pyobject(py)
+    (path(py, &issue.path)?, issue.code.as_str(), parameters, &issue.message).into_pyobject(py)
+}
+
+pub(crate) fn path<'py>(py: Python<'py>, path: &[PathPart]) -> PyResult<Bound<'py, PyTuple>> {
+    let path = path.iter().map(|part| match part {
+        PathPart::Key(key) => key.into_bound_py_any(py),
+        PathPart::Index(index) => index.into_bound_py_any(py),
+    });
+    PyTuple::new(py, path.collect::<PyResult<Vec<_>>>()?)
 }
 
 struct Writer<'a, 'py> {
@@ -67,14 +75,7 @@ impl<'py> Writer<'_, 'py> {
             let Some((_, value)) = keys.next_if(|(key, _)| *key == field.name) else {
                 continue;
             };
-            let made = match (value, &field.ty) {
-                (Value::List(items), ty) if field.list => {
-                    let items = items.into_iter().enumerate().map(|(index, item)| self.item(ty, item).map_err(|fail| fail.at(|| PathPart::Index(index))));
-                    items.collect::<Result<Vec<_>, _>>().and_then(|items| Ok(PyList::new(self.py, items)?.into_any()))
-                }
-                (value, ty) => self.item(ty, value),
-            };
-            let made = made.map_err(|fail| fail.at(|| PathPart::Key(field.wire_name().to_owned())))?;
+            let made = self.field(field, value).map_err(|fail| fail.at(|| PathPart::Key(field.wire_name().to_owned())))?;
             if self.plain && field.alias.is_some() {
                 out.set_item(field.wire_name(), made)?;
             } else {
@@ -85,6 +86,16 @@ impl<'py> Writer<'_, 'py> {
             return Ok(out.into_any());
         }
         Ok(class.unwrap_or(object.class.bind(self.py)).call((), Some(&out))?)
+    }
+
+    fn field(&self, field: &Field, value: Value) -> Made<'py> {
+        match value {
+            Value::List(items) if field.list => {
+                let items = items.into_iter().enumerate().map(|(index, item)| self.item(&field.ty, item).map_err(|fail| fail.at(|| PathPart::Index(index))));
+                Ok(PyList::new(self.py, items.collect::<Result<Vec<_>, _>>()?)?.into_any())
+            }
+            value => self.item(&field.ty, value),
+        }
     }
 
     fn item(&self, ty: &FieldType, value: Value) -> Made<'py> {

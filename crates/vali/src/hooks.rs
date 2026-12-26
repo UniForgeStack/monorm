@@ -25,7 +25,6 @@ pub struct Hook {
 /// One call of a hook.
 #[derive(Debug, PartialEq)]
 pub struct HookCall {
-    /// The place of the value in the checked value.
     pub(crate) path: Vec<PathPart>,
     /// The length of the path of the object with the hook.
     pub(crate) object: usize,
@@ -35,6 +34,13 @@ pub struct HookCall {
     pub hook: usize,
     /// The argument: the value of the field, or the object.
     pub value: Value,
+}
+
+impl HookCall {
+    /// The place of the value in the checked value.
+    pub fn path(&self) -> &[PathPart] {
+        &self.path
+    }
 }
 
 /// An issue of the core, or one that a hook gave in the form `T` of the host.

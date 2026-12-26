@@ -222,8 +222,8 @@ impl Js {
         get!(ptr::null_mut(), napi_new_instance(self.0, self.deref(class)?, 1, &argument))
     }
 
-    pub fn call(self, function: V, argument: V) -> napi::Result<V> {
-        get!(ptr::null_mut(), napi_call_function(self.0, self.null()?, function, 1, &argument))
+    pub fn call<const N: usize>(self, function: V, arguments: [V; N]) -> napi::Result<V> {
+        get!(ptr::null_mut(), napi_call_function(self.0, self.null()?, function, N, arguments.as_ptr()))
     }
 
     pub fn throw(self, error: V) -> napi::Result<()> {

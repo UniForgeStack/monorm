@@ -9,15 +9,15 @@ const { run } = createRequire(import.meta.url)(join(root, "prebuilt", `${process
 const out = join(root, "test", "generated");
 rmSync(out, { recursive: true, force: true });
 
-const generate = (folder, name, schema) => {
+const generate = (folder, name, schema, hooks) => {
   mkdirSync(join(out, folder), { recursive: true });
   const base = join(out, folder, name);
   writeFileSync(`${base}.vali.prisma`, schema);
-  writeFileSync(`${base}.toml`, `schema = "${name}.vali.prisma"\n[typescript]\noutput = "${name}.ts"\n`);
+  writeFileSync(`${base}.toml`, `schema = "${name}.vali.prisma"\n[typescript]\noutput = "${name}.ts"\nhooks = "${hooks}"\n`);
   const ran = run("vali", ["generate", "--settings", `${base}.toml`]);
   if (ran.code !== 0) throw new Error(ran.stderr);
 };
 const schemas = join(root, "test", "schemas");
-for (const file of readdirSync(schemas)) generate(".", basename(file, ".vali.prisma"), readFileSync(join(schemas, file), "utf8"));
+for (const file of readdirSync(schemas)) generate(".", basename(file, ".vali.prisma"), readFileSync(join(schemas, file), "utf8"), "../hook-functions.js");
 const cases = join(root, "..", "cases");
-for (const file of readdirSync(cases)) generate("cases", basename(file, ".json"), `${JSON.parse(readFileSync(join(cases, file), "utf8")).schema.join("\n")}\n`);
+for (const file of readdirSync(cases)) generate("cases", basename(file, ".json"), `${JSON.parse(readFileSync(join(cases, file), "utf8")).schema.join("\n")}\n`, "../../hook-functions.js");

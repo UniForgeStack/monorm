@@ -1,5 +1,6 @@
 //! Turns the objects of Python into the values of the validator, and back. The validator has all the rules.
 
+mod hooks;
 mod input;
 mod output;
 
@@ -8,7 +9,7 @@ use std::collections::HashMap;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::gc::{PyTraverseError, PyVisit};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyList, PyString, PyType};
+use pyo3::types::{PyBytes, PyList, PyString, PyTuple, PyType};
 
 use vali::json::{self, Direction};
 use vali::{cli, codegen, Mode, Options, TypeId, TypeKind, Value, TOOL};
@@ -32,7 +33,9 @@ struct Schema {
     decimal: Py<PyType>,
     uuid: Py<PyType>,
     /// Makes the exception from a list of `(path, code, parameters, message)`.
-    error: Py<PyAny>,
+    make_error: Py<PyAny>,
+    /// Calls a hook with `(name, value, context)`, and gives a list of `(path, code, parameters, message)`.
+    call_hook: Py<PyAny>,
 }
 
 impl Schema {
@@ -41,10 +44,12 @@ impl Schema {
             Fail::Host(e) => return e,
             Fail::Issues(issues) => issues,
         };
-        let error = || {
-            let issues = issues.iter().map(|issue| output::issue(self, py, issue)).collect::<PyResult<Vec<_>>>()?;
-            self.error.bind(py).call1((PyList::new(py, issues)?,))
-        };
+        self.error(py, issues.iter().map(|issue| output::issue(self, py, issue)))
+    }
+
+    /// The exception for a list of `(path, code, parameters, message)`.
+    fn error<'py>(&self, py: Python<'py>, issues: impl Iterator<Item = PyResult<Bound<'py, PyTuple>>>) -> PyErr {
+        let error = || self.make_error.bind(py).call1((PyList::new(py, issues.collect::<PyResult<Vec<_>>>()?)?,));
         error().map_or_else(|e| e, PyErr::from_value)
     }
 }
@@ -52,7 +57,7 @@ impl Schema {
 #[pymethods]
 impl Schema {
     #[new]
-    fn new(text: &str, mode: &str, classes: Vec<Bound<PyType>>, unset: Py<PyAny>, error: Bound<PyAny>) -> PyResult<Self> {
+    fn new(text: &str, mode: &str, classes: Vec<Bound<PyType>>, unset: Py<PyAny>, error: Bound<PyAny>, call_hook: Py<PyAny>) -> PyResult<Self> {
         let py = error.py();
         let schema = vali::parse(text).map_err(|e| PyValueError::new_err(format!("{}:{}: {}", e.pos.line, e.pos.col, e.msg)))?;
         let schema = schema.with_mode(read_mode(mode)?);
@@ -82,7 +87,7 @@ impl Schema {
             }
         }
         let class = |module: &str, name: &str| PyResult::Ok(py.import(module)?.getattr(name)?.cast_into::<PyType>()?.unbind());
-        Ok(Schema { schema, objects, enums, unset, decimal: class("decimal", "Decimal")?, uuid: class("uuid", "UUID")?, error: error.unbind() })
+        Ok(Schema { schema, objects, enums, unset, decimal: class("decimal", "Decimal")?, uuid: class("uuid", "UUID")?, make_error: error.unbind(), call_hook })
     }
 
     #[pyo3(name = "type")]
@@ -99,7 +104,8 @@ impl Schema {
             visit.call(class)?;
         }
         visit.call(&self.unset)?;
-        visit.call(&self.error)
+        visit.call(&self.make_error)?;
+        visit.call(&self.call_hook)
     }
 }
 
@@ -111,6 +117,10 @@ struct Type {
 }
 
 impl Type {
+    fn runs_hooks(&self, shape_only: bool) -> bool {
+        !shape_only && self.schema.get().schema.has_hooks(self.id)
+    }
+
     /// The checked value of an object of Python that has the types of its fields.
     fn typed(&self, value: &Bound<PyAny>) -> Result<Value, Fail> {
         let host = self.schema.get();
@@ -122,19 +132,23 @@ impl Type {
 #[pymethods]
 impl Type {
     /// `class` is the class of the result, in place of the generated one.
-    fn parse<'py>(&self, value: &Bound<'py, PyAny>, class: Option<&Bound<'py, PyType>>, mode: Option<&str>, shape_only: bool) -> PyResult<Bound<'py, PyAny>> {
+    fn parse<'py>(&self, value: &Bound<'py, PyAny>, class: Option<&Bound<'py, PyType>>, mode: Option<&str>, shape_only: bool, context: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let (py, host) = (value.py(), self.schema.get());
         let options = Options { shape_only, mode: mode.map(read_mode).transpose()? };
         let run = || {
             let tree = input::tree(host, self.id, value)?;
-            let value = host.schema.check(self.id, tree, options).map_err(Fail::Issues)?;
+            let value = if self.runs_hooks(shape_only) {
+                hooks::run(host, host.schema.check_with_hooks(self.id, tree, options), context)?
+            } else {
+                host.schema.check(self.id, tree, options).map_err(Fail::Issues)?
+            };
             output::object(host, py, self.id, class, value)
         };
         run().map_err(|fail| host.raised(py, fail))
     }
 
     /// `data` is `str` or `bytes`.
-    fn parse_json<'py>(&self, data: &Bound<'py, PyAny>, class: Option<&Bound<'py, PyType>>, mode: Option<&str>, shape_only: bool) -> PyResult<Bound<'py, PyAny>> {
+    fn parse_json<'py>(&self, data: &Bound<'py, PyAny>, class: Option<&Bound<'py, PyType>>, mode: Option<&str>, shape_only: bool, context: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let (py, host) = (data.py(), self.schema.get());
         let options = Options { shape_only, mode: mode.map(read_mode).transpose()? };
         let encoded;
@@ -152,8 +166,16 @@ impl Type {
         } else {
             return Err(PyTypeError::new_err("the JSON text must be `str` or `bytes`"));
         };
-        let value = py.detach(|| host.schema.check(self.id, json::read(bytes).map_err(|issue| vec![issue])?, options));
-        value.map_err(Fail::Issues).and_then(|value| output::object(host, py, self.id, class, value)).map_err(|fail| host.raised(py, fail))
+        let run = || {
+            let value = if self.runs_hooks(shape_only) {
+                let hooked = py.detach(|| json::read(bytes).map(|tree| host.schema.check_with_hooks(self.id, tree, options)))?;
+                hooks::run(host, hooked, context)?
+            } else {
+                py.detach(|| host.schema.check(self.id, json::read(bytes).map_err(|issue| vec![issue])?, options)).map_err(Fail::Issues)?
+            };
+            output::object(host, py, self.id, class, value)
+        };
+        run().map_err(|fail| host.raised(py, fail))
     }
 
     fn dump<'py>(&self, value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
@@ -196,6 +218,7 @@ fn run(py: Python, program: &str, arguments: Vec<String>) -> (u8, String, String
 #[pymodule(gil_used = false)]
 fn _native(module: &Bound<PyModule>) -> PyResult<()> {
     module.add("FORMAT", codegen::FORMAT)?;
+    module.add("MAX_ISSUES", vali::MAX_ISSUES)?;
     module.add("TOOL", TOOL)?;
     module.add_class::<Schema>()?;
     module.add_class::<Type>()?;

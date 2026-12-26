@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import reprlib
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, ClassVar, Generic, Literal, Self, TypeAlias, TypeVar
 
 from . import _native
 from ._errors import Gap, error
+from ._hooks import caller
 from ._unset import UNSET
 
 T = TypeVar("T")
@@ -26,17 +27,18 @@ class Type(Generic[T]):
     def __repr__(self) -> str:
         return f"<Type {self.name}>"
 
-    def parse(self, value: object, *, mode: Mode | None = None, shape_only: bool = False) -> T:
+    def parse(self, value: object, *, mode: Mode | None = None, shape_only: bool = False, context: object = None) -> T:
         """Check a dict, an instance or another value, and give a new value.
 
         `mode` replaces the mode of the schema. `shape_only` checks the types and skips the rules.
+        `context` is the second argument of each hook.
         """
-        result: T = self._native.parse(value, None, mode, shape_only)
+        result: T = self._native.parse(value, None, mode, shape_only, context)
         return result
 
-    def parse_json(self, data: str | bytes, *, mode: Mode | None = None, shape_only: bool = False) -> T:
+    def parse_json(self, data: str | bytes, *, mode: Mode | None = None, shape_only: bool = False, context: object = None) -> T:
         """`parse` for JSON text."""
-        result: T = self._native.parse_json(data, None, mode, shape_only)
+        result: T = self._native.parse_json(data, None, mode, shape_only, context)
         return result
 
     def dump(self, value: T) -> Any:
@@ -65,18 +67,19 @@ class Object:
     __fields__: ClassVar[tuple[str, ...]]
 
     @classmethod
-    def parse(cls, value: object, *, mode: Mode | None = None, shape_only: bool = False) -> Self:
+    def parse(cls, value: object, *, mode: Mode | None = None, shape_only: bool = False, context: object = None) -> Self:
         """Check a dict or an instance with all rules, and give a new instance.
 
         `mode` replaces the mode of the schema. `shape_only` checks the types and skips the rules.
+        `context` is the second argument of each hook.
         """
-        result: Self = cls.__type__._native.parse(value, cls, mode, shape_only)
+        result: Self = cls.__type__._native.parse(value, cls, mode, shape_only, context)
         return result
 
     @classmethod
-    def parse_json(cls, data: str | bytes, *, mode: Mode | None = None, shape_only: bool = False) -> Self:
+    def parse_json(cls, data: str | bytes, *, mode: Mode | None = None, shape_only: bool = False, context: object = None) -> Self:
         """`parse` for JSON text."""
-        result: Self = cls.__type__._native.parse_json(data, cls, mode, shape_only)
+        result: Self = cls.__type__._native.parse_json(data, cls, mode, shape_only, context)
         return result
 
     @classmethod
@@ -109,10 +112,10 @@ class Module:
 
     __slots__ = ("_schema",)
 
-    def __init__(self, *, format: int, mode: str, classes: Sequence[type], schema: str) -> None:
+    def __init__(self, *, format: int, mode: str, classes: Sequence[type], schema: str, hooks: Callable[[], Mapping[str, Any]] | None = None) -> None:
         if format != _native.FORMAT:
             raise RuntimeError(f"this version of {_native.TOOL} cannot use the generated module: its format is {format}, not {_native.FORMAT}; generate it again")
-        self._schema = _native.Schema(schema, mode, list(classes), UNSET, error)
+        self._schema = _native.Schema(schema, mode, list(classes), UNSET, error, caller(hooks or dict))
         for cls in classes:
             if issubclass(cls, Object):
                 cls.__fields__ = tuple(cls.__slots__)

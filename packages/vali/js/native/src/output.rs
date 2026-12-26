@@ -7,7 +7,7 @@ use std::rc::Rc;
 use chrono::NaiveTime;
 
 use vali::host::decimal_text;
-use vali::{json, Code, FieldType, Issue, PathPart, Tree, TypeId, Value};
+use vali::{json, Code, Field, FieldType, Issue, PathPart, Tree, TypeId, Value};
 
 use crate::input::Names;
 use crate::js::{Js, V};
@@ -18,6 +18,11 @@ pub(crate) fn value(host: &Schema, js: Js, id: TypeId, value: Value, names: Name
     writer.declared(id, value)
 }
 
+/// The value of one field, as `value` with [`Names::Field`] has it.
+pub(crate) fn field(host: &Schema, js: Js, field: &Field, value: Value) -> Result<V, Fail> {
+    Writer { host, js, names: Names::Field, keys: RefCell::default() }.field(field, value)
+}
+
 pub(crate) fn json_schema(host: &Schema, js: Js, found: &json::JsonSchema) -> napi::Result<V> {
     let gaps = found.gaps.iter().map(|gap| {
         let field = gap.field.as_deref().map_or_else(|| js.null(), |field| js.str(field))?;
@@ -26,23 +31,24 @@ pub(crate) fn json_schema(host: &Schema, js: Js, found: &json::JsonSchema) -> na
     object(js, [("schema", tree(host, js, &found.schema)?), ("gaps", js.list(gaps)?)])
 }
 
-/// A list of `{ path, code, parameters, message }`.
-pub(crate) fn issues(host: &Schema, js: Js, issues: &[Issue]) -> napi::Result<V> {
-    js.list(issues.iter().map(|issue| {
-        let path = js.list(issue.path.iter().map(|part| match part {
-            PathPart::Key(key) => js.str(key),
-            PathPart::Index(index) => js.new_number(*index as f64),
-        }))?;
-        let parameters = js.object()?;
-        for (name, parameter) in &issue.parameters {
-            let parameter = match parameter {
-                // A count or a place in a text. The end of a range has the type of its field.
-                Value::BigInt(n) if issue.code != Code::Range => js.new_number(*n as f64)?,
-                other => scalar(host, js, other)?,
-            };
-            js.set(parameters, js.str(name)?, parameter)?;
-        }
-        object(js, [("path", path), ("code", js.str(issue.code.as_str())?), ("parameters", parameters), ("message", js.str(&issue.message)?)])
+/// `{ path, code, parameters, message }`
+pub(crate) fn issue(host: &Schema, js: Js, issue: &Issue) -> napi::Result<V> {
+    let parameters = js.object()?;
+    for (name, parameter) in &issue.parameters {
+        let parameter = match parameter {
+            // A count or a place in a text. The end of a range has the type of its field.
+            Value::BigInt(n) if issue.code != Code::Range => js.new_number(*n as f64)?,
+            other => scalar(host, js, other)?,
+        };
+        js.set(parameters, js.str(name)?, parameter)?;
+    }
+    object(js, [("path", path(js, &issue.path)?), ("code", js.str(issue.code.as_str())?), ("parameters", parameters), ("message", js.str(&issue.message)?)])
+}
+
+pub(crate) fn path(js: Js, path: &[PathPart]) -> napi::Result<V> {
+    js.list(path.iter().map(|part| match part {
+        PathPart::Key(key) => js.str(key),
+        PathPart::Index(index) => js.new_number(*index as f64),
     }))
 }
 
@@ -81,13 +87,7 @@ impl Writer<'_> {
             let Some((_, value)) = keys.next_if(|(key, _)| *key == field.name) else {
                 continue;
             };
-            let made = match value {
-                Value::List(items) if field.list => {
-                    let items = items.into_iter().map(|item| self.item(&field.ty, item)).collect::<Result<Vec<_>, _>>()?;
-                    self.js.list(items.into_iter().map(Ok))?
-                }
-                value => self.item(&field.ty, value)?,
-            };
+            let made = self.field(field, value)?;
             if field.wire_name() == "__proto__" {
                 self.js.define(out, *name, made)?;
             } else {
@@ -105,6 +105,16 @@ impl Writer<'_> {
         let names: Rc<[V]> = names.collect::<Result<Vec<_>, _>>()?.into();
         self.keys.borrow_mut().insert(id, names.clone());
         Ok(names)
+    }
+
+    fn field(&self, field: &Field, value: Value) -> Result<V, Fail> {
+        match value {
+            Value::List(items) if field.list => {
+                let items = items.into_iter().map(|item| self.item(&field.ty, item)).collect::<Result<Vec<_>, _>>()?;
+                Ok(self.js.list(items.into_iter().map(Ok))?)
+            }
+            value => self.item(&field.ty, value),
+        }
     }
 
     fn item(&self, ty: &FieldType, value: Value) -> Result<V, Fail> {

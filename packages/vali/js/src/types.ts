@@ -2,6 +2,7 @@ import { Decimal } from "decimal.js";
 
 import { Duration } from "./duration.js";
 import { ValidationError } from "./errors.js";
+import { caller, type Hooks } from "./hooks.js";
 import { native, TOOL, type Mode, type NativeSchema } from "./native.js";
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
@@ -11,6 +12,8 @@ export interface ParseOptions {
   readonly mode?: Mode | undefined;
   /** Check the types, but not the rules. */
   readonly shapeOnly?: boolean | undefined;
+  /** The second argument of each hook. */
+  readonly context?: unknown;
 }
 
 export interface JsonSchemaOptions {
@@ -44,6 +47,8 @@ export interface GeneratedModule {
   readonly format: number;
   readonly mode: Mode;
   readonly schema: string;
+  /** The functions of the hooks, by their names. */
+  readonly hooks?: Hooks;
 }
 
 const read = (options: ParseOptions | number | undefined): ParseOptions => {
@@ -59,13 +64,13 @@ const make = <T>(schema: NativeSchema, name: string): Type<T> => {
   return Object.freeze<Type<T>>({
     name,
     parse(value, options) {
-      const { mode, shapeOnly } = read(options);
-      return schema.parse(target, value, mode, shapeOnly === true) as T;
+      const { mode, shapeOnly, context } = read(options);
+      return schema.parse(target, value, mode, shapeOnly === true, context) as T;
     },
     parseJson(text, options) {
       if (typeof text !== "string" && !(text instanceof Uint8Array)) throw new TypeError("parseJson takes a string or a Uint8Array");
-      const { mode, shapeOnly } = read(options);
-      return schema.parseJson(target, text, mode, shapeOnly === true) as T;
+      const { mode, shapeOnly, context } = read(options);
+      return schema.parseJson(target, text, mode, shapeOnly === true, context) as T;
     },
     dump: (value) => schema.dump(target, value),
     dumpJson: (value) => schema.dumpJson(target, value),
@@ -74,8 +79,8 @@ const make = <T>(schema: NativeSchema, name: string): Type<T> => {
 };
 
 /** For generated modules only. */
-export const load = ({ format, mode, schema }: GeneratedModule): { type<T>(name: string): Type<T> } => {
+export const load = ({ format, mode, schema, hooks = {} }: GeneratedModule): { type<T>(name: string): Type<T> } => {
   if (format !== native.FORMAT) throw new Error(`another version of ${TOOL} made this module: generate it again`);
-  const loaded = new native.Schema(schema, mode, Decimal, Duration, (issues) => new ValidationError(issues));
+  const loaded = new native.Schema(schema, mode, Decimal, Duration, (issues) => new ValidationError(issues), caller(hooks));
   return { type: (name) => make(loaded, name) };
 };
