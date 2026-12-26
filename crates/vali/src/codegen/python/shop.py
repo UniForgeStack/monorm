@@ -120,6 +120,7 @@ Pet: _typing.TypeAlias = Cat | Dog
 _module = _runtime.Module(
     format=1,
     mode="strict",
+    extra="ignore",
     classes=[Role, Cat, Dog, Order, Empty],
     schema="""\
 // A "quoted" word, a \\ and \"\"\"three quotes\"\"\".

@@ -98,6 +98,10 @@ impl Rules {
         length_issue(self.length.as_ref()?, count, "item")
     }
 
+    pub(crate) fn is_above(&self, count: usize) -> bool {
+        self.length.as_ref().and_then(|bounds| bounds.max).is_some_and(|max| count > max as usize)
+    }
+
     /// The issues of one item of a list.
     pub(crate) fn of_item(&self, value: &Value) -> Vec<Issue> {
         let mut issues = vec![];

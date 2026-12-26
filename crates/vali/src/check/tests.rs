@@ -187,9 +187,10 @@ fn an_enum_and_a_type_of_literals_accept_their_texts() {
 #[test]
 fn a_union_checks_the_member_of_the_discriminator_only() {
     let owner = |pets: &str| format!("{{\"pets\": {pets}}}");
+    let many = PETS.replace("(1, 2)", "(1, 5)");
     assert_eq!(good(PETS, "Owner", &owner(r#"[{"kind": "dog", "name": "Rex"}, {"lives": 1, "kind": "cat"}]"#)), r#"{pets: [{kind: "dog", name: "Rex"}, {kind: "cat", lives: 1}]}"#);
     let unknown = r#"kind discriminator {accepted: ["cat", "dog"]} must be one of "cat", "dog""#;
-    assert_eq!(bad(PETS, "Owner", &owner(r#"[{"kind": "dog", "lives": 99}, {"kind": "cow"}, {}, {"kind": 1}, 5]"#)), [
+    assert_eq!(bad(&many, "Owner", &owner(r#"[{"kind": "dog", "lives": 99}, {"kind": "cow"}, {}, {"kind": 1}, 5]"#)), [
         "pets.0.name required {} is required".into(),
         format!("pets.1.{unknown}"),
         format!("pets.2.{unknown}"),
@@ -200,12 +201,51 @@ fn a_union_checks_the_member_of_the_discriminator_only() {
 }
 
 #[test]
+fn the_count_of_a_list_comes_before_its_items() {
+    let types = "type A {\n x Int[] @length(2, 3) @range(min: 1)\n}";
+    let above = |count| [format!("x length {{min: 2, max: 3, actual: {count}}} must have from 2 to 3 items, and has {count}")];
+    let below = "x length {min: 2, max: 3, actual: 1} must have from 2 to 3 items, and has 1".to_string();
+    for item in ["\"a\"", "null", "0"] {
+        for count in [5, 5000] {
+            assert_eq!(bad(types, "A", &format!(r#"{{"x": [{}]}}"#, vec![item; count].join(","))), above(count));
+        }
+    }
+    assert_eq!(bad(types, "A", r#"{"x": ["a"]}"#), [below.clone(), r#"x.0 type {expected: "Int"} must be a whole number in 32 bits"#.into()]);
+    assert_eq!(bad(types, "A", r#"{"x": [0]}"#), [below, "x.0 range {min: 1} must be 1 or more".into()]);
+    let shape = Options { shape_only: true, ..Default::default() };
+    assert_eq!(run(types, "A", r#"{"x": [0, 0, 0, 0]}"#, shape).map(|v| show(&v)), Ok("{x: [0, 0, 0, 0]}".into()));
+    assert_eq!(run(types, "A", r#"{"x": [1, 1, 1, "a", "b"]}"#, shape).unwrap_err().len(), 2);
+}
+
+#[test]
+fn the_schema_gives_the_extra_of_a_type_that_does_not_write_it() {
+    let types = "type Loose {\n a Int\n @@extra(ignore)\n}\ntype Plain {\n a Int\n}\ntype A {\n loose Loose\n plain Plain\n @@extra(forbid)\n}";
+    let json = r#"{"loose": {"a": 1, "x": 1}, "plain": {"a": 1, "x": 1}, "x": 1}"#;
+    let paths = |schema: Schema| {
+        let id = schema.id("A").unwrap();
+        let issues = schema.check(id, json::read(json.as_bytes()).unwrap(), Options::default()).unwrap_err();
+        issues.iter().map(|issue| issue.path.len()).collect::<Vec<_>>()
+    };
+    let schema = parse(types).unwrap();
+    assert_eq!(paths(schema.clone()), [1]);
+    assert_eq!(paths(schema.with_extra(Extra::Forbid)), [2, 1]);
+}
+
+#[test]
+fn the_shape_option_drops_an_extra_key() {
+    let shape = Options { shape_only: true, ..Default::default() };
+    let types = "type A {\n a Int @alias(\"b\") @default(1)\n @@extra(forbid)\n}";
+    assert_eq!(run(types, "A", r#"{"b": 2, "x": 1}"#, shape).map(|v| show(&v)), Ok("{a: 2}".into()));
+    assert_eq!(run(types, "A", r#"{"a": 2, "x": 1}"#, shape).unwrap_err().iter().map(|issue| issue.path.len()).collect::<Vec<_>>(), [1]);
+}
+
+#[test]
 fn a_rule_of_a_list_runs_when_only_a_part_below_an_item_is_wrong() {
     let dog = r#"{"kind": "dog", "name": ""}"#;
     let length = "0.name length {min: 1, actual: 0} must have 1 character or more, and has 0";
     assert_eq!(bad(PETS, "Owner", &format!("{{\"pets\": [{dog}]}}")), [format!("pets.{length}")]);
     let three = bad(PETS, "Owner", r#"{"pets": [{"kind": "dog"}, {"kind": "dog", "name": "a"}, {"kind": "dog", "name": "a"}]}"#);
-    assert_eq!(three, ["pets.0.name required {} is required", "pets length {min: 1, max: 2, actual: 3} must have from 1 to 2 items, and has 3"]);
+    assert_eq!(three, ["pets length {min: 1, max: 2, actual: 3} must have from 1 to 2 items, and has 3"]);
 }
 
 #[test]
@@ -322,7 +362,7 @@ fn no_issue_holds_the_input() {
 
 #[test]
 fn a_check_stops_after_the_last_issue_that_a_result_can_have() {
-    let types = "type A {\n x Int[]\n y String[] @length(max: 1) @pattern(\"^a$\")\n z Int\n @@extra(forbid)\n}";
+    let types = "type A {\n x Int[]\n y String[] @length(min: 0) @pattern(\"^a$\")\n z Int\n @@extra(forbid)\n}";
     let many = |item: &str, count: usize| vec![item; count].join(",");
     let paths = |json: &str| bad(types, "A", json);
     let wrong = paths(&format!(r#"{{"x": [{}], "y": [], "w": 1}}"#, many("null", MAX_ISSUES + 5)));
@@ -451,7 +491,7 @@ fn a_type_can_forbid_an_extra_key() {
     assert_eq!(good(types, "A", r#"{"b": {"y": 1, "z": 2}, "x": 2}"#), "{x: 2, b: {y: 1}}");
     assert_eq!(good(types, "C", r#"{"p": 1, "x": 2}"#), "{x: 2}");
     let shape = run(types, "A", r#"{"p": 1, "x": 0}"#, Options { shape_only: true, ..Default::default() });
-    assert_eq!(show_issues(&shape.unwrap_err()), ["p extra {} is not a key of the type"]);
+    assert_eq!(shape.map(|v| show(&v)), Ok("{x: 0}".into()));
 }
 
 #[test]

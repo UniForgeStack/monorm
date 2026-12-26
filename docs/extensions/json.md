@@ -103,6 +103,7 @@ The column stores the JSON of the validator, with the alias names.
 
 **Read.** A read checks the shape only.
 A row that breaks a rule still loads, for example an old row after you made a rule stricter. The next write of that value is refused.
+A row with a key that `@@extra(forbid)` does not permit also loads. The value does not have the key, so the next write drops it.
 A stored JSON with a wrong shape, or a union member that the type does not have, raises a `JsonError`.
 Python raises it at the first read of the attribute, so the load of the row still works. TypeScript raises it when the row loads.
 SQL `NULL` gives `None` or `null` with no check.

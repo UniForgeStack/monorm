@@ -6,6 +6,7 @@ import * as $vali from "vali";
 const $module = $vali.load({
   format: 1,
   mode: "strict",
+  extra: "ignore",
   schema: [
     "// A \"quoted\" word, a \\ and \"\"\"three quotes\"\"\".",
     "enum Role {",

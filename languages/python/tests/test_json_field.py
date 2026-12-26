@@ -256,6 +256,20 @@ async def test_a_wrong_shape_or_an_unknown_member_raises_on_read(owner):
         assert caught.value.issues
 
 
+async def test_a_stored_key_that_the_type_forbids_loads_and_the_next_write_drops_it(owner):
+    Owner, qs, db = owner
+    old = {"kind": "cat", "lives": 2, "color": SECRET}
+    with pytest.raises(JsonError) as caught:
+        await qs.insert(id=1, pet=old)
+    assert [(i.code, i.path[-1]) for i in caught.value.issues] == [("extra", "color")]
+    await put_raw(qs, db, [old])
+    row = await qs.get(Owner.id == 1)
+    assert row.pet == Cat(lives=2)
+    assert await raw(db) == old
+    await qs.filter(Owner.id == 1).update(pet=row.pet)
+    assert await raw(db) == {"kind": "cat", "lives": 2}
+
+
 async def test_null_skips_the_validator(owner):
     Owner, qs, db = owner
     await qs.insert_many([{"id": 1, "pet": None}, {"id": 2, "pet": Cat(lives=1)}])

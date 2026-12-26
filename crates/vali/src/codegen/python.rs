@@ -5,7 +5,7 @@ use std::fmt::Write;
 use chrono::{Datelike, Timelike};
 
 use super::{argument, check_names, escaped, functions, string, Argument, Function, Names, FORMAT};
-use crate::{scalar, Error, Field, FieldType, Mode, Result, Scalar, Schema, TypeDecl, TypeKind, Value, TOOL};
+use crate::{scalar, Error, Field, FieldType, Result, Scalar, Schema, TypeDecl, TypeKind, Value, TOOL};
 
 pub(crate) const KEYWORDS: [&str; 35] = [
     "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally",
@@ -59,9 +59,9 @@ fn runtime_name(name: &str) -> String {
     format!("{name}Type")
 }
 
-/// The module for `schema`, which `text` is the source of. `mode` is for a type with no `@@mode`.
+/// The module for `schema`, which `text` is the source of. The file holds the settings of the schema.
 /// `hooks` is the module with the functions of the hooks.
-pub fn generate(schema: &Schema, text: &str, mode: Mode, hooks: Option<&str>) -> Result<String> {
+pub fn generate(schema: &Schema, text: &str, hooks: Option<&str>) -> Result<String> {
     check_names(schema, &NAMES)?;
     let functions = functions(schema, hooks, "python.hooks", |field| annotation(schema, &[], field))?;
     if let Some(function) = functions.iter().find(|function| KEYWORDS.contains(&function.snake_name.as_str())) {
@@ -69,11 +69,11 @@ pub fn generate(schema: &Schema, text: &str, mode: Mode, hooks: Option<&str>) ->
         return Err(Error { pos: hook.pos, msg: format!("the hook `{}`: the name `{}` is a keyword of Python; give the hook another name", hook.name, function.snake_name) });
     }
     let mut out = String::new();
-    write(&mut out, schema, text, mode, &functions, hooks.unwrap_or_default()).expect("a string takes all text");
+    write(&mut out, schema, text, &functions, hooks.unwrap_or_default()).expect("a string takes all text");
     Ok(out)
 }
 
-fn write(out: &mut String, schema: &Schema, text: &str, mode: Mode, functions: &[Function], hooks: &str) -> std::fmt::Result {
+fn write(out: &mut String, schema: &Schema, text: &str, functions: &[Function], hooks: &str) -> std::fmt::Result {
     let mut body = String::new();
     let of_kind = |wanted: fn(&TypeKind) -> bool| schema.types().iter().filter(move |t| wanted(&t.kind));
     // A default argument reads an enum, and a union reads its classes, when Python loads the module.
@@ -100,7 +100,7 @@ fn write(out: &mut String, schema: &Schema, text: &str, mode: Mode, functions: &
         write_hooks(&mut body, schema, functions, hooks)?;
     }
     body += "\n_module = _runtime.Module(\n";
-    write!(body, "    format={FORMAT},\n    mode=\"{}\",\n    classes=[", mode.name())?;
+    write!(body, "    format={FORMAT},\n    mode=\"{}\",\n    extra=\"{}\",\n    classes=[", schema.mode.name(), schema.extra.name())?;
     let classes: Vec<_> = of_kind(|kind| matches!(kind, TypeKind::Object(_) | TypeKind::Enum(_))).map(|t| t.name.as_str()).collect();
     write!(body, "{}],\n    schema={},\n", classes.join(", "), block(text))?;
     body += if functions.is_empty() { ")\n" } else { "    hooks=_hooks,\n)\n" };

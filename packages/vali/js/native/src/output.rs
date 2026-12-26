@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use bigdecimal::num_bigint::BigInt;
 use bigdecimal::BigDecimal;
-use chrono::NaiveTime;
+use chrono::{NaiveTime, Timelike};
 
 use vali::host::decimal_text;
 use vali::{json, Code, Field, FieldType, Issue, PathPart, Tree, TypeId, Value};
@@ -139,9 +139,9 @@ fn scalar(host: &Host, js: Js, value: &Value) -> napi::Result<V> {
         Value::String(text) | Value::Uuid(text) => js.str(text),
         Value::Bytes(bytes) => js.new_bytes(bytes),
         Value::Decimal(n) => decimal(host, js, n),
-        Value::DateTime(at) => js.new_date(at.timestamp_millis()),
+        Value::DateTime(at) => js.new_date_micros(at.timestamp_micros()),
         Value::Date(day) => js.new_date(day.and_time(NaiveTime::MIN).and_utc().timestamp_millis()),
-        Value::Time(at) => js.new_date(at.signed_duration_since(NaiveTime::MIN).num_milliseconds()),
+        Value::Time(at) => js.new_date_micros(i64::from(at.num_seconds_from_midnight()) * 1_000_000 + i64::from(at.nanosecond() / 1000)),
         Value::Duration(micros) => js.construct(host.duration, js.new_bigint(*micros)?),
         Value::Json(json) => tree(host, js, json),
         Value::List(items) => js.list(items.iter().map(|item| scalar(host, js, item))),

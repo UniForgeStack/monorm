@@ -29,6 +29,9 @@
 //!
 //! For each field the check reads the key, the default, the type and then the rules.
 //! `null` skips the rules, but not a check. A key that the type does not have is dropped, or it is an issue with `@@extra(forbid)`. The name of a field with an `@alias` is always an issue, so that no value is lost.
+//! A list counts first: with too many items for its `@length` it has that one issue, and its items are not checked.
+//! A key that one object of a JSON text has two times is an error of the text, in both modes.
+//! [`Options::shape_only`] checks no rule, and drops an extra key also with `@@extra(forbid)`.
 //!
 //! # Lax mode
 //!
@@ -62,7 +65,7 @@
 //! | `@optional` | the key can be absent, and then the value does not have the field. A check reads it as `null`. The key takes a `null` only with `?` |
 //! | `@alias("key")` | the key in the input and in the path of an issue; the value and the expressions use the name of the field, which is an issue as a key |
 //! | `@trim`, `@lower` | change a `String`, or each item of a list, before the rules: first `@trim`, then `@lower` |
-//! | `@@extra(forbid)` | an issue for each key that is not a field, after the issues of the fields. They have the order of the input. `@@extra(ignore)` is the default, and has an issue only for the name of a field with an `@alias` |
+//! | `@@extra(forbid)` | an issue for each key that is not a field, after the issues of the fields. They have the order of the input. `@@extra(ignore)` has an issue only for the name of a field with an `@alias`. A type with neither takes the one of its schema, [`Schema::with_extra`], which is `ignore` when nothing sets it |
 //!
 //! # Type operators
 //!
@@ -192,6 +195,8 @@ pub struct Schema {
     types: Vec<TypeDecl>,
     /// For a type with no `@@mode` that has no object around it.
     mode: Mode,
+    /// For a type with no `@@extra`.
+    extra: Extra,
 }
 
 /// The key of a type in its `Schema`.
@@ -229,10 +234,32 @@ pub enum Extra {
     Forbid,
 }
 
+impl Extra {
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Extra::Ignore, Extra::Forbid].into_iter().find(|extra| extra.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Extra::Ignore => "ignore",
+            Extra::Forbid => "forbid",
+        }
+    }
+}
+
 impl Schema {
     /// The schema with the mode of the host for each type that has no `@@mode`.
     pub fn with_mode(self, mode: Mode) -> Self {
         Schema { mode, ..self }
+    }
+
+    /// The schema with the `extra` of the host for each type that has no `@@extra`.
+    pub fn with_extra(self, extra: Extra) -> Self {
+        Schema { extra, ..self }
+    }
+
+    pub(crate) fn extra_of(&self, target: &TypeDecl) -> Extra {
+        target.extra.unwrap_or(self.extra)
     }
 
     pub fn types(&self) -> &[TypeDecl] {
@@ -258,8 +285,8 @@ pub struct TypeDecl {
     pub pos: Pos,
     pub name: String,
     pub kind: TypeKind,
-    /// `@@extra` of an object type.
-    pub extra: Extra,
+    /// `@@extra` of an object type. With `None` it takes the value of the schema.
+    pub extra: Option<Extra>,
     /// `@@mode` of an object type. With `None` it takes the mode of the object around it.
     pub mode: Option<Mode>,
     /// The checks of an object type, in the order in which they run.

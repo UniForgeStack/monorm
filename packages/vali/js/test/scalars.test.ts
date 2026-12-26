@@ -134,12 +134,45 @@ test("a decimal of another copy of the class", () => {
   assert.ok(v instanceof Decimal && v.equals("1.25"));
 });
 
-test("a time loses what a `Date` cannot hold", () => {
-  const { v } = types.DateTimeBox.parseJson('{"v":"2026-01-02T03:04:05.678999Z"}');
-  assert.equal(v.toISOString(), "2026-01-02T03:04:05.678Z");
-  assert.equal(types.DateTimeBox.parseJson('{"v":"1969-12-31T23:59:59.999999Z"}').v.getTime(), -1);
-  assert.equal(types.TimeBox.parseJson('{"v":"09:30:01.005999"}').v.toISOString(), "1970-01-01T09:30:01.005Z");
+test("a `Date` keeps the microseconds until its time changes", () => {
+  const { DateTimeBox, TimeBox } = types;
+  for (const [target, text, iso, us] of [
+    [DateTimeBox, "2026-01-02T03:04:05.678901Z", "2026-01-02T03:04:05.678Z", 901],
+    [DateTimeBox, "1969-12-31T23:59:59.999999Z", "1969-12-31T23:59:59.999Z", 999],
+    [DateTimeBox, "0001-01-01T00:00:00.000001Z", "0001-01-01T00:00:00.000Z", 1],
+    [DateTimeBox, "2026-01-02T03:04:05.678000Z", "2026-01-02T03:04:05.678Z", undefined],
+    [TimeBox, "09:30:01.005999", "1970-01-01T09:30:01.005Z", 999],
+    [TimeBox, "09:30:01.005000", "1970-01-01T09:30:01.005Z", undefined],
+  ] as const) {
+    const json = `{"v":"${text}"}`;
+    const parsed = target.parseJson(json);
+    assert.equal(parsed.v.toISOString(), iso);
+    assert.equal(Reflect.get(parsed.v, "date:micros"), us);
+    assert.equal(Reflect.get(parsed.v, "date:micros-ms"), us && parsed.v.getTime());
+    assert.deepEqual(Object.keys(parsed.v), []);
+    for (const made of [parsed, target.parse({ v: text }), target.check(parsed), target.parse(parsed), target.parse(target.dump(parsed))]) {
+      assert.equal(target.dumpJson(made), json);
+    }
+    const changed = new Date(parsed.v);
+    assert.equal(target.dumpJson({ v: changed }), target.dumpJson(target.parse({ v: text.replace(/\d{3}(Z?)$/, "000$1") })));
+    parsed.v.setTime(parsed.v.getTime() + 1);
+    assert.equal(target.dumpJson(parsed), target.dumpJson({ v: new Date(parsed.v.getTime()) }));
+  }
   assert.equal(types.DurationBox.parseJson('{"v":"PT0.000001S"}').v.micros, 1n);
+  const wrong = new Date(0);
+  Object.defineProperties(wrong, { "date:micros": { value: 1500 }, "date:micros-ms": { value: 0 } });
+  assert.deepEqual(issues(() => DateTimeBox.parse({ v: wrong })), [["v", "type"]]);
+});
+
+test("a check compares the microseconds", () => {
+  for (const [scalar, day, end] of [["DateTime", "2026-01-02T", "Z"], ["Time", "", ""]] as const) {
+    const A = load({ format: 1, mode: "strict", schema: `type A {\n v ${scalar}\n w ${scalar}\n @@check(v < w)\n}` }).type<{ v: Date; w: Date }>("A");
+    const [low, high] = [`${day}00:00:00.000500${end}`, `${day}00:00:00.000501${end}`];
+    const made = A.parse({ v: low, w: high });
+    assert.equal(A.dumpJson(A.check(made)), JSON.stringify({ v: low, w: high }));
+    assert.deepEqual(issues(() => A.check({ v: made.v, w: made.v })), [["", "check"]]);
+    assert.deepEqual(issues(() => A.check({ v: made.w, w: made.v })), [["", "check"]]);
+  }
 });
 
 test("bytes are a copy, and a `Buffer` gives its own part", () => {

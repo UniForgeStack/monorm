@@ -1,12 +1,12 @@
 //! The JSON text of RFC 8259 as a tree.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use crate::tree::Number;
 use crate::{Issue, Tree, MAX_DEPTH};
 
 /// The tree of a JSON text in UTF-8, or the one issue of the text.
-/// With a repeated key, the last value wins, at the place of the first one.
+/// A key that an object has twice is an error at the second one, because two readers can take two different values.
 /// The text has at most [`MAX_DEPTH`] levels of objects and lists; the reader stops at the first level above it.
 pub fn read(input: &[u8]) -> Result<Tree, Issue> {
     let text = match std::str::from_utf8(input) {
@@ -115,7 +115,7 @@ impl Reader<'_> {
 
     fn object(&mut self, levels: usize) -> Read<Tree> {
         self.at += 1;
-        let mut keys = vec![];
+        let (mut keys, mut places) = (vec![], vec![]);
         self.space();
         if self.skip(b'}') {
             return Ok(Tree::Object(keys));
@@ -125,6 +125,7 @@ impl Reader<'_> {
             if self.peek() != Some(b'"') {
                 return Err(Stop::Syntax("expected a key in double quotes"));
             }
+            places.push(self.at);
             let key = self.string()?;
             self.space();
             if !self.skip(b':') {
@@ -133,7 +134,11 @@ impl Reader<'_> {
             keys.push((key, self.value(levels)?));
             self.space();
             if self.skip(b'}') {
-                return Ok(Tree::Object(last_wins(keys)));
+                if let Some(i) = repeated(&keys) {
+                    self.at = places[i];
+                    return Err(Stop::Syntax("the object has this key twice"));
+                }
+                return Ok(Tree::Object(keys));
             }
             if !self.skip(b',') {
                 return Err(Stop::Syntax("expected `,` or `}`"));
@@ -193,28 +198,13 @@ fn hex(text: &[u8]) -> Option<u32> {
     text.get(..4)?.iter().try_fold(0, |n, b| Some(n * 16 + char::from(*b).to_digit(16)?))
 }
 
-fn last_wins(keys: Vec<(String, Tree)>) -> Vec<(String, Tree)> {
-    let is_repeated = if keys.len() <= 16 {
-        keys.iter().enumerate().any(|(i, (key, _))| keys[..i].iter().any(|(other, _)| other == key))
-    } else {
-        let mut seen = HashSet::with_capacity(keys.len());
-        !keys.iter().all(|(key, _)| seen.insert(key))
-    };
-    if !is_repeated {
-        return keys;
+/// The first key that is equal to a key before it.
+fn repeated(keys: &[(String, Tree)]) -> Option<usize> {
+    if keys.len() <= 16 {
+        return keys.iter().enumerate().position(|(i, (key, _))| keys[..i].iter().any(|(other, _)| other == key));
     }
-    let mut places: HashMap<String, usize> = HashMap::new();
-    let mut out: Vec<(String, Tree)> = vec![];
-    for (key, item) in keys {
-        match places.get(&key) {
-            Some(place) => out[*place].1 = item,
-            None => {
-                places.insert(key.clone(), out.len());
-                out.push((key, item));
-            }
-        }
-    }
-    out
+    let mut seen = HashSet::with_capacity(keys.len());
+    keys.iter().position(|(key, _)| !seen.insert(key))
 }
 
 #[cfg(test)]

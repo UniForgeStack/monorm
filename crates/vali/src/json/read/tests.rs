@@ -7,10 +7,6 @@ fn number(text: &str) -> Tree {
     Tree::Number(Number::new(text).unwrap())
 }
 
-fn text(text: &str) -> Tree {
-    Tree::Text(text.into())
-}
-
 /// `line:column reason`
 fn error(input: &[u8]) -> String {
     let issue = read(input).expect_err(&String::from_utf8_lossy(input));
@@ -51,7 +47,7 @@ fn the_reader_agrees_with_serde_json() {
 /// Each prefix of a text, and the text with one byte changed.
 #[test]
 fn a_changed_text_has_the_same_result_as_in_serde_json() {
-    let json = r#" {"a": [1.5e3, -0, "x\ud83d\ude00\n"], "é": {"b": null, "b": true}} "#.as_bytes();
+    let json = r#" {"a": [1.5e3, -0, "x\ud83d\ude00\n"], "é": {"b": null, "cde": true}} "#.as_bytes();
     let agree = |input: &[u8]| {
         let reference = serde_json::from_slice::<Json>(input).ok();
         let tree = read(input).ok();
@@ -136,10 +132,25 @@ fn a_number_keeps_its_text_and_an_object_the_order_of_its_keys() {
 }
 
 #[test]
-fn the_last_value_of_a_repeated_key_wins() {
-    assert_eq!(read(br#"{"a": 1, "b": 2, "\u0061": 3, "a": "x"}"#), Ok(Tree::Object(vec![("a".into(), text("x")), ("b".into(), number("2"))])));
-    let many = |value: usize| (0..100).map(move |i| format!("\"k{i}\": {}", i * value));
-    let json = format!("{{{}}}", many(1).chain(many(2)).collect::<Vec<_>>().join(","));
-    let expected = (0..100).map(|i| (format!("k{i}"), number(&(i * 2).to_string()))).collect();
-    assert_eq!(read(json.as_bytes()), Ok(Tree::Object(expected)));
+fn a_key_that_an_object_has_twice_is_an_error_at_the_second_one() {
+    let place = |json: &str| {
+        let issue = read(json.as_bytes()).unwrap_err();
+        assert_eq!(issue.code, crate::Code::Json);
+        issue.message
+    };
+    let twice = |line: usize, column: usize| Issue::json(line, column, "the object has this key twice").message;
+    assert_eq!(place(r#"{"a": 1, "b": 2, "a": "x"}"#), twice(1, 18));
+    assert_eq!(place("{\"secret\": 1,\n \"\\u0073ecret\": 2}"), twice(2, 2));
+    assert_eq!(place(r#"{"a": {"b": 1, "b": 1}}"#), twice(1, 16));
+    assert_eq!(place(r#"[{"a": 1}, {"é": 1, "é": 2, "é": 3}]"#), twice(1, 21));
+    assert!(read(br#"[{"a": {"a": 1}}, {"a": 1, "A": 2}]"#).is_ok());
+}
+
+#[test]
+fn many_keys_take_linear_time() {
+    let keys = |last: usize| format!("{{{},\"k{last}\": 0}}", (0..100_000).map(|i| format!("\"k{i}\": {i}")).collect::<Vec<_>>().join(","));
+    let start = std::time::Instant::now();
+    assert!(read(keys(100_000).as_bytes()).is_ok());
+    assert!(read(keys(99_999).as_bytes()).unwrap_err().message.contains("twice"));
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
 }

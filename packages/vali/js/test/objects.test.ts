@@ -287,3 +287,36 @@ test("the result of a type operator is a type of its own", () => {
   assert.deepEqual(SpanPatch.parse({ low: 9 }), { low: 9n });
   assert.deepEqual(issues(() => SpanPatch.parse({ low: 9, high: 8 })), [["", "check"]]);
 });
+
+test("the extra of the settings", () => {
+  const schema = "type Open {\n x Int\n @@extra(ignore)\n}\ntype Plain {\n x Int\n open Open? @optional\n}";
+  const Plain = load({ format: 1, mode: "strict", extra: "forbid", schema }).type("Plain");
+  assert.deepEqual(issues(() => Plain.parse({ x: 1, y: 2, open: { x: 1, y: 2 } })), [["y", "extra"]]);
+  assert.deepEqual(Plain.parse({ x: 1, y: 2 }, { shapeOnly: true }), { x: 1 });
+  assert.equal(JSON.stringify(Plain.jsonSchema()).includes('"additionalProperties":false'), true);
+  // An older module has no `extra`.
+  assert.deepEqual(load({ format: 1, mode: "strict", schema }).type("Plain").parse({ x: 1, y: 2 }), { x: 1 });
+  assert.throws(() => load({ format: 1, mode: "strict", extra: "allow" as "forbid", schema }), /forbid/);
+});
+
+test("too many items give one issue", () => {
+  const Few = load({ format: 1, mode: "strict", schema: "type Few {\n v Int[] @length(max: 2)\n}" }).type("Few");
+  for (const count of [5, 5000]) {
+    const v = new Array<string>(count).fill("a");
+    assert.deepEqual(issues(() => Few.parse({ v })), [["v", "length"]]);
+    assert.deepEqual(issues(() => Few.parseJson(JSON.stringify({ v }))), [["v", "length"]]);
+  }
+});
+
+test("a large object with a key two times", () => {
+  const keys = Array.from({ length: 100_000 }, (_, n) => `"k${n}": ${n}`).join(",\n");
+  assert.equal(Object.keys(Node.parseJson(`{"value": 1, "other": {${keys}}}`).other as object).length, 100_000);
+  assert.throws(
+    () => Node.parseJson(`{"value": 1, "other": {${keys},\n"\\u006b0": 1}}`),
+    (error: ValidationError) => {
+      const [issue, ...more] = error.issues;
+      assert.deepEqual([more.length, issue!.code, issue!.parameters.line, issue!.parameters.column], [0, "json", 100_001, 1]);
+      return !issue!.message.includes("k0");
+    },
+  );
+});

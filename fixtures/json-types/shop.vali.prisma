@@ -8,6 +8,7 @@ type Pet = Cat | Dog
 type Cat {
   kind  "cat"
   lives Int @range(min: 1)
+  @@extra(forbid)
 }
 
 type Dog {

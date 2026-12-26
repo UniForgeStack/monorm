@@ -186,3 +186,14 @@ fn each_hook_is_a_gap() {
     let gap = |field: Option<&str>, rule, reason: &str| (field.map(String::from), rule, reason.to_string());
     assert_eq!(gaps, [gap(Some("x"), "@hook", "JSON Schema calls no function: `even`"), gap(None, "@@hook", "JSON Schema calls no function: `ready`")]);
 }
+
+#[test]
+fn the_extra_of_the_schema_closes_each_object_that_does_not_write_it() {
+    let source = "type A {\n b B\n}\ntype B {\n x Int\n @@extra(ignore)\n}";
+    let closed = |extra| {
+        let types = parse(source).unwrap().with_extra(extra);
+        let bytes = json::write_tree(&schema(&types, types.id("A").unwrap(), Direction::Input).schema).unwrap();
+        String::from_utf8(bytes).unwrap().matches("\"additionalProperties\":false").count()
+    };
+    assert_eq!((closed(Extra::Ignore), closed(Extra::Forbid)), (0, 1));
+}

@@ -6,6 +6,7 @@ import * as $vali from "vali";
 const $module = $vali.load({
   format: 1,
   mode: "strict",
+  extra: "ignore",
   schema: [
     "enum Role {",
     "  admin",
@@ -17,6 +18,7 @@ const $module = $vali.load({
     "type Cat {",
     "  kind  \"cat\"",
     "  lives Int @range(min: 1)",
+    "  @@extra(forbid)",
     "}",
     "",
     "type Dog {",

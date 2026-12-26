@@ -4,7 +4,7 @@ use std::cell::Cell;
 
 use bigdecimal::BigDecimal;
 
-use crate::{Code, Discriminator, Field, Issue, Mode, PathPart, Schema, Tree, TypeId, TypeKind, Value, MAX_VALUES};
+use crate::{Code, Discriminator, Extra, Field, Issue, Mode, PathPart, Schema, Tree, TypeId, TypeKind, Value, MAX_VALUES};
 
 /// The count of values that the walk of a host object can still visit. A child that two parts share counts for each of them.
 pub struct Budget(Cell<usize>);
@@ -72,6 +72,13 @@ impl Mode {
     /// The mode that a caller names. The error is the text for the caller.
     pub fn read(name: &str) -> Result<Self, &'static str> {
         Mode::from_name(name).ok_or("the mode must be \"strict\" or \"lax\"")
+    }
+}
+
+impl Extra {
+    /// The `extra` that a generated module names. The error is the text for the caller.
+    pub fn read(name: &str) -> Result<Self, &'static str> {
+        Extra::from_name(name).ok_or("the extra must be \"ignore\" or \"forbid\"")
     }
 }
 

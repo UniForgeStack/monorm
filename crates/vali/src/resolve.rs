@@ -18,7 +18,7 @@ pub fn parse(source: &str) -> Result<Schema> {
     let names = Names::of(&items)?;
     let lines: Vec<_> = source.lines().collect();
     let types = items.iter().map(|item| names.resolve(item)).collect::<Result<_>>()?;
-    let mut schema = Schema { types, mode: Mode::default() };
+    let mut schema = Schema { types, mode: Mode::default(), extra: Extra::default() };
     let shapes = spread::shapes(&items, &names)?;
     let mut own = vec![];
     for item in &items {
@@ -102,7 +102,7 @@ impl<'a> Names<'a> {
 
     /// The type without what needs the other types: the fields of an object type and the discriminator of a union.
     fn resolve(&self, item: &Item) -> Result<TypeDecl> {
-        let (mut extra, mut mode) = (Extra::default(), None);
+        let (mut extra, mut mode) = (None, None);
         let mut value_places = vec![];
         let (pos, name, kind) = match item {
             Item::Type(t) => {
@@ -222,7 +222,7 @@ pub(crate) fn refuse_attribute<T>(owner: &str, a: &Attr) -> Result<T> {
 }
 
 /// `@@extra` and `@@mode`.
-fn object_options(t: &ModelDecl) -> Result<(Extra, Option<Mode>)> {
+fn object_options(t: &ModelDecl) -> Result<(Option<Extra>, Option<Mode>)> {
     let owner = format!("type {}", t.name);
     let (mut extra, mut mode) = (None, None);
     for b in t.blocks.iter().filter(|b| b.name != "check" && b.name != "hook") {
@@ -232,7 +232,7 @@ fn object_options(t: &ModelDecl) -> Result<(Extra, Option<Mode>)> {
         };
         let (is_repeated, is_known, form) = match b.name.as_str() {
             "extra" => {
-                let found = [("forbid", Extra::Forbid), ("ignore", Extra::Ignore)].into_iter().find(|(name, _)| *name == written).map(|(_, extra)| extra);
+                let found = Extra::from_name(written);
                 (std::mem::replace(&mut extra, found).is_some(), found.is_some(), "`@@extra(forbid)` or `@@extra(ignore)`")
             }
             "mode" => {
@@ -248,7 +248,7 @@ fn object_options(t: &ModelDecl) -> Result<(Extra, Option<Mode>)> {
             return err(b.pos, format!("{owner}: write {form}"));
         }
     }
-    Ok((extra.unwrap_or_default(), mode))
+    Ok((extra, mode))
 }
 
 /// The checks of an object type in the order in which they run.

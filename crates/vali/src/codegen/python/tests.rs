@@ -1,14 +1,14 @@
 use super::*;
-use crate::parse;
+use crate::{parse, Extra, Mode};
 
 const SHOP: &str = include_str!("shop.vali.prisma");
 
 fn module(text: &str) -> String {
-    generate(&parse(text).unwrap(), text, Mode::Strict, None).unwrap()
+    generate(&parse(text).unwrap(), text, None).unwrap()
 }
 
 fn refused(text: &str) -> String {
-    let e = generate(&parse(text).unwrap(), text, Mode::Strict, None).unwrap_err();
+    let e = generate(&parse(text).unwrap(), text, None).unwrap_err();
     format!("{}:{} {}", e.pos.line, e.pos.col, e.msg)
 }
 
@@ -20,7 +20,8 @@ fn the_module_of_a_schema_with_each_kind_of_type() {
 #[test]
 fn the_mode_of_the_settings_is_in_the_module() {
     let text = "type A {\n}\n";
-    assert!(generate(&parse(text).unwrap(), text, Mode::Lax, None).unwrap().contains("    mode=\"lax\",\n"));
+    assert!(generate(&parse(text).unwrap().with_mode(Mode::Lax), text, None).unwrap().contains("    mode=\"lax\",\n"));
+    assert!(generate(&parse(text).unwrap().with_extra(Extra::Forbid), text, None).unwrap().contains("    extra=\"forbid\",\n"));
 }
 
 #[test]
@@ -56,7 +57,7 @@ const HOOKS: &str = "type A {\n  x Int? @hook(\"isEven\") @optional\n  y String[
 
 #[test]
 fn the_module_imports_the_functions_of_the_hooks_at_their_first_use() {
-    let text = generate(&parse(HOOKS).unwrap(), HOOKS, Mode::Strict, Some("app.hooks")).unwrap();
+    let text = generate(&parse(HOOKS).unwrap(), HOOKS, Some("app.hooks")).unwrap();
     let start = text.find("\nIsEvenHook").unwrap();
     let end = text.find("\n_module").unwrap();
     assert_eq!(&text[start..end], r#"
@@ -82,7 +83,7 @@ def _hooks() -> dict[str, object]:
 #[test]
 fn the_hook_of_an_operator_gets_the_new_class() {
     let text = "type A {\n  x Int\n  y Int\n  @@hook(\"ready\")\n}\ntype B = Partial<Omit<A, y>>\n";
-    let out = generate(&parse(text).unwrap(), text, Mode::Strict, Some("app.hooks")).unwrap();
+    let out = generate(&parse(text).unwrap(), text, Some("app.hooks")).unwrap();
     assert!(out.contains("ReadyHook: _typing.TypeAlias = _typing.Callable[[A | B, object],"), "{out}");
 }
 
@@ -93,7 +94,7 @@ fn a_name_of_a_hook_that_breaks_the_module_is_an_error() {
         ("type A {\n  @@hook(\"Return\")\n}", "2:3 the hook `Return`: the name `return` is a keyword of Python; give the hook another name"),
         ("type A {\n  @@hook(\"is\")\n}\ntype IsHook {\n}", "2:3 the hook `is`: the type `IsHook` has the name of the type of its function; give one of them another name"),
     ] {
-        let e = generate(&parse(text).unwrap(), text, Mode::Strict, Some("hooks")).unwrap_err();
+        let e = generate(&parse(text).unwrap(), text, Some("hooks")).unwrap_err();
         assert_eq!(format!("{}:{} {}", e.pos.line, e.pos.col, e.msg), message);
     }
 }

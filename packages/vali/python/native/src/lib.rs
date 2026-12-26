@@ -12,7 +12,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList, PyString, PyTuple, PyType};
 
 use vali::json::{self, Direction};
-use vali::{cli, codegen, Mode, Options, TypeId, TypeKind, Value, TOOL};
+use vali::{cli, codegen, Extra, Mode, Options, TypeId, TypeKind, Value, TOOL};
 
 type Fail = vali::host::Fail<PyErr>;
 
@@ -57,10 +57,10 @@ impl Schema {
 #[pymethods]
 impl Schema {
     #[new]
-    fn new(text: &str, mode: &str, classes: Vec<Bound<PyType>>, unset: Py<PyAny>, error: Bound<PyAny>, call_hook: Py<PyAny>) -> PyResult<Self> {
+    fn new(text: &str, mode: &str, extra: &str, classes: Vec<Bound<PyType>>, unset: Py<PyAny>, error: Bound<PyAny>, call_hook: Py<PyAny>) -> PyResult<Self> {
         let py = error.py();
         let schema = vali::parse(text).map_err(|e| PyValueError::new_err(format!("{}:{}: {}", e.pos.line, e.pos.col, e.msg)))?;
-        let schema = schema.with_mode(read_mode(mode)?);
+        let schema = schema.with_mode(read_mode(mode)?).with_extra(Extra::read(extra).map_err(PyValueError::new_err)?);
         let (mut objects, mut enums) = (HashMap::new(), HashMap::new());
         for class in classes {
             let name = class.name()?.to_string();

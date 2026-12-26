@@ -78,7 +78,8 @@ fn a_hook_runs_only_for_a_value_with_no_issue_of_the_core() {
     let (ran, issues) = run(r#"{"list": [{"s": 0}, {"s": 13}, {"s": 2}], "label": "a"}"#, &[]);
     assert_eq!(ran, "f1@list.1.s f2@list.1.s f1@list.2.s f2@list.2.s item@list.2 label@label");
     assert_eq!(issues, ["range list.0.s", "check list.1"]);
-    let (ran, _) = run(r#"{"list": [{"s": 1}, {"s": 1}, {"s": 1}, {"s": 1}], "label": 5}"#, &[]);
+    let few = TREE.replace("max: 3", "min: 5");
+    let (ran, _) = run_with(&few, "Box", r#"{"list": [{"s": 1}, {"s": 1}, {"s": 1}, {"s": 1}], "label": 5}"#, Options::default(), &[]);
     assert!(ran.ends_with("item@list.3"), "{ran}");
     let own = "type A {\n x Int @check(x > 1) @hook(\"h\")\n y Int @hook(\"h\")\n @@hook(\"all\")\n}";
     assert_eq!(run_with(own, "A", r#"{"x": 1, "y": 1}"#, Options::default(), &[]), ("h@y".into(), vec!["check x".into()]));
@@ -95,8 +96,9 @@ fn a_hook_does_not_run_after_an_issue_of_another_hook_in_its_value() {
 
 #[test]
 fn the_issues_have_the_order_of_the_places() {
-    let (_, issues) = run(r#"{"list": [{"s": 1}, {"s": 0}, {"s": 2}, {"s": 2}], "label": "a"}"#, &[("item", "size"), ("label", "")]);
-    assert_eq!(issues, ["item list.0.s", "range list.1.s", "item list.2.s", "item list.3.s", "length list", "label label"]);
+    let few = TREE.replace("max: 3", "min: 5");
+    let (_, issues) = run_with(&few, "Box", r#"{"list": [{"s": 1}, {"s": 0}, {"s": 2}, {"s": 2}], "label": "a"}"#, Options::default(), &[("item", "size"), ("label", "")]);
+    assert_eq!(issues, ["length list", "item list.0.s", "range list.1.s", "item list.2.s", "item list.3.s", "label label"]);
 }
 
 #[test]
@@ -188,12 +190,13 @@ fn only_the_types_that_lead_to_a_hook_have_hooks() {
 
 #[test]
 fn the_hooks_stop_at_the_most_issues() {
+    let types = TREE.replace("max: 3", "min: 0");
+    let run = |input: &str, wrong: &[(&str, &str)]| run_with(&types, "Box", input, Options::default(), wrong);
     let list = |count: usize, size: usize| format!(r#"{{"label": "a", "list": [{}]}}"#, vec![format!(r#"{{"s": {size}}}"#); count].join(", "));
     let count = |text: String| text.split(' ').count();
     let (ran, issues) = run(&list(MAX_ISSUES + 5, 1), &[("f1", ""), ("f1", "")]);
     assert_eq!((count(ran), issues.len()), (MAX_ISSUES / 2, MAX_ISSUES));
     let (ran, issues) = run(&list(MAX_ISSUES, 1), &[("f1", "")]);
-    // The issue of the length of the list has no room.
     assert_eq!((count(ran), issues.len(), issues[MAX_ISSUES - 1].as_str()), (MAX_ISSUES, MAX_ISSUES, "f1 list.999.s"));
     let (ran, issues) = run(&list(MAX_ISSUES + 5, 0), &[]);
     assert_eq!((ran.as_str(), issues.len()), ("", MAX_ISSUES));

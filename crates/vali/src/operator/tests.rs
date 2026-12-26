@@ -109,7 +109,7 @@ fn the_result_keeps_extra_and_mode() {
     for name in ["A", "C", "D"] {
         let schema = schema(source);
         let declared = schema.find(name).unwrap();
-        assert_eq!((declared.extra, declared.mode), (Extra::Forbid, Some(Mode::Lax)));
+        assert_eq!((declared.extra, declared.mode), (Some(Extra::Forbid), Some(Mode::Lax)));
         assert!(issues(source, name, r#"{"x": "1"}"#).is_empty());
         assert_eq!(issues(source, name, r#"{"y": 1}"#).len(), 1);
     }

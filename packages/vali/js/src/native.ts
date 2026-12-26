@@ -10,6 +10,9 @@ export const TOOL = "vali";
 
 export type Mode = "strict" | "lax";
 
+/** What a type with no `@@extra` does with an unknown key. */
+export type Extra = "ignore" | "forbid";
+
 /** What the Rust part uses in a call. It holds none of it after the call, so that the collector can free the hooks. */
 export type Host = readonly [
   decimal: unknown,
@@ -33,7 +36,7 @@ export interface NativeSchema {
 export interface Native {
   readonly FORMAT: number;
   readonly MAX_ISSUES: number;
-  readonly Schema: new (text: string, mode: Mode) => NativeSchema;
+  readonly Schema: new (text: string, mode: Mode, extra: Extra) => NativeSchema;
   /** The microseconds of the text of a duration, and nothing for another text. */
   duration(text: string): bigint | null;
   run(program: string, args: string[]): { code: number; stdout: string; stderr: string };

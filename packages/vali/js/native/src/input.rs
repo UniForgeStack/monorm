@@ -1,7 +1,7 @@
 //! From a value of JavaScript to a [`Tree`]. What the validator cannot hold becomes [`foreign`], so that it is an issue at its path.
 
 use bigdecimal::BigDecimal;
-use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeDelta, Utc};
 use napi::sys;
 
 use vali::host::{foreign, Budget};
@@ -168,7 +168,7 @@ impl<'a> Reader<'a> {
     fn instance(&self, scalar: Option<Scalar>, value: V) -> Result<Option<Value>, Fail> {
         let js = self.js;
         if let Some(millis) = js.millis(value)? {
-            return Ok(date(millis, scalar));
+            return Ok(js.micros(value, millis)?.and_then(|micros| date(millis, micros, scalar)));
         }
         if let Some(bytes) = js.uint8array(value)? {
             return Ok(Some(Value::Bytes(bytes)));
@@ -230,15 +230,16 @@ fn number(n: f64, scalar: Option<Scalar>) -> Option<Number> {
     Number::from_f64(n)
 }
 
-fn date(millis: f64, scalar: Option<Scalar>) -> Option<Value> {
+fn date(millis: f64, micros: i64, scalar: Option<Scalar>) -> Option<Value> {
     if !millis.is_finite() {
         return None;
     }
     let at = DateTime::<Utc>::from_timestamp_millis(millis as i64).filter(|at| (1..=9999).contains(&at.year()))?;
+    let full = at + TimeDelta::microseconds(micros);
     match scalar? {
-        Scalar::DateTime => Some(Value::DateTime(at)),
+        Scalar::DateTime => Some(Value::DateTime(full)),
         Scalar::Date => (at.time() == NaiveTime::MIN).then(|| Value::Date(at.date_naive())),
-        Scalar::Time => (Some(at.date_naive()) == NaiveDate::from_ymd_opt(1970, 1, 1)).then(|| Value::Time(at.time())),
+        Scalar::Time => (Some(at.date_naive()) == NaiveDate::from_ymd_opt(1970, 1, 1)).then(|| Value::Time(full.time())),
         _ => None,
     }
 }

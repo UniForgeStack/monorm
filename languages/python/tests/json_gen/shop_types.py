@@ -64,6 +64,7 @@ Pet: _typing.TypeAlias = Cat | Dog
 _module = _runtime.Module(
     format=1,
     mode="strict",
+    extra="ignore",
     classes=[Role, Cat, Dog],
     schema="""\
 enum Role {
@@ -76,6 +77,7 @@ type Pet = Cat | Dog
 type Cat {
   kind  "cat"
   lives Int @range(min: 1)
+  @@extra(forbid)
 }
 
 type Dog {

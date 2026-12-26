@@ -232,6 +232,43 @@ test(`a wrong shape or an unknown member raises on read (${provider})`, async (t
   });
 });
 
+test(`a stored key that the type forbids loads and the next write drops it (${provider})`, async (t) => {
+  await withOwner(t, async (qs, db) => {
+    const old = { kind: "cat", lives: 2, color: SECRET };
+    const error = await refused(() => qs.insert({ id: 1, pet: plain(old) }));
+    assert.deepEqual(error.issues.map(({ code, path }) => [code, path.at(-1)]), [["extra", "color"]]);
+    await putRaw(qs, db, [old]);
+    const row = (await qs.get(JsonOwner.id.eq(1)))!;
+    assert.deepEqual({ ...row.pet }, cat(2));
+    assert.deepEqual(await raw(db), old);
+    await qs.filter(JsonOwner.id.eq(1)).update({ pet: row.pet });
+    assert.deepEqual(await raw(db), { kind: "cat", lives: 2 });
+  });
+});
+
+test(`a \`Date\` keeps its microseconds from the validator to a column and back (${provider})`, async (t) => {
+  const registry = new Registry();
+  const { JsonMoment } = loads('model JsonMoment {\n id Int @id\n at DateTime\n @@map("json_moment")\n}', { database: { provider }, registry }) as unknown as Record<string, any>;
+  const db = await open(t, registry);
+  if (!db) return;
+  const read = (born: string) => shop.Dog.parse({ kind: "dog", dogName: "Rex", born }).born!;
+  try {
+    await db.dropTables();
+    await db.createTables();
+    const qs = JsonMoment.objects.using(db);
+    const text = "2026-01-02T03:04:05.678901Z";
+    const changed = read(text);
+    changed.setTime(changed.getTime() + 1);
+    await qs.insertMany([{ id: 1, at: read(text) }, { id: 2, at: changed }]);
+    const rows = await qs.orderBy(JsonMoment.id).all();
+    assert.deepEqual(rows.map(({ at }: { at: Date }) => JSON.parse(shop.Dog.dumpJson(dog("Rex", { born: at }))).born), [text, "2026-01-02T03:04:05.679000Z"]);
+    assert.equal(await qs.filter(JsonMoment.at.eq(read(text))).count(), 1);
+  } finally {
+    await db.dropTables();
+    await db.close();
+  }
+});
+
 test(`null skips the validator (${provider})`, async (t) => {
   await withOwner(t, async (qs, db) => {
     await qs.insertMany([{ id: 1, pet: null }, { id: 2, pet: cat(1) }]);

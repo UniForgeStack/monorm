@@ -75,15 +75,15 @@ impl Command {
         };
         let text = fs::read_to_string(&settings.schema).map_err(|e| format!("{}: {e}", settings.schema.display()))?;
         let at = |e: crate::Error| format!("{}:{}:{}: {}", settings.schema.display(), e.pos.line, e.pos.col, e.msg);
-        let schema = parse(&text).map_err(at)?.with_mode(settings.mode);
+        let schema = parse(&text).map_err(at)?.with_mode(settings.mode).with_extra(settings.extra);
         match &self.task {
             Task::Generate { check } => {
                 let mut files = vec![];
                 if let Some(python) = &settings.python {
-                    files.push((&python.output, codegen::python::generate(&schema, &text, settings.mode, python.hooks.as_deref()).map_err(at)?));
+                    files.push((&python.output, codegen::python::generate(&schema, &text, python.hooks.as_deref()).map_err(at)?));
                 }
                 if let Some(typescript) = &settings.typescript {
-                    files.push((&typescript.output, codegen::typescript::generate(&schema, &text, settings.mode, typescript.hooks.as_deref()).map_err(at)?));
+                    files.push((&typescript.output, codegen::typescript::generate(&schema, &text, typescript.hooks.as_deref()).map_err(at)?));
                 }
                 if files.is_empty() {
                     return Err(format!("{}: `python.output` or `typescript.output` is required: the path of the generated module", settings.file.display()));

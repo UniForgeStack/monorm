@@ -9,7 +9,7 @@ use serde_json::{Map, Value as Json};
 
 use crate::codegen::python::KEYWORDS;
 use crate::hooks::is_identifier;
-use crate::{Mode, TOOL};
+use crate::{Extra, Mode, TOOL};
 
 const PYPROJECT: &str = "pyproject.toml";
 const PACKAGE: &str = "package.json";
@@ -22,6 +22,8 @@ pub struct Settings {
     pub schema: PathBuf,
     /// For a type with no `@@mode`.
     pub mode: Mode,
+    /// For a type with no `@@extra`.
+    pub extra: Extra,
     pub python: Option<Language>,
     pub typescript: Option<Language>,
 }
@@ -63,7 +65,7 @@ impl Settings {
     fn from_json(file: &Path, content: &Json) -> Result<Self, String> {
         let wrong = |text: String| format!("{}: {text}", file.display());
         let keys = content.as_object().ok_or_else(|| wrong(format!("the settings of `{TOOL}` must be a table")))?;
-        known(keys, &["schema", "mode", "python", "typescript"], "").map_err(wrong)?;
+        known(keys, &["schema", "mode", "extra", "python", "typescript"], "").map_err(wrong)?;
         let folder = file.parent().unwrap_or(Path::new(""));
         let path = |keys: &Map<String, Json>, key: &str, shown: &str| match keys.get(key) {
             None => Ok(None),
@@ -87,8 +89,12 @@ impl Settings {
             None => Mode::Strict,
             Some(mode) => mode.as_str().and_then(Mode::from_name).ok_or_else(|| wrong("`mode` must be \"strict\" or \"lax\"".into()))?,
         };
+        let extra = match keys.get("extra") {
+            None => Extra::Ignore,
+            Some(extra) => extra.as_str().and_then(Extra::from_name).ok_or_else(|| wrong("`extra` must be \"ignore\" or \"forbid\"".into()))?,
+        };
         let schema = path(keys, "schema", "schema")?.ok_or_else(|| wrong("`schema` is required: the path of the file of types".into()))?;
-        Ok(Settings { file: file.into(), schema, mode, python: language("python", |text| text.split('.').all(|part| is_identifier(part) && !KEYWORDS.contains(&part)))?, typescript: language("typescript", |text| !text.is_empty())? })
+        Ok(Settings { file: file.into(), schema, mode, extra, python: language("python", |text| text.split('.').all(|part| is_identifier(part) && !KEYWORDS.contains(&part)))?, typescript: language("typescript", |text| !text.is_empty())? })
     }
 }
 

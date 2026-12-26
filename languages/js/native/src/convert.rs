@@ -36,9 +36,9 @@ use monorm_engine::{Error, Result};
 const MAX_SAFE: f64 = 9007199254740991.0;
 
 /// The hidden property of a `Date` with the microseconds below its milliseconds.
-const MICROS: &str = "monorm:micros";
+const MICROS: &str = "date:micros";
 /// The milliseconds of the `Date` when `MICROS` was set: the micros belong to that time only.
-const MICROS_MS: &str = "monorm:micros-ms";
+const MICROS_MS: &str = "date:micros-ms";
 
 fn raw(e: napi::Error) -> Error {
     Error::value(e.reason.clone())

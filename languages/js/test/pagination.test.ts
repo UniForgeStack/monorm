@@ -33,8 +33,8 @@ const T0 = Date.UTC(2026, 9, 1);
 function at(us: number): Date {
   const d = new Date(T0 + Math.floor(us / 1000));
   if (us % 1000) {
-    Object.defineProperty(d, "monorm:micros", { value: us % 1000 });
-    Object.defineProperty(d, "monorm:micros-ms", { value: d.getTime() });
+    Object.defineProperty(d, "date:micros", { value: us % 1000 });
+    Object.defineProperty(d, "date:micros-ms", { value: d.getTime() });
   }
   return d;
 }
@@ -208,11 +208,11 @@ for (const dialect of ["sqlite", "postgres"] as const) {
       await qs.filter(Item.id.eq(22n)).update({ at: moved });
       const stored = (await qs.get(Item.id.eq(22n))).at as Date;
       assert.equal(stored.getTime(), T0 + 5);
-      assert.equal((stored as any)["monorm:micros"], undefined);
+      assert.equal((stored as any)["date:micros"], undefined);
       const bad = new Date(T0);
-      Object.defineProperty(bad, "monorm:micros", { value: 1500 });
-      Object.defineProperty(bad, "monorm:micros-ms", { value: T0 });
-      await assert.rejects(qs.filter(Item.at.eq(bad)).fetch(), /invalid monorm:micros 1500/);
+      Object.defineProperty(bad, "date:micros", { value: 1500 });
+      Object.defineProperty(bad, "date:micros-ms", { value: T0 });
+      await assert.rejects(qs.filter(Item.at.eq(bad)).fetch(), /invalid date:micros 1500/);
     } finally {
       await db.dropTables(); await db.close();
     }

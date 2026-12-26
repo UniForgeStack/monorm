@@ -144,7 +144,7 @@ impl Builder<'_> {
         if !required.is_empty() {
             out.push(("required".into(), Tree::List(required)));
         }
-        if target.extra == Extra::Forbid {
+        if self.schema.extra_of(target) == Extra::Forbid {
             out.push(("additionalProperties".into(), Tree::Boolean(false)));
         }
         for check in &target.checks {

@@ -112,10 +112,10 @@ class Module:
 
     __slots__ = ("_schema",)
 
-    def __init__(self, *, format: int, mode: str, classes: Sequence[type], schema: str, hooks: Callable[[], Mapping[str, Any]] | None = None) -> None:
+    def __init__(self, *, format: int, mode: str, extra: str = "ignore", classes: Sequence[type], schema: str, hooks: Callable[[], Mapping[str, Any]] | None = None) -> None:
         if format != _native.FORMAT:
             raise RuntimeError(f"this version of {_native.TOOL} cannot use the generated module: its format is {format}, not {_native.FORMAT}; generate it again")
-        self._schema = _native.Schema(schema, mode, list(classes), UNSET, error, caller(hooks or dict))
+        self._schema = _native.Schema(schema, mode, extra, list(classes), UNSET, error, caller(hooks or dict))
         for cls in classes:
             if issubclass(cls, Object):
                 cls.__fields__ = tuple(cls.__slots__)

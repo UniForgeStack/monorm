@@ -348,6 +348,45 @@ def test_a_module_of_another_format_says_to_generate_again() -> None:
         vali.Module(format=99, mode="strict", classes=[], schema="")
 
 
+def test_the_extra_of_the_settings(generate: Generate) -> None:
+    schema = "type Open {\n  x Int\n  @@extra(ignore)\n}\ntype Plain {\n  x Int\n  open Open? @optional\n}\n"
+    module = generate(schema, settings='extra = "forbid"')
+    assert issues(module.Plain.parse, {"x": 1, "y": 2, "open": {"x": 1, "y": 2}}) == [(("y",), "extra")]
+    assert module.Plain.parse({"x": 1, "y": 2}, shape_only=True).dump() == {"x": 1}
+    assert module.Plain.json_schema()[0]["$defs"]["Plain"]["additionalProperties"] is False
+    assert generate(schema).Plain.parse({"x": 1, "y": 2}).dump() == {"x": 1}
+
+
+def test_a_module_with_no_extra_ignores_an_unknown_key() -> None:
+    class Cat(vali.Object):
+        __slots__ = ("lives",)
+
+        def __init__(self, lives: int) -> None:
+            self.lives = lives
+
+    vali.Module(format=1, mode="strict", classes=[Cat], schema="type Cat {\n  lives Int\n}\n")
+    assert Cat.parse({"lives": 1, "x": 2}).dump() == {"lives": 1}
+    with pytest.raises(ValueError, match="forbid"):
+        vali.Module(format=1, mode="strict", extra="allow", classes=[Cat], schema="type Cat {\n  lives Int\n}\n")
+
+
+@pytest.mark.parametrize("count", [5, 5000])
+def test_too_many_items_give_one_issue(generate: Generate, count: int) -> None:
+    module = generate("type Few {\n  v Int[] @length(max: 2)\n}\n")
+    assert issues(module.Few.parse, {"v": ["a"] * count}) == [(("v",), "length")]
+    assert issues(module.Few.parse_json, json.dumps({"v": ["a"] * count})) == [(("v",), "length")]
+
+
+def test_a_large_object_with_a_key_two_times(m: ModuleType) -> None:
+    keys = ",\n".join(f'"k{n}": {n}' for n in range(100_000))
+    assert len(m.Node.parse_json(f'{{"value": 1, "other": {{{keys}}}}}').other) == 100_000
+    with pytest.raises(vali.ValidationError) as caught:
+        m.Node.parse_json(f'{{"value": 1, "other": {{{keys},\n"\\u006b0": 1}}}}')
+    [issue] = caught.value.issues
+    assert (issue.path, issue.code, issue.parameters["line"], issue.parameters["column"]) == ((), "json", 100_001, 1)
+    assert "k0" not in issue.message
+
+
 def test_several_threads_use_one_type(m: ModuleType) -> None:
     data = json.dumps({**ADA, "pets": [{"kind": "cat", "lives": n + 1} for n in range(200)]})
 

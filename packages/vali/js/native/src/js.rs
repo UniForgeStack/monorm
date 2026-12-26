@@ -7,6 +7,11 @@ use napi::sys;
 
 pub type V = sys::napi_value;
 
+/// The hidden property of a `Date` with the microseconds below its milliseconds. Other packages use the same key.
+const MICROS: &str = "date:micros";
+/// The milliseconds of the `Date` when `MICROS` was set.
+const MICROS_AT: &str = "date:micros-ms";
+
 fn check(status: sys::napi_status, what: &str) -> napi::Result<()> {
     if status == sys::Status::napi_ok {
         Ok(())
@@ -116,6 +121,18 @@ impl Js {
         }
     }
 
+    /// The microseconds below the milliseconds of a `Date`, which are lost when its time changed; `None` when they are not 0 to 999.
+    pub fn micros(self, date: V, millis: f64) -> napi::Result<Option<i64>> {
+        let [micros, at] = [MICROS, MICROS_AT].map(|key| self.get(date, self.str(key)?));
+        let (micros, at) = (micros?, at?);
+        let is_number = |value| Ok::<_, napi::Error>(self.type_of(value)? == sys::ValueType::napi_number);
+        if !is_number(micros)? || !is_number(at)? || self.number(at)? != millis {
+            return Ok(Some(0));
+        }
+        let micros = self.number(micros)?;
+        Ok((micros.fract() == 0.0 && (0.0..1000.0).contains(&micros)).then_some(micros as i64))
+    }
+
     /// The UTF-16 units when it has a surrogate with no partner.
     pub fn string(self, value: V) -> napi::Result<Result<String, Vec<u16>>> {
         // Most strings fit in here. A longer one, or one that is perhaps cut, needs a second call.
@@ -184,6 +201,17 @@ impl Js {
 
     pub fn new_date(self, millis: i64) -> napi::Result<V> {
         get!(ptr::null_mut(), napi_create_date(self.0, millis as f64))
+    }
+
+    /// The milliseconds go down, also before 1970, so that the hidden part is 0 to 999.
+    pub fn new_date_micros(self, micros: i64) -> napi::Result<V> {
+        let (millis, micros) = (micros.div_euclid(1000), micros.rem_euclid(1000));
+        let date = self.new_date(millis)?;
+        if micros != 0 {
+            self.hide(date, self.str(MICROS)?, self.new_number(micros as f64)?)?;
+            self.hide(date, self.str(MICROS_AT)?, self.new_number(millis as f64)?)?;
+        }
+        Ok(date)
     }
 
     pub fn list(self, items: impl ExactSizeIterator<Item = napi::Result<V>>) -> napi::Result<V> {

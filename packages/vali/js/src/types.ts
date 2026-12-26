@@ -3,7 +3,7 @@ import { Decimal } from "decimal.js";
 import { Duration } from "./duration.js";
 import { ValidationError } from "./errors.js";
 import { caller, type Hooks } from "./hooks.js";
-import { native, TOOL, type Host, type Mode, type NativeSchema } from "./native.js";
+import { native, TOOL, type Host, type Mode, type Extra, type NativeSchema } from "./native.js";
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
@@ -48,6 +48,8 @@ export interface Type<T> {
 export interface GeneratedModule {
   readonly format: number;
   readonly mode: Mode;
+  /** `ignore` when it is absent. */
+  readonly extra?: Extra;
   readonly schema: string;
   /** The functions of the hooks, by their names. */
   readonly hooks?: Hooks;
@@ -88,9 +90,9 @@ const make = <T>(schema: NativeSchema, host: Host, name: string): Type<T> => {
 };
 
 /** For generated modules only. */
-export const load = ({ format, mode, schema, hooks = {} }: GeneratedModule): { type<T>(name: string): Type<T> } => {
+export const load = ({ format, mode, extra = "ignore", schema, hooks = {} }: GeneratedModule): { type<T>(name: string): Type<T> } => {
   if (format !== native.FORMAT) throw new Error(`another version of ${TOOL} made this module: generate it again`);
-  const loaded = new native.Schema(schema, mode);
+  const loaded = new native.Schema(schema, mode, extra);
   const host: Host = [Decimal, Duration, (issues) => new ValidationError(issues), caller(hooks), DECIMAL_TEXT];
   return { type: (name) => make(loaded, host, name) };
 };

@@ -180,7 +180,7 @@ impl<'a> Walker<'a, '_> {
             match fields.iter().position(|field| field.wire_name() == key) {
                 Some(i) => inputs[i] = Some(item),
                 // A dropped key with the name of an aliased field is a lost value.
-                None if target.extra == Extra::Forbid || fields.iter().any(|field| field.name == key) => extra.push(key),
+                None if (!self.options.shape_only && self.schema.extra_of(target) == Extra::Forbid) || fields.iter().any(|field| field.name == key) => extra.push(key),
                 None => {}
             }
         }
@@ -280,6 +280,15 @@ impl<'a> Walker<'a, '_> {
         let Tree::List(items) = input else { return self.wrong(Issue::list()) };
         let count = items.len();
         self.built += 1;
+        if !self.options.shape_only {
+            if let Some(issue) = field.rules.of_count(count) {
+                self.report(issue);
+                // The input gives the count, so it must not give the work too.
+                if field.rules.is_above(count) {
+                    return Err(Fault::Here);
+                }
+            }
+        }
         let mut out = Vec::with_capacity(count);
         let mut fault = None;
         for (i, item) in items.into_iter().enumerate() {
@@ -294,7 +303,6 @@ impl<'a> Walker<'a, '_> {
         }
         if !self.options.shape_only && fault != Some(Fault::Here) {
             out = out.into_iter().map(|item| field.rules.clean(item)).collect();
-            field.rules.of_count(count).into_iter().for_each(|issue| self.report(issue));
             for (i, value) in out.iter().enumerate() {
                 if self.is_full() {
                     return Err(Fault::Here);

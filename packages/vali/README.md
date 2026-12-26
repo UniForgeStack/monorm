@@ -54,6 +54,7 @@ A check of `T` that names a removed field is a build error.
 ```toml
 schema = "shop.vali.prisma"
 mode = "strict"
+extra = "ignore"
 
 [python]
 output = "app/shop_types.py"
@@ -73,6 +74,9 @@ Each path starts at the folder of the settings file.
 `mode` is `strict` (the default) or `lax`.
 [Lax mode](../../crates/vali/src/lib.rs) reads more forms of a scalar, such as `"5"` for an `Int`: the table is in the documentation of the crate.
 
+`extra` is `ignore` (the default) or `forbid`: what a type with no `@@extra` does with a key that it does not have.
+`ignore` drops the key, and `forbid` gives an issue `extra`.
+
 ## Generate
 
 ```bash
@@ -85,6 +89,12 @@ python -m vali json-schema User --output-mode   # print the JSON Schema of what 
 `npx vali` has the same commands and does the same: each of the two command lines writes the Python and the TypeScript module.
 Each command reads `vali.toml` in the current folder, or the file of `--settings <file>`.
 The module holds the schema, so the program does not read the schema file.
+
+## What the check does first
+
+- `@length` of a list counts first. A list with too many items has the one issue `length`, and its items are not checked. A list with too few items has the issue `length`, and then its items are checked.
+- An object in JSON text that has a key two times is an error `json` in both modes, at the line and the column of the second key. A value that the host already read (`JSON.parse`, `json.loads`, a `jsonb` column) has no such keys left to find.
+- `shape_only` (`shapeOnly`) checks no rule. It also drops a key that `forbid` does not permit, with no issue. The name of a field with an `@alias` stays an issue.
 
 ## Limits
 
@@ -199,7 +209,8 @@ An enum is an object of its members, so its functions are in `<Name>$Type`.
 | `Bytes` | `Uint8Array` |
 | `Json` | `JsonValue` of `vali` |
 
-A `Date` has milliseconds, so `parseJson` cuts the microseconds of a `DateTime` and a `Time`.
+A `Date` has milliseconds, so a `Date` of a `DateTime` or a `Time` that `parse`, `parseJson` or `check` gave keeps its microseconds in two hidden properties, `date:micros` and `date:micros-ms`.
+`dump` and `dumpJson` write them, and a check compares them. A copy (`new Date(date)`) and a `Date` whose time changed do not have them.
 A `Decimal` that `parse`, `parseJson` or `check` gave keeps the zeros at its end: `"1.50"` goes out as `"1.50"`, as in Python. `decimal.js` itself drops them, so `new Decimal("1.50")` and the result of a calculation go out without them.
 A number in a `Json` value is the one of `JSON.parse`, so a number with more digits than a `number` has loses them.
 Also, `parseJson` reads `1e999` in a `Json` value as `Infinity`, and `dumpJson` of that value then throws a `ValidationError`.
@@ -277,3 +288,20 @@ try {
 - The generated module has a type for each hook, such as `AllowedDomainHook`, and the type checkers compare your function with it.
 - Python imports the hooks at the first `parse` that needs them, so the module of the hooks can import the generated one.
 - A JSON Schema cannot say what a hook does, so each hook is one of its gaps.
+
+## What stays stable
+
+A new version keeps these:
+
+- the codes of the issues, and the names of their parameters
+- the tables of the conversions, of the strict and the lax mode
+- the keys of the result of `dump`
+
+These can change in each version:
+
+- the text of a message
+- the layout of `$defs` in a JSON Schema
+- the content of a generated file: run `generate` again
+
+The functions of TypeScript are synchronous and stay so, also in a later build for the browser.
+The Rust crate is not a public package.
