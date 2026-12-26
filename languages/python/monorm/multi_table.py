@@ -6,6 +6,7 @@ from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from . import _native
+from .adapters import Adapt, adapts
 from .expr import Expression
 from .protection import allowed_writes
 
@@ -16,7 +17,7 @@ if TYPE_CHECKING:
 M = TypeVar("M", bound="Model")
 
 
-def _local_values(qs: QuerySet[M], values: Mapping[str, Any]) -> dict[str, Any]:
+def _local_values(qs: QuerySet[M], values: Mapping[str, Any], adapters: Mapping[str, Adapt]) -> dict[str, Any]:
     meta = qs.model._meta
     fields = meta.attach_fields
     if fields is None:
@@ -27,7 +28,7 @@ def _local_values(qs: QuerySet[M], values: Mapping[str, Any]) -> dict[str, Any]:
             raise TypeError(f"{meta.name}.{name}: attach accepts only local child fields")
         if isinstance(value, Expression):
             raise TypeError("attach takes plain values, not expressions")
-        local[name] = value
+        local[name] = adapters[name](value) if name in adapters else value
     for name, field in fields.items():
         if name in local:
             continue
@@ -42,7 +43,7 @@ async def attach(qs: QuerySet[M], parent_id: Any, values: Mapping[str, Any]) -> 
     from .db import resolve
 
     meta = qs.model._meta
-    local = _local_values(qs, values)
+    local = _local_values(qs, values, adapts(qs.model, "attach"))
     names = list(local)
     db = resolve(qs._db)
     local_rows, tx, allowed = [[local[n] for n in names]], db._tx(), allowed_writes()
@@ -58,7 +59,8 @@ async def attach_many(qs: QuerySet[M], items: Iterable[tuple[Any, Mapping[str, A
     from .db import resolve
 
     meta = qs.model._meta
-    pairs = [(parent_id, _local_values(qs, values)) for parent_id, values in items]
+    adapters = adapts(qs.model, "attach")
+    pairs = [(parent_id, _local_values(qs, values, adapters)) for parent_id, values in items]
     if not pairs:
         return []
     names = list(dict.fromkeys(name for _, local in pairs for name in local))

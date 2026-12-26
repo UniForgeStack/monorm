@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AdapterWriteError, FieldAdapterError, Pending, allowWrites, connect, loads, registerFieldAdapter, Registry, type Row } from "../src/index.js";
+import { AdapterWriteError, FieldAdapterError, Pending, allowWrites, connect, loads, param, registerFieldAdapter, Registry, type FieldAdapter, type Row } from "../src/index.js";
 import type { ModelMeta } from "../src/model.js";
+import { hasExtension } from "./artifact-caps.js";
 
 interface DocModel { readonly _meta: ModelMeta }
 
@@ -34,7 +35,7 @@ class Counting {
   decode(stored: unknown) { return stored === null ? null : [this.tag, stored]; }
 }
 
-async function open(extra?: Counting, body: Counting = new Counting("body")) {
+async function open<A extends FieldAdapter = Counting>(extra?: Counting, body: A = new Counting("body") as unknown as A) {
   const registry = new Registry();
   const models = loads(source, { database: { provider: "sqlite" }, registry }) as Record<string, any>;
   const db = await connect("sqlite://:memory:", { registry, default: false });
@@ -541,5 +542,94 @@ test("inspect on an adapted write shows the placeholder and calls no prepare", a
     assert.equal(returning.inspect().statements.length, 1);
     assert.deepEqual(body.calls, []);
     assert.ok(returning.operation && insert.operation && update.operation);
+  } finally { await db.close(); }
+});
+
+test("a pending value is rejected on a path that runs no prepare", async () => {
+  const { db, Doc, body, objects } = await open();
+  try {
+    const rows = param("rows", { fields: [Doc.id, Doc.body] });
+    const insertRows = objects.insertMany(param("rows", { fields: [Doc.id, Doc.title, Doc.body] })).prepare();
+    for (const write of [
+      () => objects.insert({ id: 1, title: "a" }).onConflict(Doc.id, { update: true, updateValues: { body: "file" } }),
+      () => objects.insertMany([{ id: 1, title: "a" }]).onConflict(Doc.id, { update: true, updateValues: { body: "file" } }),
+      () => objects.updateMany([{ id: 1, title: "a" }], { updateValues: { body: "file" } }),
+      () => objects.insert({ id: 1, title: "a", body: param("p") }).prepare().run({ p: "file" }),
+      () => objects.filter(Doc.id.eq(1)).update({ body: param("p") }).prepare().run({ p: "file" }),
+      () => insertRows.run({ rows: [{ id: 1, title: "a", body: "file" }] }),
+      () => objects.updateMany(rows).prepare().run({ rows: [{ id: 1, body: "file" }] }),
+      () => objects.insert({ id: param("id"), title: "a", body: "file" }),
+      () => objects.insert({ id: 1, title: "a", body: "file" }).returning().prepare(),
+      () => objects.filter(Doc.id.eq(1)).update({ body: "file" }).prepare(),
+      () => objects.filter(Doc.id.eq(1)).update({ body: "file" }).returning().prepare(),
+    ]) {
+      await assert.rejects(async () => await write(), (error) => error instanceof FieldAdapterError && /needs prepare is unsupported in/.test(error.message), String(write));
+    }
+    assert.deepEqual(body.calls, []);
+    assert.equal(await objects.count(), 0);
+  } finally { await db.close(); }
+});
+
+/** A stored value differs from its input, so a second `validate` shows. */
+const wrapping: FieldAdapter = {
+  validate: (value) => ({ wrapped: value }),
+  prepare: () => Promise.reject(new Error("never pending")),
+  decode: (stored) => (stored as { wrapped: unknown }).wrapped,
+};
+
+test("every write path validates once and null too", async () => {
+  const { db, Doc, objects } = await open(undefined, wrapping);
+  try {
+    const bodies = async () => (await objects.orderBy(Doc.id).all()).map((row: Row) => row["body"]);
+    const one = objects.insert({ id: param("id"), title: "a", body: param("p") }).prepare();
+    const many = objects.insertMany(param("rows", { fields: [Doc.id, Doc.title, Doc.body] })).prepare();
+    await one.run({ id: 1, p: "one" });
+    await one.run({ id: 2, p: null });
+    await many.run({ rows: [{ id: 3, title: "a", body: "many" }, { id: 4, title: "a", body: null }] });
+    assert.deepEqual(await bodies(), ["one", null, "many", null]);
+
+    const change = objects.filter(Doc.id.eq(param("id"))).update({ body: param("p") }).prepare();
+    await change.run({ id: 1, p: null });
+    await change.run({ id: 2, p: "set" });
+    await objects.updateMany(param("rows", { fields: [Doc.id, Doc.body] })).prepare().run({ rows: [{ id: 3, body: null }, { id: 4, body: "rows" }] });
+    assert.deepEqual(await bodies(), [null, "set", null, "rows"]);
+
+    const rows = [{ id: 1, title: "b" }, { id: 2, title: "b" }];
+    await objects.insertMany(rows).onConflict(Doc.id, { update: true, updateValues: { body: "conflict" } });
+    await objects.updateMany([{ id: 3, title: "b" }], { updateValues: { body: "every" } });
+    const upsert = objects.insert({ id: 4, title: "b" }).onConflict(Doc.id, { update: true, updateValues: { body: param("p") } }).prepare();
+    await upsert.run({ p: "held" });
+    assert.deepEqual(await bodies(), ["conflict", "conflict", "every", "held"]);
+    await upsert.run({ p: null });
+    await objects.updateMany(param("rows", { fields: [Doc.id, Doc.title] }), { updateValues: { body: param("p") } }).prepare().run({ rows: [{ id: 1, title: "c" }], p: "set" });
+    assert.deepEqual(await bodies(), ["set", "conflict", "every", null]);
+  } finally { await db.close(); }
+});
+
+test("attach runs the adapter", { skip: !hasExtension("monorm.composition") }, async () => {
+  const registry = new Registry();
+  const models = loads(`model Person {
+  id   Int    @id
+  name String
+}
+model Customer {
+  body Json?
+  @@composition.model(parent: "Person", parentRef: "person", childRef: "customer")
+}`, { database: { provider: "sqlite" }, registry }) as Record<string, any>;
+  const db = await connect("sqlite://:memory:", { registry, default: false });
+  try {
+    await db.createTables();
+    const body = new Counting("body");
+    registerFieldAdapter(models["Customer"]._meta, "body", body);
+    const customers = models["Customer"].objects.using(db);
+    await models["Person"].objects.using(db).insertMany([1, 2, 3].map((id) => ({ id, name: "a" })));
+    for (const bad of [3, "file"]) {
+      await assert.rejects(async () => customers.attach(1, { body: bad }), TypeError);
+      await assert.rejects(async () => customers.attachMany([[1, { body: { ok: 1 } }], [2, { body: bad }]]), TypeError);
+    }
+    assert.deepEqual(body.calls, []);
+    assert.equal(await customers.count(), 0);
+    assert.deepEqual((await customers.attach(1, { body: { ok: 1 } }))["body"], ["body", { ok: 1 }]);
+    assert.deepEqual((await customers.attachMany([[2, { body: { ok: 2 } }], [3, { body: null }]])).map((row: Row) => row["body"]), [["body", { ok: 2 }], null]);
   } finally { await db.close(); }
 });

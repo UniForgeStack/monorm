@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 import monorm
-from monorm import QueryError, SchemaError
+from monorm import QueryError, SchemaError, param
 from monorm.__main__ import main as cli
 from monorm_json import JsonError
 
@@ -137,6 +137,93 @@ async def test_bulk_writes_check_every_row(owner):
     with pytest.raises(JsonError):
         await qs.update_many([{"id": 3, "pet": Cat(lives=1)}, {"id": 4, "pet": {"kind": "cat", "lives": 0}}])
     assert await qs.count() == 4 and (await qs.get(Owner.id == 3)).pet.lives == 30
+
+
+async def test_a_conflict_update_value_goes_through_the_adapter(owner):
+    Owner, qs, db = owner
+    await qs.insert(id=1, pet=Cat(lives=1))
+    for write in (lambda: qs.insert(id=1, pet=Cat(lives=1)), lambda: qs.insert_many([{"id": 1, "pet": Cat(lives=1)}, {"id": 2}])):
+        with pytest.raises(JsonError):
+            await write().on_conflict(Owner.id, update=True, update_values={"pet": {"kind": "cat", "lives": 0}})
+        assert await raw(db) == {"kind": "cat", "lives": 1} and await qs.count() == 1
+    await qs.insert(id=1).on_conflict(Owner.id, update=True, update_values={"pet": Dog(name="Rex", nick="r")})
+    assert await raw(db) == {"kind": "dog", "dogName": "Rex", "nickName": "r"}
+    await qs.insert_many([{"id": 1}, {"id": 2}]).on_conflict(Owner.id, update=True, update_values={"pet": Cat(lives=3)})
+    assert await raw(db) == {"kind": "cat", "lives": 3}
+    await qs.insert(id=1).on_conflict(Owner.id, update=True, update_values={"pet": None})
+    assert await raw(db) is None
+
+
+async def test_an_update_many_update_value_goes_through_the_adapter(owner):
+    Owner, qs, db = owner
+    await qs.insert_many([{"id": 1, "pet": Cat(lives=1)}, {"id": 2}])
+    with pytest.raises(JsonError):
+        await qs.update_many([{"id": 1, "plain": None}, {"id": 2, "plain": None}], update_values={"pet": {"kind": "cat", "lives": 0}})
+    assert await raw(db) == {"kind": "cat", "lives": 1}
+    await qs.update_many([{"id": 1, "plain": None}, {"id": 2, "plain": None}], update_values={"pet": Dog(name="Rex", nick="r")})
+    assert [await raw(db, id=i) for i in (1, 2)] == [{"kind": "dog", "dogName": "Rex", "nickName": "r"}] * 2
+    prepared = qs.update_many(param("rows", fields=[Owner.id, Owner.plain]), update_values={"pet": Cat(lives=3)}).prepare()
+    await prepared(rows=[{"id": 1, "plain": None}, {"id": 2, "plain": None}])
+    assert [await raw(db, id=i) for i in (1, 2)] == [{"kind": "cat", "lives": 3}] * 2
+    with pytest.raises(JsonError):
+        qs.update_many(param("rows", fields=[Owner.id, Owner.plain]), update_values={"pet": {"kind": "cat", "lives": 0}}).prepare()
+
+
+async def test_a_prepared_insert_many_row_goes_through_the_adapter(owner):
+    Owner, qs, db = owner
+    add = qs.insert_many(param("rows", fields=[Owner.id, Owner.pet])).prepare()
+    with pytest.raises(JsonError):
+        await add(rows=[{"id": 1, "pet": Dog(name="Rex", nick="r")}, {"id": 2, "pet": {"kind": "cat", "lives": 0}}])
+    assert await qs.count() == 0
+    await add(rows=[{"id": 1, "pet": Dog(name="Rex", nick="r")}, {"id": 2, "pet": None}])
+    assert await raw(db) == {"kind": "dog", "dogName": "Rex", "nickName": "r"} and await raw(db, id=2) is None
+
+
+async def test_a_prepared_update_many_row_goes_through_the_adapter(owner):
+    Owner, qs, db = owner
+    await qs.insert_many([{"id": 1, "pet": Cat(lives=1)}, {"id": 2, "pet": Cat(lives=1)}])
+    change = qs.update_many(param("rows", fields=[Owner.id, Owner.pet])).prepare()
+    with pytest.raises(JsonError):
+        await change(rows=[{"id": 1, "pet": Dog(name="Rex", nick="r")}, {"id": 2, "pet": {"kind": "cat", "lives": 0}}])
+    assert [await raw(db, id=i) for i in (1, 2)] == [{"kind": "cat", "lives": 1}] * 2
+    await change(rows=[{"id": 1, "pet": Dog(name="Rex", nick="r")}, {"id": 2, "pet": None}])
+    assert await raw(db) == {"kind": "dog", "dogName": "Rex", "nickName": "r"} and await raw(db, id=2) is None
+
+
+async def test_a_prepared_single_write_goes_through_the_adapter(owner):
+    Owner, qs, db = owner
+    add = qs.insert(id=param("id"), pet=param("value")).prepare()
+    with pytest.raises(JsonError):
+        await add(id=1, value={"kind": "cat", "lives": 0})
+    assert await qs.count() == 0
+    await add(id=1, value=Dog(name="Rex", nick="r"))
+    await add(id=2, value=None)
+    assert await raw(db) == {"kind": "dog", "dogName": "Rex", "nickName": "r"} and await raw(db, id=2) is None
+    change = qs.filter(Owner.id == param("id")).update(pet=param("value")).prepare()
+    with pytest.raises(JsonError):
+        await change(id=1, value={"kind": "cat", "lives": 0})
+    assert await raw(db) == {"kind": "dog", "dogName": "Rex", "nickName": "r"}
+    await change(id=1, value=Cat(lives=3))
+    assert await raw(db) == {"kind": "cat", "lives": 3}
+    upsert = qs.insert(id=param("id")).on_conflict(Owner.id, update=True, update_values={"pet": param("value")}).prepare()
+    with pytest.raises(JsonError):
+        await upsert(id=1, value={"kind": "cat", "lives": 0})
+    assert await raw(db) == {"kind": "cat", "lives": 3}
+    await upsert(id=1, value=Dog(name="Rex", nick="r"))
+    assert await raw(db) == {"kind": "dog", "dogName": "Rex", "nickName": "r"}
+
+
+async def test_an_update_value_takes_excluded_and_no_expression(owner):
+    Owner, qs, db = owner
+    await qs.insert(id=1, pet=Cat(lives=1))
+    await qs.insert(id=1, pet=Dog(name="Rex", nick="r")).on_conflict(Owner.id, update=True, update_values={"pet": monorm.excluded(Owner.pet)})
+    assert await raw(db) == {"kind": "dog", "dogName": "Rex", "nickName": "r"}
+    for value in (Owner.plain, monorm.excluded(Owner.plain)):
+        with pytest.raises(ValueError, match="JsonOwner.pet: an adapted field takes no expression"):
+            await qs.insert(id=1).on_conflict(Owner.id, update=True, update_values={"pet": value})
+        with pytest.raises(ValueError, match="JsonOwner.pet: an adapted field takes no expression"):
+            await qs.update_many([{"id": 1, "plain": None}], update_values={"pet": value})
+    assert await raw(db) == {"kind": "dog", "dogName": "Rex", "nickName": "r"}
 
 
 async def test_a_broken_rule_is_refused_on_write_and_loads_on_read(owner):

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Admin } from "../src/admin.js";
 import { restoreWorkingDirectory, writeSettings } from "./project.js";
-import { connect, load, loads, QueryError, Registry, SchemaError, func } from "../src/index.js";
+import { connect, excluded, load, loads, param, QueryError, Registry, SchemaError, func } from "../src/index.js";
 import { ProtoError, protoCodec } from "monorm/extensions/proto";
 import type * as pgEs from "./proto/es/models.js";
 import type * as pgTs from "./proto/tsproto/models.js";
@@ -273,6 +273,100 @@ for (const provider of [PROVIDER]) {
       assert.equal(got.get(5)?.title, "late");
       await qs.updateMany([{ id: 2, payload: note("two") }, { id: 3, payload: note("three") }]);
       assert.deepEqual((await qs.filter(ProtoEvent.id.in([2, 3])).orderBy(ProtoEvent.id).all()).map((r) => r.payload?.title), ["two", "three"]);
+    });
+  });
+
+  /** An `acme.billing.Invoice` for a field that takes an `acme.Note`. */
+  const invoice = create(InvoiceSchema, { number: "n-1", cents: 250n }) as never;
+  const withEvent = (t: { skip(why: string): void }, run: (qs: ReturnType<typeof ProtoEvent.objects.using>, db: any) => Promise<void>) =>
+    withDatabase(t, (db) => run(ProtoEvent.objects.using(db), db));
+  const refusedMessage = (work: () => unknown) => assert.rejects(async () => await work(), ProtoError);
+
+  test(`a conflict update value goes through the adapter (${provider})`, async (t) => {
+    await withEvent(t, async (qs, db) => {
+      await qs.insert({ id: 1, payload: note("old") });
+      for (const write of [() => qs.insert({ id: 1, payload: note("old") }), () => qs.insertMany([{ id: 1, payload: note("old") }, { id: 2 }])]) {
+        await refusedMessage(() => write().onConflict(ProtoEvent.id, { update: true, updateValues: { payload: invoice } }));
+        assert.deepEqual(await stored(db), encode(note("old")));
+        assert.equal(await qs.count(), 1);
+      }
+      await qs.insert({ id: 1 }).onConflict(ProtoEvent.id, { update: true, updateValues: { payload: note("new") } });
+      assert.deepEqual(await stored(db), encode(note("new")));
+      await qs.insertMany([{ id: 1 }, { id: 2 }]).onConflict(ProtoEvent.id, { update: true, updateValues: { payload: note("last") } });
+      assert.deepEqual(await stored(db), encode(note("last")));
+      await qs.insert({ id: 1 }).onConflict(ProtoEvent.id, { update: true, updateValues: { payload: null } });
+      assert.equal(await stored(db), null);
+    });
+  });
+
+  test(`an update many update value goes through the adapter (${provider})`, async (t) => {
+    await withEvent(t, async (qs, db) => {
+      await qs.insertMany([{ id: 1, payload: note("old") }, { id: 2 }]);
+      const rows = [{ id: 1, raw: null }, { id: 2, raw: null }];
+      await refusedMessage(() => qs.updateMany(rows, { updateValues: { payload: invoice } }));
+      assert.deepEqual(await stored(db), encode(note("old")));
+      await qs.updateMany(rows, { updateValues: { payload: note("new") } });
+      assert.deepEqual([await stored(db, 1), await stored(db, 2)], [encode(note("new")), encode(note("new"))]);
+      const template = param("rows", { fields: [ProtoEvent.id, ProtoEvent.raw] });
+      await qs.updateMany(template, { updateValues: { payload: note("last") } }).prepare().run({ rows });
+      assert.deepEqual([await stored(db, 1), await stored(db, 2)], [encode(note("last")), encode(note("last"))]);
+      await refusedMessage(() => qs.updateMany(template, { updateValues: { payload: invoice } }).prepare());
+    });
+  });
+
+  test(`a prepared insert many row goes through the adapter (${provider})`, async (t) => {
+    await withEvent(t, async (qs, db) => {
+      const add = qs.insertMany(param("rows", { fields: [ProtoEvent.id, ProtoEvent.payload] })).prepare();
+      await refusedMessage(() => add.run({ rows: [{ id: 1, payload: note("new") }, { id: 2, payload: invoice }] }));
+      assert.equal(await qs.count(), 0);
+      await add.run({ rows: [{ id: 1, payload: note("new") }, { id: 2, payload: null }] });
+      assert.deepEqual([await stored(db, 1), await stored(db, 2)], [encode(note("new")), null]);
+    });
+  });
+
+  test(`a prepared update many row goes through the adapter (${provider})`, async (t) => {
+    await withEvent(t, async (qs, db) => {
+      await qs.insertMany([{ id: 1, payload: note("old") }, { id: 2, payload: note("old") }]);
+      const change = qs.updateMany(param("rows", { fields: [ProtoEvent.id, ProtoEvent.payload] })).prepare();
+      await refusedMessage(() => change.run({ rows: [{ id: 1, payload: note("new") }, { id: 2, payload: invoice }] }));
+      assert.deepEqual([await stored(db, 1), await stored(db, 2)], [encode(note("old")), encode(note("old"))]);
+      await change.run({ rows: [{ id: 1, payload: note("new") }, { id: 2, payload: null }] });
+      assert.deepEqual([await stored(db, 1), await stored(db, 2)], [encode(note("new")), null]);
+    });
+  });
+
+  test(`a prepared single write goes through the adapter (${provider})`, async (t) => {
+    await withEvent(t, async (qs, db) => {
+      const add = qs.insert({ id: param("id"), payload: param("value") }).prepare();
+      await refusedMessage(() => add.run({ id: 1, value: invoice }));
+      assert.equal(await qs.count(), 0);
+      await add.run({ id: 1, value: note("new") });
+      await add.run({ id: 2, value: null });
+      assert.deepEqual([await stored(db, 1), await stored(db, 2)], [encode(note("new")), null]);
+      const change = qs.filter(ProtoEvent.id.eq(param("id"))).update({ payload: param("value") }).prepare();
+      await refusedMessage(() => change.run({ id: 1, value: invoice }));
+      assert.deepEqual(await stored(db), encode(note("new")));
+      await change.run({ id: 1, value: note("last") });
+      assert.deepEqual(await stored(db), encode(note("last")));
+      // The types take no param() in `updateValues`; the statement does.
+      const upsert = qs.insert({ id: param("id") }).onConflict(ProtoEvent.id, { update: true, updateValues: { payload: param("value") as never } }).prepare() as unknown as { run(values: object): Promise<number> };
+      await refusedMessage(() => upsert.run({ id: 1, value: invoice }));
+      assert.deepEqual(await stored(db), encode(note("last")));
+      await upsert.run({ id: 1, value: note("new") });
+      assert.deepEqual(await stored(db), encode(note("new")));
+    });
+  });
+
+  test(`an update value takes excluded and no expression (${provider})`, async (t) => {
+    await withEvent(t, async (qs, db) => {
+      await qs.insert({ id: 1, payload: note("old") });
+      await qs.insert({ id: 1, payload: note("new") }).onConflict(ProtoEvent.id, { update: true, updateValues: { payload: excluded(ProtoEvent.payload) as never } });
+      assert.deepEqual(await stored(db), encode(note("new")));
+      for (const value of [ProtoEvent.raw, excluded(ProtoEvent.raw)] as never[]) {
+        await assert.rejects(async () => qs.insert({ id: 1 }).onConflict(ProtoEvent.id, { update: true, updateValues: { payload: value } }), /ProtoEvent\.payload: an adapted field takes no expression/);
+        await assert.rejects(async () => qs.updateMany([{ id: 1, raw: null }], { updateValues: { payload: value } }), /ProtoEvent\.payload: an adapted field takes no expression/);
+      }
+      assert.deepEqual(await stored(db), encode(note("new")));
     });
   });
 

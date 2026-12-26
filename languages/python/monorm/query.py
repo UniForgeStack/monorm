@@ -1393,6 +1393,7 @@ class QuerySet(Generic[M]):
 
         ``param("rows", fields=(Post.id, Post.title))`` as ``rows`` is for ``.prepare()``."""
         self._standalone()
+        update_values = adapters.update_values(self._model, update_values, "update_values")
         if isinstance(rows, Param):
             return UpdateMany(self, rows, batch_size, update_values)
         checked, pending = adapters.split_rows(self._model, rows)
@@ -1522,7 +1523,7 @@ class QuerySet(Generic[M]):
         if rows.fields is None:
             raise TypeError("insert_many(param(...)) needs fields=: param('rows', fields=(Model.a, Model.b))")
         fields, given, calls = insert_batch(self._model, rows.fields)
-        plan = ManyRows(rows.name, sorted(given), fields, calls)
+        plan = ManyRows(self._model, rows.name, sorted(given), fields, calls)
         return InsertMany(self, fields, [], given, batch_size=batch_size, prep=plan)
 
     def __or__(self, other: QuerySet[M]) -> Self:

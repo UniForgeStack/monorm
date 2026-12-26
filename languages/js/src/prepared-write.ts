@@ -16,7 +16,8 @@
 import { Builder } from "./build.js";
 import { currentScope, scopeIndex, scopeParams, scopeShape } from "./db.js";
 import { QueryError } from "./errors.js";
-import { Column, Expression, IRContext, Slot, SlotParams, type IR, type RowsRef } from "./expr.js";
+import { rowAdapts } from "./adapters.js";
+import { Column, Expression, IRContext, ParamRef, Slot, SlotParams, slotValue, type IR, type RowsRef, type SlotTransform } from "./expr.js";
 import { emptyInspection, inspection, inspector, type QueryInspection } from "./inspection.js";
 import { call, type NativeMany, type NativeInspector, type NativePreparedRows, type NativeReturned } from "./native.js";
 import type { ModelMeta } from "./model.js";
@@ -147,19 +148,24 @@ export function prepareSet<R, P>(qs: AnyQuerySet, ir: IR | null, params: SlotPar
 /** The row of a prepared `insert(values)`: constants and the cells a call fills. */
 class OneRow {
   readonly names: Set<string>;
-  readonly #slots: [number, string][];
+  readonly #template: unknown[];
+  readonly #slots: [number, string, SlotTransform | undefined][] = [];
 
-  constructor(private readonly template: readonly unknown[], refs: readonly (readonly [number, string])[]) {
-    this.#slots = refs.map(([i, n]) => [i, n]);
-    this.names = new Set(refs.map(([, n]) => n));
+  constructor(cells: readonly unknown[]) {
+    this.#template = cells.map((cell, i) => {
+      if (!(cell instanceof ParamRef)) return cell;
+      this.#slots.push([i, cell.name, cell.adapt]);
+      return undefined;
+    });
+    this.names = new Set(this.#slots.map(([, name]) => name));
   }
 
   rows(values: Record<string, unknown>): unknown[][] {
-    const row = [...this.template];
-    for (const [i, name] of this.#slots) {
+    const row = [...this.#template];
+    for (const [i, name, transform] of this.#slots) {
       const v = values[name];
       if (v === undefined) throw new TypeError(`param(${JSON.stringify(name)}) can't be undefined; use null for NULL`);
-      row[i] = v;
+      row[i] = slotValue(v, transform);
     }
     return [row];
   }
@@ -171,14 +177,17 @@ class OneRow {
  */
 class ManyRows {
   readonly names: Set<string>;
+  readonly #adapts: [number, SlotTransform][];
 
   constructor(
+    meta: ModelMeta,
     private readonly name: string,
     private readonly given: readonly string[],
     private readonly keys: number,
     private readonly plainOnly = false,
   ) {
     this.names = new Set([name]);
+    this.#adapts = rowAdapts(meta, given);
   }
 
   rows(values: Record<string, unknown>): unknown[][] {
@@ -202,6 +211,9 @@ class ManyRows {
     if (this.keys) this.checkKeys(cells);
     if (this.plainOnly && cells.some((cell) => cell.some((v) => v instanceof Expression))) {
       throw new TypeError("a prepared updateMany takes plain values; use updateValues or an unprepared updateMany()");
+    }
+    if (this.#adapts.length) {
+      for (const cell of cells) for (const [j, adapt] of this.#adapts) cell[j] = adapt(cell[j]);
     }
     return cells;
   }
@@ -236,7 +248,7 @@ function k_undefined(row: Record<string, unknown>, missing: readonly string[]): 
 /** The held statement of a batch write for each engine and set of scope names. */
 class RowsCompiled {
   readonly params: unknown[];
-  readonly slots: [number, string, ((v: unknown) => unknown) | undefined][] = [];
+  readonly slots: [number, string, SlotTransform | undefined][] = [];
   readonly names: Set<string>;
   readonly #declared: (string | null)[];
   readonly #natives = new WeakMap<object, Map<string, NativePreparedRows>>();
@@ -264,7 +276,7 @@ class RowsCompiled {
     for (const [i, name, transform] of this.slots) {
       const v = values[name];
       if (v === undefined) throw new TypeError(`param(${JSON.stringify(name)}) can't be undefined; use null for NULL`);
-      params[i] = transform && v !== null ? transform(v) : v;
+      params[i] = slotValue(v, transform);
     }
     params.push(...scopeParams(scope));
     return params;
@@ -383,12 +395,7 @@ function rowFields(meta: ModelMeta, rows: RowsRef<string, readonly Column<any, a
 export function prepareInsertOne<R, P>(qs: AnyQuerySet, values: object, conflict: Conflict, shape: WriteShape, names: readonly string[] | undefined): PreparedWrite<R, P> {
   const meta = qs.meta;
   const t = prepareInsertTemplate(meta, values);
-  const refs: [number, string][] = [];
-  t.cells.forEach((cell, i) => {
-    if (cell !== null && typeof cell === "object" && "name" in cell && "slot" in cell) refs.push([i, (cell as { name: string }).name]);
-  });
-  const template = t.cells.map((cell, i) => (refs.some(([j]) => j === i) ? undefined : cell));
-  return held(qs, new OneRow(template, refs), "insert", t.fields, t.provided, conflict, shape, names, null, [], null);
+  return held(qs, new OneRow(t.cells), "insert", t.fields, t.provided, conflict, shape, names, null, [], null);
 }
 
 /** The held `insertMany(param("rows", { fields }))`. */
@@ -406,7 +413,7 @@ export function prepareInsertMany<R, P>(
   requireFields(meta, (ir) => has.has(ir));
   const fields = meta.fieldList.map((f) => f.ir).filter((ir) => has.has(ir));
   const given = fields.map((ir) => meta.fieldByIr.get(ir)!.name);
-  return held(qs, new ManyRows(rows.name, given, 0), "insert", fields, new Set(fields), conflict, shape, names, batchSize(size), [], null);
+  return held(qs, new ManyRows(meta, rows.name, given, 0), "insert", fields, new Set(fields), conflict, shape, names, batchSize(size), [], null);
 }
 
 /** `updateMany({ updateValues: {} })` sets nothing, so it is a mistake. */
@@ -439,7 +446,7 @@ export function prepareUpdateManyRows<R, P>(
   if ("with" in ir) throw new Error("updateMany() filters can't read CTEs");
   refuseEmptyUpdateValues(updateValues);
   const sets = updateValues === undefined ? undefined : assignments(meta, updateValues, new IRContext(meta, params));
-  return held(qs, new ManyRows(rows.name, given, pk.length, true), "update_many", fields, new Set(fields), undefined, shape, names, batchSize(size), ir["filters"] as unknown[], params, sets);
+  return held(qs, new ManyRows(meta, rows.name, given, pk.length, true), "update_many", fields, new Set(fields), undefined, shape, names, batchSize(size), ir["filters"] as unknown[], params, sets);
 }
 
 function held<R, P>(

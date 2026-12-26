@@ -6,7 +6,7 @@
  * object. If the SQL fails, the error holds the prepared operation, and `operation.execute()`
  * retries the SQL with no new `prepare` call.
  */
-import { Expression } from "./expr.js";
+import { Excluded, Expression, ParamRef, type SlotTransform } from "./expr.js";
 import { RESERVED, type ModelMeta, type Row } from "./model.js";
 import type { BatchOptions, InsertMany, InsertOne, PreparedInsert, PreparedUpdate, WriteStatement } from "./query.js";
 import type { ModelSpec } from "./meta.js";
@@ -104,8 +104,57 @@ export function registerFieldAdapter(meta: ModelMeta, field: string, adapter: Fi
   meta.addRowDecoder((row: Row) => { if (Object.hasOwn(row, field)) row[field] = adapter.decode(row[field]); });
 }
 
+const PREPARED = "a prepared write";
+
+function refuseExpression(meta: ModelMeta, field: string, value: unknown): void {
+  if (value instanceof Expression) throw new FieldAdapterError(`${meta.name}.${field}: an adapted field takes no expression`);
+}
+
+/** `validate` for a value of one adapted field on a `path` that runs no `prepare`. */
+function adapt(meta: ModelMeta, field: string, adapter: FieldAdapter, path: string): SlotTransform {
+  return Object.assign((value: unknown): unknown => {
+    refuseExpression(meta, field, value);
+    const stored = adapter.validate(value);
+    if (stored instanceof Pending) throw new FieldAdapterError(`${meta.name}.${field}: a value that needs prepare is unsupported in ${path}`);
+    return stored;
+  }, { takesNull: true } as const);
+}
+
+/** A `param()` that sets an adapted field: `validate` runs on the value of each call. */
+function adaptedParam(meta: ModelMeta, field: string, adapter: FieldAdapter, ref: ParamRef<string>): ParamRef<string> {
+  return new ParamRef(ref.name, ref.type, adapt(meta, field, adapter, PREPARED));
+}
+
+function notHeld(): never {
+  throw new FieldAdapterError(`a value that needs prepare is unsupported in ${PREPARED}`);
+}
+
+/** @internal The check of each adapted field among `fields` in the rows of a prepared write, by position. */
+export function rowAdapts(meta: ModelMeta, fields: readonly string[]): [number, SlotTransform][] {
+  const adapters = ADAPTERS.get(meta);
+  if (!adapters) return [];
+  return fields.flatMap((name, i) => {
+    const adapter = adapters.get(name);
+    return adapter === undefined ? [] : [[i, adapt(meta, name, adapter, PREPARED)]];
+  });
+}
+
+/** @internal `values` with its adapted fields validated, for a `path` that runs no `prepare`. `excluded()` of
+ * the same field stays, because the row that it reads went through the adapter. */
+export function adaptValues<V extends object>(meta: ModelMeta, values: V, path: string): V {
+  const adapters = ADAPTERS.get(meta);
+  if (!adapters || !Object.keys(values).some(name => adapters.has(name))) return values;
+  const checked = { ...values } as Values;
+  for (const [name, value] of Object.entries(values)) {
+    const adapter = adapters.get(name);
+    if (adapter === undefined || value === undefined || (value instanceof Excluded && value.column.field.name === name)) continue;
+    checked[name] = value instanceof ParamRef ? adaptedParam(meta, name, adapter, value) : adapt(meta, name, adapter, path)(value);
+  }
+  return checked as V;
+}
+
 /** @internal Validate the adapted values: the values that check the statement, and the pending
- * ones by field. `undefined` when `values` has no adapted field. */
+ * ones by field. `undefined` when `values` has no adapted field. A `param()` validates in each call. */
 export function splitAdapted(meta: ModelMeta, values: object): { checked: Values; pending: PendingFields } | undefined {
   const adapters = ADAPTERS.get(meta);
   if (!adapters || !Object.keys(values).some(name => adapters.has(name))) return undefined;
@@ -114,12 +163,19 @@ export function splitAdapted(meta: ModelMeta, values: object): { checked: Values
   for (const [name, value] of Object.entries(values)) {
     const adapter = adapters.get(name);
     if (adapter === undefined || value === undefined) continue;
-    if (value instanceof Expression) throw new FieldAdapterError(`${meta.name}.${name}: an adapted field takes no expression`);
+    if (value instanceof ParamRef) {
+      checked[name] = adaptedParam(meta, name, adapter, value);
+      continue;
+    }
+    refuseExpression(meta, name, value);
     const result = adapter.validate(value);
     if (result instanceof Pending) {
       pending.set(name, { adapter, value: result.value });
       checked[name] = result.placeholder;
     } else checked[name] = result;
+  }
+  if (pending.size && Object.values(values).some(value => value instanceof ParamRef)) {
+    throw new FieldAdapterError(`${meta.name}.${[...pending.keys()][0]}: a value that needs prepare is unsupported in ${PREPARED}`);
   }
   return { checked, pending };
 }
@@ -265,7 +321,7 @@ export function adaptedInsert<M extends ModelSpec>(Insert: typeof InsertOne, qs:
   }, (_conflict, _returning, names) => {
     const planned = qs.insert(checked as never);
     return (names ? planned.returningFields(names) : planned).inspect();
-  });
+  }, notHeld);
   return Object.assign(insert, {
     operation,
     /** Run the checks and the `prepare` calls now, so the awaited insert runs no `prepare` call. */
@@ -286,7 +342,7 @@ export function adaptedUpdate(Statement: typeof WriteStatement, qs: AdaptedQuery
   }, (names, returning) => {
     const planned = qs.update(checked as never);
     return (returning ? planned.returningFields(names) : planned).inspect();
-  });
+  }, notHeld);
   return Object.assign(update, { operation });
 }
 
@@ -298,7 +354,7 @@ export function adaptedInsertMany<M extends ModelSpec>(Insert: typeof InsertMany
   const insert = new Insert<M>(meta, async (_conflict, returning, names) => {
     qs.checkInsertRows(rows, batchSize); // write protection runs before the first `prepare` call
     return operation.execute(stored => qs.insertRows(fillRows(rows, stored, pending), undefined, returning, batchSize, names));
-  }, (_conflict, returning, names) => qs.inspectInsert(rows, undefined, returning, batchSize, names));
+  }, (_conflict, returning, names) => qs.inspectInsert(rows, undefined, returning, batchSize, names), undefined, notHeld);
   return Object.assign(insert, {
     operation,
     onConflict(): never { throw new FieldAdapterError("a value that needs prepare is unsupported in conflict writes"); },
@@ -320,6 +376,6 @@ export function adaptedUpdateMany(Statement: typeof WriteStatement, qs: AdaptedQ
   const update = new Statement<ModelSpec>(meta, async (names, returning) => {
     qs.checkUpdateRows(rows, options);
     return operation.execute(stored => qs.executeUpdateMany(fillRows(rows, stored, pending), options, returning, names));
-  }, (names, returning) => qs.inspectUpdateMany(rows, options, returning, names));
+  }, (names, returning) => qs.inspectUpdateMany(rows, options, returning, names), notHeld);
   return Object.assign(update, { operation });
 }

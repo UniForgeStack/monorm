@@ -13,10 +13,11 @@ binds the :func:`monorm.param` values, and a batch call converts its rows::
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
+from .adapters import Adapt, _AdaptedParam, _AdaptedWrite, FieldAdapterError, _NOT_HELD, adapts
 from .db import resolve, scope_index, scope_params, scope_shape, scope_values
 from .errors import QueryError
 from .expr import Expression, IRContext, Param, SlotParams, _Slot
@@ -26,6 +27,7 @@ from .query import _Compiled
 from .write import InsertMany, _Call, assignments
 
 if TYPE_CHECKING:
+    from .model import Model
     from .query import QuerySet
 
 R_co = TypeVar("R_co", covariant=True)
@@ -54,6 +56,13 @@ def _scope_values(scope: Mapping[str, Any] | None) -> dict[str, Any]:
     return scope_values(scope)
 
 
+def _fill(params: list[Any], slots: Iterable[tuple[int, str, Callable[[Any], Any] | None]], values: Mapping[str, Any]) -> None:
+    """Puts the values of a call in ``params``. ``None`` is NULL for each transform except a field adapter."""
+    for i, name, transform in slots:
+        v = values[name]
+        params[i] = v if transform is None or (v is None and not isinstance(transform, Adapt)) else transform(v)
+
+
 class _CompiledWrite(_Compiled):
     """The held statement of an update or a delete. ``None`` binds as NULL; the engine
     refuses it where the statement compares."""
@@ -70,9 +79,7 @@ class _CompiledWrite(_Compiled):
         if unknown := values.keys() - known:
             raise TypeError(f"the prepared write has no param {', '.join(sorted(unknown))}")
         params = self.params.copy()
-        for i, name, transform in self.slots:
-            v = values[name]
-            params[i] = v if transform is None or v is None else transform(v)
+        _fill(params, self.slots, values)
         return params
 
     def native(self, engine: Any, scope: Mapping[str, Any]) -> Any:
@@ -143,14 +150,13 @@ class OneRow:
 
     def __init__(self, template: list[Any]) -> None:
         self.template = template
-        self.slots = [(i, c.name) for i, c in enumerate(template) if isinstance(c, Param)]
+        self.slots = [(i, c.name, c.adapt if isinstance(c, _AdaptedParam) else None) for i, c in enumerate(template) if isinstance(c, Param)]
         self.calls = [(i, c.fn) for i, c in enumerate(template) if isinstance(c, _Call)]
-        self.names = frozenset(name for _, name in self.slots)
+        self.names = frozenset(name for _, name, _ in self.slots)
 
     def rows(self, values: Mapping[str, Any]) -> list[Any]:
         row = list(self.template)
-        for i, name in self.slots:
-            row[i] = values[name]
+        _fill(row, self.slots, values)
         if self.calls:
             for i, fn in self.calls:
                 row[i] = fn()
@@ -162,9 +168,11 @@ class ManyRows:
     ``given`` keys. ``fields`` is the statement's column order; ``calls`` are the callable
     defaults of the fields no row gives. The first ``keys`` fields are the primary key of an update."""
 
-    __slots__ = ("name", "given", "fields", "calls", "keys", "names", "_get", "_slow")
+    __slots__ = ("name", "given", "fields", "calls", "keys", "names", "_get", "_slow", "_adapted")
 
-    def __init__(self, name: str, given: Sequence[str], fields: Sequence[str], calls: Mapping[str, Callable[[], Any]], keys: int = 0) -> None:
+    def __init__(
+        self, model: type[Model], name: str, given: Sequence[str], fields: Sequence[str], calls: Mapping[str, Callable[[], Any]], keys: int = 0
+    ) -> None:
         self.name = name
         self.given = frozenset(given)
         self.fields = list(fields)
@@ -173,6 +181,8 @@ class ManyRows:
         self.names = frozenset([name])
         picked = [f for f in self.fields if f in self.given]
         self._slow = bool(self.calls)
+        adapters = adapts(model, "a prepared write")
+        self._adapted = [(i, adapters[f]) for i, f in enumerate(self.fields) if f in self.given and f in adapters]
         self._get: Callable[[Any], Any]
         if len(picked) == 1:
             only = picked[0]
@@ -209,6 +219,11 @@ class ManyRows:
             self._check_keys(cells)
             if any(isinstance(c, Expression) for cell in cells for c in cell):
                 raise TypeError("a prepared update_many takes plain values; use update_values or an unprepared update_many()")
+        if self._adapted:
+            cells = [list(cell) for cell in cells]
+            for cell in cells:
+                for i, adapt in self._adapted:
+                    cell[i] = adapt(cell[i])
         return cells
 
     def _check_keys(self, cells: list[Any]) -> None:
@@ -247,8 +262,8 @@ class _CompiledRows:
         self.options = options
         self.filters = filters
         self.params = list(params)
-        self.slots = [(i, p.name) for i, p in enumerate(params) if isinstance(p, _Slot)]
-        self.names = frozenset(name for _, name in self.slots)
+        self.slots = [(i, p.name, p.transform) for i, p in enumerate(params) if isinstance(p, _Slot)]
+        self.names = frozenset(name for _, name, _ in self.slots)
         self.declared: list[str | None] = [p.type if isinstance(p, _Slot) else None for p in params]
         self.returning = returning
         self.batch = batch
@@ -256,8 +271,7 @@ class _CompiledRows:
 
     def bind(self, values: Mapping[str, Any], merged: Mapping[str, Any]) -> list[Any]:
         params = self.params.copy()
-        for i, name in self.slots:
-            params[i] = values[name]
+        _fill(params, self.slots, values)
         params.extend(scope_params(merged))
         return params
 
@@ -357,6 +371,8 @@ class PreparedRows(Generic[R_co]):
 
 def prepare_insert(qs: QuerySet[Any], insert: Any, shape: str) -> PreparedRows[Any]:
     """The held form of ``insert`` (an ``InsertOne`` or ``InsertMany`` of ``write.py``)."""
+    if isinstance(insert, _AdaptedWrite):
+        raise FieldAdapterError(_NOT_HELD)
     model = qs.model
     plan = insert._prep
     if plan is None:

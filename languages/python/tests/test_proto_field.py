@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 import monorm
-from monorm import QueryError, SchemaError
+from monorm import QueryError, SchemaError, param
 from monorm.__main__ import main as cli
 from monorm_proto import ProtoError, proto_codec
 
@@ -120,6 +120,93 @@ async def test_bulk_writes_encode_every_row(event):
     assert got[1] is None and got[2].title == "t2" and got[4].title == "late" and got[5].title == "late"
     await qs.update_many([{"id": 2, "payload": note(title="two")}, {"id": 3, "payload": note(title="three")}])
     assert [r.payload.title for r in await qs.filter(Event.id.in_([2, 3])).order_by(Event.id)] == ["two", "three"]
+
+
+async def test_a_conflict_update_value_goes_through_the_adapter(event):
+    Event, qs, db = event
+    await qs.insert(id=1, payload=note(title="old"))
+    for write in (lambda: qs.insert(id=1, payload=note(title="old")), lambda: qs.insert_many([{"id": 1, "payload": note(title="old")}, {"id": 2}])):
+        with pytest.raises(ProtoError):
+            await write().on_conflict(Event.id, update=True, update_values={"payload": invoice_pb2.Invoice(number="n-1")})
+        assert await stored(db) == note(title="old").SerializeToString() and await qs.count() == 1
+    await qs.insert(id=1).on_conflict(Event.id, update=True, update_values={"payload": note(title="new")})
+    assert await stored(db) == note(title="new").SerializeToString()
+    await qs.insert_many([{"id": 1}, {"id": 2}]).on_conflict(Event.id, update=True, update_values={"payload": note(title="last")})
+    assert await stored(db) == note(title="last").SerializeToString()
+    await qs.insert(id=1).on_conflict(Event.id, update=True, update_values={"payload": None})
+    assert await stored(db) is None
+
+
+async def test_an_update_many_update_value_goes_through_the_adapter(event):
+    Event, qs, db = event
+    await qs.insert_many([{"id": 1, "payload": note(title="old")}, {"id": 2}])
+    with pytest.raises(ProtoError):
+        await qs.update_many([{"id": 1, "raw": None}, {"id": 2, "raw": None}], update_values={"payload": invoice_pb2.Invoice(number="n-1")})
+    assert await stored(db) == note(title="old").SerializeToString()
+    await qs.update_many([{"id": 1, "raw": None}, {"id": 2, "raw": None}], update_values={"payload": note(title="new")})
+    assert [await stored(db, id=i) for i in (1, 2)] == [note(title="new").SerializeToString()] * 2
+    prepared = qs.update_many(param("rows", fields=[Event.id, Event.raw]), update_values={"payload": note(title="last")}).prepare()
+    await prepared(rows=[{"id": 1, "raw": None}, {"id": 2, "raw": None}])
+    assert [await stored(db, id=i) for i in (1, 2)] == [note(title="last").SerializeToString()] * 2
+    with pytest.raises(ProtoError):
+        qs.update_many(param("rows", fields=[Event.id, Event.raw]), update_values={"payload": invoice_pb2.Invoice(number="n-1")}).prepare()
+
+
+async def test_a_prepared_insert_many_row_goes_through_the_adapter(event):
+    Event, qs, db = event
+    add = qs.insert_many(param("rows", fields=[Event.id, Event.payload])).prepare()
+    with pytest.raises(ProtoError):
+        await add(rows=[{"id": 1, "payload": note(title="new")}, {"id": 2, "payload": invoice_pb2.Invoice(number="n-1")}])
+    assert await qs.count() == 0
+    await add(rows=[{"id": 1, "payload": note(title="new")}, {"id": 2, "payload": None}])
+    assert await stored(db) == note(title="new").SerializeToString() and await stored(db, id=2) is None
+
+
+async def test_a_prepared_update_many_row_goes_through_the_adapter(event):
+    Event, qs, db = event
+    await qs.insert_many([{"id": 1, "payload": note(title="old")}, {"id": 2, "payload": note(title="old")}])
+    change = qs.update_many(param("rows", fields=[Event.id, Event.payload])).prepare()
+    with pytest.raises(ProtoError):
+        await change(rows=[{"id": 1, "payload": note(title="new")}, {"id": 2, "payload": invoice_pb2.Invoice(number="n-1")}])
+    assert [await stored(db, id=i) for i in (1, 2)] == [note(title="old").SerializeToString()] * 2
+    await change(rows=[{"id": 1, "payload": note(title="new")}, {"id": 2, "payload": None}])
+    assert await stored(db) == note(title="new").SerializeToString() and await stored(db, id=2) is None
+
+
+async def test_a_prepared_single_write_goes_through_the_adapter(event):
+    Event, qs, db = event
+    add = qs.insert(id=param("id"), payload=param("value")).prepare()
+    with pytest.raises(ProtoError):
+        await add(id=1, value=invoice_pb2.Invoice(number="n-1"))
+    assert await qs.count() == 0
+    await add(id=1, value=note(title="new"))
+    await add(id=2, value=None)
+    assert await stored(db) == note(title="new").SerializeToString() and await stored(db, id=2) is None
+    change = qs.filter(Event.id == param("id")).update(payload=param("value")).prepare()
+    with pytest.raises(ProtoError):
+        await change(id=1, value=invoice_pb2.Invoice(number="n-1"))
+    assert await stored(db) == note(title="new").SerializeToString()
+    await change(id=1, value=note(title="last"))
+    assert await stored(db) == note(title="last").SerializeToString()
+    upsert = qs.insert(id=param("id")).on_conflict(Event.id, update=True, update_values={"payload": param("value")}).prepare()
+    with pytest.raises(ProtoError):
+        await upsert(id=1, value=invoice_pb2.Invoice(number="n-1"))
+    assert await stored(db) == note(title="last").SerializeToString()
+    await upsert(id=1, value=note(title="new"))
+    assert await stored(db) == note(title="new").SerializeToString()
+
+
+async def test_an_update_value_takes_excluded_and_no_expression(event):
+    Event, qs, db = event
+    await qs.insert(id=1, payload=note(title="old"))
+    await qs.insert(id=1, payload=note(title="new")).on_conflict(Event.id, update=True, update_values={"payload": monorm.excluded(Event.payload)})
+    assert await stored(db) == note(title="new").SerializeToString()
+    for value in (Event.raw, monorm.excluded(Event.raw)):
+        with pytest.raises(ValueError, match="ProtoEvent.payload: an adapted field takes no expression"):
+            await qs.insert(id=1).on_conflict(Event.id, update=True, update_values={"payload": value})
+        with pytest.raises(ValueError, match="ProtoEvent.payload: an adapted field takes no expression"):
+            await qs.update_many([{"id": 1, "raw": None}], update_values={"payload": value})
+    assert await stored(db) == note(title="new").SerializeToString()
 
 
 async def test_reading_a_row_decodes_the_field_once_when_the_row_loads(event):

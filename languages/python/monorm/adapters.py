@@ -17,7 +17,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar
 from weakref import WeakKeyDictionary
 
-from .expr import Expression
+from .expr import IR, Excluded, Expression, Param
 from .hooks import PreparedInsert, PreparedUpdate, _prepare_update, decode_field, prepare_insert, prepare_update
 from .protection import allow_writes, allowed_writes
 from .write import CopyInsert, InsertMany, InsertOne, Returning, Update, UpdateMany, prepare_rows
@@ -100,9 +100,64 @@ def register_field_adapter(
         setattr(model, name, method)
 
 
+class Adapt:
+    """``validate`` for a value of one adapted field on a path that runs no ``prepare``."""
+
+    __slots__ = ("_where", "_adapter", "_path")
+
+    def __init__(self, model: type[Model], field: str, adapter: FieldAdapter[Any, Any], path: str) -> None:
+        self._where = f"{model.__name__}.{field}"
+        self._adapter = adapter
+        self._path = path
+
+    def __call__(self, value: Any) -> Any:
+        if isinstance(value, Expression):
+            raise FieldAdapterError(f"{self._where}: an adapted field takes no expression")
+        stored = self._adapter.validate(value)
+        if isinstance(stored, Pending):
+            raise FieldAdapterError(f"{self._where}: a value that needs prepare is unsupported in {self._path}")
+        return stored
+
+
+class _AdaptedParam(Param):
+    """A ``param()`` that sets an adapted field: ``validate`` runs on the value of each call."""
+
+    __slots__ = ("adapt",)
+
+    def __init__(self, source: Param, adapt: Adapt) -> None:
+        self.name, self.type, self.fields = source.name, source.type, source.fields
+        self.adapt = adapt
+
+    def _slot(self, ctx_params: list[Any], transform: Callable[[Any], Any] | None = None) -> IR:
+        return super()._slot(ctx_params, self.adapt)
+
+
+def adapts(model: type[Model], path: str) -> dict[str, Adapt]:
+    """The :class:`Adapt` of each adapted field of ``model``; empty for a model without one."""
+    return {name: Adapt(model, name, adapter, path) for name, adapter in (_ADAPTERS.get(model) or {}).items()}
+
+
+def update_values(model: type[Model], values: Mapping[str, Any] | None, path: str) -> Mapping[str, Any] | None:
+    """Validate the adapted fields of an ``update_values`` map. ``excluded()`` of the same field stays, because
+    the row that it reads went through the adapter."""
+    adapters = _ADAPTERS.get(model)
+    if not values or not adapters or not adapters.keys() & values.keys():
+        return values
+    checked = dict(values)
+    for name, value in values.items():
+        adapter = adapters.get(name)
+        if adapter is None or (isinstance(value, Excluded) and value._column._field.name == name):
+            continue
+        if isinstance(value, Param):
+            checked[name] = _AdaptedParam(value, Adapt(model, name, adapter, "a prepared write"))
+        else:
+            checked[name] = Adapt(model, name, adapter, path)(value)
+    return checked
+
+
 def split(model: type[Model], values: Mapping[str, Any]) -> tuple[dict[str, Any], _Pending] | None:
     """Validate the adapted values. Return the values that check the statement, and the pending
-    ones by field; ``None`` when ``values`` has no adapted field."""
+    ones by field; ``None`` when ``values`` has no adapted field. A ``param()`` validates in each call."""
     adapters = _ADAPTERS.get(model)
     if not adapters or not adapters.keys() & values.keys():
         return None
@@ -112,6 +167,9 @@ def split(model: type[Model], values: Mapping[str, Any]) -> tuple[dict[str, Any]
         adapter = adapters.get(name)
         if adapter is None:
             continue
+        if isinstance(value, Param):
+            checked[name] = _AdaptedParam(value, Adapt(model, name, adapter, "a prepared write"))
+            continue
         if isinstance(value, Expression):
             raise FieldAdapterError(f"{model.__name__}.{name}: an adapted field takes no expression")
         result = adapter.validate(value)
@@ -119,6 +177,8 @@ def split(model: type[Model], values: Mapping[str, Any]) -> tuple[dict[str, Any]
             pending[name] = (adapter, result.value)
             result = result.placeholder
         checked[name] = result
+    if pending and any(isinstance(value, Param) for value in values.values()):
+        raise FieldAdapterError(f"{model.__name__}.{next(iter(pending))}: a value that needs prepare is unsupported in a prepared write")
     return checked, pending
 
 
@@ -136,6 +196,8 @@ async def prepare_values(model: type[Model], values: Mapping[str, Any]) -> dict[
 def split_rows(model: type[Model], rows: Iterable[Mapping[str, Any]]) -> tuple[list[Mapping[str, Any]], _BatchPending]:
     """Validate the adapted values of every row of a batch write. Return the rows that check the
     statement, and the pending values by ``(row index, field)``."""
+    if not _ADAPTERS.get(model):
+        return list(rows), {}
     out: list[Mapping[str, Any]] = []
     pending: _BatchPending = {}
     for index, row in enumerate(rows):
@@ -276,6 +338,9 @@ class PreparedWrite:
             self._executing = False
 
 
+_NOT_HELD = "a value that needs prepare is unsupported in a prepared write"
+
+
 class _AdaptedWrite:
     """Shared state and ``await`` of a write whose values need ``prepare``. The statement is an
     ordinary insert or update over the placeholder values, so ``inspect()`` shows the SQL shape and
@@ -339,6 +404,10 @@ class PendingUpdate(_AdaptedWrite, Update[Any]):
         self._used = True
         return PendingReturning(self, names)
 
+    def prepare(self) -> Any:
+        self._used = True
+        raise FieldAdapterError(_NOT_HELD)
+
     async def run(self, returning: bool = False, names: list[str] | None = None) -> Any:
         prepared: PreparedUpdate[Any] = prepare_update(self.qs, self.checked)
         return await self.operation.execute(
@@ -355,6 +424,10 @@ class PendingReturning(Returning[Any]):
         super().__init__(update.qs, update._returning_ir(names), update._params)
         self._update = update
         self._names = names
+
+    def prepare(self) -> Any:
+        self._used = True
+        raise FieldAdapterError(_NOT_HELD)
 
     def __await__(self) -> Generator[Any, None, Any]:
         self._used = True

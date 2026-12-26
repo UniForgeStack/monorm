@@ -83,11 +83,19 @@ export class Ctes {
   }
 }
 
+/** Turns a `param()` value into the parameter. It gets `null` only with `takesNull`. */
+export type SlotTransform = ((value: unknown) => unknown) & { readonly takesNull?: true };
+
+/** The parameter for the `value` of a slot. */
+export function slotValue(value: unknown, transform: SlotTransform | undefined): unknown {
+  return transform && (value !== null || transform.takesNull) ? transform(value) : value;
+}
+
 /** A `param()` placeholder's slot in a prepared query's parameter list. */
 export class Slot {
   constructor(
     readonly name: string,
-    readonly transform: ((value: unknown) => unknown) | undefined,
+    readonly transform: SlotTransform | undefined,
     /** The engine type name (`"float"`, `"big_int[]"`, ...) a `param(name, type)` declares. */
     readonly type?: string,
   ) {}
@@ -720,6 +728,8 @@ export class ParamRef<N extends string> {
     readonly name: N,
     /** The engine type name, where the query does not give the type (a `case()` of params). */
     readonly type?: string,
+    /** @internal The field adapter's check of the value, in the place of the slot's own transform. */
+    readonly adapt?: SlotTransform,
   ) {
     if (!/^[A-Za-z_$][\w$]*$/.test(name)) {
       throw new TypeError(`param() takes an identifier, got ${JSON.stringify(name)}`);
@@ -730,11 +740,11 @@ export class ParamRef<N extends string> {
   }
 
   /** @internal */
-  slot(params: unknown[], transform?: (value: unknown) => unknown): IR {
+  slot(params: unknown[], transform?: SlotTransform): IR {
     if (!(params instanceof SlotParams)) {
       throw new QueryError(`param(${JSON.stringify(this.name)}) is a placeholder of a prepared query; call .prepare() on the query`);
     }
-    params.push(new Slot(this.name, transform, this.type));
+    params.push(new Slot(this.name, this.adapt ?? transform, this.type));
     return { t: "param", i: params.length - 1 };
   }
 

@@ -5,6 +5,8 @@ import os
 
 import pytest
 import monorm
+from artifact_caps import has_extension
+from monorm import param
 from monorm.adapters import AdapterWriteCancelled, AdapterWriteError, FieldAdapterError, Pending, register_field_adapter
 
 SCHEMA = """model Doc {
@@ -691,5 +693,113 @@ async def test_insert_many_with_a_bad_batch_size_fails_before_any_prepare():
         with pytest.raises(ValueError, match="batch_size"):
             await objects.insert_many([{"id": 1, "title": "a", "body": "one"}], batch_size=0)
         assert body.calls == []
+    finally:
+        await db.close()
+
+
+async def test_a_pending_value_is_rejected_on_a_path_that_runs_no_prepare():
+    db, models, body = await setup()
+    try:
+        Doc = models["Doc"]
+        objects = Doc.objects.using(db)
+        rows = param("rows", fields=[Doc.id, Doc.body])
+        insert_rows = objects.insert_many(param("rows", fields=[Doc.id, Doc.title, Doc.body])).prepare()
+        for write in (
+            lambda: objects.insert(id=1, title="a").on_conflict(Doc.id, update=True, update_values={"body": "file"}),
+            lambda: objects.insert_many([{"id": 1, "title": "a"}]).on_conflict(Doc.id, update=True, update_values={"body": "file"}),
+            lambda: objects.update_many([{"id": 1, "title": "a"}], update_values={"body": "file"}),
+            lambda: objects.insert(id=1, title="a", body=param("p")).prepare()(p="file"),
+            lambda: objects.filter(Doc.id == 1).update(body=param("p")).prepare()(p="file"),
+            lambda: insert_rows(rows=[{"id": 1, "title": "a", "body": "file"}]),
+            lambda: objects.update_many(rows).prepare()(rows=[{"id": 1, "body": "file"}]),
+            lambda: objects.insert(id=param("id"), title="a", body="file"),
+            lambda: objects.insert(id=1, title="a", body="file").returning().prepare(),
+            lambda: objects.filter(Doc.id == 1).update(body="file").prepare(),
+            lambda: objects.filter(Doc.id == 1).update(body="file").returning().prepare(),
+        ):
+            with pytest.raises(FieldAdapterError, match="needs prepare is unsupported in"):
+                write()
+        assert body.calls == []
+        assert await objects.count() == 0
+    finally:
+        await db.close()
+
+
+class Wrapping:
+    """A stored value differs from its input, so a second ``validate`` shows."""
+
+    def validate(self, value):
+        return {"wrapped": value}
+
+    async def prepare(self, value):
+        raise AssertionError("never pending")
+
+    def decode(self, stored):
+        return stored
+
+
+async def test_every_write_path_validates_once_and_null_too():
+    db, models, _ = await setup(Wrapping())
+    try:
+        Doc = models["Doc"]
+        objects = Doc.objects.using(db)
+        one = objects.insert(id=param("id"), title="a", body=param("p")).prepare()
+        many = objects.insert_many(param("rows", fields=[Doc.id, Doc.title, Doc.body])).prepare()
+        await one(id=1, p="one")
+        await one(id=2, p=None)
+        await many(rows=[{"id": 3, "title": "a", "body": "many"}, {"id": 4, "title": "a", "body": None}])
+        assert [r.body for r in await objects.order_by(Doc.id)] == [{"wrapped": v} for v in ("one", None, "many", None)]
+
+        change = objects.filter(Doc.id == param("id")).update(body=param("p")).prepare()
+        await change(id=1, p=None)
+        await change(id=2, p="set")
+        await objects.update_many(param("rows", fields=[Doc.id, Doc.body])).prepare()(rows=[{"id": 3, "body": None}, {"id": 4, "body": "rows"}])
+        assert [r.body for r in await objects.order_by(Doc.id)] == [{"wrapped": v} for v in (None, "set", None, "rows")]
+
+        rows = [{"id": 1, "title": "b"}, {"id": 2, "title": "b"}]
+        await objects.insert_many(rows).on_conflict(Doc.id, update=True, update_values={"body": "conflict"})
+        await objects.update_many([{"id": 3, "title": "b"}], update_values={"body": "every"})
+        upsert = objects.insert(id=4, title="b").on_conflict(Doc.id, update=True, update_values={"body": param("p")}).prepare()
+        await upsert(p="held")
+        assert [r.body for r in await objects.order_by(Doc.id)] == [{"wrapped": v} for v in ("conflict", "conflict", "every", "held")]
+        await upsert(p=None)
+        await objects.update_many(param("rows", fields=[Doc.id, Doc.title]), update_values={"body": param("p")}).prepare()(
+            rows=[{"id": 1, "title": "c"}], p="set"
+        )
+        assert [r.body for r in await objects.filter(Doc.id.in_([1, 4])).order_by(Doc.id)] == [{"wrapped": "set"}, {"wrapped": None}]
+    finally:
+        await db.close()
+
+
+ATTACH_SCHEMA = """model Person {
+  id   Int    @id
+  name String
+}
+model Customer {
+  body Json?
+  @@composition.model(parent: "Person", parentRef: "person", childRef: "customer")
+}"""
+
+
+@pytest.mark.skipif(not has_extension("monorm.composition"), reason="requires the monorm.composition package")
+async def test_attach_runs_the_adapter():
+    registry = monorm.Registry()
+    models = monorm.loads(ATTACH_SCHEMA, registry=registry, database={"provider": "sqlite"})
+    db = await monorm.connect("sqlite://:memory:", registry=registry, default=False)
+    try:
+        await db.create_tables()
+        body = Counting("body")
+        register_field_adapter(models["Customer"], "body", body)
+        people, customers = models["Person"].objects.using(db), models["Customer"].objects.using(db)
+        await people.insert_many([{"id": n, "name": "a"} for n in (1, 2, 3)])
+        for bad, error in ((3, TypeError), ("file", FieldAdapterError)):
+            with pytest.raises(error):
+                await customers.attach(1, {"body": bad})
+            with pytest.raises(error):
+                await customers.attach_many([(1, {"body": {"ok": 1}}), (2, {"body": bad})])
+        assert body.calls == []
+        assert await customers.count() == 0
+        assert (await customers.attach(1, {"body": {"ok": 1}})).body == ("body", {"ok": 1})
+        assert [row.body for row in await customers.attach_many([(2, {"body": {"ok": 2}}), (3, {"body": None})])] == [("body", {"ok": 2}), None]
     finally:
         await db.close()

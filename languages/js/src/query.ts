@@ -26,6 +26,7 @@ import {
   RelationPath,
   Slot,
   SlotParams,
+  slotValue,
   and,
   constantTruth,
   differs,
@@ -43,6 +44,7 @@ import {
   type OuterOf,
   type ParamValues,
   type PathState,
+  type SlotTransform,
   type Source,
   type Subquery,
 } from "./expr.js";
@@ -50,7 +52,7 @@ import { NotLoaded, QueryError, TransactionRequired, UnfilteredWriteError } from
 import { irNames, type DefaultNames, type DeleteArgs, type Hop, type HopKind, type In, type ModelSpec, type RelationMeta } from "./meta.js";
 import { DB, IndexRef, columnOf, fieldValue, RELATED, registerQueries, shellRegistry, type Instance, type ModelClass, type ModelMeta } from "./model.js";
 import { call, wait, type NativeMany, type NativeInspector, type NativePreparedRead, type NativePreparedWrite, type NativeReturned, type NativeSelect, type NativeTrace, type NativeTransaction } from "./native.js";
-import { adaptedCopyRows, adaptedInsert, adaptedInsertMany, adaptedUpdate, adaptedUpdateMany, FieldAdapterError, prepareValues, splitAdapted, splitBatch } from "./adapters.js";
+import { adaptValues, adaptedCopyRows, adaptedInsert, adaptedInsertMany, adaptedUpdate, adaptedUpdateMany, FieldAdapterError, prepareValues, splitAdapted, splitBatch } from "./adapters.js";
 import { assignments, lookupValues, prepareRows, prepareUpdateRows, prepareAttach, prepareAttachMany, type RowExprs } from "./write.js";
 import { after, checkPaging, decodeCursor, encodeCursor, fingerprint, keyset, type Page, type PageOptions } from "./pagination.js";
 import { allowedWrites } from "./protection.js";
@@ -1665,6 +1667,7 @@ export class QuerySet<M extends ModelSpec, R = M["row"], S extends string = M["n
   updateMany<N extends string, const C extends readonly Column<any, any, any, any>[]>(rows: RowsRef<N, C>, options?: UpdateManyOptions<M>): WriteStatement<M, P & ParamValues<N, readonly RowOf<C>[]>>;
   updateMany(rows: readonly UpdateManyRow<M>[] | RowsRef<string, readonly Column<any, any, any, any>[]>, options: UpdateManyOptions<M> = {}): WriteStatement<M, P> {
     noReturningOption("updateMany", (options as { returning?: unknown }).returning);
+    if (options.updateValues) options = { ...options, updateValues: adaptValues(this.meta, options.updateValues, "updateValues") };
     if (rows instanceof RowsRef) {
       const ref = rows;
       const missing = (): never => { throw new QueryError(`${ref} is a placeholder of a prepared write; call .prepare()`); };
@@ -2306,7 +2309,7 @@ export class InsertOne<M extends ModelSpec, P = {}> extends Statement<M["row"]> 
     columns: OwnColumn<M> | readonly OwnColumn<M>[],
     options: OnConflictOptions<M, U>,
   ): UpsertOne<M, [U] extends [true] ? M["row"] : M["row"] | null, P> {
-    return new UpsertOne(this.#meta, this.#run, this.#inspect, { columns: toArray(columns), options: options as OnConflictOptions<ModelSpec> }, this.#held);
+    return new UpsertOne(this.#meta, this.#run, this.#inspect, conflictOf(this.#meta, toArray(columns), options as OnConflictOptions<ModelSpec>), this.#held);
   }
 }
 
@@ -2403,7 +2406,7 @@ export class InsertMany<M extends ModelSpec, P = {}> extends Statement<number> {
     if (this.#conflict) {
       throw new TypeError("onConflict() is already given");
     }
-    return new InsertMany(this.#meta, this.#run, this.#inspect, { columns: toArray(columns), options: options as OnConflictOptions<ModelSpec> }, this.#held);
+    return new InsertMany(this.#meta, this.#run, this.#inspect, conflictOf(this.#meta, toArray(columns), options as OnConflictOptions<ModelSpec>), this.#held);
   }
 
   /** `RETURNING` the rows in input order, with the columns, the key and the helper fields (by
@@ -2434,6 +2437,11 @@ function db_wait(
 ): Promise<unknown> {
   const allowed = allowedWrites();
   return db.send((tx, trace) => f(tx, allowed, trace), { key });
+}
+
+function conflictOf(meta: ModelMeta, columns: Conflict["columns"], options: OnConflictOptions<ModelSpec>): Conflict {
+  const { updateValues } = options as { updateValues?: object };
+  return { columns, options: updateValues ? { ...options, updateValues: adaptValues(meta, updateValues, "conflict writes") } as OnConflictOptions<ModelSpec> : options };
 }
 
 function toArray<T>(x: T | readonly T[]): readonly T[] {
@@ -2486,7 +2494,7 @@ function modelOf(x: unknown): boolean {
 export class Compiled {
   readonly json: string;
   readonly params: unknown[];
-  readonly slots: [number, string, ((v: unknown) => unknown) | undefined][];
+  readonly slots: [number, string, SlotTransform | undefined][];
   readonly names: Set<string>;
   private readonly declared: (string | null)[];
   private readonly natives = new WeakMap<object, Map<string, NativePreparedRead | NativePreparedWrite>>();
@@ -2567,7 +2575,7 @@ export class Compiled {
       if (v === undefined || (v === null && !this.write)) {
         throw new TypeError(`param(${JSON.stringify(name)}) can't be ${v === null ? "null; compare with null (IS NULL) in the query itself" : "undefined"}`);
       }
-      params[i] = transform && v !== null ? transform(v) : v;
+      params[i] = slotValue(v, transform);
     }
     return params;
   }

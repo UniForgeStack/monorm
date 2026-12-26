@@ -11,7 +11,7 @@ import { JsonError } from "monorm/extensions/json";
 import { install } from "monorm/extensions/json/model";
 import { Decimal } from "vali";
 import { Admin } from "../../src/admin.js";
-import { connect, load, loads, Registry, SchemaError } from "../../src/index.js";
+import { connect, excluded, load, loads, param, Registry, SchemaError } from "../../src/index.js";
 import { restoreWorkingDirectory, writeSettings } from "../project.js";
 import { scratch } from "../scratch.js";
 import type * as pgModels from "./models.js";
@@ -121,6 +121,94 @@ test(`bulk writes check every row (${provider})`, async (t) => {
     await refused(() => qs.updateMany([{ id: 3, pet: cat(1) }, { id: 4, pet: cat(0) }]));
     assert.equal(await qs.count(), 4);
     assert.deepEqual({ ...(await qs.get(JsonOwner.id.eq(3)))!.pet }, cat(30));
+  });
+});
+
+test(`a conflict update value goes through the adapter (${provider})`, async (t) => {
+  await withOwner(t, async (qs, db) => {
+    await qs.insert({ id: 1, pet: cat(1) });
+    for (const write of [() => qs.insert({ id: 1, pet: cat(1) }), () => qs.insertMany([{ id: 1, pet: cat(1) }, { id: 2 }])]) {
+      await refused(() => write().onConflict(JsonOwner.id, { update: true, updateValues: { pet: cat(0) } }));
+      assert.deepEqual(await raw(db), { kind: "cat", lives: 1 });
+      assert.equal(await qs.count(), 1);
+    }
+    await qs.insert({ id: 1 }).onConflict(JsonOwner.id, { update: true, updateValues: { pet: dog("Rex", { nick: "r" }) } });
+    assert.deepEqual(await raw(db), { kind: "dog", dogName: "Rex", nickName: "r" });
+    await qs.insertMany([{ id: 1 }, { id: 2 }]).onConflict(JsonOwner.id, { update: true, updateValues: { pet: cat(3) } });
+    assert.deepEqual(await raw(db), { kind: "cat", lives: 3 });
+    await qs.insert({ id: 1 }).onConflict(JsonOwner.id, { update: true, updateValues: { pet: null } });
+    assert.equal(await raw(db), null);
+  });
+});
+
+test(`an update many update value goes through the adapter (${provider})`, async (t) => {
+  await withOwner(t, async (qs, db) => {
+    await qs.insertMany([{ id: 1, pet: cat(1) }, { id: 2 }]);
+    const rows = [{ id: 1, plain: null }, { id: 2, plain: null }];
+    await refused(() => qs.updateMany(rows, { updateValues: { pet: cat(0) } }));
+    assert.deepEqual(await raw(db), { kind: "cat", lives: 1 });
+    await qs.updateMany(rows, { updateValues: { pet: dog("Rex", { nick: "r" }) } });
+    assert.deepEqual([await raw(db, 1), await raw(db, 2)], [{ kind: "dog", dogName: "Rex", nickName: "r" }, { kind: "dog", dogName: "Rex", nickName: "r" }]);
+    const template = param("rows", { fields: [JsonOwner.id, JsonOwner.plain] });
+    await qs.updateMany(template, { updateValues: { pet: cat(3) } }).prepare().run({ rows });
+    assert.deepEqual([await raw(db, 1), await raw(db, 2)], [{ kind: "cat", lives: 3 }, { kind: "cat", lives: 3 }]);
+    await refused(() => qs.updateMany(template, { updateValues: { pet: cat(0) } }).prepare());
+  });
+});
+
+test(`a prepared insert many row goes through the adapter (${provider})`, async (t) => {
+  await withOwner(t, async (qs, db) => {
+    const add = qs.insertMany(param("rows", { fields: [JsonOwner.id, JsonOwner.pet] })).prepare();
+    await refused(() => add.run({ rows: [{ id: 1, pet: dog("Rex", { nick: "r" }) }, { id: 2, pet: cat(0) }] }));
+    assert.equal(await qs.count(), 0);
+    await add.run({ rows: [{ id: 1, pet: dog("Rex", { nick: "r" }) }, { id: 2, pet: null }] });
+    assert.deepEqual([await raw(db, 1), await raw(db, 2)], [{ kind: "dog", dogName: "Rex", nickName: "r" }, null]);
+  });
+});
+
+test(`a prepared update many row goes through the adapter (${provider})`, async (t) => {
+  await withOwner(t, async (qs, db) => {
+    await qs.insertMany([{ id: 1, pet: cat(1) }, { id: 2, pet: cat(1) }]);
+    const change = qs.updateMany(param("rows", { fields: [JsonOwner.id, JsonOwner.pet] })).prepare();
+    await refused(() => change.run({ rows: [{ id: 1, pet: dog("Rex", { nick: "r" }) }, { id: 2, pet: cat(0) }] }));
+    assert.deepEqual([await raw(db, 1), await raw(db, 2)], [{ kind: "cat", lives: 1 }, { kind: "cat", lives: 1 }]);
+    await change.run({ rows: [{ id: 1, pet: dog("Rex", { nick: "r" }) }, { id: 2, pet: null }] });
+    assert.deepEqual([await raw(db, 1), await raw(db, 2)], [{ kind: "dog", dogName: "Rex", nickName: "r" }, null]);
+  });
+});
+
+test(`a prepared single write goes through the adapter (${provider})`, async (t) => {
+  await withOwner(t, async (qs, db) => {
+    const add = qs.insert({ id: param("id"), pet: param("value") }).prepare();
+    await refused(() => add.run({ id: 1, value: cat(0) }));
+    assert.equal(await qs.count(), 0);
+    await add.run({ id: 1, value: dog("Rex", { nick: "r" }) });
+    await add.run({ id: 2, value: null });
+    assert.deepEqual([await raw(db, 1), await raw(db, 2)], [{ kind: "dog", dogName: "Rex", nickName: "r" }, null]);
+    const change = qs.filter(JsonOwner.id.eq(param("id"))).update({ pet: param("value") }).prepare();
+    await refused(() => change.run({ id: 1, value: cat(0) }));
+    assert.deepEqual(await raw(db), { kind: "dog", dogName: "Rex", nickName: "r" });
+    await change.run({ id: 1, value: cat(3) });
+    assert.deepEqual(await raw(db), { kind: "cat", lives: 3 });
+    // The types take no param() in `updateValues`; the statement does.
+    const upsert = qs.insert({ id: param("id") }).onConflict(JsonOwner.id, { update: true, updateValues: { pet: param("value") as never } }).prepare() as unknown as { run(values: object): Promise<number> };
+    await refused(() => upsert.run({ id: 1, value: cat(0) }));
+    assert.deepEqual(await raw(db), { kind: "cat", lives: 3 });
+    await upsert.run({ id: 1, value: dog("Rex", { nick: "r" }) });
+    assert.deepEqual(await raw(db), { kind: "dog", dogName: "Rex", nickName: "r" });
+  });
+});
+
+test(`an update value takes excluded and no expression (${provider})`, async (t) => {
+  await withOwner(t, async (qs, db) => {
+    await qs.insert({ id: 1, pet: cat(1) });
+    await qs.insert({ id: 1, pet: dog("Rex", { nick: "r" }) }).onConflict(JsonOwner.id, { update: true, updateValues: { pet: excluded(JsonOwner.pet) as never } });
+    assert.deepEqual(await raw(db), { kind: "dog", dogName: "Rex", nickName: "r" });
+    for (const value of [JsonOwner.plain, excluded(JsonOwner.plain)] as never[]) {
+      await assert.rejects(async () => qs.insert({ id: 1 }).onConflict(JsonOwner.id, { update: true, updateValues: { pet: value } }), /JsonOwner\.pet: an adapted field takes no expression/);
+      await assert.rejects(async () => qs.updateMany([{ id: 1, plain: null }], { updateValues: { pet: value } }), /JsonOwner\.pet: an adapted field takes no expression/);
+    }
+    assert.deepEqual(await raw(db), { kind: "dog", dogName: "Rex", nickName: "r" });
   });
 });
 

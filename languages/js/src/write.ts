@@ -1,5 +1,6 @@
 /** Rows and assignments for INSERT / UPDATE statements. */
 
+import { adaptValues } from "./adapters.js";
 import { Expression, IRContext, ParamRef, wrap, type IR } from "./expr.js";
 import { fieldValue, type ModelMeta } from "./model.js";
 import { flattenGroup, jsonInsert, NestedValue, nestedAssignments } from "./nested.js";
@@ -223,7 +224,7 @@ export function prepareAttachMany(meta: ModelMeta, rows: readonly object[]): { f
   if (local === undefined) throw new TypeError(`${meta.name} is not a child of a multi-table model`);
   const allowed = new Set(local.map((f) => f.ir));
   const normalized = rows.map((row) => {
-    const values = normalize(meta, row, "attach", false);
+    const values = normalize(meta, adaptValues(meta, row, "attach"), "attach", false);
     for (const name of values.keys()) {
       if (!allowed.has(name)) throw new TypeError(`${meta.name}.${name}: attach accepts only local child fields`);
     }

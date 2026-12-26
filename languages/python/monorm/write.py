@@ -448,6 +448,9 @@ class _Insert:
             return cls(
                 self._qs, self._fields, self._rows, self._provided, target, None, None, self._batch_size, indexes, self._prep
             )
+        from .adapters import update_values as adapted
+
+        update_values = adapted(model, update_values, "conflict writes")
         params = SlotParams()
         set_: tuple[list[dict[str, Any]], list[Any]] | None = None
         fields = None if update_fields is None else _field_names(model, tuple(update_fields), "update_fields")
@@ -942,7 +945,7 @@ class UpdateMany(Generic[M]):
                 raise TypeError("update_many(param(...)) needs fields=: param('rows', fields=(Model.id, Model.a))")
             self._fields, keys = update_batch(qs.model, rows.fields)
             self._rows: list[list[Any]] = []
-            self._plan = ManyRows(rows.name, self._fields, self._fields, {}, keys)
+            self._plan = ManyRows(qs.model, rows.name, self._fields, self._fields, {}, keys)
         else:
             self._fields, self._rows, self._exprs = prepare_update_rows(qs.model, rows)
         self._batch_size = batch_size
