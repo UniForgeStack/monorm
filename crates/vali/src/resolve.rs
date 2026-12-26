@@ -4,21 +4,24 @@ use chrono::DateTime;
 use schema_syntax::{err, quoted, Attr, EnumDecl, Error, Item, Member, ModelDecl, OperatorDecl, Pos, Result, UnionDecl, UnionMember, Value};
 
 use crate::expr::{self, Check};
+use crate::names::{Imports, Meaning, Names};
 use crate::spread::{self, Shape};
-use crate::{hooks, operator, rules, Discriminator, Extra, Field, FieldDefault, FieldType, Mode, Rules, Scalar, Schema, TypeDecl, TypeId, TypeKind, TOOL};
-
-/// A scalar of the schema language that names a database type.
-const DATABASE_SCALAR: &str = "Unsupported";
+use crate::{hooks, operator, rules, Discriminator, Extra, Field, FieldDefault, FieldType, Mode, Rules, Schema, TypeDecl, TypeId, TypeKind, TOOL};
 
 const FIELD_ATTRIBUTES: [&str; 10] = ["length", "range", "pattern", "default", "check", "hook", "optional", "alias", "trim", "lower"];
 
-/// Read the text of one file.
+/// Read the text of one file that has each built-in name.
 pub fn parse(source: &str) -> Result<Schema> {
+    parse_with(source, Imports::default())
+}
+
+/// Read the text of one file. `imports` holds the built-in names that it has with no label.
+pub fn parse_with(source: &str, imports: Imports) -> Result<Schema> {
     let items = schema_syntax::parse(source)?;
-    let names = Names::of(&items)?;
+    let names = declared(&items, &imports)?;
     let lines: Vec<_> = source.lines().collect();
-    let types = items.iter().map(|item| names.resolve(item)).collect::<Result<_>>()?;
-    let mut schema = Schema { types, mode: Mode::default(), extra: Extra::default() };
+    let types = items.iter().map(|item| resolve(item, &names)).collect::<Result<_>>()?;
+    let mut schema = Schema { types, mode: Mode::default(), extra: Extra::default(), imports: imports.clone() };
     let shapes = spread::shapes(&items, &names)?;
     let mut own = vec![];
     for item in &items {
@@ -26,7 +29,7 @@ pub fn parse(source: &str) -> Result<Schema> {
             own.push(vec![]);
             continue;
         };
-        let mut fields = names.fields(t)?;
+        let mut fields = fields(t, &names)?;
         for (field, m) in fields.iter_mut().zip(&t.members) {
             rules::read(&schema, &format!("{}.{}", t.name, m.name), field, &m.attrs)?;
         }
@@ -41,7 +44,7 @@ pub fn parse(source: &str) -> Result<Schema> {
         schema.types[shape.item].checks = checks(&schema, &lines, &items, shape, &fields)?;
         schema.types[shape.item].hooks = hooks::read(&items, shape)?;
         if let Item::Operator(o) = &items[shape.item] {
-            let target = names.target(o)?;
+            let target = target(o, &names)?;
             let (extra, mode) = (schema.get(target).extra, schema.get(target).mode);
             schema.types[shape.item].extra = extra;
             schema.types[shape.item].mode = mode;
@@ -60,143 +63,105 @@ pub fn parse(source: &str) -> Result<Schema> {
     Ok(schema)
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Declared {
-    Object,
-    Enum,
-    Union,
+/// The names of the file. The id of a type is the index of its item.
+fn declared<'a>(items: &'a [Item], imports: &'a Imports) -> Result<Names<'a>> {
+    let mut names = Names::new(imports);
+    for (i, item) in items.iter().enumerate() {
+        let id = TypeId(i);
+        let (pos, name, meaning) = match item {
+            Item::Type(t) => (t.pos, &t.name, Meaning::Object(id)),
+            Item::Enum(e) => (e.pos, &e.name, Meaning::Enum(id)),
+            Item::Union(u) => (u.pos, &u.name, Meaning::Union(id)),
+            Item::Operator(o) => (o.pos, &o.name, Meaning::Object(id)),
+            Item::Model(m) => return refuse_item(m.pos, if m.is_view { "view" } else { "model" }),
+            Item::Datasource { pos } => return refuse_item(*pos, "datasource"),
+            Item::AppSettings { pos, .. } => return refuse_item(*pos, "app settings"),
+            Item::Generator { pos, .. } => return refuse_item(*pos, "generator"),
+            Item::Function { pos, .. } => return refuse_item(*pos, "function"),
+            Item::Partition { pos, .. } => return refuse_item(*pos, "partition"),
+            Item::Import { pos, .. } => return refuse_item(*pos, "import"),
+        };
+        names.declare(pos, name, meaning)?;
+    }
+    Ok(names)
 }
 
-/// The declared types by name. The key of a type is the index of its item.
-pub(crate) struct Names<'a>(HashMap<&'a str, (TypeId, Declared)>);
-
-impl<'a> Names<'a> {
-    fn of(items: &'a [Item]) -> Result<Self> {
-        let mut names = HashMap::new();
-        let mut first = HashMap::new();
-        for (i, item) in items.iter().enumerate() {
-            let (pos, name, kind) = match item {
-                Item::Type(t) => (t.pos, &t.name, Declared::Object),
-                Item::Enum(e) => (e.pos, &e.name, Declared::Enum),
-                Item::Union(u) => (u.pos, &u.name, Declared::Union),
-                Item::Operator(o) => (o.pos, &o.name, Declared::Object),
-                Item::Model(m) => return refuse_item(m.pos, if m.is_view { "view" } else { "model" }),
-                Item::Datasource { pos } => return refuse_item(*pos, "datasource"),
-                Item::AppSettings { pos, .. } => return refuse_item(*pos, "app settings"),
-                Item::Generator { pos, .. } => return refuse_item(*pos, "generator"),
-                Item::Function { pos, .. } => return refuse_item(*pos, "function"),
-                Item::Partition { pos, .. } => return refuse_item(*pos, "partition"),
-                Item::Import { pos, .. } => return refuse_item(*pos, "import"),
-            };
-            if name == DATABASE_SCALAR || Scalar::from_name(name).is_some() {
-                return err(pos, format!("`{name}` is the name of a scalar; use another name for the type"));
-            }
-            if operator::is_operator(name) {
-                return err(pos, format!("`{name}` is the name of a type operator; use another name for the type"));
-            }
-            declare(&mut first, name, pos, name)?;
-            names.insert(name.as_str(), (TypeId(i), kind));
+/// The type without what needs the other types: the fields of an object type and the discriminator of a union.
+fn resolve(item: &Item, names: &Names) -> Result<TypeDecl> {
+    let (mut extra, mut mode) = (None, None);
+    let mut value_places = vec![];
+    let (pos, name, kind) = match item {
+        Item::Type(t) => {
+            (extra, mode) = object_options(t)?;
+            (t.pos, &t.name, TypeKind::Object(vec![]))
         }
-        Ok(Names(names))
-    }
-
-    /// The type without what needs the other types: the fields of an object type and the discriminator of a union.
-    fn resolve(&self, item: &Item) -> Result<TypeDecl> {
-        let (mut extra, mut mode) = (None, None);
-        let mut value_places = vec![];
-        let (pos, name, kind) = match item {
-            Item::Type(t) => {
-                (extra, mode) = object_options(t)?;
-                (t.pos, &t.name, TypeKind::Object(vec![]))
-            }
-            Item::Enum(e) => {
-                value_places = e.values.iter().map(|(pos, ..)| *pos).collect();
-                (e.pos, &e.name, enum_values(e)?)
-            }
-            Item::Union(u) => (u.pos, &u.name, self.union(u)?),
-            // `parse` copies the options of the target.
-            Item::Operator(o) => (o.pos, &o.name, TypeKind::Object(vec![])),
-            _ => unreachable!("`Names::of` refuses each other item"),
-        };
-        Ok(TypeDecl { pos, name: name.clone(), kind, extra, mode, checks: vec![], hooks: vec![], reaches_hooks: false, value_places })
-    }
-
-    fn target(&self, o: &OperatorDecl) -> Result<TypeId> {
-        let (pos, name) = operator::target(o);
-        Ok(self.get(&o.name, pos, name)?.0)
-    }
-
-    /// The own fields, without their attributes.
-    fn fields(&self, t: &ModelDecl) -> Result<Vec<Field>> {
-        let mut first = HashMap::new();
-        t.members.iter().map(|m| {
-            let owner = format!("{}.{}", t.name, m.name);
-            declare(&mut first, &m.name, m.pos, &owner)?;
-            let ty = self.field_type(&owner, m)?;
-            Ok(Field { pos: m.pos, name: m.name.clone(), alias: None, ty, list: m.ty.list, nullable: m.ty.optional, optional: false, rules: Rules::default(), default: None })
-        }).collect()
-    }
-
-    fn field_type(&self, owner: &str, m: &Member) -> Result<FieldType> {
-        if let Some(text) = &m.ty.literal {
-            return Ok(FieldType::Literal(text.clone()));
+        Item::Enum(e) => {
+            value_places = e.values.iter().map(|(pos, ..)| *pos).collect();
+            (e.pos, &e.name, enum_values(e)?)
         }
-        let (pos, name) = (m.ty.pos, m.ty.name.as_str());
-        let ty = if let Some(scalar) = Scalar::from_name(name) {
-            FieldType::Scalar(scalar)
-        } else {
-            FieldType::Type(self.get(owner, pos, name)?.0)
-        };
-        // The parser gives the position of the type when the source has no `(`.
-        if m.ty.args.pos != pos {
-            return err(m.ty.args.pos, format!("{owner}: arguments of the type `{name}` are not supported yet"));
-        }
-        Ok(ty)
-    }
+        Item::Union(u) => (u.pos, &u.name, union(u, names)?),
+        // `parse` copies the options of the target.
+        Item::Operator(o) => (o.pos, &o.name, TypeKind::Object(vec![])),
+        _ => unreachable!("`declared` refuses each other item"),
+    };
+    Ok(TypeDecl { pos, name: name.clone(), kind, extra, mode, checks: vec![], hooks: vec![], reaches_hooks: false, value_places })
+}
 
-    pub fn get(&self, owner: &str, pos: Pos, name: &str) -> Result<(TypeId, Declared)> {
-        if name == DATABASE_SCALAR {
-            return err(pos, format!("{owner}: `{name}` is a database type and has no use in a {TOOL} file"));
+fn target(o: &OperatorDecl, names: &Names) -> Result<TypeId> {
+    let (pos, name) = operator::target(o);
+    match names.get(&o.name, pos, name)? {
+        Meaning::Object(id) => Ok(id),
+        _ => unreachable!("`spread::shapes` refuses each other target"),
+    }
+}
+
+/// The own fields, without their attributes.
+fn fields(t: &ModelDecl, names: &Names) -> Result<Vec<Field>> {
+    let mut first = HashMap::new();
+    t.members.iter().map(|m| {
+        let owner = format!("{}.{}", t.name, m.name);
+        declare(&mut first, &m.name, m.pos, &owner)?;
+        let ty = field_type(&owner, m, names)?;
+        Ok(Field { pos: m.pos, name: m.name.clone(), alias: None, ty, list: m.ty.list, nullable: m.ty.optional, optional: false, rules: Rules::default(), default: None })
+    }).collect()
+}
+
+fn field_type(owner: &str, m: &Member, names: &Names) -> Result<FieldType> {
+    if let Some(text) = &m.ty.literal {
+        return Ok(FieldType::Literal(text.clone()));
+    }
+    let (pos, name) = (m.ty.pos, m.ty.name.as_str());
+    let ty = match names.get(owner, pos, name)? {
+        Meaning::Scalar(scalar) => FieldType::Scalar(scalar),
+        Meaning::Object(id) | Meaning::Enum(id) | Meaning::Union(id) => FieldType::Type(id),
+        Meaning::Operator(_) => return err(pos, format!("{owner}: `{name}` is a type operator; it stands only in a `type` line: `type Name = {name}<...>`")),
+    };
+    // The parser gives the position of the type when the source has no `(`.
+    if m.ty.args.pos != pos {
+        return err(m.ty.args.pos, format!("{owner}: arguments of the type `{name}` are not supported yet"));
+    }
+    Ok(ty)
+}
+
+fn union(u: &UnionDecl, names: &Names) -> Result<TypeKind> {
+    let owner = format!("type {}", u.name);
+    let (mut members, mut literals) = (vec![], vec![]);
+    for (i, (pos, member)) in u.members.iter().enumerate() {
+        match member {
+            UnionMember::Literal(text) => literals.push(text.clone()),
+            UnionMember::Name(name) => match names.get(&owner, *pos, name)? {
+                Meaning::Object(id) => members.push(id),
+                other => return err(*pos, format!("{owner}: `{name}` is {}; a member of a union is an object type or a string literal", other.describe())),
+            },
         }
-        match self.0.get(name) {
-            Some(found) => Ok(*found),
-            None => err(pos, format!("{owner}: unknown type `{name}`")),
+        if !members.is_empty() && !literals.is_empty() {
+            return err(*pos, format!("{owner}: a union holds only object types or only string literals, not both"));
+        }
+        if u.members[..i].iter().any(|(_, m)| m == member) {
+            return err(*pos, format!("{owner}: {} is a member twice", shown(member)));
         }
     }
-
-    fn union(&self, u: &UnionDecl) -> Result<TypeKind> {
-        let owner = format!("type {}", u.name);
-        let (mut members, mut literals) = (vec![], vec![]);
-        for (i, (pos, member)) in u.members.iter().enumerate() {
-            match member {
-                UnionMember::Literal(text) => literals.push(text.clone()),
-                UnionMember::Name(name) => {
-                    let refused = if Scalar::from_name(name).is_some() {
-                        Some("a scalar")
-                    } else {
-                        match self.get(&owner, *pos, name)? {
-                            (id, Declared::Object) => {
-                                members.push(id);
-                                None
-                            }
-                            (_, Declared::Enum) => Some("an enum"),
-                            (_, Declared::Union) => Some("a union"),
-                        }
-                    };
-                    if let Some(what) = refused {
-                        return err(*pos, format!("{owner}: `{name}` is {what}; a member of a union is an object type or a string literal"));
-                    }
-                }
-            }
-            if !members.is_empty() && !literals.is_empty() {
-                return err(*pos, format!("{owner}: a union holds only object types or only string literals, not both"));
-            }
-            if u.members[..i].iter().any(|(_, m)| m == member) {
-                return err(*pos, format!("{owner}: {} is a member twice", shown(member)));
-            }
-        }
-        Ok(if literals.is_empty() { TypeKind::Union { members, discriminator: None } } else { TypeKind::Literals(literals) })
-    }
+    Ok(if literals.is_empty() { TypeKind::Union { members, discriminator: None } } else { TypeKind::Literals(literals) })
 }
 
 fn shown(member: &UnionMember) -> String {

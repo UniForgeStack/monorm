@@ -7,6 +7,7 @@ const $module = $vali.load({
   format: 1,
   mode: "strict",
   extra: "ignore",
+  imports: ["DateTime", "Date", "Time", "Duration", "Uuid", "Json", "Decimal", "Bytes", "Partial", "Omit", "Pick"],
   schema: [
     "enum Role {",
     "  admin",
@@ -58,7 +59,7 @@ export type Dog = {
   kind: "dog";
   name: string;
   nick?: string;
-  born?: Date;
+  born?: globalThis.Date;
   cost?: $vali.Decimal;
   chip?: bigint;
 };
@@ -66,7 +67,7 @@ export type DogInput = {
   kind: "dog";
   dogName: string;
   nickName?: string;
-  born?: Date;
+  born?: globalThis.Date;
   cost?: $vali.Decimal;
   chip?: bigint;
 };

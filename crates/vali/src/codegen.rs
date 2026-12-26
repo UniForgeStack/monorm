@@ -151,6 +151,11 @@ fn pascal_case(name: &str) -> String {
     out
 }
 
+/// The items of the list `imports`; Python and TypeScript have the same form.
+pub(crate) fn imports(schema: &Schema) -> String {
+    schema.imports().names().iter().map(|name| string(name)).collect::<Vec<_>>().join(", ")
+}
+
 /// `text` as a string on one line; Python and TypeScript have the same form.
 pub(crate) fn string(text: &str) -> String {
     format!("\"{}\"", escaped(text).replace('\n', "\\n").replace('"', "\\\""))

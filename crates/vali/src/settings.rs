@@ -9,7 +9,7 @@ use serde_json::{Map, Value as Json};
 
 use crate::codegen::python::KEYWORDS;
 use crate::hooks::is_identifier;
-use crate::{Extra, Mode, TOOL};
+use crate::{Extra, Imports, Mode, TOOL};
 
 const PYPROJECT: &str = "pyproject.toml";
 const PACKAGE: &str = "package.json";
@@ -24,6 +24,8 @@ pub struct Settings {
     pub mode: Mode,
     /// For a type with no `@@extra`.
     pub extra: Extra,
+    /// The built-in names that the file of types has with no label: `std.exclude` or `std.import`.
+    pub imports: Imports,
     pub python: Option<Language>,
     pub typescript: Option<Language>,
 }
@@ -65,7 +67,7 @@ impl Settings {
     fn from_json(file: &Path, content: &Json) -> Result<Self, String> {
         let wrong = |text: String| format!("{}: {text}", file.display());
         let keys = content.as_object().ok_or_else(|| wrong(format!("the settings of `{TOOL}` must be a table")))?;
-        known(keys, &["schema", "mode", "extra", "python", "typescript"], "").map_err(wrong)?;
+        known(keys, &["schema", "mode", "extra", "std", "python", "typescript"], "").map_err(wrong)?;
         let folder = file.parent().unwrap_or(Path::new(""));
         let path = |keys: &Map<String, Json>, key: &str, shown: &str| match keys.get(key) {
             None => Ok(None),
@@ -93,8 +95,29 @@ impl Settings {
             None => Extra::Ignore,
             Some(extra) => extra.as_str().and_then(Extra::from_name).ok_or_else(|| wrong("`extra` must be \"ignore\" or \"forbid\"".into()))?,
         };
+        let imports = match keys.get("std") {
+            None => Imports::default(),
+            Some(Json::Object(own)) => imports(own).map_err(wrong)?,
+            Some(_) => return Err(wrong("`std` must be a table".into())),
+        };
         let schema = path(keys, "schema", "schema")?.ok_or_else(|| wrong("`schema` is required: the path of the file of types".into()))?;
-        Ok(Settings { file: file.into(), schema, mode, extra, python: language("python", |text| text.split('.').all(|part| is_identifier(part) && !KEYWORDS.contains(&part)))?, typescript: language("typescript", |text| !text.is_empty())? })
+        Ok(Settings { file: file.into(), schema, mode, extra, imports, python: language("python", |text| text.split('.').all(|part| is_identifier(part) && !KEYWORDS.contains(&part)))?, typescript: language("typescript", |text| !text.is_empty())? })
+    }
+}
+
+/// The table `std`.
+fn imports(keys: &Map<String, Json>) -> Result<Imports, String> {
+    known(keys, &["exclude", "import"], "std.")?;
+    match (keys.get("exclude"), keys.get("import")) {
+        (Some(_), Some(_)) => Err("`std.exclude` and `std.import` are both there: keep one".into()),
+        (Some(names), None) => {
+            let names: Option<Vec<_>> = names.as_array().and_then(|names| names.iter().map(Json::as_str).collect());
+            let names = names.ok_or("`std.exclude` must be a list of names")?;
+            Imports::without(names).map_err(|text| format!("`std.exclude`: {text}"))
+        }
+        (None, Some(Json::Bool(false))) => Ok(Imports::none()),
+        (None, None | Some(Json::Bool(true))) => Ok(Imports::default()),
+        (None, Some(_)) => Err("`std.import` must be true or false".into()),
     }
 }
 

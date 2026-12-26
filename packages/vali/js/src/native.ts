@@ -36,7 +36,7 @@ export interface NativeSchema {
 export interface Native {
   readonly FORMAT: number;
   readonly MAX_ISSUES: number;
-  readonly Schema: new (text: string, mode: Mode, extra: Extra) => NativeSchema;
+  readonly Schema: new (text: string, mode: Mode, extra: Extra, imports?: readonly string[]) => NativeSchema;
   /** The microseconds of the text of a duration, and nothing for another text. */
   duration(text: string): bigint | null;
   run(program: string, args: string[]): { code: number; stdout: string; stderr: string };

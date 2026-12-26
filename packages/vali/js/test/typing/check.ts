@@ -4,6 +4,7 @@ import type { Decimal, Duration, Issue, JsonValue, Type } from "vali";
 import { ValidationError } from "vali";
 
 import { Cat, Pet, type PetInput, Role, Role$Type, type Status, types, User, type UserInput, type UserPatch } from "../generated/objects.js";
+import * as names from "../generated/cases/names.js";
 import { DecimalBox, DurationBox, JsonBox } from "../generated/scalars.js";
 
 type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -80,3 +81,19 @@ try {
     error.issues.push();
   }
 }
+
+// A type with the name of a built-in type changes no field of the built-in one.
+const both = names.Both.parse({});
+same<names.Date, { kind: "Date"; year: number }>(true);
+same<(typeof both)["myDate"], names.Date>(true);
+same<(typeof both)["myDecimal"], names.Decimal>(true);
+same<(typeof both)["myBytes"], names.Date | names.Pick>(true);
+same<(typeof both)["stdDateTime"], Date>(true);
+same<(typeof both)["stdDate"], Date>(true);
+same<(typeof both)["stdTime"], Date>(true);
+same<(typeof both)["stdDuration"], Duration>(true);
+same<(typeof both)["stdUuid"], string>(true);
+same<(typeof both)["stdJson"], JsonValue>(true);
+same<(typeof both)["stdDecimal"], Decimal>(true);
+same<(typeof both)["stdBytes"], Uint8Array>(true);
+same<names.RulesInput["day"], Date>(true);

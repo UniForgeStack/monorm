@@ -79,7 +79,15 @@
 //! | `Pick<T, a, ...>` | only these fields |
 //!
 //! A `@check` and a `@hook` of a removed field go away with it. Each other check of `T` that names a removed field is a build error.
-//! An operator stands only in a `type` line. No type can have the name of an operator.
+//! An operator stands only in a `type` line.
+//!
+//! # Built-in names
+//!
+//! `Int`, `BigInt`, `Float`, `Boolean` and `String` are part of the language: each file has them, and no type can have their name.
+//! Each other scalar and each type operator is a default import: a file has the name, and a type with this name is an error.
+//! [`Imports`] says which of them a file has: `std.exclude` and `std.import` of the settings give it, a generated module holds it, and [`parse_with`] takes it.
+//! `std.Date` and `std.Partial<User>` always mean the built-in ones. An excluded name is free for a type, which has nothing of the built-in one.
+//! An error text and an [`Issue`] have the name of a built-in type with no `std.`.
 //!
 //! # Rules
 //!
@@ -139,6 +147,7 @@ mod hooks;
 pub mod host;
 mod issue;
 pub mod json;
+mod names;
 mod operator;
 mod resolve;
 mod rules;
@@ -155,7 +164,8 @@ use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 pub use check::{Options, MAX_DEPTH, MAX_ISSUES, MAX_VALUES};
 pub use hooks::{Found, Hook, HookCall, Hooked};
 pub use issue::{Code, Issue, PathPart};
-pub use resolve::parse;
+pub use names::Imports;
+pub use resolve::{parse, parse_with};
 pub use rules::{Bounds, FieldDefault, Pattern, Rules};
 pub use schema_syntax::{Error, Pos, Result};
 pub use tree::{Number, Tree};
@@ -197,6 +207,8 @@ pub struct Schema {
     mode: Mode,
     /// For a type with no `@@extra`.
     extra: Extra,
+    /// The built-in names that the file has with no label.
+    imports: Imports,
 }
 
 /// The key of a type in its `Schema`.
@@ -256,6 +268,10 @@ impl Schema {
     /// The schema with the `extra` of the host for each type that has no `@@extra`.
     pub fn with_extra(self, extra: Extra) -> Self {
         Schema { extra, ..self }
+    }
+
+    pub fn imports(&self) -> &Imports {
+        &self.imports
     }
 
     pub(crate) fn extra_of(&self, target: &TypeDecl) -> Extra {
@@ -399,6 +415,11 @@ impl Scalar {
 
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|scalar| scalar.name() == name)
+    }
+
+    /// No file can exclude or declare the name of one of these.
+    pub(crate) fn is_part_of_the_language(self) -> bool {
+        matches!(self, Scalar::Int | Scalar::BigInt | Scalar::Float | Scalar::Boolean | Scalar::String)
     }
 
     pub fn name(self) -> &'static str {

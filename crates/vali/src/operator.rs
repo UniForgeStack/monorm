@@ -4,14 +4,30 @@ use std::iter::successors;
 
 use schema_syntax::{err, Item, Operator, OperatorDecl, OperatorTarget, Pos, Result};
 
+use crate::names::Names;
 use crate::spread::{self, Part, Shape};
 
-const PARTIAL: &str = "Partial";
-const OMIT: &str = "Omit";
-const PICK: &str = "Pick";
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Partial,
+    Omit,
+    Pick,
+}
 
-pub(crate) fn is_operator(name: &str) -> bool {
-    [PARTIAL, OMIT, PICK].contains(&name)
+impl Kind {
+    pub const ALL: [Kind; 3] = [Kind::Partial, Kind::Omit, Kind::Pick];
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Partial => "Partial",
+            Kind::Omit => "Omit",
+            Kind::Pick => "Pick",
+        }
+    }
 }
 
 /// The operators of a line, the outer one first.
@@ -34,15 +50,13 @@ pub(crate) fn target(o: &OperatorDecl) -> (Pos, &str) {
 }
 
 /// Refuse an unknown operator and a wrong count of fields.
-pub(crate) fn check_form(o: &OperatorDecl) -> Result<()> {
+pub(crate) fn check_form(o: &OperatorDecl, names: &Names) -> Result<()> {
     for operator in chain(o) {
         let (owner, name) = (&o.name, operator.name.as_str());
-        if !is_operator(name) {
-            return err(operator.pos, format!("type {owner}: unknown type operator `{name}`; the operators are `{PARTIAL}`, `{OMIT}` and `{PICK}`"));
-        }
+        let kind = names.operator(&format!("type {owner}"), operator.pos, name)?;
         match operator.fields.first() {
-            Some((pos, _)) if name == PARTIAL => return err(*pos, format!("type {owner}: `{PARTIAL}` takes only a type: `{PARTIAL}<User>`")),
-            None if name != PARTIAL => return err(operator.pos, format!("type {owner}: `{name}` takes a type and one or more fields: `{name}<User, id>`")),
+            Some((pos, _)) if kind == Kind::Partial => return err(*pos, format!("type {owner}: `{name}` takes only a type: `{name}<User>`")),
+            None if kind != Kind::Partial => return err(operator.pos, format!("type {owner}: `{name}` takes a type and one or more fields: `{name}<User, id>`")),
             _ => {}
         }
     }
@@ -50,23 +64,24 @@ pub(crate) fn check_form(o: &OperatorDecl) -> Result<()> {
 }
 
 /// The shape of the result, from the shape of the target.
-pub(crate) fn shape(items: &[Item], item: usize, o: &OperatorDecl, target: &Shape) -> Result<Shape> {
+pub(crate) fn shape(items: &[Item], item: usize, o: &OperatorDecl, target: &Shape, names: &Names) -> Result<Shape> {
     let copied = |parts: &[Part]| parts.iter().map(|part| Part { spread: Some(0), ..*part }).collect();
     let mut shape = Shape { item, fields: copied(&target.fields), checks: copied(&target.checks), hooks: copied(&target.hooks), removed: vec![] };
     for operator in chain(o).into_iter().rev() {
-        if operator.name == PARTIAL {
-            for part in &mut shape.fields {
-                part.partial |= !spread::member(items, part).attrs.iter().any(|a| a.name == "optional");
+        match names.operator(&o.name, operator.pos, &operator.name)? {
+            Kind::Partial => {
+                for part in &mut shape.fields {
+                    part.partial |= !spread::member(items, part).attrs.iter().any(|a| a.name == "optional");
+                }
             }
-        } else {
-            select(items, o, operator, &mut shape)?;
+            kind => select(items, o, operator, kind == Kind::Pick, &mut shape)?,
         }
     }
     Ok(shape)
 }
 
-/// `Omit` and `Pick`.
-fn select(items: &[Item], o: &OperatorDecl, operator: &Operator, shape: &mut Shape) -> Result<()> {
+/// `Pick` keeps the fields that it names, and `Omit` the other ones.
+fn select(items: &[Item], o: &OperatorDecl, operator: &Operator, keeps: bool, shape: &mut Shape) -> Result<()> {
     let (owner, name) = (&o.name, &operator.name);
     for (i, (pos, field)) in operator.fields.iter().enumerate() {
         if operator.fields[..i].iter().any(|(_, other)| other == field) {
@@ -77,7 +92,7 @@ fn select(items: &[Item], o: &OperatorDecl, operator: &Operator, shape: &mut Sha
         }
     }
     let (kept, removed): (Vec<_>, Vec<_>) = std::mem::take(&mut shape.fields).into_iter()
-        .partition(|part| operator.fields.iter().any(|(_, field)| *field == spread::member(items, part).name) == (name == PICK));
+        .partition(|part| operator.fields.iter().any(|(_, field)| *field == spread::member(items, part).name) == keeps);
     shape.fields = kept;
     shape.removed.extend(removed.iter().map(|part| {
         let field = &spread::member(items, part).name;

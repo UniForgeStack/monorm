@@ -18,7 +18,7 @@ FILES = {path.stem: json.loads(path.read_text()) for path in sorted((Path(__file
 
 @pytest.mark.parametrize("name", FILES)
 def test_each_case_gives_its_json_or_its_issues(generate: Generate, name: str) -> None:
-    module = generate("\n".join(FILES[name]["schema"]) + "\n", hooks="hook_functions")
+    module = generate("\n".join(FILES[name]["schema"]) + "\n", hooks="hook_functions", settings=f"std = {{ exclude = {FILES[name].get('exclude', [])} }}")
     for case in FILES[name]["cases"]:
         target = module.__types__[case["type"]]
         context = Context(case.get("hooks", {}))

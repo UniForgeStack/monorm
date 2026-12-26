@@ -77,6 +77,34 @@ Each path starts at the folder of the settings file.
 `extra` is `ignore` (the default) or `forbid`: what a type with no `@@extra` does with a key that it does not have.
 `ignore` drops the key, and `forbid` gives an issue `extra`.
 
+### Built-in names
+
+The built-in types (`DateTime`, `Date`, `Time`, `Duration`, `Uuid`, `Json`, `Decimal`, `Bytes`) and the type operators are default imports of each schema.
+A type of your own with such a name is an error, as for two types with one name.
+To use the name, exclude the built-in one in the settings:
+
+```
+[std]
+exclude = ["Date"]
+```
+
+`std.` before the name always gives the built-in one:
+
+```
+type Date {
+  year Int
+}
+
+type Event {
+  day   Date
+  start std.Date
+}
+```
+
+`import = false` in the place of `exclude` excludes all of them.
+`Int`, `BigInt`, `Float`, `Boolean` and `String` are part of the language: a schema always has them.
+A generated module keeps the names that its schema imports, so a later version with more built-in types still reads it.
+
 ## Generate
 
 ```bash

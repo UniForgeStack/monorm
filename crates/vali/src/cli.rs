@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::settings::Settings;
-use crate::{codegen, json, parse, Schema};
+use crate::{codegen, json, parse_with, Schema};
 
 /// What a command prints, and its exit code: 1 for an error or an old file, 2 for wrong arguments.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -75,7 +75,7 @@ impl Command {
         };
         let text = fs::read_to_string(&settings.schema).map_err(|e| format!("{}: {e}", settings.schema.display()))?;
         let at = |e: crate::Error| format!("{}:{}:{}: {}", settings.schema.display(), e.pos.line, e.pos.col, e.msg);
-        let schema = parse(&text).map_err(at)?.with_mode(settings.mode).with_extra(settings.extra);
+        let schema = parse_with(&text, settings.imports).map_err(at)?.with_mode(settings.mode).with_extra(settings.extra);
         match &self.task {
             Task::Generate { check } => {
                 let mut files = vec![];

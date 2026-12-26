@@ -7,6 +7,7 @@ const $module = $vali.load({
   format: 1,
   mode: "strict",
   extra: "ignore",
+  imports: ["DateTime", "Date", "Time", "Duration", "Uuid", "Json", "Decimal", "Bytes", "Partial", "Omit", "Pick"],
   schema: [
     "// A \"quoted\" word, a \\ and \"\"\"three quotes\"\"\".",
     "enum Role {",
@@ -100,11 +101,11 @@ export type Order = {
   note?: string | null;
   data: $vali.JsonValue;
   price: $vali.Decimal;
-  created: Date;
-  day: Date;
-  opens: Date;
+  created: globalThis.Date;
+  day: globalThis.Date;
+  opens: globalThis.Date;
   wait: $vali.Duration;
-  photo: Uint8Array | null;
+  photo: globalThis.Uint8Array | null;
   ratio: number;
   sent: boolean;
 };
@@ -117,11 +118,11 @@ export type OrderInput = {
   note?: string | null;
   data: $vali.JsonValue;
   price?: $vali.Decimal;
-  created?: Date;
-  day?: Date;
-  opens?: Date;
+  created?: globalThis.Date;
+  day?: globalThis.Date;
+  opens?: globalThis.Date;
   wait?: $vali.Duration;
-  photo: Uint8Array | null;
+  photo: globalThis.Uint8Array | null;
   ratio?: number;
   sent?: boolean;
 };

@@ -12,7 +12,7 @@ use napi_derive::napi;
 use input::Names;
 use js::{Js, V};
 use vali::json::{self, Direction};
-use vali::{cli, codegen, host, Extra, Mode, Options, Tree, TypeId, Value};
+use vali::{cli, codegen, host, Extra, Imports, Mode, Options, Tree, TypeId, Value};
 
 /// The host error is an exception of the code of a value, or a failed call of Node-API.
 type Fail = vali::host::Fail<napi::Error>;
@@ -56,8 +56,8 @@ struct Host<'a> {
 #[napi]
 impl Schema {
     #[napi(constructor)]
-    pub fn new(text: String, mode: String, extra: String) -> napi::Result<Self> {
-        let schema = vali::parse(&text).map_err(|e| napi::Error::from_reason(format!("{}:{}: {}", e.pos.line, e.pos.col, e.msg)))?;
+    pub fn new(text: String, mode: String, extra: String, imports: Option<Vec<String>>) -> napi::Result<Self> {
+        let schema = vali::parse_with(&text, imports.map_or_else(Imports::default, |names| Imports::read(&names))).map_err(|e| napi::Error::from_reason(format!("{}:{}: {}", e.pos.line, e.pos.col, e.msg)))?;
         let schema = schema.with_mode(read_mode(&mode)?).with_extra(Extra::read(&extra).map_err(napi::Error::from_reason)?);
         Ok(Schema { schema })
     }

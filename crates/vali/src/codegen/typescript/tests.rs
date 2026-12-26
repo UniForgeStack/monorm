@@ -37,7 +37,6 @@ fn a_name_that_breaks_the_module_is_an_error() {
         ("type class {\n}", "1:1 type `class`: the name is a reserved word of JavaScript; give the type another name"),
         ("type string {\n}", "1:1 type `string`: the name is a type of TypeScript; give the type another name"),
         ("type readonly {\n}", "1:1 type `readonly`: the name is a keyword of TypeScript; give the type another name"),
-        ("type Uint8Array {\n}", "1:1 type `Uint8Array`: the name is a global of JavaScript that the generated module uses; give the type another name"),
         ("type types {\n}", "1:1 type `types`: the name is used by the generated module; give the type another name"),
         ("type Größe {\n}", "1:1 type `Größe`: the name has a letter that is not ASCII; give the type another name"),
         ("type A {\n}\ntype AInput {\n}", "3:1 type `AInput`: the input type of the type `A` has this name; give one of them another name"),
@@ -47,7 +46,7 @@ fn a_name_that_breaks_the_module_is_an_error() {
         assert_eq!(refused(text), message);
     }
     // A field is a property, an enum has no input type, and the module takes the types of the package from a namespace.
-    module("enum E {\n  class\n}\ntype EInput {\n  class Int\n  E Int\n}\ntype Issue {\n}\ntype Type {\n}");
+    module("enum E {\n  class\n}\ntype EInput {\n  class Int\n  E Int\n}\ntype Issue {\n}\ntype Type {\n}\ntype Uint8Array {\n}");
 }
 
 #[test]

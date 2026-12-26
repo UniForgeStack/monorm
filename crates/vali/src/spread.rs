@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use schema_syntax::{err, quoted, Attr, Item, Member, ModelDecl, Pos, Result};
 
-use crate::resolve::{Declared, Names};
-use crate::{operator, Field, Scalar};
+use crate::names::{Meaning, Names};
+use crate::{operator, Field};
 
 /// A field or a block attribute, by the type that declares it and the index there.
 #[derive(Clone, Copy)]
@@ -75,7 +75,7 @@ pub(crate) fn shapes(items: &[Item], names: &Names) -> Result<Vec<Shape>> {
     for (i, item) in items.iter().enumerate() {
         match item {
             Item::Type(_) => {}
-            Item::Operator(o) => operator::check_form(o)?,
+            Item::Operator(o) => operator::check_form(o, names)?,
             _ => continue,
         }
         waiting.push((i, bases(items, i, names)?));
@@ -90,7 +90,7 @@ pub(crate) fn shapes(items: &[Item], names: &Names) -> Result<Vec<Shape>> {
             if bases.iter().all(|base| done.contains_key(base)) {
                 let bases: Vec<_> = bases.iter().map(|base| &out[done[base]]).collect();
                 let shape = match &items[i] {
-                    Item::Operator(o) => operator::shape(items, i, o, bases[0])?,
+                    Item::Operator(o) => operator::shape(items, i, o, bases[0], names)?,
                     _ => shape(items, i, &bases)?,
                 };
                 done.insert(i, out.len());
@@ -110,17 +110,9 @@ pub(crate) fn shapes(items: &[Item], names: &Names) -> Result<Vec<Shape>> {
 fn bases(items: &[Item], index: usize, names: &Names) -> Result<Vec<usize>> {
     let owner = format!("type {}", name(items, index));
     let copies = if matches!(items[index], Item::Operator(_)) { "a type operator takes" } else { "a spread copies" };
-    sources(items, index).into_iter().map(|(pos, name)| {
-        let what = if Scalar::from_name(name).is_some() {
-            "a scalar"
-        } else {
-            match names.get(&owner, pos, name)? {
-                (id, Declared::Object) => return Ok(id.0),
-                (_, Declared::Enum) => "an enum",
-                (_, Declared::Union) => "a union",
-            }
-        };
-        err(pos, format!("{owner}: `{name}` is {what}; {copies} an object type"))
+    sources(items, index).into_iter().map(|(pos, name)| match names.get(&owner, pos, name)? {
+        Meaning::Object(id) => Ok(id.0),
+        other => err(pos, format!("{owner}: `{name}` is {}; {copies} an object type", other.describe())),
     }).collect()
 }
 

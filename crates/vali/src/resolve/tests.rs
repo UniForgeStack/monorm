@@ -99,8 +99,8 @@ fn the_scalars_have_their_names() {
     check(&[
         ("type A {\n x Unsupported(\"point\")\n}", "2:4: A.x: `Unsupported` is a database type and has no use in a vali file"),
         ("type A {\n x Text\n}", "2:4: A.x: unknown type `Text`"),
-        ("type A {\n x lib.B\n}", "2:4: A.x: unknown type `lib.B`"),
-        ("type Int {\n x String\n}", "1:1: `Int` is the name of a scalar; use another name for the type"),
+        ("type A {\n x lib.B\n}", "2:4: A.x: unknown label `lib` of `lib.B`; a vali file has no apps, only `std.` for the built-in names"),
+        ("type Int {\n x String\n}", "1:1: `Int` is part of the language; use another name for the type"),
         ("enum Unsupported {\n x\n}", "1:1: `Unsupported` is the name of a scalar; use another name for the type"),
     ]);
 }

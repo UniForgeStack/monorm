@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use chrono::{Datelike, Timelike};
 
-use super::{argument, check_names, escaped, functions, string, Argument, Function, Names, FORMAT};
+use super::{argument, check_names, escaped, functions, imports, string, Argument, Function, Names, FORMAT};
 use crate::{scalar, Error, Field, FieldType, Result, Scalar, Schema, TypeDecl, TypeKind, Value, TOOL};
 
 pub(crate) const KEYWORDS: [&str; 35] = [
@@ -100,7 +100,7 @@ fn write(out: &mut String, schema: &Schema, text: &str, functions: &[Function], 
         write_hooks(&mut body, schema, functions, hooks)?;
     }
     body += "\n_module = _runtime.Module(\n";
-    write!(body, "    format={FORMAT},\n    mode=\"{}\",\n    extra=\"{}\",\n    classes=[", schema.mode.name(), schema.extra.name())?;
+    write!(body, "    format={FORMAT},\n    mode=\"{}\",\n    extra=\"{}\",\n    imports=[{}],\n    classes=[", schema.mode.name(), schema.extra.name(), imports(schema))?;
     let classes: Vec<_> = of_kind(|kind| matches!(kind, TypeKind::Object(_) | TypeKind::Enum(_))).map(|t| t.name.as_str()).collect();
     write!(body, "{}],\n    schema={},\n", classes.join(", "), block(text))?;
     body += if functions.is_empty() { ")\n" } else { "    hooks=_hooks,\n)\n" };

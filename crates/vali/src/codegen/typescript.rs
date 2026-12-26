@@ -4,7 +4,7 @@
 
 use std::fmt::Write;
 
-use super::{argument, check_names, functions, string, Argument, Function, Names, FORMAT};
+use super::{argument, check_names, functions, imports, string, Argument, Function, Names, FORMAT};
 use crate::hooks::is_identifier;
 use crate::{Field, FieldType, Result, Scalar, Schema, TypeKind, TOOL};
 
@@ -29,7 +29,6 @@ const NAMES: Names = Names {
     },
     types: |name| match name {
         "types" => Some("is used by the generated module"),
-        "Uint8Array" => Some("is a global of JavaScript that the generated module uses"),
         _ if RESERVED.contains(&name) => Some("is a reserved word of JavaScript"),
         _ if TYPES.contains(&name) => Some("is a type of TypeScript"),
         _ if OPERATORS.contains(&name) => Some("is a keyword of TypeScript"),
@@ -66,7 +65,7 @@ fn write(out: &mut String, schema: &Schema, text: &str, functions: &[Function], 
     if !functions.is_empty() {
         write_hooks(out, functions)?;
     }
-    writeln!(out, "const $module = ${TOOL}.load({{\n  format: {FORMAT},\n  mode: \"{}\",\n  extra: \"{}\",\n  schema: [", schema.mode.name(), schema.extra.name())?;
+    writeln!(out, "const $module = ${TOOL}.load({{\n  format: {FORMAT},\n  mode: \"{}\",\n  extra: \"{}\",\n  imports: [{}],\n  schema: [", schema.mode.name(), schema.extra.name(), imports(schema))?;
     for line in text.split('\n') {
         writeln!(out, "    {},", string(line))?;
     }
@@ -156,8 +155,8 @@ fn annotation(schema: &Schema, field: &Field, input: bool) -> String {
             Scalar::BigInt => "bigint".into(),
             Scalar::Boolean => "boolean".into(),
             Scalar::String | Scalar::Uuid => "string".into(),
-            Scalar::Bytes => "Uint8Array".into(),
-            Scalar::DateTime | Scalar::Date | Scalar::Time => "Date".into(),
+            Scalar::Bytes => "globalThis.Uint8Array".into(),
+            Scalar::DateTime | Scalar::Date | Scalar::Time => "globalThis.Date".into(),
             Scalar::Duration => format!("${TOOL}.Duration"),
             Scalar::Decimal => format!("${TOOL}.Decimal"),
             Scalar::Json => format!("${TOOL}.JsonValue"),

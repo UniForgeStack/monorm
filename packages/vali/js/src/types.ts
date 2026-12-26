@@ -50,6 +50,8 @@ export interface GeneratedModule {
   readonly mode: Mode;
   /** `ignore` when it is absent. */
   readonly extra?: Extra;
+  /** The built-in names that the schema has with no `std.`; all of them when it is absent. */
+  readonly imports?: readonly string[];
   readonly schema: string;
   /** The functions of the hooks, by their names. */
   readonly hooks?: Hooks;
@@ -90,9 +92,9 @@ const make = <T>(schema: NativeSchema, host: Host, name: string): Type<T> => {
 };
 
 /** For generated modules only. */
-export const load = ({ format, mode, extra = "ignore", schema, hooks = {} }: GeneratedModule): { type<T>(name: string): Type<T> } => {
+export const load = ({ format, mode, extra = "ignore", imports, schema, hooks = {} }: GeneratedModule): { type<T>(name: string): Type<T> } => {
   if (format !== native.FORMAT) throw new Error(`another version of ${TOOL} made this module: generate it again`);
-  const loaded = new native.Schema(schema, mode, extra);
+  const loaded = new native.Schema(schema, mode, extra, imports);
   const host: Host = [Decimal, Duration, (issues) => new ValidationError(issues), caller(hooks), DECIMAL_TEXT];
   return { type: (name) => make(loaded, host, name) };
 };

@@ -121,6 +121,7 @@ _module = _runtime.Module(
     format=1,
     mode="strict",
     extra="ignore",
+    imports=["DateTime", "Date", "Time", "Duration", "Uuid", "Json", "Decimal", "Bytes", "Partial", "Omit", "Pick"],
     classes=[Role, Cat, Dog, Order, Empty],
     schema="""\
 // A "quoted" word, a \\ and \"\"\"three quotes\"\"\".

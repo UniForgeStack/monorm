@@ -143,8 +143,8 @@ fn a_type_has_one_declaration() {
 #[test]
 fn a_wrong_operator_is_an_error_at_its_position() {
     for (operator, message) in [
-        ("Required<User>", "8:10: type A: unknown type operator `Required`; the operators are `Partial`, `Omit` and `Pick`"),
-        ("Partial<partial<User>>", "8:18: type A: unknown type operator `partial`; the operators are `Partial`, `Omit` and `Pick`"),
+        ("Required<User>", "8:10: type A: unknown type operator `Required`; the operators are `Partial`, `Omit`, `Pick`"),
+        ("Partial<partial<User>>", "8:18: type A: unknown type operator `partial`; the operators are `Partial`, `Omit`, `Pick`"),
         ("Partial<User, id>", "8:24: type A: `Partial` takes only a type: `Partial<User>`"),
         ("Omit<User>", "8:10: type A: `Omit` takes a type and one or more fields: `Omit<User, id>`"),
         ("Partial<Pick<User>>", "8:18: type A: `Pick` takes a type and one or more fields: `Pick<User, id>`"),
@@ -178,10 +178,10 @@ fn a_cycle_is_an_error() {
 }
 
 #[test]
-fn a_type_cannot_have_the_name_of_an_operator() {
+fn a_type_with_the_name_of_an_operator_is_declared_twice() {
     for source in ["type Partial {\n x Int\n}", "enum Omit {\n a\n}", "type Pick = \"a\" | \"b\"", "type B {\n x Int\n}\ntype Pick = Omit<B, x>"] {
         let message = error(source);
-        assert!(message.contains("` is the name of a type operator; use another name for the type"), "{message}");
+        assert!(message.contains(" is declared twice; the other one is built in: "), "{message}");
     }
 }
 
