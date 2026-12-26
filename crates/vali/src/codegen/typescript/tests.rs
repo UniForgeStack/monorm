@@ -1,0 +1,50 @@
+use super::*;
+use crate::parse;
+
+const SHOP: &str = include_str!("../python/shop.vali.prisma");
+
+fn module(text: &str) -> String {
+    generate(&parse(text).unwrap(), text, Mode::Strict).unwrap()
+}
+
+fn refused(text: &str) -> String {
+    let e = generate(&parse(text).unwrap(), text, Mode::Strict).unwrap_err();
+    format!("{}:{} {}", e.pos.line, e.pos.col, e.msg)
+}
+
+#[test]
+fn the_module_of_a_schema_with_each_kind_of_type() {
+    assert_eq!(module(SHOP), include_str!("shop.ts"));
+}
+
+#[test]
+fn the_mode_of_the_settings_is_in_the_module() {
+    let text = "type A {\n}\n";
+    assert!(generate(&parse(text).unwrap(), text, Mode::Lax).unwrap().contains("  mode: \"lax\",\n"));
+}
+
+#[test]
+fn the_input_type_has_the_names_of_the_data() {
+    let out = module("type A {\n  first Int @alias(\"a-b\")\n  last Int @alias(\"z\")\n}");
+    assert!(out.contains("export type A = {\n  first: number;\n  last: number;\n};\n"), "{out}");
+    assert!(out.contains("export type AInput = {\n  \"a-b\": number;\n  z: number;\n};\n"), "{out}");
+}
+
+#[test]
+fn a_name_that_breaks_the_module_is_an_error() {
+    for (text, message) in [
+        ("type class {\n}", "1:1 type `class`: the name is a reserved word of JavaScript; give the type another name"),
+        ("type string {\n}", "1:1 type `string`: the name is a type of TypeScript; give the type another name"),
+        ("type readonly {\n}", "1:1 type `readonly`: the name is a keyword of TypeScript; give the type another name"),
+        ("type Uint8Array {\n}", "1:1 type `Uint8Array`: the name is a global of JavaScript that the generated module uses; give the type another name"),
+        ("type types {\n}", "1:1 type `types`: the name is used by the generated module; give the type another name"),
+        ("type Größe {\n}", "1:1 type `Größe`: the name has a letter that is not ASCII; give the type another name"),
+        ("type A {\n}\ntype AInput {\n}", "3:1 type `AInput`: the input type of the type `A` has this name; give one of them another name"),
+        ("type A {\n  __proto__ Int\n}", "2:3 A.__proto__: the name `__proto__` sets the prototype of an object in JavaScript; give the field another name and add `@alias(\"__proto__\")`"),
+        ("enum E {\n  __proto__\n}", "1:1 E.__proto__: the name `__proto__` sets the prototype of an object in JavaScript; use a type of string literals for this value"),
+    ] {
+        assert_eq!(refused(text), message);
+    }
+    // A field is a property, an enum has no input type, and the module takes the types of the package from a namespace.
+    module("enum E {\n  class\n}\ntype EInput {\n  class Int\n  E Int\n}\ntype Issue {\n}\ntype Type {\n}");
+}

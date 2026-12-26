@@ -20,7 +20,7 @@ impl Folder {
     fn run(&self, arguments: &[&str]) -> Output {
         let settings = self.0.join("vali.toml").display().to_string();
         let arguments: Vec<String> = arguments.iter().chain(&["--settings", &settings]).map(|a| a.to_string()).collect();
-        let out = python("tool", &arguments);
+        let out = super::run("tool", &arguments);
         let cut = |text: String| text.replace(&format!("{}/", self.0.display()), "");
         Output { code: out.code, stdout: cut(out.stdout), stderr: cut(out.stderr) }
     }
@@ -53,6 +53,26 @@ fn generate_writes_the_file_and_check_does_not() {
     fs::write(&file, "x").unwrap();
     assert_eq!(folder.run(&["generate", "--check"]), old);
     assert_eq!(fs::read_to_string(&file).unwrap(), "x");
+}
+
+#[test]
+fn generate_writes_the_module_of_each_language_in_the_settings() {
+    let folder = Folder::new("languages", "type User {\n  name String\n}\n");
+    let settings = |text: &str| fs::write(folder.0.join("vali.toml"), format!("schema = \"a.prisma\"\n{text}")).unwrap();
+    settings("python.output = \"app/types.py\"\ntypescript.output = \"src/types.ts\"\n");
+    assert_eq!(folder.run(&["generate"]), printed("app/types.py: is written\nsrc/types.ts: is written\n"));
+    fs::write(folder.0.join("app/types.py"), "x").unwrap();
+    let old = "app/types.py: is not up to date; run `generate`\n";
+    assert_eq!(folder.run(&["generate", "--check"]), Output { stdout: "src/types.ts: is up to date\n".into(), ..failed(old) });
+    fs::write(folder.0.join("src/types.ts"), "x").unwrap();
+    assert_eq!(folder.run(&["generate", "--check"]), failed(&format!("{old}src/types.ts: is not up to date; run `generate`\n")));
+    // An error of one language stops the command before it writes the file of the other.
+    fs::write(folder.0.join("a.prisma"), "type let {\n}\n").unwrap();
+    assert_eq!(folder.run(&["generate"]).code, 1);
+    assert_eq!(fs::read_to_string(folder.0.join("app/types.py")).unwrap(), "x");
+    fs::write(folder.0.join("a.prisma"), "").unwrap();
+    settings("");
+    assert_eq!(folder.run(&["generate"]), failed("vali.toml: `python.output` or `typescript.output` is required: the path of the generated module\n"));
 }
 
 #[test]
@@ -89,5 +109,5 @@ fn wrong_arguments_show_the_help() {
         let out = folder.run(arguments);
         assert_eq!((out.code, out.stderr.lines().next()), (2, Some(text)));
     }
-    assert!(python("tool", &["--help".into()]).stdout.starts_with("usage: tool generate"));
+    assert!(super::run("tool", &["--help".into()]).stdout.starts_with("usage: tool generate"));
 }

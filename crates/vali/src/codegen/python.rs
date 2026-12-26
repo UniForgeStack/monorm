@@ -4,8 +4,8 @@ use std::fmt::Write;
 
 use chrono::{Datelike, Timelike};
 
-use super::{argument, check_names, fields, runtime_name, Argument, Names, FORMAT};
-use crate::{scalar, Field, FieldType, Mode, Result, Scalar, Schema, TypeKind, Value, TOOL};
+use super::{argument, check_names, escaped, fields, string, Argument, Names, FORMAT};
+use crate::{scalar, Field, FieldType, Mode, Result, Scalar, Schema, TypeDecl, TypeKind, Value, TOOL};
 
 const KEYWORDS: [&str; 35] = [
     "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally",
@@ -49,7 +49,15 @@ const NAMES: Names = Names {
         _ if name.len() > 2 && name.starts_with('_') && name.ends_with('_') => Some("is not allowed in an enum of Python"),
         _ => None,
     },
+    second_is: "generated object",
+    second: |target: &TypeDecl| (!matches!(target.kind, TypeKind::Object(_))).then(|| runtime_name(&target.name)),
+    fields_hide_types: true,
 };
+
+/// The object at run time for a type that is not a class.
+fn runtime_name(name: &str) -> String {
+    format!("{name}Type")
+}
 
 /// The module for `schema`, which `text` is the source of. `mode` is for a type with no `@@mode`.
 pub fn generate(schema: &Schema, text: &str, mode: Mode) -> Result<String> {
@@ -218,11 +226,6 @@ fn constant(schema: &Schema, ty: &FieldType, value: &Value) -> String {
     }
 }
 
-/// `text` as a string of Python on one line.
-fn string(text: &str) -> String {
-    format!("\"{}\"", escaped(text).replace('\n', "\\n").replace('"', "\\\""))
-}
-
 /// The empty lines before a class: a class before it has one at its end.
 fn gap(out: &str) -> &'static str {
     if out.ends_with("\n\n") { "\n" } else { "\n\n" }
@@ -233,20 +236,6 @@ fn block(text: &str) -> String {
     let body = text.trim_end_matches('"');
     let end = "\\\"".repeat(text.len() - body.len());
     format!("\"\"\"\\\n{}{end}\"\"\"", escaped(body).replace("\"\"\"", "\\\"\\\"\\\""))
-}
-
-/// Python reads `\r` in a source file as the end of a line, and an editor can lose another control character.
-fn escaped(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars() {
-        match c {
-            '\\' => out += "\\\\",
-            '\n' => out.push(c),
-            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}') => out += &format!("\\u{:04x}", c as u32),
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

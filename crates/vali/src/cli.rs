@@ -14,8 +14,9 @@ pub struct Output {
     pub stderr: String,
 }
 
-/// The arguments with no program name. `program` is how the user starts it, for the help.
-pub fn python(program: &str, arguments: &[String]) -> Output {
+/// Run one command: `generate` writes the module of each language that the settings name, so each package gives the same files.
+/// The arguments have no program name. `program` is how the user starts it, for the help.
+pub fn run(program: &str, arguments: &[String]) -> Output {
     let usage = format!(
         "usage: {program} generate [--check] [--settings <file>]\n       {program} json-schema <Type> [--output-mode] [--settings <file>]\n"
     );
@@ -77,30 +78,43 @@ impl Command {
         let schema = parse(&text).map_err(at)?.with_mode(settings.mode);
         match &self.task {
             Task::Generate { check } => {
-                let file = settings.python.as_ref().ok_or_else(|| format!("{}: `python.output` is required: the path of the generated module", settings.file.display()))?;
-                put(file, &codegen::python::generate(&schema, &text, settings.mode).map_err(at)?, *check)
+                let mut files = vec![];
+                if let Some(file) = &settings.python {
+                    files.push((file, codegen::python::generate(&schema, &text, settings.mode).map_err(at)?));
+                }
+                if let Some(file) = &settings.typescript {
+                    files.push((file, codegen::typescript::generate(&schema, &text, settings.mode).map_err(at)?));
+                }
+                if files.is_empty() {
+                    return Err(format!("{}: `python.output` or `typescript.output` is required: the path of the generated module", settings.file.display()));
+                }
+                put(&files, *check)
             }
             Task::JsonSchema { name, direction } => json_schema(&schema, name, *direction),
         }
     }
 }
 
-/// Write the file only when it changes, so that a program that watches it does not start for nothing.
-fn put(file: &Path, text: &str, check: bool) -> Result<Output, String> {
-    let shown = file.display();
-    let wrong = |e: std::io::Error| format!("{shown}: {e}");
-    let is_current = fs::read(file).is_ok_and(|old| old == text.as_bytes());
-    let state = if is_current { "is up to date" } else { "is written" };
-    if check && !is_current {
-        return Err(format!("{shown}: is not up to date; run `generate`"));
-    }
-    if !is_current {
-        if let Some(folder) = file.parent().filter(|folder| !folder.as_os_str().is_empty()) {
-            fs::create_dir_all(folder).map_err(wrong)?;
+/// Write a file only when it changes, so that a program that watches it does not start for nothing.
+fn put(files: &[(&PathBuf, String)], check: bool) -> Result<Output, String> {
+    let mut out = Output::default();
+    for (file, text) in files {
+        let shown = file.display();
+        let wrong = |e: std::io::Error| format!("{shown}: {e}");
+        if fs::read(file).is_ok_and(|old| old == text.as_bytes()) {
+            out.stdout += &format!("{shown}: is up to date\n");
+        } else if check {
+            out.code = 1;
+            out.stderr += &format!("{shown}: is not up to date; run `generate`\n");
+        } else {
+            if let Some(folder) = file.parent().filter(|folder| !folder.as_os_str().is_empty()) {
+                fs::create_dir_all(folder).map_err(wrong)?;
+            }
+            fs::write(file, text).map_err(wrong)?;
+            out.stdout += &format!("{shown}: is written\n");
         }
-        fs::write(file, text).map_err(wrong)?;
     }
-    Ok(Output { stdout: format!("{shown}: {state}\n"), ..Output::default() })
+    Ok(out)
 }
 
 fn json_schema(schema: &Schema, name: &str, direction: json::Direction) -> Result<Output, String> {

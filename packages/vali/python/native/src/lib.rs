@@ -221,7 +221,7 @@ fn read_mode(name: &str) -> PyResult<Mode> {
 /// Run a command. The result is the exit code, the output and the error output.
 #[pyfunction]
 fn run(py: Python, program: &str, arguments: Vec<String>) -> (u8, String, String) {
-    let out = py.detach(|| cli::python(program, &arguments));
+    let out = py.detach(|| cli::run(program, &arguments));
     (out.code, out.stdout, out.stderr)
 }
 
