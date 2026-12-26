@@ -74,7 +74,7 @@ const SCHEMA: SchemaIR = {
    ]
   },
   {
-   "name":"Plain",
+   "name":"PlainParent",
    "table":"adapter_plain",
    "mapped":true,
    "fields":[
@@ -95,7 +95,7 @@ const SCHEMA: SchemaIR = {
     {"name":"pet","column":"pet","type":"json","nullable":true}
    ],
    "relations":[
-    {"name":"plain","kind":"one","target":"Plain","from":"id","to":"id","foreign_key":true,"on_delete":"cascade"}
+    {"name":"plain","kind":"one","target":"PlainParent","from":"id","to":"id","foreign_key":true,"on_delete":"cascade"}
    ]
   }
  ],
@@ -166,7 +166,7 @@ const SCHEMA: SchemaIR = {
     "attribute":"composition.model",
     "model":"PlainChild",
     "field":null,
-    "arguments":{"childRef":"child","parent":"Plain","parentRef":"plain"},
+    "arguments":{"childRef":"child","parent":"PlainParent","parentRef":"plain"},
     "positional":[],
     "location":{"file":"schema.prisma","line":39,"column":3},
     "lowered":true
@@ -219,7 +219,7 @@ const SCHEMA: SchemaIR = {
    "Customer",
    "Vip",
    "Visit",
-   "Plain",
+   "PlainParent",
    "PlainChild"
   ],
   "result_fields":[],
@@ -229,8 +229,8 @@ const SCHEMA: SchemaIR = {
     {"name":"Customer","table":"adapter_customer","mapped":true,"fields":[{"name":"id","column":"id","type":"int","primary_key":true},{"name":"x","column":"x","type":"int","nullable":true},{"name":"own","column":"own","type":"json","nullable":true}],"relations":[{"name":"visits","kind":"many","target":"Visit","from":"id","to":"customerId"},{"name":"person","kind":"one","target":"Person","from":"id","to":"id","foreign_key":true,"on_delete":"cascade"},{"name":"vip","kind":"one","target":"Vip","from":"id","to":"id"}]},
     {"name":"Vip","table":"adapter_vip","mapped":true,"fields":[{"name":"id","column":"id","type":"int","primary_key":true},{"name":"level","column":"level","type":"int","nullable":true}],"relations":[{"name":"base","kind":"one","target":"Customer","from":"id","to":"id","foreign_key":true,"on_delete":"cascade"}]},
     {"name":"Visit","table":"adapter_visit","mapped":true,"fields":[{"name":"id","column":"id","type":"int","primary_key":true},{"name":"customerId","column":"customerId","type":"int","nullable":true}],"relations":[{"name":"customer","kind":"one","target":"Customer","from":"customerId","to":"id","foreign_key":true}]},
-    {"name":"Plain","table":"adapter_plain","mapped":true,"fields":[{"name":"id","column":"id","type":"int","primary_key":true},{"name":"pet","column":"pet","type":"json","nullable":true}],"relations":[{"name":"child","kind":"one","target":"PlainChild","from":"id","to":"id"}]},
-    {"name":"PlainChild","table":"adapter_plain_child","mapped":true,"fields":[{"name":"id","column":"id","type":"int","primary_key":true},{"name":"y","column":"y","type":"int","nullable":true}],"relations":[{"name":"plain","kind":"one","target":"Plain","from":"id","to":"id","foreign_key":true,"on_delete":"cascade"}]}
+    {"name":"PlainParent","table":"adapter_plain","mapped":true,"fields":[{"name":"id","column":"id","type":"int","primary_key":true},{"name":"pet","column":"pet","type":"json","nullable":true}],"relations":[{"name":"child","kind":"one","target":"PlainChild","from":"id","to":"id"}]},
+    {"name":"PlainChild","table":"adapter_plain_child","mapped":true,"fields":[{"name":"id","column":"id","type":"int","primary_key":true},{"name":"y","column":"y","type":"int","nullable":true}],"relations":[{"name":"plain","kind":"one","target":"PlainParent","from":"id","to":"id","foreign_key":true,"on_delete":"cascade"}]}
    ]
   },
   "field_storage":[
@@ -261,7 +261,7 @@ const SCHEMA: SchemaIR = {
    {
     "model":"PlainChild",
     "field":"pet",
-    "owner":"Plain",
+    "owner":"PlainParent",
     "column":"pet"
    },
    {
@@ -310,7 +310,7 @@ const SCHEMA: SchemaIR = {
    },
    {
     "child":"PlainChild",
-    "parent":"Plain",
+    "parent":"PlainParent",
     "child_key":"id",
     "parent_key":"id"
    },
@@ -679,59 +679,59 @@ export interface VisitModel extends ModelClass<VisitSpec>, VisitFields<"Visit", 
 
 export const Visit = models["Visit"] as unknown as VisitModel;
 
-// -- Plain -----------------------------------------------------------------------------
+// -- PlainParent -----------------------------------------------------------------------
 
-/** The column values of a Plain row. */
-export interface PlainData {
+/** The column values of a PlainParent row. */
+export interface PlainParentData {
   readonly id: number;
   readonly pet: JsonValue | null;
 }
 
-/** A Plain row. To-one relations are typed on rows of queries that load them. */
-export interface Plain extends PlainData, Instance<PlainSpec> {
+/** A PlainParent row. To-one relations are typed on rows of queries that load them. */
+export interface PlainParent extends PlainParentData, Instance<PlainParentSpec> {
 }
 
-export type PlainInsert = {
+export type PlainParentInsert = {
   id: In<number>;
   pet?: In<JsonValue | null>;
 };
 
-export interface PlainUpdate {
-  id?: In<number> | Expression<Compat<number>, "Plain" | "~Plain", {}>;
-  pet?: In<JsonValue | null> | Expression<Compat<JsonValue | null>, "Plain" | "~Plain", {}>;
+export interface PlainParentUpdate {
+  id?: In<number> | Expression<Compat<number>, "PlainParent" | "~PlainParent", {}>;
+  pet?: In<JsonValue | null> | Expression<Compat<JsonValue | null>, "PlainParent" | "~PlainParent", {}>;
 }
 
-export interface PlainUpdateRow {
+export interface PlainParentUpdateRow {
   id: In<number>;
   pet?: In<JsonValue | null>;
 }
 
-export interface PlainSpec {
-  readonly name: "Plain";
-  readonly row: Plain;
-  readonly data: PlainData;
-  readonly insert: PlainInsert;
-  readonly update: PlainUpdate;
-  readonly updateRow: PlainUpdateRow;
+export interface PlainParentSpec {
+  readonly name: "PlainParent";
+  readonly row: PlainParent;
+  readonly data: PlainParentData;
+  readonly insert: PlainParentInsert;
+  readonly update: PlainParentUpdate;
+  readonly updateRow: PlainParentUpdateRow;
   readonly pk: number;
 }
 
-export interface PlainFields<S extends string, H extends readonly Hop[], O extends boolean> {
+export interface PlainParentFields<S extends string, H extends readonly Hop[], O extends boolean> {
   readonly id: Column<O extends true ? number | null : number, S, "id", H>;
   readonly pet: Column<O extends true ? JsonValue | null | null : JsonValue | null, S, "pet", H>;
   readonly child: PlainChildPath<S, [...H, Hop<"child", "opt", PlainChildSpec>], true>;
 }
 
-export interface PlainPath<S extends string, H extends readonly Hop[], O extends boolean>
-  extends RelationPath<PlainSpec, S, H>,
-    PlainFields<S, H, O> {
-  /** The relation query set for `load()`: `Plain.objects` bound to this relation. */
-  readonly objects: QuerySetOf<PlainSpec, Plain, "Plain", {}, never, Via<H, undefined, false, S>>;
+export interface PlainParentPath<S extends string, H extends readonly Hop[], O extends boolean>
+  extends RelationPath<PlainParentSpec, S, H>,
+    PlainParentFields<S, H, O> {
+  /** The relation query set for `load()`: `PlainParent.objects` bound to this relation. */
+  readonly objects: QuerySetOf<PlainParentSpec, PlainParent, "PlainParent", {}, never, Via<H, undefined, false, S>>;
 }
 
-export interface PlainModel extends ModelClass<PlainSpec>, PlainFields<"Plain", [], false> {}
+export interface PlainParentModel extends ModelClass<PlainParentSpec>, PlainParentFields<"PlainParent", [], false> {}
 
-export const Plain = models["Plain"] as unknown as PlainModel;
+export const PlainParent = models["PlainParent"] as unknown as PlainParentModel;
 
 // -- PlainChild ------------------------------------------------------------------------
 
@@ -787,7 +787,7 @@ export interface PlainChildFields<S extends string, H extends readonly Hop[], O 
   readonly id: Column<O extends true ? number | null : number, S, "id", H>;
   readonly y: Column<O extends true ? number | null | null : number | null, S, "y", H>;
   readonly pet: Column<O extends true ? JsonValue | null | null : JsonValue | null, S, "pet", H>;
-  readonly plain: PlainPath<S, [...H, Hop<"plain", "one", PlainSpec>], O>;
+  readonly plain: PlainParentPath<S, [...H, Hop<"plain", "one", PlainParentSpec>], O>;
 }
 
 export interface PlainChildPath<S extends string, H extends readonly Hop[], O extends boolean>

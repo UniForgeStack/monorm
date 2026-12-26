@@ -225,7 +225,7 @@ for (const child of MODELS) {
   });
 }
 
-const PLAIN = readFileSync(join(FIXTURES, "schema.prisma"), "utf8").replace(/^[^]*(?=model Plain \{)/, "").replace("Json?", "String?");
+const PLAIN = readFileSync(join(FIXTURES, "schema.prisma"), "utf8").replace(/^[^]*(?=model PlainParent \{)/, "").replace("Json?", "String?");
 const PLAIN_GRAND_CHILD = `
 model PlainGrandChild {
   z Int?
@@ -244,14 +244,14 @@ test("the registration order of an adapter does not matter", async () => {
     override decode(stored: unknown): unknown { return stored; }
   }
   const registry = new Registry();
-  const { Plain, PlainChild, PlainGrandChild } = loads(PLAIN + PLAIN_GRAND_CHILD, { registry, database: { provider: "sqlite" } }) as Record<string, any>;
+  const { PlainParent, PlainChild, PlainGrandChild } = loads(PLAIN + PLAIN_GRAND_CHILD, { registry, database: { provider: "sqlite" } }) as Record<string, any>;
   const db: any = await connect("sqlite://:memory:", { registry, default: false });
   try {
     await db.createTables();
     await PlainChild.objects.using(db).insert({ id: 1, pet: "Rex" });
     assert.equal((await PlainChild.objects.using(db).get()).pet, "Rex");
     // After the children exist, and after a write through one of them.
-    registerFieldAdapter(Plain._meta, "pet", new Upper());
+    registerFieldAdapter(PlainParent._meta, "pet", new Upper());
     for (const [id, Model] of [[2, PlainChild], [3, PlainGrandChild]] as const) {
       const made = await Model.objects.using(db).insert({ id, pet: "Rex" });
       assert.deepEqual([made.pet, (await Model.objects.using(db).get(Model.id.eq(id))).pet], ["REX", "REX"]);
@@ -298,8 +298,8 @@ test(`the admin saves the inherited field of a child (${provider})`, async (t) =
     writeFileSync(join(dir, "package.json"), "{}");
     writeFileSync(join(dir, "schema.prisma"), PLAIN.replace("String?", "Json?"));
     const registry = new Registry();
-    const { Plain, PlainChild } = load(writeSettings(dir, ["admin"]), { database: { provider }, registry }) as unknown as Record<string, any>;
-    install(Plain, new Map([["pet", { options: { type: "shop.Pet", module: shop, symbol: "Pet" }, nullable: true }]]));
+    const { PlainParent, PlainChild } = load(writeSettings(dir, ["admin"]), { database: { provider }, registry }) as unknown as Record<string, any>;
+    install(PlainParent, new Map([["pet", { options: { type: "shop.Pet", module: shop, symbol: "Pet" }, nullable: true }]]));
     db = await open(t, registry);
     if (!db) return;
     await db.dropTables();

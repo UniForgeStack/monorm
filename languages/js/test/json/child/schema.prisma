@@ -28,7 +28,7 @@ model Visit {
   @@map("adapter_visit")
 }
 
-model Plain {
+model PlainParent {
   id   Int   @id
   pet  Json?
   @@map("adapter_plain")
@@ -36,6 +36,6 @@ model Plain {
 
 model PlainChild {
   y Int?
-  @@composition.model(parent: "Plain", parentRef: "plain", childRef: "child")
+  @@composition.model(parent: "PlainParent", parentRef: "plain", childRef: "child")
   @@map("adapter_plain_child")
 }
