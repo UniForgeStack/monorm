@@ -179,7 +179,9 @@ impl<'a> Walker<'a, '_> {
         for (key, item) in keys {
             match fields.iter().position(|field| field.wire_name() == key) {
                 Some(i) => inputs[i] = Some(item),
-                None => extra.push(key),
+                // A dropped key with the name of an aliased field is a lost value.
+                None if target.extra == Extra::Forbid || fields.iter().any(|field| field.name == key) => extra.push(key),
+                None => {}
             }
         }
         // `None` for a field with an issue, at the field or below it.
@@ -202,13 +204,11 @@ impl<'a> Walker<'a, '_> {
             sizes[i] = given.then_some(self.built - built);
             values.push(value.ok().filter(|_| self.issues.len() == before));
         }
-        if target.extra == Extra::Forbid {
-            for key in extra {
-                if self.is_full() {
-                    return Err(Fault::Here);
-                }
-                self.at(Step::Key(key.into()), |c| c.report(Issue::extra()));
+        for key in extra {
+            if self.is_full() {
+                return Err(Fault::Here);
             }
+            self.at(Step::Key(key.into()), |c| c.report(Issue::extra()));
         }
         // The fields whose `@check` failed.
         let mut failed = vec![];

@@ -15,6 +15,7 @@ type Cat {
 type Dog {
   kind "dog"
   name String @alias("dogName")
+  nick String @optional @alias("nickName")
 }
 
 type User {

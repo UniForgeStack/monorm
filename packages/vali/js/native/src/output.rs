@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use bigdecimal::num_bigint::BigInt;
+use bigdecimal::BigDecimal;
 use chrono::NaiveTime;
 
 use vali::host::decimal_text;
@@ -136,7 +138,7 @@ fn scalar(host: &Host, js: Js, value: &Value) -> napi::Result<V> {
         Value::Boolean(b) => js.new_boolean(*b),
         Value::String(text) | Value::Uuid(text) => js.str(text),
         Value::Bytes(bytes) => js.new_bytes(bytes),
-        Value::Decimal(n) => js.construct(host.decimal, js.str(&decimal_text(n))?),
+        Value::Decimal(n) => decimal(host, js, n),
         Value::DateTime(at) => js.new_date(at.timestamp_millis()),
         Value::Date(day) => js.new_date(day.and_time(NaiveTime::MIN).and_utc().timestamp_millis()),
         Value::Time(at) => js.new_date(at.signed_duration_since(NaiveTime::MIN).num_milliseconds()),
@@ -151,6 +153,16 @@ fn scalar(host: &Host, js: Js, value: &Value) -> napi::Result<V> {
             Ok(out)
         }
     }
+}
+
+fn decimal(host: &Host, js: Js, n: &BigDecimal) -> napi::Result<V> {
+    let text = js.str(&decimal_text(n))?;
+    let made = js.construct(host.decimal, text)?;
+    let (digits, scale) = n.as_bigint_and_exponent();
+    if scale > 0 && digits % 10 == BigInt::ZERO {
+        js.hide(made, host.decimal_text, text)?;
+    }
+    Ok(made)
 }
 
 fn tree(host: &Host, js: Js, value: &Tree) -> napi::Result<V> {

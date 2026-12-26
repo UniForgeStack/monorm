@@ -39,7 +39,7 @@ test("parse reads the keys of the JSON, and dump writes them", () => {
   assert.deepEqual(Dog.dump(dog), { kind: "dog", dogName: "Rex" });
   assert.equal(Pet.dumpJson(dog), '{"kind":"dog","dogName":"Rex"}');
   assert.deepEqual(User.parse(User.dump(User.parse({ ...ADA, pets: [Dog.dump(dog)] }))).pets, [dog]);
-  assert.deepEqual(issues(() => Pet.parse(dog)), [["dogName", "required"]]);
+  assert.deepEqual(issues(() => Pet.parse(dog)), [["dogName", "required"], ["name", "extra"]]);
   assert.deepEqual(issues(() => Pet.dump({ kind: "dog", dogName: "Rex" } as unknown as Pet)), [["dogName", "required"]]);
 });
 
@@ -202,10 +202,45 @@ test("`__proto__` is an ordinary key", () => {
   assert.equal(({} as { a?: number }).a, undefined);
 });
 
+test("check reads the names of the fields", () => {
+  const dog: Pet = { kind: "dog", name: "Rex", nick: "R" };
+  const checked = Pet.check(dog);
+  assert.deepEqual(checked, dog);
+  assert.notEqual(checked, dog);
+  assert.deepEqual(Pet.check(Pet.parse({ kind: "dog", dogName: "Rex", nickName: "R" })), dog);
+  const wrong = (type: { check(value: never, options?: object): unknown }, value: unknown, options = {}) => issues(() => type.check(value as never, options));
+  // The path is the one of the JSON.
+  assert.deepEqual(wrong(Dog, { kind: "dog", name: "Rex", nick: 1 }), [["nickName", "type"]]);
+  assert.deepEqual(wrong(Dog, { kind: "dog" }), [["dogName", "required"]]);
+  // A key of the JSON is not lost, also below a union and a list.
+  const mixed = { kind: "dog", name: "Rex", nickName: "R" };
+  assert.deepEqual(wrong(Pet, mixed), [["nickName", "extra"]]);
+  const user = User.parse(ADA);
+  assert.deepEqual(wrong(User, { ...user, pets: [dog, mixed] }), [["pets.1.nickName", "extra"]]);
+  // An unknown key has the rule of the type.
+  const Closed = load({ format: 1, mode: "strict", schema: "type Closed {\n x Int\n @@extra(forbid)\n}" }).type("Closed");
+  assert.deepEqual(wrong(Closed, { x: 1, y: 1 }), [["y", "extra"]]);
+  assert.deepEqual(Pet.check({ ...dog, other: 1 } as Pet), dog);
+  // All rules run, except with `shapeOnly`.
+  const cat = { kind: "cat", lives: 0 };
+  assert.deepEqual(wrong(Pet, cat), [["lives", "range"]]);
+  assert.deepEqual(Pet.check(cat as Pet, { shapeOnly: true }), cat);
+  assert.deepEqual(Pet.check({ kind: "cat", lives: "3" } as never, { mode: "lax" }), { kind: "cat", lives: 3 });
+  assert.deepEqual([dog].map(Pet.check), [dog]);
+});
+
+test("check with the name of the key that selects the member", () => {
+  const { type } = load({ format: 1, mode: "strict", schema: 'type A {\n k "a" @alias("K")\n}\ntype B {\n k "b" @alias("K")\n}\ntype U = A | B' });
+  const U = type<{ k: string }>("U");
+  assert.deepEqual(U.check({ k: "b" }), { k: "b" });
+  assert.deepEqual(issues(() => U.check({ K: "b" } as never)), [["K", "extra"]]);
+  assert.deepEqual(issues(() => U.check({ k: "c" })), [["K", "discriminator"]]);
+});
+
 test("a cycle ends in the depth issue", () => {
   const node: Node = { value: 1 };
   node.next = node;
-  for (const run of [() => Node.parse(node), () => Node.dump(node), () => Node.dumpJson(node)]) assert.deepEqual(issues(run), [["", "depth"]]);
+  for (const run of [() => Node.parse(node), () => Node.check(node), () => Node.dump(node), () => Node.dumpJson(node)]) assert.deepEqual(issues(run), [["", "depth"]]);
   const items: unknown[] = [];
   items.push(items);
   assert.deepEqual(issues(() => Node.parse({ value: 1, other: items })), [["", "depth"]]);

@@ -5,19 +5,8 @@ import { JsonError, type JsonIssue } from "./index.js";
 /** The functions of one generated type that this adapter uses. */
 interface CheckedType {
   parse(data: unknown, options?: { shapeOnly?: boolean }): unknown;
-  parseJson(text: string): unknown;
+  check(value: unknown): unknown;
   dumpJson(value: unknown): string;
-}
-
-const attempt = (work: () => string): string | undefined => {
-  try { return work(); } catch { return undefined; }
-};
-
-/** True when `value` holds a key, at any depth, that `data` lacks. */
-function holdsMore(value: unknown, data: unknown): boolean {
-  if (typeof value !== "object" || value === null) return false;
-  if (typeof data !== "object" || data === null) return true;
-  return Object.entries(value).some(([key, item]) => !Object.hasOwn(data, key) || holdsMore(item, (data as Record<string, unknown>)[key]));
 }
 
 // Strings match first, so a digit inside a string is no number.
@@ -54,24 +43,20 @@ export class JsonAdapter implements FieldAdapter {
     }
   }
 
-  /**
-   * The JSON text of a typed value, or `undefined` for plain JSON. A typed value is a plain object too, and an `@alias` field has another key in the JSON.
-   * `parse` ignores an unknown key, so without this test a typed value loses its optional `@alias` fields.
-   */
-  #typedJson(type: CheckedType, value: unknown): string | undefined {
-    const typed = attempt(() => type.dumpJson(value));
-    if (typed === undefined) return undefined;
-    const data = attempt(() => type.dumpJson(type.parse(value, { shapeOnly: true })));
-    return data === undefined || holdsMore(JSON.parse(typed), JSON.parse(data)) ? typed : undefined;
+  /** The checked value. A plain object is a typed value or plain JSON, and only a key of plain JSON that a field renames tells them apart. */
+  #checked(type: CheckedType, value: unknown): unknown {
+    try { return type.check(value); }
+    catch (error) {
+      const { issues } = (error ?? {}) as { issues?: unknown };
+      if (!Array.isArray(issues) || !(issues as JsonIssue[]).some(({ code }) => code === "extra")) throw error;
+      return type.parse(value);
+    }
   }
 
   validate(value: unknown): unknown {
     if (value === null) return null;
     const { type } = this;
-    const json = this.#run("the value is not a valid", () => {
-      const typed = this.#typedJson(type, value);
-      return type.dumpJson(typed === undefined ? type.parse(value) : type.parseJson(typed));
-    });
+    const json = this.#run("the value is not a valid", () => type.dumpJson(this.#checked(type, value)));
     if (losesDigits(json)) throw this.#error(`the value is not a valid ${this.typeName}: a BigInt is outside the safe integers of JavaScript, and the Json column would round it`);
     return JSON.parse(json);
   }

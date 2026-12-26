@@ -16,12 +16,14 @@ export type Host = readonly [
   duration: unknown,
   error: (issues: Issue[]) => Error,
   callHook: (name: string, value: unknown, context: unknown) => Issue[],
+  decimalText: symbol,
 ];
 
 export interface NativeSchema {
   /** The number of a type, for the other methods. */
   type(name: string): number;
   parse(host: Host, target: number, value: unknown, mode: Mode | undefined, shapeOnly: boolean, context: unknown): unknown;
+  check(host: Host, target: number, value: unknown, mode: Mode | undefined, shapeOnly: boolean, context: unknown): unknown;
   parseJson(host: Host, target: number, data: string | Uint8Array, mode: Mode | undefined, shapeOnly: boolean, context: unknown): unknown;
   dump(host: Host, target: number, value: unknown): unknown;
   dumpJson(host: Host, target: number, value: unknown): string;

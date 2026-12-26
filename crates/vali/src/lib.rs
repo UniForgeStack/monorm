@@ -28,7 +28,7 @@
 //! A host can give a scalar that already has its type, as [`Tree::Scalar`]. It passes in both modes for a field of the same type and is an error for each other field.
 //!
 //! For each field the check reads the key, the default, the type and then the rules.
-//! `null` skips the rules, but not a check. A key that the type does not have is dropped, or it is an issue with `@@extra(forbid)`.
+//! `null` skips the rules, but not a check. A key that the type does not have is dropped, or it is an issue with `@@extra(forbid)`. The name of a field with an `@alias` is always an issue, so that no value is lost.
 //!
 //! # Lax mode
 //!
@@ -60,9 +60,9 @@
 //! |---|---|
 //! | `...Base` | copies the fields of an object type with their attributes, each `@@check` and each `@@hook`, but not `@@extra` and `@@mode`. The copied fields come first. An own field takes the place of a copied one with its name, and the copied `@@check`s then read the own field. A copied check cannot read a field that its own type does not have |
 //! | `@optional` | the key can be absent, and then the value does not have the field. A check reads it as `null`. The key takes a `null` only with `?` |
-//! | `@alias("key")` | the key in the input and in the path of an issue; the value and the expressions use the name of the field |
+//! | `@alias("key")` | the key in the input and in the path of an issue; the value and the expressions use the name of the field, which is an issue as a key |
 //! | `@trim`, `@lower` | change a `String`, or each item of a list, before the rules: first `@trim`, then `@lower` |
-//! | `@@extra(forbid)` | an issue for each key that is not a field, after the issues of the fields. They have the order of the input. `@@extra(ignore)` is the default |
+//! | `@@extra(forbid)` | an issue for each key that is not a field, after the issues of the fields. They have the order of the input. `@@extra(ignore)` is the default, and has an issue only for the name of a field with an `@alias` |
 //!
 //! # Type operators
 //!

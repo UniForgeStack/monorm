@@ -35,6 +35,7 @@ type Cat {
 type Dog {
   kind "dog"
   name String @alias("dogName")
+  nick String @optional @alias("nickName")
 }
 
 type User {
@@ -145,6 +146,10 @@ def test_a_subclass_goes_in_and_comes_out(m: ModuleType) -> None:
         assert type(lion) is Lion and lion.roar() == "9!"
     assert type(m.Cat.parse(Lion())) is m.Cat
     assert type(m.PetType.parse(Lion())) is m.Cat
+    # An instance has the names of the fields, and a dict has the keys of the JSON.
+    dog = m.Dog(name="Rex", nick="R")
+    assert m.PetType.parse(dog) == dog == m.Dog.parse({"kind": "dog", "dogName": "Rex", "nickName": "R"})
+    assert issues(m.Dog.parse, {"kind": "dog", "dogName": "Rex", "nick": "R"}) == [(("nick",), "extra")]
     assert Lion(lives=2).dump() == {"kind": "cat", "lives": 2}
 
 

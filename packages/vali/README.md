@@ -118,7 +118,7 @@ Each other type has an object `<Name>Type` with the same functions.
 - `parse` takes a dict or an instance, runs all rules and gives a new instance.
 - `mode="lax"` replaces the mode for one call, and `shape_only=True` checks the types but not the rules.
 - The constructor does not check its arguments, and an attribute can change. `dump` and `dump_json` check the types, but not the rules. `parse` of an instance runs all rules.
-- The keys of a dict are the names of the data, so with `@alias` they are not the names of the fields. Use `dump` before a second `parse` of a dict that has the names of the fields.
+- The keys of a dict are the names of the data, so with `@alias` they are not the names of the fields. The name of such a field is an issue `extra`, so that no value is lost. Use `dump` before a second `parse` of a dict that has the names of the fields.
 - An exception that the code of a value raises, such as one of a property, goes out of `parse` as it is.
 
 | Schema | Python |
@@ -177,12 +177,12 @@ try {
 }
 ```
 
-Each type of the schema is a type and an object with `parse`, `parseJson`, `dump`, `dumpJson` and `jsonSchema`.
+Each type of the schema is a type and an object with `parse`, `parseJson`, `check`, `dump`, `dumpJson` and `jsonSchema`.
 An enum is an object of its members, so its functions are in `<Name>$Type`.
 `types` gives the object of each type by its name.
 
 - `parse` takes `unknown` and gives a new plain object. `<Name>Input` is the type of the data: a field with a default can be absent, and a key is the one of `@alias`.
-- A value that `parse` gave has the names of the fields. With `@alias`, use `dump` before a second `parse`.
+- A value that `parse` gave has the names of the fields. `parse` reads the keys of the JSON, so use `check` to check such a value again: it is `parse` with the names of the fields. A key of the other kind is an issue `extra` in both, so that no value is lost.
 - The options are `{ mode: "lax", shapeOnly: true, context }`.
 - `dump` and `dumpJson` check the types, but not the rules.
 - A property with the value `undefined` is absent. A class instance, a `Map` and a `Set` are not objects of the data.
@@ -200,7 +200,7 @@ An enum is an object of its members, so its functions are in `<Name>$Type`.
 | `Json` | `JsonValue` of `vali` |
 
 A `Date` has milliseconds, so `parseJson` cuts the microseconds of a `DateTime` and a `Time`.
-`decimal.js` does not keep the zeros at the end: `"1.50"` goes out as `"1.5"`. Python keeps them.
+A `Decimal` that `parse`, `parseJson` or `check` gave keeps the zeros at its end: `"1.50"` goes out as `"1.50"`, as in Python. `decimal.js` itself drops them, so `new Decimal("1.50")` and the result of a calculation go out without them.
 A number in a `Json` value is the one of `JSON.parse`, so a number with more digits than a `number` has loses them.
 Also, `parseJson` reads `1e999` in a `Json` value as `Infinity`, and `dumpJson` of that value then throws a `ValidationError`.
 JavaScript puts the keys of an object that look like an index, such as `"10"`, first and in the order of the numbers. So a `Json` object can come out of `dumpJson` in another order.
@@ -273,7 +273,7 @@ try {
 - The hooks of an object run after its rules and checks. The hooks of the objects in it are first, then those of its fields, then its own.
 - A hook does not run when its value has an issue. A second hook of a value does not run after an issue of the first one. A hook of a field does not run for `null` or for an absent key, also when the field has a default.
 - A hook is synchronous. A coroutine, a promise or another wrong result is a `TypeError`. An exception that a hook raises goes out of `parse` as it is.
-- Only `parse` and `parse_json` (`parseJson`) run hooks. `dump`, `shape_only` (`shapeOnly`) and the commands do not.
+- Only `parse`, `parse_json` (`parseJson`) and the `check` of TypeScript run hooks. `dump`, `shape_only` (`shapeOnly`) and the commands do not.
 - The generated module has a type for each hook, such as `AllowedDomainHook`, and the type checkers compare your function with it.
 - Python imports the hooks at the first `parse` that needs them, so the module of the hooks can import the generated one.
 - A JSON Schema cannot say what a hook does, so each hook is one of its gaps.

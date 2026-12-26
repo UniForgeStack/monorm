@@ -45,6 +45,15 @@ test("a hook gets the value and the context", () => {
   assert.deepEqual(seen, [[["a"], undefined], [value, undefined]]);
 });
 
+test("check runs the hooks", () => {
+  const seen: unknown[][] = [];
+  const { User } = make(() => {}, (...given) => (seen.push(given), [issue(["name"])]));
+  const value = { name: "Ada", item: { tags: ["a"], data: {} } };
+  assert.deepEqual(issues(() => User.check(value, { context: 1 })), [["userName", "x"]]);
+  assert.deepEqual(seen, [[value, 1]]);
+  assert.deepEqual(User.check(value, { shapeOnly: true }), value);
+});
+
 test("a change that a hook makes is not in the value", () => {
   const { User } = make(
     (tags: string[]) => void tags.push("b"),

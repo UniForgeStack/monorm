@@ -31,7 +31,7 @@ pub enum Code {
     Size,
     /// The value does not pass a `@check` or `@@check`. `expression`: the text of the schema; `fields`: the names that it uses.
     Check,
-    /// The type has `@@extra(forbid)` and no field with this key. No parameters.
+    /// No field has this key, and the type has `@@extra(forbid)` or the key is the name of a field with an `@alias`. No parameters.
     Extra,
     /// The text is not JSON, so there is no value to check. `line` and `column`: the place of the error, from 1; a column is a character.
     Json,
@@ -93,7 +93,7 @@ impl Issue {
         Self::new(Code::Required, vec![], "is required")
     }
 
-    pub(crate) fn extra() -> Self {
+    pub fn extra() -> Self {
         Self::new(Code::Extra, vec![], "is not a key of the type")
     }
 

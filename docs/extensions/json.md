@@ -98,6 +98,7 @@ if (owner.pet?.kind === "cat") owner.pet.lives;              // 9
 **Write.** `insert`, `insert_many`, `update`, `update_many` and a save check each value against the shape and all rules of the type.
 A value that fails is not sent to the database.
 Plain JSON gets the same check. It has the keys of the JSON, so a field with `@alias` has the alias name there.
+Plain JSON with the field name in place of the alias name is refused, and so is the load of such a row.
 The column stores the JSON of the validator, with the alias names.
 
 **Read.** A read checks the shape only.
@@ -176,6 +177,6 @@ See [the packaging contract](../contracts/optional-packaging.md) and the manifes
 
 - The two languages must use the same schema of the validator. The ORM does not compare them.
 - TypeScript: the `Json` column carries a number as a JavaScript number. A write of a larger `BigInt` is refused, and so is a read of one that Python wrote.
-- TypeScript: a generated type is a plain object, so the adapter finds from its keys if it is a typed value or plain JSON. If two fields have each other's name as `@alias`, the adapter reads the object as plain JSON.
-- TypeScript: a `Decimal` has no trailing zeros, so a write stores `"2.5"` for `2.50`. Python stores `"2.50"`.
+- TypeScript: a generated type is a plain object, so the adapter finds from its keys if it is a typed value or plain JSON. An object with keys of both kinds, a field name and an alias name, is refused.
+- TypeScript: a `Decimal` that you make has no trailing zeros, so a write of `new Decimal("2.50")` stores `"2.5"`. A `Decimal` from a read and a string in plain JSON keep them. Python stores `"2.50"`.
 - `monorm pull` reads the column as a plain `Json` field and writes no `@json.type`.

@@ -345,6 +345,7 @@
 "proto_field_sqlite::the_proto_field_cases_pass_on_sqlite" = "one-language: one Node process takes one dialect, so the SQLite run is a child process; pytest runs both dialects in one process"
 # languages/js/test/json/json-field.test.ts
 "json_field::a_big_int_that_a_json_number_would_round_is_refused" = "one-language: a Python int keeps every digit"
+"json_field::a_decimal_keeps_its_trailing_zeros" = "one-language: a Python `Decimal` keeps its zeros; the class of TypeScript drops them, so the validator keeps the text"
 "json_field::a_typed_value_keeps_its_aliased_optional_fields" = "one-language: a Python value is an instance of its class; a TypeScript value is a plain object that the adapter must recognize"
 "json_field::the_generated_json_models_are_current" = "one-language: checks the generated TypeScript models; the Python tests generate their models in a temporary folder"
 # languages/js/test/json/json-field-sqlite.test.ts

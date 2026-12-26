@@ -5,7 +5,7 @@ use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Utc};
 use napi::sys;
 
 use vali::host::{foreign, Budget};
-use vali::{Discriminator, Field, FieldType, Issue, Number, Scalar, Tree, TypeId, Value, MAX_DEPTH};
+use vali::{Code, Discriminator, Field, FieldType, Issue, Number, PathPart, Scalar, Tree, TypeId, Value, MAX_DEPTH};
 
 use crate::js::{Js, V};
 use crate::{Fail, Host};
@@ -20,7 +20,12 @@ pub(crate) enum Names {
 }
 
 pub(crate) fn tree(host: &Host, js: Js, id: TypeId, value: V, names: Names) -> Result<Tree, Fail> {
-    Reader { host, js, names, budget: Budget::default() }.any(Some(&FieldType::Type(id)), value, MAX_DEPTH)
+    Reader { host, js, names, all_keys: false, budget: Budget::default() }.any(Some(&FieldType::Type(id)), value, MAX_DEPTH)
+}
+
+/// The tree of a value with the names of the fields, with each unknown key, so that the check has the rules of the extra keys.
+pub(crate) fn typed_tree(host: &Host, js: Js, id: TypeId, value: V) -> Result<Tree, Fail> {
+    Reader { host, js, names: Names::Field, all_keys: true, budget: Budget::default() }.any(Some(&FieldType::Type(id)), value, MAX_DEPTH)
 }
 
 /// The bytes of a text that is not UTF-16. The reader of JSON refuses them at their place.
@@ -42,6 +47,8 @@ struct Reader<'a> {
     host: &'a Host<'a>,
     js: Js,
     names: Names,
+    /// Do not drop a key that is not a field.
+    all_keys: bool,
     budget: Budget,
 }
 
@@ -79,7 +86,7 @@ impl<'a> Reader<'a> {
     fn list(&self, expected: Option<&'a FieldType>, value: V, levels: usize) -> Result<Tree, Fail> {
         let len = self.js.len(value)?;
         self.budget.take(len as usize)?;
-        (0..len).map(|index| self.any(expected, self.js.item(value, index)?, levels)).collect::<Result<_, _>>().map(Tree::List)
+        (0..len).map(|index| self.any(expected, self.js.item(value, index)?, levels).map_err(|e| under(e, || PathPart::Index(index as usize)))).collect::<Result<_, _>>().map(Tree::List)
     }
 
     fn object(&self, expected: Option<&'a FieldType>, value: V, levels: usize) -> Result<Tree, Fail> {
@@ -109,10 +116,19 @@ impl<'a> Reader<'a> {
             let ty = field.map(|field| &field.ty);
             match field {
                 _ if self.names == Names::Wire => out.push((key, self.any(ty, item, levels)?)),
-                Some(field) => out.push((field.wire_name().to_owned(), self.any(ty, item, levels)?)),
+                Some(field) => {
+                    let item = self.any(ty, item, levels).map_err(|e| under(e, || PathPart::Key(field.wire_name().to_owned())))?;
+                    out.push((field.wire_name().to_owned(), item));
+                }
                 // No member of the union has this value, and the issue is at the key of the JSON.
                 None => match by {
                     Some(by) if fields.is_none() && by.field == key => out.push((by.key.clone(), self.any(None, item, levels)?)),
+                    // The tree has the names of the JSON, so this key would be taken as the field.
+                    _ if self.all_keys && is_wire_name(fields, by, &key) => return Err(Fail::Issues(vec![Issue::extra()]).at(|| PathPart::Key(key))),
+                    _ if self.all_keys => {
+                        let item = self.any(None, item, levels)?;
+                        out.push((key, item));
+                    }
                     Some(_) => {}
                     None if fields.is_some() => {}
                     None => out.push((key, self.any(None, item, levels)?)),
@@ -166,7 +182,9 @@ impl<'a> Reader<'a> {
             return Ok(js.bigint(micros)?.map(Value::Duration));
         }
         if self.is_decimal(value)? {
-            let text = js.string(js.to_text(value)?)?.ok();
+            let kept = js.get(value, self.host.decimal_text)?;
+            let text = if js.type_of(kept)? == sys::ValueType::napi_string { kept } else { js.to_text(value)? };
+            let text = js.string(text)?.ok();
             return Ok(text.and_then(|text| text.parse::<BigDecimal>().ok()).map(Value::Decimal));
         }
         Ok(None)
@@ -180,6 +198,22 @@ impl<'a> Reader<'a> {
         }
         let tag = js.get(value, js.str("toStringTag")?)?;
         Ok(js.type_of(tag)? == sys::ValueType::napi_string && js.string(tag)?.is_ok_and(|tag| tag == "[object Decimal]"))
+    }
+}
+
+/// The place of an extra key gets the part in front. A limit is on the whole value, and has no place.
+fn under(fail: Fail, part: impl FnOnce() -> PathPart) -> Fail {
+    match &fail {
+        Fail::Issues(issues) if issues.iter().all(|issue| issue.code == Code::Extra) => fail.at(part),
+        _ => fail,
+    }
+}
+
+/// Whether the JSON has this key for a field with another name.
+fn is_wire_name(fields: Option<&[Field]>, by: Option<&Discriminator>, key: &str) -> bool {
+    match fields {
+        Some(fields) => fields.iter().any(|field| field.wire_name() == key),
+        None => by.is_some_and(|by| by.key == key),
     }
 }
 

@@ -49,6 +49,8 @@ struct Host<'a> {
     error: V,
     /// Calls a hook with its name, the value and the context, and gives an array of new issues.
     call_hook: V,
+    /// The symbol of the text that a `Decimal` was made from: the class drops the zeros at the end.
+    decimal_text: V,
 }
 
 #[napi]
@@ -73,6 +75,17 @@ impl Schema {
         let (js, id, options) = (Js(env.raw()), self.id(target)?, options(mode, shape_only)?);
         self.host(js, host.0)?.finish(js, |host| {
             let tree = input::tree(host, js, id, value.0, Names::Wire)?;
+            output::value(host, js, id, &host.parsed(js, id, tree, options, context.0)?, Names::Field)
+        })
+    }
+
+    /// `parse` of a value with the names of the fields.
+    #[napi(catch_unwind)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn check(&self, env: Env, host: Raw, target: u32, value: Raw, mode: Option<String>, shape_only: bool, context: Raw) -> napi::Result<Raw> {
+        let (js, id, options) = (Js(env.raw()), self.id(target)?, options(mode, shape_only)?);
+        self.host(js, host.0)?.finish(js, |host| {
+            let tree = input::typed_tree(host, js, id, value.0)?;
             output::value(host, js, id, &host.parsed(js, id, tree, options, context.0)?, Names::Field)
         })
     }
@@ -124,10 +137,10 @@ impl Schema {
         target.and_then(|target| self.schema.id(&target.name)).ok_or_else(|| napi::Error::from_reason("no such type in the schema"))
     }
 
-    /// `values` is an array with the four values of [`Host`].
+    /// `values` is an array with the values of [`Host`].
     fn host(&self, js: Js, values: V) -> napi::Result<Host<'_>> {
         let value = |index| js.item(values, index);
-        Ok(Host { schema: &self.schema, decimal: value(0)?, duration: value(1)?, error: value(2)?, call_hook: value(3)? })
+        Ok(Host { schema: &self.schema, decimal: value(0)?, duration: value(1)?, error: value(2)?, call_hook: value(3)?, decimal_text: value(4)? })
     }
 }
 

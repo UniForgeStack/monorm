@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Decimal, Duration, type Type } from "vali";
+import { Decimal, Duration, load, type Type } from "vali";
 
 import { types } from "./generated/scalars.js";
 import { issues } from "./issues.js";
@@ -99,6 +99,33 @@ test("a decimal has all its digits", () => {
     assert.ok(v instanceof Decimal && v.equals(text));
     assert.ok(types.DecimalBox.parseJson(types.DecimalBox.dumpJson({ v })).v.equals(text));
   }
+});
+
+test("a decimal keeps the zeros at its end", () => {
+  const { DecimalBox } = types;
+  for (const text of ["1.50", "-100.00", "0.000", "20", "1.5"]) {
+    const json = `{"v":"${text}"}`;
+    const parsed = DecimalBox.parseJson(json);
+    assert.equal(DecimalBox.dumpJson(parsed), json);
+    assert.equal(DecimalBox.dumpJson(DecimalBox.check(parsed)), json);
+    assert.equal(DecimalBox.dumpJson(DecimalBox.parse(DecimalBox.dump(parsed))), json);
+    // The value is an ordinary one for each other user of it.
+    assert.deepEqual(parsed.v, new Decimal(text));
+    assert.deepEqual(Object.keys(parsed.v), Object.keys(new Decimal(text)));
+    assert.ok(parsed.v.equals(text));
+  }
+  const { v } = DecimalBox.parse({ v: "1.50" });
+  assert.equal(DecimalBox.dumpJson({ v: v.plus(1) }), '{"v":"2.5"}');
+  assert.equal(DecimalBox.dumpJson({ v: v.neg() }), '{"v":"-1.5"}');
+});
+
+test("the zeros of a decimal have no effect on a rule", () => {
+  const { type } = load({ format: 1, mode: "strict", schema: 'type A {\n v Decimal @default(1.50) @range(1.5, 2.0)\n @@check(v != 1.7)\n}' });
+  const A = type<{ v: Decimal }>("A");
+  assert.equal(A.dumpJson(A.parse({})), '{"v":"1.50"}');
+  for (const v of ["1.5", "1.500", "2.000"]) assert.equal(A.dumpJson(A.check(A.parse({ v }))), `{"v":"${v}"}`);
+  assert.deepEqual(issues(() => A.parse({ v: "2.010" })), [["v", "range"]]);
+  assert.deepEqual(issues(() => A.parse({ v: "1.70" })), [["", "check"]]);
 });
 
 test("a decimal of another copy of the class", () => {

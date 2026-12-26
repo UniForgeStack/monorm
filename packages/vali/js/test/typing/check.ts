@@ -39,6 +39,10 @@ pet.lives;
 // The input type: a field with a default can be absent, and the keys are the ones of the JSON.
 const least: UserInput = { name: "Ada", email: "a@b.co" };
 const dog: PetInput = { kind: "dog", dogName: "Rex" };
+same<UserInput["pets"], PetInput[] | undefined>(true);
+// The input of an enum and of a type of literals is the type itself.
+same<UserInput["role"], Role | undefined>(true);
+same<UserInput["status"], Status | undefined>(true);
 // @ts-expect-error the key of the JSON is `dogName`
 const named: PetInput = { kind: "dog", name: "Rex" };
 // @ts-expect-error `email` has no default
@@ -54,6 +58,10 @@ const role: Role = "root";
 user.nmae;
 // @ts-expect-error `dump` takes a value of the type
 Cat.dump({ kind: "cat", lives: "9" });
+same<ReturnType<typeof Pet.check>, Pet>(true);
+[pet].map(Pet.check) satisfies Pet[];
+// @ts-expect-error `check` takes a value of the type, with the names of the fields
+Pet.check({ kind: "dog", dogName: "Rex" });
 // @ts-expect-error `parseJson` takes a text
 User.parseJson({});
 // @ts-expect-error no such mode

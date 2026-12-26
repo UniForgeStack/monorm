@@ -153,8 +153,8 @@ async def test_a_broken_rule_is_refused_on_write_and_loads_on_read(owner):
 
 async def test_a_wrong_shape_or_an_unknown_member_raises_on_read(owner):
     Owner, qs, db = owner
-    await put_raw(qs, db, [{"kind": "cat", "lives": "many"}, {"kind": "bird"}])
-    for id in (1, 2):
+    await put_raw(qs, db, [{"kind": "cat", "lives": "many"}, {"kind": "bird"}, {"kind": "dog", "dogName": "Rex", "nick": "r"}])
+    for id in (1, 2, 3):
         with pytest.raises(JsonError, match=r"JsonOwner\.pet: the stored JSON does not have the shape of shop\.Pet") as caught:
             _ = (await qs.get(Owner.id == id)).pet
         assert caught.value.issues

@@ -204,6 +204,15 @@ impl Js {
 
     /// Also for the key `__proto__`, which `set` takes as the prototype.
     pub fn define(self, object: V, key: V, value: V) -> napi::Result<()> {
+        self.property(object, key, value, sys::PropertyAttributes::writable | sys::PropertyAttributes::enumerable | sys::PropertyAttributes::configurable)
+    }
+
+    /// A property that no list of keys and no comparison of two objects shows.
+    pub fn hide(self, object: V, key: V, value: V) -> napi::Result<()> {
+        self.property(object, key, value, 0)
+    }
+
+    fn property(self, object: V, key: V, value: V, attributes: sys::napi_property_attributes) -> napi::Result<()> {
         let property = sys::napi_property_descriptor {
             utf8name: ptr::null(),
             name: key,
@@ -211,7 +220,7 @@ impl Js {
             getter: None,
             setter: None,
             value,
-            attributes: sys::PropertyAttributes::writable | sys::PropertyAttributes::enumerable | sys::PropertyAttributes::configurable,
+            attributes,
             data: ptr::null_mut(),
         };
         call!(napi_define_properties(self.0, object, 1, &property))

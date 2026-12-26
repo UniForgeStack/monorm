@@ -136,8 +136,8 @@ test(`a broken rule is refused on write and loads on read (${provider})`, async 
 
 test(`a wrong shape or an unknown member raises on read (${provider})`, async (t) => {
   await withOwner(t, async (qs, db) => {
-    await putRaw(qs, db, [{ kind: "cat", lives: "many" }, { kind: "bird" }]);
-    for (const id of [1, 2]) {
+    await putRaw(qs, db, [{ kind: "cat", lives: "many" }, { kind: "bird" }, { kind: "dog", dogName: "Rex", nick: "r" }]);
+    for (const id of [1, 2, 3]) {
       const error = await refused(() => qs.get(JsonOwner.id.eq(id)), /JsonOwner\.pet: the stored JSON does not have the shape of shop\.Pet/);
       assert.ok(error.issues.length > 0);
     }
@@ -200,11 +200,26 @@ test(`a big int that a json number would round is refused (${provider})`, async 
 
 test(`a typed value keeps its aliased optional fields (${provider})`, async (t) => {
   await withOwner(t, async (qs, db) => {
-    // `nick` alone is an unknown key of the JSON, which `parse` drops.
+    // `nick` is a name of the value and no key of the JSON.
     await qs.insert({ id: 1, pet: { ...dog("Rex"), nick: "r" } });
     assert.deepEqual(await raw(db), { kind: "dog", dogName: "Rex", nickName: "r" });
-    const error = await refused(() => qs.insert({ id: 2, pet: plain({ kind: "dog", name: "Rex", nick: 5 }) }));
-    assert.ok(error.issues.length > 0);
+    // Names of both kinds in one object are neither a typed value nor plain JSON.
+    const bad = [{ name: "Rex", nick: 5 }, { name: "Rex", nickName: "r" }, { dogName: "Rex", nick: "r" }];
+    const codes = [["type"], ["required", "extra"], ["extra"]];
+    for (const [index, value] of bad.entries()) {
+      const error = await refused(() => qs.insert({ id: 2, pet: plain({ kind: "dog", ...value }) }));
+      assert.deepEqual(error.issues.map(({ code }) => code), codes[index]);
+    }
+  });
+});
+
+test(`a decimal keeps its trailing zeros (${provider})`, async (t) => {
+  await withOwner(t, async (qs, db) => {
+    await qs.insert({ id: 1, pet: plain({ kind: "dog", dogName: "Rex", cost: "2.50" }) });
+    const row = (await qs.get(JsonOwner.id.eq(1)))!;
+    assert.ok(row.pet?.kind === "dog");
+    await qs.filter(JsonOwner.id.eq(1)).update({ pet: { ...row.pet, name: "Max" } });
+    assert.deepEqual(await raw(db), { kind: "dog", dogName: "Max", cost: "2.50" });
   });
 });
 

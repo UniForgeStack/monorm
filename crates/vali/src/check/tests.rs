@@ -427,7 +427,7 @@ fn an_alias_is_the_key_in_the_input_and_in_a_path() {
     let types = "type B {\n at Int @alias(\"the_at\") @range(min: 1) @check(at < 9, \"big\")\n}\ntype A {\n items B[] @alias(\"rows\")\n @@extra(forbid)\n}";
     assert_eq!(good(types, "A", r#"{"rows": [{"the_at": 1}]}"#), "{items: [{at: 1}]}");
     let paths = |json| bad(types, "A", json).iter().map(|issue| issue.split(' ').take(2).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>();
-    assert_eq!(paths(r#"{"rows": [{"the_at": 0}, {"the_at": 9}, {"at": 1}]}"#), ["rows.0.the_at range", "rows.1.the_at check", "rows.2.the_at required"]);
+    assert_eq!(paths(r#"{"rows": [{"the_at": 0}, {"the_at": 9}, {"at": 1}]}"#), ["rows.0.the_at range", "rows.1.the_at check", "rows.2.the_at required", "rows.2.at extra"]);
     assert_eq!(paths(r#"{"items": []}"#), ["rows required", "items extra"]);
 }
 
@@ -482,6 +482,7 @@ fn a_wrong_shape_attribute_is_a_build_error() {
         ("Int @alias(y)", "9:8: A.x: `@alias` takes one string that is not empty: `@alias(\"created_at\")`"),
         ("Int @alias(\"a\") @alias(\"b\")", "9:20: A.x: `@alias` is written twice"),
         ("Int @alias(\"y\")\n y Int", "9:8: A.x: the alias \"y\" is also the name of `y`"),
+        ("Int @alias(\"y\")\n y Int @alias(\"x\")", "9:8: A.x: the alias \"y\" is also the name of `y`"),
         ("Int @alias(\"y\")\n y Int @alias(\"z\")", "9:8: A.x: the alias \"y\" is also the name of `y`"),
         ("Int @alias(\"k\")\n y Int @alias(\"k\")", "10:8: A.y: the alias \"k\" is also the alias of `x`"),
         ("Int @trim", "9:8: A.x: `@trim` is only for a `String` or a list of them"),

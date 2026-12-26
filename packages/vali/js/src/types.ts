@@ -33,8 +33,10 @@ export interface Gap {
 /** The functions of one type of the schema. Each works on its own too: `list.map(User.parse)`. */
 export interface Type<T> {
   readonly name: string;
-  /** Runs all rules and gives a new value. The number is the index of `map`, and has no effect. */
+  /** Reads the keys of the JSON, runs all rules and gives a new value. The number is the index of `map`, and has no effect. */
   parse(this: void, value: unknown, options?: ParseOptions | number): T;
+  /** `parse` of a value with the names of the fields, such as a value that `parse` gave and your code changed. */
+  check(this: void, value: T, options?: ParseOptions | number): T;
   parseJson(this: void, text: string | Uint8Array, options?: ParseOptions | number): T;
   /** The keys of the JSON with the values of JavaScript. Checks the types, but not the rules. */
   dump(this: void, value: T): unknown;
@@ -50,6 +52,9 @@ export interface GeneratedModule {
   /** The functions of the hooks, by their names. */
   readonly hooks?: Hooks;
 }
+
+/** The text of a `Decimal` with zeros at the end. It is in the registry, so that two copies of this package share it. */
+const DECIMAL_TEXT = Symbol.for("vali.decimal.text");
 
 const read = (options: ParseOptions | number | undefined): ParseOptions => {
   if (options === undefined || typeof options === "number") return {};
@@ -67,6 +72,10 @@ const make = <T>(schema: NativeSchema, host: Host, name: string): Type<T> => {
       const { mode, shapeOnly, context } = read(options);
       return schema.parse(host, target, value, mode, shapeOnly === true, context) as T;
     },
+    check(value, options) {
+      const { mode, shapeOnly, context } = read(options);
+      return schema.check(host, target, value, mode, shapeOnly === true, context) as T;
+    },
     parseJson(text, options) {
       if (typeof text !== "string" && !(text instanceof Uint8Array)) throw new TypeError("parseJson takes a string or a Uint8Array");
       const { mode, shapeOnly, context } = read(options);
@@ -82,6 +91,6 @@ const make = <T>(schema: NativeSchema, host: Host, name: string): Type<T> => {
 export const load = ({ format, mode, schema, hooks = {} }: GeneratedModule): { type<T>(name: string): Type<T> } => {
   if (format !== native.FORMAT) throw new Error(`another version of ${TOOL} made this module: generate it again`);
   const loaded = new native.Schema(schema, mode);
-  const host: Host = [Decimal, Duration, (issues) => new ValidationError(issues), caller(hooks)];
+  const host: Host = [Decimal, Duration, (issues) => new ValidationError(issues), caller(hooks), DECIMAL_TEXT];
   return { type: (name) => make(loaded, host, name) };
 };
