@@ -1216,6 +1216,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "monorm-json"
+version = "0.1.0"
+dependencies = [
+ "monorm",
+ "serde_json",
+]
+
+[[package]]
 name = "monorm-locking"
 version = "0.1.0"
 dependencies = [

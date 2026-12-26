@@ -6,7 +6,9 @@
     "paths": {
       "monorm": ["./src/index.ts"],
       "monorm/extensions/proto": ["./extensions/proto/index.ts"],
-      "monorm/extensions/proto/model": ["./extensions/proto/model.ts"]
+      "monorm/extensions/proto/model": ["./extensions/proto/model.ts"],
+      "monorm/extensions/json": ["./extensions/json/index.ts"],
+      "monorm/extensions/json/model": ["./extensions/json/model.ts"]
     }
   }
 }

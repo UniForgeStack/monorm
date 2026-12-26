@@ -17,5 +17,5 @@
     "rootDir": "."
   },
   "include": ["src", "test"],
-  "exclude": ["test/typing"]
+  "exclude": ["test/typing", "test/json"]
 }

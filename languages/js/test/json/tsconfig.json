@@ -1,0 +1,16 @@
+{
+  // The tests of `extensions/json` use the validator of this repository. They compile apart, so the package builds without the validator.
+  "extends": "../../tsconfig.build.json",
+  "compilerOptions": {
+    "rootDir": "../..",
+    "outDir": "../../dist",
+    "paths": {
+      "monorm": ["../../src/index.ts"],
+      "monorm/extensions/json": ["../../extensions/json/index.ts"],
+      "monorm/extensions/json/model": ["../../extensions/json/model.ts"],
+      "vali": ["../../../../packages/vali/js/dist/src/index.d.ts"]
+    }
+  },
+  "include": ["."],
+  "exclude": []
+}

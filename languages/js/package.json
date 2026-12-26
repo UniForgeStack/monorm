@@ -118,6 +118,14 @@
       "types": "./extensions/proto/model.d.ts",
       "default": "./extensions/proto/model.js"
     },
+    "./extensions/json": {
+      "types": "./extensions/json/index.d.ts",
+      "default": "./extensions/json/index.js"
+    },
+    "./extensions/json/model": {
+      "types": "./extensions/json/model.d.ts",
+      "default": "./extensions/json/model.js"
+    },
     "./auth": {
       "types": "./dist/src/auth/index.d.ts",
       "default": "./dist/src/auth/index.js"
@@ -158,7 +166,8 @@
         "monorm.proxy": "extensions/proxy",
         "monorm.composition": "extensions/model-composition",
         "monorm.file-storage": "extensions/file-storage",
-        "monorm.proto": "extensions/proto"
+        "monorm.proto": "extensions/proto",
+        "monorm.json": "extensions/json"
       },
       "apps": {
         "auth": "auth/schema.prisma",
@@ -170,10 +179,11 @@
     "build:native": "node scripts/build-native.mjs",
     "assemble": "node scripts/assemble-bundle.mjs",
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "build:json-tests": "node scripts/build-json-tests.mjs",
     "prepack": "npm run build && node scripts/assemble-bundle.mjs --check",
-    "typecheck": "tsc -p tsconfig.build.json --noEmit && tsc -p test/typing/tsconfig.json --noEmit",
-    "test": "npm run build && node --expose-gc --test --test-concurrency=1 \"dist/test/**/*.test.js\"",
-    "test:bun": "npm run build && bun test --timeout 300000 ./dist/test/"
+    "typecheck": "tsc -p tsconfig.build.json --noEmit && tsc -p test/typing/tsconfig.json --noEmit && npm run build:json-tests -- --noEmit",
+    "test": "npm run build && npm run build:json-tests && node --expose-gc --test --test-concurrency=1 \"dist/test/**/*.test.js\"",
+    "test:bun": "npm run build && npm run build:json-tests && bun test --timeout 300000 ./dist/test/"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.0.0",

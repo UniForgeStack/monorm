@@ -1,0 +1,13 @@
+[package]
+name = "monorm-json"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Typed Json field adapter for ORM: the installable package monorm.json"
+
+[dependencies]
+monorm = { path = "../../crates/contracts" }
+serde_json = "1"
+
+[lib]
+crate-type = ["cdylib", "rlib"]

@@ -19,6 +19,9 @@ extensions/file-storage/integration/python/src/*.egg-info/
 extensions/proto/integration/typescript/dist/
 extensions/proto/integration/python/build/
 extensions/proto/integration/python/src/*.egg-info/
+extensions/json/integration/typescript/dist/
+extensions/json/integration/python/build/
+extensions/json/integration/python/src/*.egg-info/
 .verification/
 # Local distribution build artifacts.
 build/

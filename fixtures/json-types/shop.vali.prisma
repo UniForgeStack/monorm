@@ -1,0 +1,20 @@
+enum Role {
+  admin
+  guest
+}
+
+type Pet = Cat | Dog
+
+type Cat {
+  kind  "cat"
+  lives Int @range(min: 1)
+}
+
+type Dog {
+  kind  "dog"
+  name  String   @alias("dogName")
+  nick  String   @optional @alias("nickName")
+  born  DateTime @optional
+  cost  Decimal  @optional
+  chip  BigInt   @optional
+}

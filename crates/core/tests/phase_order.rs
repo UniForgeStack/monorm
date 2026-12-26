@@ -24,10 +24,10 @@ fn outside(pass: &str) -> Manifest {
 }
 
 // The first-party passes in the order the phase sort gives them.
-const EXPECTED_ORDER: [&str; 18] = [
+const EXPECTED_ORDER: [&str; 19] = [
     "monorm.inherit.expand", "monorm.locking.fields", "monorm.soft-delete.fields", "monorm.timestamps.fields",
     "monorm.composition.lower", "monorm.proxy.lower", "monorm.history.models",
-    "monorm.file-storage.fields", "monorm.generic.prepare", "monorm.locking.prepare", "monorm.proto.fields", "monorm.scope.prepare", "monorm.timestamps.prepare",
+    "monorm.file-storage.fields", "monorm.generic.prepare", "monorm.json.fields", "monorm.locking.prepare", "monorm.proto.fields", "monorm.scope.prepare", "monorm.timestamps.prepare",
     "monorm.write-rules.prepare", "monorm.history.triggers", "monorm.soft-delete.prepare", "query.defaults.lower", "monorm.soft-delete.check",
 ];
 

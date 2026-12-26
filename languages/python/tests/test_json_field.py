@@ -1,0 +1,319 @@
+"""The `json` extension: `@json.type("pkg.Type")` on a `Json` field, end to end on PostgreSQL and SQLite."""
+
+import datetime
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import traceback
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import monorm
+from monorm import QueryError, SchemaError
+from monorm.__main__ import main as cli
+from monorm_json import JsonError
+
+GENERATED = Path(__file__).parent / "json_gen"
+FIXTURE = Path(__file__).parents[3] / "fixtures" / "json-types"
+sys.path.insert(0, str(GENERATED))  # the generated types import as `shop_types`
+
+from shop_types import Cat, Dog, Role  # noqa: E402
+
+URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
+
+SCHEMA = """model JsonOwner {
+  id    Int   @id
+  pet   Json? @json.type("shop.Pet")
+  role  Json? @json.type("shop.Role")
+  plain Json?
+  @@map("json_owner")
+}"""
+SETTINGS = '[json.python]\n"shop" = "shop_types"\n'
+SECRET = "hunter2-secret"
+
+
+def build(root: Path, schema: str, settings: str, provider: str, name: str = "models", apps: str = "") -> SimpleNamespace:
+    """Run `monorm generate` in `root` and import the generated models into a fresh registry."""
+    database = '[database]\nprovider = "sqlite"\n' if provider == "sqlite" else ""
+    (root / "schema.prisma").write_text(schema)
+    (root / "monorm.toml").write_text(settings + database + '[apps]\nmain = "schema.prisma"\n' + apps)
+    cwd = Path.cwd()
+    os.chdir(root)
+    try:
+        assert cli(["generate"]) == 0
+    finally:
+        os.chdir(cwd)
+    registry = monorm.Registry()
+    previous = monorm.model.registry
+    monorm.model.registry = registry
+    # The installed apps of the project are modules of `monorm_apps` beside the settings file.
+    for loaded in [m for m in sys.modules if m == "monorm_apps" or m.startswith("monorm_apps.")]:
+        del sys.modules[loaded]
+    sys.path.insert(0, str(root))
+    try:
+        spec = importlib.util.spec_from_file_location(f"json_models_{name}", root / "schema.py")
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        registry.prepare()
+    finally:
+        monorm.model.registry = previous
+        sys.path.remove(str(root))
+    return SimpleNamespace(module=module, registry=registry, root=root)
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+async def owner(request, tmp_path):
+    built = build(tmp_path, SCHEMA, SETTINGS, request.param)
+    try:
+        db = await monorm.connect("sqlite://:memory:" if request.param == "sqlite" else URL, registry=built.registry, default=False)
+    except monorm.DatabaseError as e:
+        pytest.skip(f"database not reachable: {e}")
+    await db.drop_tables()
+    await db.create_tables()
+    Owner = built.module.JsonOwner
+    yield Owner, Owner.objects.using(db), db
+    await db.drop_tables()
+    await db.close()
+
+
+async def raw(db, id=1, column="pet"):
+    """The JSON in the column, read without the validator."""
+    value = (await db.fetch(f'SELECT CAST("{column}" AS TEXT) AS v FROM json_owner WHERE id = {int(id)}'))[0]["v"]
+    return None if value is None else json.loads(value)
+
+
+async def put_raw(qs, db, values):
+    """Rows 1, 2, ... whose `pet` holds JSON that the validator did not check."""
+    await qs.insert_many([{"id": i, "plain": v} for i, v in enumerate(values, 1)])
+    await db.execute("UPDATE json_owner SET pet = plain")
+
+
+BORN = datetime.datetime(2020, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
+
+
+async def test_each_union_member_makes_a_round_trip(owner):
+    Owner, qs, db = owner
+    dog = Dog(name="Rex", nick="r", born=BORN, cost=Decimal("12.50"), chip=2**60)
+    inserted = await qs.insert(id=1, pet=Cat(lives=9), role=Role.admin)
+    assert isinstance(inserted.pet, Cat)
+    await qs.insert(id=2, pet=dog)
+    cat_row, dog_row = await qs.order_by(Owner.id)
+    assert isinstance(cat_row.pet, Cat) and cat_row.pet.lives == 9 and cat_row.role is Role.admin
+    loaded = dog_row.pet
+    assert isinstance(loaded, Dog) and dog_row.role is None
+    assert (loaded.name, loaded.nick, loaded.born, loaded.cost, loaded.chip) == ("Rex", "r", BORN, Decimal("12.50"), 2**60)
+    assert await raw(db, 1) == {"kind": "cat", "lives": 9}
+    written = await raw(db, 2)
+    assert (written["dogName"], written["nickName"], written["cost"]) == ("Rex", "r", "12.50") and "name" not in written
+
+
+async def test_plain_json_gets_the_same_check_as_a_value(owner):
+    Owner, qs, db = owner
+    await qs.insert(id=1, pet={"kind": "dog", "dogName": "Rex", "nickName": "r", "born": "2020-01-02T03:04:05Z"})
+    row = await qs.get(Owner.id == 1)
+    assert isinstance(row.pet, Dog) and (row.pet.name, row.pet.nick, row.pet.born) == ("Rex", "r", BORN)
+    with pytest.raises(JsonError):
+        await qs.insert(id=2, pet={"kind": "dog", "name": "Rex"})
+    # A value that a read gave can be written again.
+    await qs.filter(Owner.id == 1).update(pet=row.pet)
+    assert (await raw(db))["nickName"] == "r"
+
+
+async def test_bulk_writes_check_every_row(owner):
+    Owner, qs, _ = owner
+    await qs.insert_many([{"id": i, "pet": Cat(lives=i)} for i in range(1, 5)])
+    await qs.update_many([{"id": 1, "pet": Dog(name="a")}, {"id": 2, "pet": None}])
+    await qs.filter(Owner.id == 3).update(pet=Cat(lives=30))
+    rows = [r.pet for r in await qs.order_by(Owner.id)]
+    assert isinstance(rows[0], Dog) and rows[1] is None and [rows[2].lives, rows[3].lives] == [30, 4]
+    with pytest.raises(JsonError):
+        await qs.insert_many([{"id": 8, "pet": Cat(lives=1)}, {"id": 9, "pet": {"kind": "cat", "lives": 0}}])
+    with pytest.raises(JsonError):
+        await qs.update_many([{"id": 3, "pet": Cat(lives=1)}, {"id": 4, "pet": {"kind": "cat", "lives": 0}}])
+    assert await qs.count() == 4 and (await qs.get(Owner.id == 3)).pet.lives == 30
+
+
+async def test_a_broken_rule_is_refused_on_write_and_loads_on_read(owner):
+    Owner, qs, db = owner
+    for bad in (Cat(lives=0), {"kind": "cat", "lives": 0}):
+        with pytest.raises(JsonError, match=r"JsonOwner\.pet: the value is not a valid shop\.Pet") as caught:
+            await qs.insert(id=1, pet=bad)
+        assert (caught.value.model, caught.value.field) == ("JsonOwner", "pet")
+        assert [i.path[-1] for i in caught.value.issues] == ["lives"]
+    assert await qs.count() == 0
+    await put_raw(qs, db, [{"kind": "cat", "lives": 0}])
+    assert (await qs.get(Owner.id == 1)).pet.lives == 0
+
+
+async def test_a_wrong_shape_or_an_unknown_member_raises_on_read(owner):
+    Owner, qs, db = owner
+    await put_raw(qs, db, [{"kind": "cat", "lives": "many"}, {"kind": "bird"}])
+    for id in (1, 2):
+        with pytest.raises(JsonError, match=r"JsonOwner\.pet: the stored JSON does not have the shape of shop\.Pet") as caught:
+            _ = (await qs.get(Owner.id == id)).pet
+        assert caught.value.issues
+
+
+async def test_null_skips_the_validator(owner):
+    Owner, qs, db = owner
+    await qs.insert_many([{"id": 1, "pet": None}, {"id": 2, "pet": Cat(lives=1)}])
+    assert (await qs.get(Owner.id == 1)).pet is None and await raw(db) is None
+    assert await qs.filter(Owner.pet.is_null()).select(Owner.id).scalars() == [1]
+
+
+async def test_json_filters_work_and_an_expression_write_is_refused(owner):
+    Owner, qs, db = owner
+    await qs.insert_many([{"id": 1, "pet": Cat(lives=9)}, {"id": 2, "pet": Dog(name="Rex")}])
+    if "sqlite" not in repr(db):
+        assert await qs.filter(Owner.pet["kind"].as_text() == "dog").select(Owner.id).scalars() == [2]
+    assert await qs.filter(Owner.pet.is_not_null()).count() == 2
+    with pytest.raises((JsonError, QueryError, ValueError), match="takes no expression"):
+        await qs.filter(Owner.id == 1).update(pet=Owner.pet.json_merge({"lives": 0}))
+    assert await raw(db) == {"kind": "cat", "lives": 9}
+
+
+def everything(error: BaseException) -> str:
+    """Every text that a log can take from an error, with its chain."""
+    parts, seen = ["".join(traceback.format_exception(error))], set()
+    todo: list[BaseException | None] = [error]
+    while todo:
+        e = todo.pop()
+        if e is None or id(e) in seen:
+            continue
+        seen.add(id(e))
+        parts += [str(e), repr(e), repr(e.args), repr(vars(e))]
+        todo += [e.__cause__, e.__context__]
+    return "\n".join(parts)
+
+
+class Unserialisable:
+    def __repr__(self) -> str:
+        return SECRET
+
+
+async def test_the_error_does_not_hold_the_value(owner):
+    Owner, qs, db = owner
+    bad = [{"kind": "cat", "lives": SECRET}, {"kind": SECRET}, SECRET, [SECRET], {"kind": "dog", "dogName": Unserialisable()}, Unserialisable(), Cat(lives=SECRET)]  # type: ignore[arg-type]
+    for value in bad:
+        with pytest.raises(JsonError) as caught:
+            await qs.insert(id=1, pet=value)
+        assert SECRET not in everything(caught.value)
+        assert caught.value.__cause__ is None and caught.value.__context__ is None
+    await put_raw(qs, db, [{"kind": SECRET}, {"kind": "cat", "lives": SECRET}])
+    for id in (1, 2):
+        with pytest.raises(JsonError) as caught:
+            _ = (await qs.get(Owner.id == id)).pet
+        assert SECRET not in everything(caught.value)
+
+
+def test_a_type_without_a_package_map_entry_is_a_schema_error(tmp_path, capfd):
+    (tmp_path / "schema.prisma").write_text(SCHEMA)
+    (tmp_path / "monorm.toml").write_text('[json.python]\n"other" = "other_types"\n')
+    cwd = Path.cwd()
+    os.chdir(tmp_path)
+    try:
+        assert cli(["generate"]) != 0
+    finally:
+        os.chdir(cwd)
+    error = capfd.readouterr().err
+    assert "shop.Pet" in error and "json.python" in error
+    assert not (tmp_path / "schema.py").exists()
+
+
+async def test_a_module_without_the_type_names_the_type(tmp_path, monkeypatch):
+    (tmp_path / "hand_written.py").write_text("class Pet: ...\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    schema = 'model JsonBad {\n id Int @id\n a Json? @json.type("shop.Bird")\n b Json? @json.type("hand.Pet")\n}'
+    built = build(tmp_path, schema, SETTINGS + '"hand" = "hand_written"\n', "sqlite", "bad")
+    db = await monorm.connect("sqlite://:memory:", registry=built.registry, default=False)
+    try:
+        await db.create_tables()
+        qs = built.module.JsonBad.objects.using(db)
+        with pytest.raises(JsonError, match=r"JsonBad\.a: shop_types has no type Bird"):
+            await qs.insert(id=1, a={})
+        with pytest.raises(JsonError, match=r"JsonBad\.b: hand_written is not a generated module of the validator"):
+            await qs.insert(id=1, b={})
+    finally:
+        await db.close()
+        sys.modules.pop("hand_written", None)
+
+
+def test_without_the_validator_package_the_generated_types_do_not_import(tmp_path):
+    code = "import sys; sys.modules['vali'] = None; import monorm_json.model; import shop_types"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(GENERATED)}, timeout=60)
+    assert done.returncode != 0 and "ModuleNotFoundError" in done.stderr and "shop_types.py" in done.stderr
+
+
+@pytest.mark.parametrize(
+    "fields, match",
+    [
+        ('body Json[] @json.type("a.B")', "list|Json"),
+        ('body String? @json.type("a.B")', "a Json field is required"),
+        ('body Bytes? @json.type("a.B")', "a Json field is required"),
+        ('body Json? @json.type("B")', "full type name"),
+    ],
+)
+def test_a_field_that_cannot_hold_the_type_is_refused_by_the_schema(fields, match):
+    with pytest.raises(SchemaError, match=match):
+        monorm.loads(f"model M {{\n id Int @id\n {fields}\n}}", registry=monorm.Registry(), database={"provider": "sqlite"})
+
+
+def test_the_generated_stub_types_the_field_as_the_generated_type(tmp_path):
+    built = build(tmp_path, SCHEMA, SETTINGS, "sqlite", "stub")
+    stub = (built.root / "schema.pyi").read_text()
+    assert "import shop_types as _pm0" in stub
+    assert "pet: f.Json[_pm0.Pet | None]" in stub and "role: f.Json[_pm0.Role | None]" in stub
+
+
+def test_the_generated_types_are_current():
+    done = subprocess.run([sys.executable, "-m", "vali", "generate", "--check"], cwd=FIXTURE, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.fixture
+async def admin_client(tmp_path):
+    from monorm import admin
+
+    built = build(tmp_path, SCHEMA, SETTINGS, "sqlite", "admin", apps='admin = "app:monorm-admin"\n')
+    db = await monorm.connect("sqlite://:memory:", registry=built.registry, default=False)
+    await db.create_tables()
+    model = built.module.JsonOwner
+    await model.objects.using(db).insert(id=1, pet=Dog(name="Rex", cost=Decimal("2.50")))
+    site = admin.Admin(built.registry)
+    site.register(model, {})
+    client = site.test_client(db, user={"key": 1, "is_superuser": True})
+    yield SimpleNamespace(client=client, model=model, db=db, path="/admin/api/resources/main.JsonOwner")
+    await db.close()
+
+
+REX = {"kind": "dog", "dogName": "Rex", "cost": "2.50"}
+
+
+async def test_the_admin_shows_and_saves_the_stored_json(admin_client):
+    c = admin_client
+    body = (await c.client.get(f"{c.path}/1")).json()
+    assert body["values"][[f["label"] for f in body["fields"]].index("pet")] == REX
+    edited = {"kind": "cat", "lives": 3}
+    saved = await c.client.patch(f"{c.path}/1", json={"set": {"pet": edited}, "loaded": {"pet": REX}})
+    assert saved.status == 200, saved.text
+    row = await c.model.objects.using(c.db).get(c.model.id == 1)
+    assert isinstance(row.pet, Cat) and row.pet.lives == 3
+    created = await c.client.post(c.path, json={"set": {"id": 2, "pet": REX}})
+    assert created.status == 201, created.text
+
+
+async def test_an_admin_edit_that_breaks_the_type_shows_an_error_and_writes_nothing(admin_client):
+    c = admin_client
+    for bad in ({"kind": "cat", "lives": 0}, {"kind": SECRET}):
+        refused = await c.client.patch(f"{c.path}/1", json={"set": {"pet": bad}, "loaded": {"pet": REX}})
+        assert refused.status == 422, refused.text
+        assert "JsonOwner.pet" in json.dumps(refused.json()["form"]) and SECRET not in refused.text
+        created = await c.client.post(c.path, json={"set": {"id": 2, "pet": bad}})
+        assert created.status == 422, created.text
+    assert await raw(c.db) == REX and await c.model.objects.using(c.db).count() == 1

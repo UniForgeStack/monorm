@@ -50,6 +50,7 @@ dev = ["pytest>=8", "pytest-xdist", "pytest-asyncio>=1.1", "pydantic>=2", "mypy>
 "monorm.composition" = "monorm_composition"
 "monorm.file-storage" = "monorm_file_storage"
 "monorm.proto" = "monorm_proto"
+"monorm.json" = "monorm_json"
 
 [project.scripts]
 monorm = "monorm.__main__:main"
@@ -72,7 +73,7 @@ python-source = "languages/python"
 module-name = "monorm._native"
 no-default-features = true
 features = ["pyo3/extension-module", "profile-tooling"]
-python-packages = ["monorm_auth", "monorm_admin", "monorm_timestamps", "monorm_write_rules", "monorm_soft_delete", "monorm_locking", "monorm_inherit", "monorm_query_defaults", "monorm_scope", "monorm_history", "monorm_generic", "monorm_proxy", "monorm_composition", "monorm_file_storage", "monorm_proto"]
+python-packages = ["monorm_auth", "monorm_admin", "monorm_timestamps", "monorm_write_rules", "monorm_soft_delete", "monorm_locking", "monorm_inherit", "monorm_query_defaults", "monorm_scope", "monorm_history", "monorm_generic", "monorm_proxy", "monorm_composition", "monorm_file_storage", "monorm_proto", "monorm_json"]
 include = [{ path = "languages/python/monorm_*/**/*", format = "wheel" }]
 
 [tool.pytest.ini_options]

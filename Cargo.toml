@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["languages/rust", "crates/contracts", "crates/syntax", "crates/vali", "crates/extension-package", "extensions/model-composition", "extensions/inherit", "extensions/query-defaults", "extensions/generic", "extensions/timestamps", "extensions/write-rules", "extensions/file-storage", "extensions/proto", "extensions/soft-delete", "extensions/locking", "extensions/scope", "extensions/history", "extensions/proxy", "crates/core", "crates/engine", "crates/admin", "crates/cli", "languages/python/native", "languages/js/native", "packages/vali/python/native", "packages/vali/js/native"]
+members = ["languages/rust", "crates/contracts", "crates/syntax", "crates/vali", "crates/extension-package", "extensions/model-composition", "extensions/inherit", "extensions/query-defaults", "extensions/generic", "extensions/timestamps", "extensions/write-rules", "extensions/file-storage", "extensions/proto", "extensions/json", "extensions/soft-delete", "extensions/locking", "extensions/scope", "extensions/history", "extensions/proxy", "crates/core", "crates/engine", "crates/admin", "crates/cli", "languages/python/native", "languages/js/native", "packages/vali/python/native", "packages/vali/js/native"]
 # bench/rust-compare is a separate workspace.
 exclude = ["bench", "tests/outside-extension"]
 

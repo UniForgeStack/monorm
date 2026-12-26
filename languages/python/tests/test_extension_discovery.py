@@ -85,7 +85,7 @@ def test_two_packages_with_one_id_name_both_paths(site: Path) -> None:
 def test_the_extensions_bundled_with_monorm_need_no_dependency() -> None:
     found = resolve_extensions()
     assert sorted(found) == [
-        "monorm.composition", "monorm.file-storage", "monorm.generic", "monorm.history", "monorm.inherit", "monorm.locking",
+        "monorm.composition", "monorm.file-storage", "monorm.generic", "monorm.history", "monorm.inherit", "monorm.json", "monorm.locking",
         "monorm.proto", "monorm.proxy", "monorm.query-defaults", "monorm.scope", "monorm.soft-delete", "monorm.timestamps", "monorm.write-rules",
     ]
     for manifest in found.values():

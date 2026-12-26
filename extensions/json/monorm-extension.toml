@@ -1,0 +1,41 @@
+id = "monorm.json"
+version = "0.1.7"
+abi = "0.2"
+library = "monorm_json"
+schema_contract = "5.3"
+language_contract = 1
+languages = ["python", "typescript"]
+databases = ["postgres", "sqlite"]
+
+[[attributes]]
+name = "json.type"
+target = "field"
+positional = [{ kind = "string", required = true }]
+
+[[passes]]
+id = "monorm.json.fields"
+phase = "behavior"
+effects = ["behavior.field_adapters.json"]
+
+[python]
+source = "integration/python/src/monorm_json"
+
+[[python.field_adapters]]
+adapter = "json.type.v1"
+module = "monorm_json.model"
+install = "install"
+resolve = { option = "type", setting = "json" }
+value = "{class}"
+input = "{class}"
+
+[typescript]
+source = "integration/typescript/src"
+exports = { "./model" = "model.js" }
+
+[[typescript.field_adapters]]
+adapter = "json.type.v1"
+module = "monorm/extensions/json/model"
+install = "install"
+resolve = { option = "type", setting = "json" }
+value = "{class}"
+input = "{class}"

@@ -1,0 +1,8 @@
+schema = "shop.vali.prisma"
+mode = "strict"
+
+[python]
+output = "../../languages/python/tests/json_gen/shop_types.py"
+
+[typescript]
+output = "../../languages/js/test/json/shop-types.ts"

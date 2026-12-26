@@ -1,0 +1,7 @@
+model JsonOwner {
+  id    Int   @id
+  pet   Json? @json.type("shop.Pet")
+  role  Json? @json.type("shop.Role")
+  plain Json?
+  @@map("json_owner")
+}
