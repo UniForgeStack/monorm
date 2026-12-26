@@ -47,6 +47,28 @@ A type operator makes a new object type from another one.
 The result keeps the rules, the checks, the hooks, `@@extra` and `@@mode` of `T`.
 A check of `T` that names a removed field is a build error.
 
+### Descriptions
+
+```prisma
+/// A person who has an account.
+type User {
+  /// The name that other users see.
+  name String
+}
+```
+
+The `///` lines directly above a `type`, an enum, a union, a type operator, a field or an enum value are its description.
+An empty line or a `//` line between them and the target ends the link, and a `///` after code on the same line is a plain comment.
+
+A `///` text goes to each client that reads the JSON Schema, such as a model that fills the data. Use `//` for private notes.
+
+- JSON Schema has it as the `description` of the type and of the property.
+- The Python module has it as the docstring of the class, and as a string after the annotation of the field.
+- The TypeScript module has it as a `/** */` comment.
+- The descriptions of enum values are only in the generated code.
+
+A spread and a type operator keep the description of each field. The description of their target type is not the one of the result.
+
 ## The settings
 
 `vali.toml`:
@@ -112,7 +134,12 @@ python -m vali generate                  # write each module that the settings n
 python -m vali generate --check          # write nothing; exit code 1 when a module is old
 python -m vali json-schema User          # print the JSON Schema of the input
 python -m vali json-schema User --output-mode   # print the JSON Schema of what `dump_json` gives
+python -m vali json-schema Pet --openapi        # add the `discriminator` of OpenAPI to each union that has one
 ```
+
+`--openapi`, `json_schema(openapi=True)` and `jsonSchema({ openapi: true })` add `{"propertyName": ..., "mapping": {...}}` next to the `oneOf` of a union.
+The default output does not have it, because Ajv in its default strict mode refuses an unknown keyword.
+The values of `mapping` point into `$defs`. A tool that moves `$defs` must also change these values.
 
 `npx vali` has the same commands and does the same: each of the two command lines writes the Python and the TypeScript module.
 Each command reads `vali.toml` in the current folder, or the file of `--settings <file>`.

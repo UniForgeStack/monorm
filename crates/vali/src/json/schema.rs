@@ -14,6 +14,20 @@ pub enum Direction {
     Output,
 }
 
+/// What [`schema`] writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SchemaOptions {
+    pub direction: Direction,
+    /// Add the OpenAPI `discriminator` of a union. Ajv in its strict mode refuses this keyword.
+    pub openapi: bool,
+}
+
+impl From<Direction> for SchemaOptions {
+    fn from(direction: Direction) -> Self {
+        SchemaOptions { direction, openapi: false }
+    }
+}
+
 /// The result of [`schema`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct JsonSchema {
@@ -44,9 +58,10 @@ pub struct Gap {
 /// - the check reads a `Float` as the nearest value before its `@range`; a validator can compare the exact number
 /// - the check has limits on the depth of a value, on the digits of a `Decimal` and on the size of a `Float` and of a `Duration`
 /// - [`Options::mode`](crate::Options::mode) and [`Options::shape_only`](crate::Options::shape_only) belong to one check, and the schema does not know them
-pub fn schema(schema: &Schema, id: TypeId, direction: Direction) -> JsonSchema {
+pub fn schema(schema: &Schema, id: TypeId, options: impl Into<SchemaOptions>) -> JsonSchema {
+    let SchemaOptions { direction, openapi } = options.into();
     let modes = reached(schema, id);
-    let mut builder = Builder { schema, direction, owner: "", gaps: vec![] };
+    let mut builder = Builder { schema, direction, openapi, owner: "", gaps: vec![] };
     let mut definitions = vec![];
     for (target, modes) in schema.types().iter().zip(modes) {
         if modes.is_empty() {
@@ -102,6 +117,7 @@ type Keywords = Vec<(String, Tree)>;
 struct Builder<'a> {
     schema: &'a Schema,
     direction: Direction,
+    openapi: bool,
     /// The name of the type in work.
     owner: &'a str,
     gaps: Vec<Gap>,
@@ -113,9 +129,15 @@ impl Builder<'_> {
     }
 
     fn declared(&mut self, target: &TypeDecl) -> Tree {
+        let mut out = self.shape(target);
+        describe(&mut out, &target.description);
+        Tree::Object(out)
+    }
+
+    fn shape(&mut self, target: &TypeDecl) -> Keywords {
         match &target.kind {
             TypeKind::Object(fields) => self.object(target, fields),
-            TypeKind::Enum(accepted) | TypeKind::Literals(accepted) => object([("type", text("string")), ("enum", Tree::List(accepted.iter().map(|value| text(value)).collect()))]),
+            TypeKind::Enum(accepted) | TypeKind::Literals(accepted) => keywords([("type", text("string")), ("enum", Tree::List(accepted.iter().map(|value| text(value)).collect()))]),
             TypeKind::Union { members, discriminator } => {
                 let schema = self.schema;
                 let members: Vec<_> = members.iter().map(|id| schema.get(*id)).collect();
@@ -124,7 +146,11 @@ impl Builder<'_> {
                 if let Some(d) = discriminator.as_ref().filter(|d| members.iter().any(|member| self.can_lack(member, &d.field))) {
                     out.push(("required".into(), Tree::List(vec![text(&d.key)])));
                 }
-                Tree::Object(out)
+                if let Some(d) = discriminator.as_ref().filter(|_| self.openapi) {
+                    let mapping = d.literals.iter().zip(&members).map(|(literal, member)| (literal.clone(), reference(member))).collect();
+                    out.push(("discriminator".into(), object([("propertyName", text(&d.key)), ("mapping", Tree::Object(mapping))])));
+                }
+                out
             }
         }
     }
@@ -137,7 +163,7 @@ impl Builder<'_> {
         !field.optional && (self.direction == Direction::Output || field.default.is_none())
     }
 
-    fn object(&mut self, target: &TypeDecl, fields: &[Field]) -> Tree {
+    fn object(&mut self, target: &TypeDecl, fields: &[Field]) -> Keywords {
         let properties = fields.iter().map(|field| (field.wire_name().into(), Tree::Object(self.field(field)))).collect();
         let mut out = keywords([("type", text("object")), ("properties", Tree::Object(properties))]);
         let required: Vec<_> = fields.iter().filter(|field| self.is_required(field)).map(|field| text(field.wire_name())).collect();
@@ -161,7 +187,7 @@ impl Builder<'_> {
             };
             self.gap(field, rule, format!("JSON Schema calls no function: `{}`", hook.name));
         }
-        Tree::Object(out)
+        out
     }
 
     fn field(&mut self, field: &Field) -> Keywords {
@@ -175,6 +201,7 @@ impl Builder<'_> {
         if field.nullable {
             out = nullable(out);
         }
+        describe(&mut out, &field.description);
         match &field.default {
             Some(FieldDefault::Value(value)) if self.direction == Direction::Input => out.push(("default".into(), write::field_tree(self.schema, field, value))),
             Some(FieldDefault::Now | FieldDefault::Today) if self.direction == Direction::Input => self.gap(Some(field), "@default", "the default is the time of the check".into()),
@@ -259,6 +286,10 @@ impl Builder<'_> {
         }
         out
     }
+}
+
+fn describe(out: &mut Keywords, description: &Option<String>) {
+    out.extend(description.as_ref().map(|d| ("description".into(), text(d))));
 }
 
 /// The same keywords for a value that can also be `null`.

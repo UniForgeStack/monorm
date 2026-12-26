@@ -98,3 +98,17 @@ fn a_name_of_a_hook_that_breaks_the_module_is_an_error() {
         assert_eq!(format!("{}:{} {}", e.pos.line, e.pos.col, e.msg), message);
     }
 }
+
+#[test]
+fn a_description_is_a_docstring() {
+    let out = module("/// A user.\ntype User {\n  /// The name.\n  ///\n  /// \"\"\" \\ \"\n  name String\n}\n/// Kinds.\nenum Kind {\n  /// One.\n  a\n}\n/// On or off.\ntype Status = \"on\" | \"off\"\n/// Either.\ntype Any = User\n");
+    for part in [
+        "class User(_runtime.Object):\n    \"\"\"A user.\"\"\"\n\n    __slots__",
+        "    name: str\n    \"\"\"The name.\n\n    \\\"\\\"\\\" \\\\ \\\"\"\"\"\n",
+        "class Kind(_enum.StrEnum):\n    \"\"\"Kinds.\"\"\"\n\n    a = \"a\"\n    \"\"\"One.\"\"\"\n",
+        "_typing.Literal[\"on\", \"off\"]\n\"\"\"On or off.\"\"\"\n",
+        "Any: _typing.TypeAlias = User\n\"\"\"Either.\"\"\"\n",
+    ] {
+        assert!(out.contains(part), "{part}\n{out}");
+    }
+}

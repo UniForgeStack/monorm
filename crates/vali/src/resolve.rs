@@ -90,21 +90,23 @@ fn declared<'a>(items: &'a [Item], imports: &'a Imports) -> Result<Names<'a>> {
 fn resolve(item: &Item, names: &Names) -> Result<TypeDecl> {
     let (mut extra, mut mode) = (None, None);
     let mut value_places = vec![];
-    let (pos, name, kind) = match item {
+    let mut value_descriptions = vec![];
+    let (pos, name, doc, kind) = match item {
         Item::Type(t) => {
             (extra, mode) = object_options(t)?;
-            (t.pos, &t.name, TypeKind::Object(vec![]))
+            (t.pos, &t.name, &t.doc, TypeKind::Object(vec![]))
         }
         Item::Enum(e) => {
             value_places = e.values.iter().map(|(pos, ..)| *pos).collect();
-            (e.pos, &e.name, enum_values(e)?)
+            value_descriptions = e.value_docs.clone();
+            (e.pos, &e.name, &e.doc, enum_values(e)?)
         }
-        Item::Union(u) => (u.pos, &u.name, union(u, names)?),
+        Item::Union(u) => (u.pos, &u.name, &u.doc, union(u, names)?),
         // `parse` copies the options of the target.
-        Item::Operator(o) => (o.pos, &o.name, TypeKind::Object(vec![])),
+        Item::Operator(o) => (o.pos, &o.name, &o.doc, TypeKind::Object(vec![])),
         _ => unreachable!("`declared` refuses each other item"),
     };
-    Ok(TypeDecl { pos, name: name.clone(), kind, extra, mode, checks: vec![], hooks: vec![], reaches_hooks: false, value_places })
+    Ok(TypeDecl { pos, name: name.clone(), description: doc.clone(), kind, extra, mode, checks: vec![], hooks: vec![], reaches_hooks: false, value_places, value_descriptions })
 }
 
 fn target(o: &OperatorDecl, names: &Names) -> Result<TypeId> {
@@ -122,7 +124,7 @@ fn fields(t: &ModelDecl, names: &Names) -> Result<Vec<Field>> {
         let owner = format!("{}.{}", t.name, m.name);
         declare(&mut first, &m.name, m.pos, &owner)?;
         let ty = field_type(&owner, m, names)?;
-        Ok(Field { pos: m.pos, name: m.name.clone(), alias: None, ty, list: m.ty.list, nullable: m.ty.optional, optional: false, rules: Rules::default(), default: None })
+        Ok(Field { pos: m.pos, name: m.name.clone(), description: m.doc.clone(), alias: None, ty, list: m.ty.list, nullable: m.ty.optional, optional: false, rules: Rules::default(), default: None })
     }).collect()
 }
 

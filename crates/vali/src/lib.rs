@@ -81,6 +81,15 @@
 //! A `@check` and a `@hook` of a removed field go away with it. Each other check of `T` that names a removed field is a build error.
 //! An operator stands only in a `type` line.
 //!
+//! # Descriptions
+//!
+//! The `///` lines directly above a type, an enum, a union, an operator line, a field or an enum value are its description ([`TypeDecl::description`], [`Field::description`]).
+//! An empty line or a `//` line ends the link, and a `///` after code on a line is a plain comment.
+//! A spread and an operator keep the description of each field, but not the one of the target type.
+//! No check reads a description. [`json::schema`] writes it as `description`, and [`codegen`] writes it as a docstring or a comment.
+//! The values of an enum have their descriptions only in the generated code.
+//! [`json::SchemaOptions::openapi`] adds the `discriminator` of OpenAPI next to the `oneOf` of a union.
+//!
 //! # Built-in names
 //!
 //! `Int`, `BigInt`, `Float`, `Boolean` and `String` are part of the language: each file has them, and no type can have their name.
@@ -300,6 +309,8 @@ impl Schema {
 pub struct TypeDecl {
     pub pos: Pos,
     pub name: String,
+    /// The `///` lines above the type.
+    pub description: Option<String>,
     pub kind: TypeKind,
     /// `@@extra` of an object type. With `None` it takes the value of the schema.
     pub extra: Option<Extra>,
@@ -313,6 +324,8 @@ pub struct TypeDecl {
     pub(crate) reaches_hooks: bool,
     /// The place of each value of an enum.
     pub(crate) value_places: Vec<Pos>,
+    /// The `///` lines above each value of an enum, in the order of the values.
+    pub value_descriptions: Vec<Option<String>>,
 }
 
 impl TypeDecl {
@@ -353,6 +366,8 @@ pub struct Discriminator {
 pub struct Field {
     pub pos: Pos,
     pub name: String,
+    /// The `///` lines above the field.
+    pub description: Option<String>,
     /// `@alias`: the key in the input, in place of the name.
     pub alias: Option<String>,
     pub ty: FieldType,

@@ -79,21 +79,23 @@ fn write(out: &mut String, schema: &Schema, text: &str, functions: &[Function], 
     // A default argument reads an enum, and a union reads its classes, when Python loads the module.
     for target in schema.types() {
         match &target.kind {
-            TypeKind::Enum(values) => write_enum(&mut body, &target.name, values)?,
+            TypeKind::Enum(values) => write_enum(&mut body, target, values)?,
             TypeKind::Literals(values) => {
                 let values: Vec<_> = values.iter().map(|value| string(value)).collect();
                 write!(body, "\n{}: _typing.TypeAlias = _typing.Literal[{}]\n", target.name, values.join(", "))?;
+                write_docstring(&mut body, "", &target.description)?;
             }
             _ => {}
         }
     }
     for target in of_kind(|kind| matches!(kind, TypeKind::Object(_))) {
-        write_class(&mut body, schema, &target.name, target.fields())?;
+        write_class(&mut body, schema, target)?;
     }
     for target in schema.types() {
         if let TypeKind::Union { members, .. } = &target.kind {
             let members: Vec<_> = members.iter().map(|id| schema.get(*id).name.as_str()).collect();
             write!(body, "\n{}: _typing.TypeAlias = {}\n", target.name, members.join(" | "))?;
+            write_docstring(&mut body, "", &target.description)?;
         }
     }
     if !functions.is_empty() {
@@ -148,9 +150,13 @@ fn write_hooks(out: &mut String, schema: &Schema, functions: &[Function], module
     writeln!(out, "    return {{{}}}\n", entries.join(", "))
 }
 
-fn write_enum(out: &mut String, name: &str, values: &[String]) -> std::fmt::Result {
-    writeln!(out, "{}class {name}(_enum.StrEnum):", gap(out))?;
-    for value in values {
+fn write_enum(out: &mut String, target: &TypeDecl, values: &[String]) -> std::fmt::Result {
+    writeln!(out, "{}class {}(_enum.StrEnum):", gap(out), target.name)?;
+    if target.description.is_some() {
+        write_docstring(out, "    ", &target.description)?;
+        out.push('\n');
+    }
+    for (value, description) in values.iter().zip(&target.value_descriptions) {
         // The value works at run time, but it takes the place of a member of the base class.
         let ignore = match value.as_str() {
             "name" | "value" => "  # pyright: ignore[reportAssignmentType, reportIncompatibleMethodOverride]",
@@ -158,13 +164,19 @@ fn write_enum(out: &mut String, name: &str, values: &[String]) -> std::fmt::Resu
             _ => "",
         };
         writeln!(out, "    {value} = \"{value}\"{ignore}")?;
+        write_docstring(out, "    ", description)?;
     }
     out.push('\n');
     Ok(())
 }
 
-fn write_class(out: &mut String, schema: &Schema, name: &str, fields: &[Field]) -> std::fmt::Result {
-    writeln!(out, "{}class {name}(_runtime.Object):", gap(out))?;
+fn write_class(out: &mut String, schema: &Schema, target: &TypeDecl) -> std::fmt::Result {
+    let fields = target.fields();
+    writeln!(out, "{}class {}(_runtime.Object):", gap(out), target.name)?;
+    if target.description.is_some() {
+        write_docstring(out, "    ", &target.description)?;
+        out.push('\n');
+    }
     let slots: String = fields.iter().map(|field| format!("\"{}\", ", field.name)).collect();
     // A tuple with one item keeps its comma.
     let slots = if fields.len() == 1 { slots.trim_end() } else { slots.trim_end_matches(", ") };
@@ -177,6 +189,7 @@ fn write_class(out: &mut String, schema: &Schema, name: &str, fields: &[Field]) 
     let types: Vec<_> = fields.iter().map(|field| annotation(schema, fields, field)).collect();
     for (field, ty) in fields.iter().zip(&types) {
         writeln!(out, "    {}: {ty}", field.name)?;
+        write_docstring(out, "    ", &field.description)?;
     }
     out.push_str("\n    def __init__(\n        self,\n        *,\n");
     let mut lines = String::new();
@@ -268,9 +281,21 @@ fn gap(out: &str) -> &'static str {
 
 /// `text` as a string of Python that keeps its lines.
 fn block(text: &str) -> String {
+    format!("\"\"\"\\\n{}\"\"\"", quoted(text))
+}
+
+/// `text` as the content of a string in triple quotes.
+fn quoted(text: &str) -> String {
     let body = text.trim_end_matches('"');
     let end = "\\\"".repeat(text.len() - body.len());
-    format!("\"\"\"\\\n{}{end}\"\"\"", escaped(body).replace("\"\"\"", "\\\"\\\"\\\""))
+    escaped(body).replace("\"\"\"", "\\\"\\\"\\\"") + &end
+}
+
+/// The docstring of the class, the attribute or the alias above it.
+fn write_docstring(out: &mut String, indent: &str, description: &Option<String>) -> std::fmt::Result {
+    let Some(description) = description else { return Ok(()) };
+    let lines: Vec<_> = quoted(description).split('\n').enumerate().map(|(i, line)| if i == 0 || line.is_empty() { line.into() } else { format!("{indent}{line}") }).collect();
+    writeln!(out, "{indent}\"\"\"{}\"\"\"", lines.join("\n"))
 }
 
 #[cfg(test)]

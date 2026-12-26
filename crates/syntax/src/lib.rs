@@ -95,6 +95,8 @@ struct Lexer<'a> {
     chars: std::iter::Peekable<std::str::Chars<'a>>,
     rest: &'a str,
     pos: Pos,
+    /// The text of the `///` lines directly above the last token.
+    doc: Option<String>,
 }
 
 impl<'a> Lexer<'a> {
@@ -110,20 +112,42 @@ impl<'a> Lexer<'a> {
         Some(c)
     }
 
+    /// Skip white space and comments, and keep the `///` lines that are directly above what follows.
     fn skip_trivia(&mut self) {
+        let mut lines: Vec<&str> = vec![];
+        // A comment after code on the same line documents nothing.
+        let mut own_line = self.pos.col == 1;
+        let mut breaks = 0;
         loop {
             match self.chars.peek() {
                 Some(c) if c.is_whitespace() => {
+                    if *c == '\n' {
+                        own_line = true;
+                        breaks += 1;
+                        // An empty line.
+                        if breaks == 2 {
+                            lines.clear();
+                        }
+                    }
                     self.bump();
                 }
                 Some('/') if self.rest.starts_with("//") => {
+                    let line: &'a str = self.rest.split('\n').next().unwrap_or_default();
+                    if own_line {
+                        match line.strip_prefix("///").filter(|text| !text.starts_with('/')) {
+                            Some(text) => lines.push(text.strip_prefix(' ').unwrap_or(text).trim_end()),
+                            None => lines.clear(),
+                        }
+                        breaks = 0;
+                    }
                     while self.chars.peek().is_some_and(|c| *c != '\n') {
                         self.bump();
                     }
                 }
-                _ => return,
+                _ => break,
             }
         }
+        self.doc = Some(lines.join("\n")).filter(|text| !text.trim().is_empty());
     }
 
     fn next(&mut self) -> Result<(Pos, Tok)> {
@@ -350,6 +374,8 @@ pub struct TypeRef {
 
 #[derive(Debug)]
 pub struct Member {
+    /// The text of the `///` lines above the field.
+    pub doc: Option<String>,
     pub pos: Pos,
     pub name: String,
     pub ty: TypeRef,
@@ -374,6 +400,8 @@ pub struct ModelDecl {
     pub is_view: bool,
     /// The SQL body of a view, set by the compiler from `views/<db schema>/<Name>.sql`.
     pub sql_body: Option<String>,
+    /// The text of the `///` lines above the block.
+    pub doc: Option<String>,
 }
 
 /// `enum Name { value @map("x") ... @@map("db_name") }`
@@ -385,6 +413,10 @@ pub struct EnumDecl {
     pub name: String,
     /// (position, name, attributes) per value
     pub values: Vec<(Pos, String, Vec<Attr>)>,
+    /// The text of the `///` lines above the enum.
+    pub doc: Option<String>,
+    /// The `///` text of each value, in the order of `values`.
+    pub value_docs: Vec<Option<String>>,
     /// `@@...` attributes
     pub blocks: Vec<Attr>,
 }
@@ -424,6 +456,8 @@ pub struct UnionDecl {
     pub members: Vec<(Pos, UnionMember)>,
     /// The attributes after the last member.
     pub attrs: Vec<Attr>,
+    /// The text of the `///` lines above the union.
+    pub doc: Option<String>,
 }
 
 /// `type UserName = Pick<User, id, name>`: a type made from another type.
@@ -432,6 +466,8 @@ pub struct OperatorDecl {
     pub pos: Pos,
     pub name: String,
     pub operator: Operator,
+    /// The text of the `///` lines above the type.
+    pub doc: Option<String>,
 }
 
 /// `Name<Target, field, ...>`.
@@ -527,7 +563,7 @@ struct Parser<'a> {
 impl<'a> Parser<'a> {
     /// A parser at the first token of `source`, which starts on `line`.
     fn new(source: &'a str, line: u32) -> Result<Self> {
-        let mut lexer = Lexer { chars: source.chars().peekable(), rest: source, pos: Pos { line, col: 1, len: 0 } };
+        let mut lexer = Lexer { chars: source.chars().peekable(), rest: source, pos: Pos { line, col: 1, len: 0 }, doc: None };
         let (pos, tok) = lexer.next()?;
         let end = lexer.pos;
         Ok(Parser { lexer, tok, pos, end, prev_end: Pos::default(), in_model: false, first_break: None, eq_keys: false, literal_hint: LiteralHint::default(), depth: 0, height: 0 })
@@ -596,6 +632,7 @@ impl<'a> Parser<'a> {
         let mut items = vec![];
         loop {
             let pos = self.pos;
+            let doc = self.lexer.doc.clone();
             let keyword = match &self.tok {
                 Tok::Eof => return Ok(items),
                 Tok::Ident(k) => k.clone(),
@@ -613,12 +650,19 @@ impl<'a> Parser<'a> {
                 "type" => {
                     let (_, name) = self.ident("a type name")?;
                     if self.is("=") {
-                        items.push(self.named_type(pos, name)?);
+                        let mut item = self.named_type(pos, name)?;
+                        match &mut item {
+                            Item::Union(u) => u.doc = doc,
+                            Item::Operator(o) => o.doc = doc,
+                            _ => {}
+                        }
+                        items.push(item);
                         continue;
                     }
                     self.in_model = true;
-                    let t = self.model(pos, name, "type")?;
+                    let mut t = self.model(pos, name, "type")?;
                     self.in_model = false;
+                    t.doc = doc;
                     items.push(Item::Type(t));
                 }
                 "datasource" => {
@@ -688,8 +732,9 @@ impl<'a> Parser<'a> {
                 "enum" => {
                     let (_, name) = self.ident("an enum name")?;
                     self.in_model = true;
-                    let e = self.enum_block(pos, name)?;
+                    let mut e = self.enum_block(pos, name)?;
                     self.in_model = false;
+                    e.doc = doc;
                     items.push(Item::Enum(e));
                 }
                 "view" => {
@@ -803,7 +848,7 @@ impl<'a> Parser<'a> {
                     if self.pos.line == pos.line && self.tok != Tok::Eof {
                         return err(self.pos, format!("{owner}: expected the end of the line after the type operator, found {}", describe(&self.tok)));
                     }
-                    return Ok(Item::Operator(OperatorDecl { pos, name, operator }));
+                    return Ok(Item::Operator(OperatorDecl { pos, name, operator, doc: None }));
                 }
                 member => members.push((mpos, member)),
             }
@@ -821,7 +866,7 @@ impl<'a> Parser<'a> {
         if self.pos.line == pos.line && self.tok != Tok::Eof {
             return err(self.pos, format!("{owner}: expected `|` or the end of the line, found {}", describe(&self.tok)));
         }
-        Ok(Item::Union(UnionDecl { app: String::new(), pos, name, members, attrs }))
+        Ok(Item::Union(UnionDecl { app: String::new(), pos, name, members, attrs, doc: None }))
     }
 
     /// The part of a type operator after its name: `<Target, field>`.
@@ -916,6 +961,7 @@ impl<'a> Parser<'a> {
                 return err(pos, format!("{kind} {name} is not closed with `}}`"));
             }
             let start = self.pos;
+            let doc = self.lexer.doc.clone();
             if start.line == last_line {
                 return err(start, format!("{kind} {name}: one field or attribute per line"));
             }
@@ -952,7 +998,7 @@ impl<'a> Parser<'a> {
                 while self.is("@") && self.pos.line == start.line {
                     attrs.push(self.attr("@")?);
                 }
-                members.push(Member { pos: mpos, name: mname, ty, attrs });
+                members.push(Member { doc, pos: mpos, name: mname, ty, attrs });
                 "a field"
             };
             // The Prisma formatter reads line by line: a split line falls apart on format.
@@ -965,12 +1011,12 @@ impl<'a> Parser<'a> {
             last_line = start.line;
         }
         let mapped = blocks.iter().any(|a| a.name == "map");
-        Ok(ModelDecl { app: String::new(), pos, name, members, blocks, spreads, mapped, managed_override: None, is_view: false, sql_body: None })
+        Ok(ModelDecl { app: String::new(), pos, name, members, blocks, spreads, mapped, managed_override: None, is_view: false, sql_body: None, doc: None })
     }
 
     fn enum_block(&mut self, pos: Pos, name: String) -> Result<EnumDecl> {
         self.expect("{")?;
-        let (mut values, mut blocks) = (vec![], vec![]);
+        let (mut values, mut blocks, mut value_docs) = (vec![], vec![], vec![]);
         let mut last_line = 0;
         loop {
             if self.eat("}")? {
@@ -980,6 +1026,7 @@ impl<'a> Parser<'a> {
                 return err(pos, format!("enum {name} is not closed with `}}`"));
             }
             let start = self.pos;
+            let doc = self.lexer.doc.clone();
             if start.line == last_line {
                 return err(start, format!("enum {name}: one value or attribute per line"));
             }
@@ -995,13 +1042,14 @@ impl<'a> Parser<'a> {
                     attrs.push(self.attr("@")?);
                 }
                 values.push((vpos, value, attrs));
+                value_docs.push(doc);
             }
             if self.prev_end.line != start.line || self.is("@") {
                 return err(start, format!("enum {name}: a value or attribute must be on one line"));
             }
             last_line = start.line;
         }
-        Ok(EnumDecl { app: String::new(), pos, name, values, blocks })
+        Ok(EnumDecl { app: String::new(), pos, name, values, blocks, doc: None, value_docs })
     }
 
     fn args(&mut self) -> Result<Args> {
@@ -1691,5 +1739,48 @@ mod tests {
         assert!(parse(&format!("type A = {}", nested("Partial<", "B", ">", MAX_NESTING))).is_ok());
         let e = parse(&format!("type A = {}", nested("Partial<", "B", ">", 100_000))).unwrap_err();
         assert_eq!((e.pos.col as usize, e.msg.as_str()), (10 + MAX_NESTING * 8, format!("the type operator has more than {MAX_NESTING} nested levels").as_str()));
+    }
+
+    /// The doc of each declaration, field and value, in source order.
+    fn docs(source: &str) -> Vec<Option<String>> {
+        parse(source).unwrap().into_iter().flat_map(|item| match item {
+            Item::Type(t) => std::iter::once(t.doc).chain(t.members.into_iter().map(|m| m.doc)).collect(),
+            Item::Enum(e) => std::iter::once(e.doc).chain(e.value_docs).collect(),
+            Item::Union(u) => vec![u.doc],
+            Item::Operator(o) => vec![o.doc],
+            _ => vec![],
+        }).collect()
+    }
+
+    fn some(text: &str) -> Option<String> {
+        Some(text.into())
+    }
+
+    #[test]
+    fn the_doc_lines_above_a_target_are_its_text() {
+        let found = docs("/// A user\n///  of the app\r\n///\n/// end\ntype User {\n  /// The key\n  id Int\n}\n/// Who\nenum Role {\n  /// All\n  admin\n  guest\n}\n/// Either\ntype Pet = Cat | Dog\n  /// Some\ntype Name = Pick<User, id>\n");
+        let expected = [some("A user\n of the app\n\nend"), some("The key"), some("Who"), some("All"), None, some("Either"), some("Some")];
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn a_doc_must_be_directly_above_its_target() {
+        let cases = [
+            "/// a\n\ntype A {\n}",
+            "/// a\n  \r\ntype A {\n}",
+            "/// a\n// private\ntype A {\n}",
+            "//// a line of slashes\ntype A {\n}",
+            "// a\ntype A {\n}",
+            "///\ntype A {\n}",
+        ];
+        for source in cases {
+            assert_eq!(docs(source), [None], "{source:?}");
+        }
+        // After code on the same line it is a plain comment.
+        assert_eq!(docs("type A { /// open\n  x Int /// x\n  y Int\n}"), [None, None, None]);
+        // Where there is no target, it has no effect.
+        assert_eq!(docs("type A {\n  /// block\n  @@extra(forbid)\n  x Int\n  /// end\n}\n/// file end\n"), [None, None]);
+        // A later line starts a new text.
+        assert_eq!(docs("/// old\n\n/// new\ntype A {\n}"), [some("new")]);
     }
 }

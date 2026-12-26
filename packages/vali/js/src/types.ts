@@ -19,6 +19,8 @@ export interface ParseOptions {
 export interface JsonSchemaOptions {
   /** The schema of what `dumpJson` gives, and not of what `parseJson` takes. */
   readonly output?: boolean | undefined;
+  /** Add the OpenAPI `discriminator` of a union. Ajv in its strict mode refuses this keyword. */
+  readonly openapi?: boolean | undefined;
 }
 
 /** A rule that JSON Schema cannot hold. */
@@ -87,7 +89,7 @@ const make = <T>(schema: NativeSchema, host: Host, name: string): Type<T> => {
     },
     dump: (value) => schema.dump(host, target, value),
     dumpJson: (value) => schema.dumpJson(host, target, value),
-    jsonSchema: (options) => schema.jsonSchema(host, target, options?.output === true) as ReturnType<Type<T>["jsonSchema"]>,
+    jsonSchema: (options) => schema.jsonSchema(host, target, options?.output === true, options?.openapi === true) as ReturnType<Type<T>["jsonSchema"]>,
   });
 };
 

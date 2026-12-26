@@ -35,3 +35,6 @@ def test_each_case_gives_its_json_or_its_issues(generate: Generate, name: str) -
                 found = {"issues": [{"path": list(issue.path), "code": issue.code, "message": issue.message} for issue in error.issues]}
             assert found == {key: case[key] for key in ("output", "issues") if key in case}, case["name"]
             assert context.ran == case.get("ran", []), case["name"]
+    for case in FILES[name].get("jsonSchemas", []):
+        schema, _ = module.__types__[case["type"]].json_schema(case.get("output", False), case.get("openapi", False))
+        assert schema == case["schema"], case["name"]

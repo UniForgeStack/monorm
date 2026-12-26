@@ -76,25 +76,33 @@ fn write(out: &mut String, schema: &Schema, text: &str, functions: &[Function], 
         out.push('\n');
         match &target.kind {
             TypeKind::Object(_) => {
+                write_comment(out, "", &target.description)?;
                 write_object(out, schema, name, target.fields(), false)?;
+                write_comment(out, "", &target.description)?;
                 write_object(out, schema, &format!("{name}Input"), target.fields(), true)?;
             }
             TypeKind::Union { members, .. } => {
                 for suffix in ["", "Input"] {
                     let members: Vec<_> = members.iter().map(|id| format!("{}{suffix}", schema.get(*id).name)).collect();
+                    write_comment(out, "", &target.description)?;
                     writeln!(out, "export type {name}{suffix} = {};", members.join(" | "))?;
                 }
             }
             TypeKind::Literals(values) => {
                 let values: Vec<_> = values.iter().map(|value| string(value)).collect();
+                write_comment(out, "", &target.description)?;
                 writeln!(out, "export type {name} = {};", values.join(" | "))?;
             }
             TypeKind::Enum(values) => {
+                write_comment(out, "", &target.description)?;
                 writeln!(out, "export const {name} = {{")?;
-                for value in values {
+                for (value, description) in values.iter().zip(&target.value_descriptions) {
+                    write_comment(out, "  ", description)?;
                     writeln!(out, "  {value}: \"{value}\",")?;
                 }
-                writeln!(out, "}} as const;\nexport type {name} = (typeof {name})[keyof typeof {name}];")?;
+                writeln!(out, "}} as const;")?;
+                write_comment(out, "", &target.description)?;
+                writeln!(out, "export type {name} = (typeof {name})[keyof typeof {name}];")?;
             }
         }
         writeln!(out, "export const {}: ${TOOL}.Type<{name}> = $module.type(\"{name}\");", runtime_name(&target.kind, name))?;
@@ -138,9 +146,23 @@ fn write_object(out: &mut String, schema: &Schema, name: &str, fields: &[Field],
             _ => field.name.clone(),
         };
         let can_be_absent = field.optional || input && !matches!(argument(field), Argument::Required | Argument::Literal(_));
+        write_comment(out, "  ", &field.description)?;
         writeln!(out, "  {key}{}: {};", if can_be_absent { "?" } else { "" }, annotation(schema, field, input))?;
     }
     writeln!(out, "}};")
+}
+
+fn write_comment(out: &mut String, indent: &str, description: &Option<String>) -> std::fmt::Result {
+    let Some(description) = description else { return Ok(()) };
+    let text = description.replace("*/", "*\\/");
+    if !text.contains('\n') {
+        return writeln!(out, "{indent}/** {text} */");
+    }
+    writeln!(out, "{indent}/**")?;
+    for line in text.split('\n') {
+        writeln!(out, "{}", format!("{indent} * {line}").trim_end())?;
+    }
+    writeln!(out, "{indent} */")
 }
 
 fn annotation(schema: &Schema, field: &Field, input: bool) -> String {

@@ -19,9 +19,12 @@ enum Role {
 
 type Status = "active" | "off"
 
+/// Each pet, with """ and \\
 type Pet = Cat | Dog
 
+/// Ends with a quote "
 type Cat {
+  /// Ends with a backslash \\
   kind  "cat"
   lives Int @default(9)
 }
@@ -221,7 +224,7 @@ def test_an_error_of_the_schema_has_its_place(tmp_path: Path) -> None:
 
 def test_the_examples_of_the_readme_run(tmp_path: Path) -> None:
     text = (Path(__file__).parents[2] / "README.md").read_text()
-    [schema], [settings], examples = (re.findall(rf"```{language}\n(.*?)```", text, re.S) for language in ("prisma", "toml", "python"))
+    [schema, *_], [settings], examples = (re.findall(rf"```{language}\n(.*?)```", text, re.S) for language in ("prisma", "toml", "python"))
     (tmp_path / "shop.vali.prisma").write_text(schema)
     (tmp_path / "vali.toml").write_text(settings)
     (tmp_path / "app").mkdir()

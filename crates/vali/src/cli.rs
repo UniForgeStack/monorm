@@ -18,7 +18,7 @@ pub struct Output {
 /// The arguments have no program name. `program` is how the user starts it, for the help.
 pub fn run(program: &str, arguments: &[String]) -> Output {
     let usage = format!(
-        "usage: {program} generate [--check] [--settings <file>]\n       {program} json-schema <Type> [--output-mode] [--settings <file>]\n"
+        "usage: {program} generate [--check] [--settings <file>]\n       {program} json-schema <Type> [--output-mode] [--openapi] [--settings <file>]\n"
     );
     let failed = |code, text: String| Output { code, stderr: text, ..Output::default() };
     if arguments.iter().any(|a| a == "--help" || a == "-h") {
@@ -33,7 +33,7 @@ pub fn run(program: &str, arguments: &[String]) -> Output {
 
 enum Task {
     Generate { check: bool },
-    JsonSchema { name: String, direction: json::Direction },
+    JsonSchema { name: String, options: json::SchemaOptions },
 }
 
 struct Command {
@@ -42,22 +42,25 @@ struct Command {
 }
 
 fn read_arguments(arguments: &[String]) -> Result<Command, String> {
-    let (mut words, mut settings, mut check, mut output_mode) = (vec![], None, false, false);
+    let (mut words, mut settings, mut check, mut output_mode, mut openapi) = (vec![], None, false, false, false);
     let mut rest = arguments.iter();
     while let Some(argument) = rest.next() {
         match argument.as_str() {
             "--settings" => settings = Some(rest.next().ok_or("`--settings` takes a file")?.into()),
             "--check" => check = true,
             "--output-mode" => output_mode = true,
+            "--openapi" => openapi = true,
             other if other.starts_with('-') => return Err(format!("unknown option `{other}`")),
             other => words.push(other),
         }
     }
     let task = match words.as_slice() {
-        ["generate"] if !output_mode => Task::Generate { check },
+        ["generate"] if !output_mode && !openapi => Task::Generate { check },
         ["json-schema", name] if !check => {
-            Task::JsonSchema { name: name.to_string(), direction: if output_mode { json::Direction::Output } else { json::Direction::Input } }
+            let direction = if output_mode { json::Direction::Output } else { json::Direction::Input };
+            Task::JsonSchema { name: name.to_string(), options: json::SchemaOptions { direction, openapi } }
         }
+        ["generate"] if openapi => return Err("`--openapi` is an option of `json-schema`".into()),
         ["generate"] => return Err("`--output-mode` is an option of `json-schema`".into()),
         ["json-schema", _] => return Err("`--check` is an option of `generate`".into()),
         ["json-schema"] => return Err("`json-schema` takes the name of a type".into()),
@@ -90,7 +93,7 @@ impl Command {
                 }
                 put(&files, *check)
             }
-            Task::JsonSchema { name, direction } => json_schema(&schema, name, *direction),
+            Task::JsonSchema { name, options } => json_schema(&schema, name, *options),
         }
     }
 }
@@ -117,12 +120,12 @@ fn put(files: &[(&PathBuf, String)], check: bool) -> Result<Output, String> {
     Ok(out)
 }
 
-fn json_schema(schema: &Schema, name: &str, direction: json::Direction) -> Result<Output, String> {
+fn json_schema(schema: &Schema, name: &str, options: json::SchemaOptions) -> Result<Output, String> {
     let id = schema.id(name).ok_or_else(|| {
         let names: Vec<_> = schema.types().iter().map(|t| format!("`{}`", t.name)).collect();
         format!("no type `{name}`; the types are {}", names.join(", "))
     })?;
-    let found = json::schema(schema, id, direction);
+    let found = json::schema(schema, id, options);
     let bytes = json::write_tree(&found.schema).map_err(|issue| issue.message)?;
     let stderr = found.gaps.iter().map(|gap| {
         let field = gap.field.iter().map(|field| format!(".{field}")).collect::<String>();

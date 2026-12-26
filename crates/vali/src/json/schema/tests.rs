@@ -197,3 +197,72 @@ fn the_extra_of_the_schema_closes_each_object_that_does_not_write_it() {
     };
     assert_eq!((closed(Extra::Ignore), closed(Extra::Forbid)), (0, 1));
 }
+
+const DESCRIBED: &str = r#"
+/// A person.
+type User {
+  /// The name.
+  /// Two lines.
+  name   String
+  /// The role.
+  role   Role?
+  /// The tags.
+  tags   String[] @optional
+}
+/// What a user can do.
+enum Role {
+  /// All.
+  admin
+}
+type Card {
+  kind "card"
+}
+type Cash {
+  kind "cash"
+}
+/// How to pay.
+type Payment = Card | Cash
+/// Only the name.
+type Named = Pick<User, name>
+type Order {
+  who     User
+  payment Payment @alias("pay")
+  named   Named
+}
+"#;
+
+fn printed(source: &str, name: &str, options: SchemaOptions) -> String {
+    let types = parse(source).unwrap();
+    let out = schema(&types, types.id(name).unwrap(), options);
+    String::from_utf8(json::write_tree(&out.schema).unwrap()).unwrap()
+}
+
+#[test]
+fn a_description_is_on_the_type_and_on_the_property() {
+    for direction in [Direction::Input, Direction::Output] {
+        let out = printed(DESCRIBED, "Order", direction.into());
+        for part in [
+            r#""description":"A person.""#,
+            r#""name":{"type":"string","description":"The name.\nTwo lines."}"#,
+            r##""role":{"anyOf":[{"$ref":"#/$defs/Role"},{"type":"null"}],"description":"The role."}"##,
+            r#""tags":{"type":"array","items":{"type":"string"},"description":"The tags."}"#,
+            r#""enum":["admin"],"description":"What a user can do.""#,
+            r#""description":"How to pay.""#,
+            r#""description":"Only the name.""#,
+        ] {
+            assert!(out.contains(part), "{part}\n{out}");
+        }
+        // The values of an enum have no place in the schema, and `Pick` keeps the description of a field only.
+        assert!(!out.contains("All."), "{out}");
+        assert_eq!(out.matches("A person.").count(), 1);
+        assert_eq!(out.matches("The name.").count(), 2);
+    }
+}
+
+#[test]
+fn the_openapi_discriminator_is_only_there_on_request() {
+    assert!(!printed(DESCRIBED, "Order", Direction::Input.into()).contains("discriminator"));
+    let out = printed(&DESCRIBED.replace("kind \"card\"", "kind \"card\" @alias(\"Kind\")").replace("kind \"cash\"", "kind \"cash\" @alias(\"Kind\")"), "Payment", SchemaOptions { direction: Direction::Input, openapi: true });
+    let expected = r##""discriminator":{"propertyName":"Kind","mapping":{"card":"#/$defs/Card","cash":"#/$defs/Cash"}}"##;
+    assert!(out.contains(expected), "{out}");
+}

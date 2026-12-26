@@ -5,5 +5,5 @@ mod schema;
 mod write;
 
 pub use read::read;
-pub use schema::{schema, Direction, Gap, JsonSchema};
+pub use schema::{schema, Direction, Gap, JsonSchema, SchemaOptions};
 pub use write::{write, write_tree};

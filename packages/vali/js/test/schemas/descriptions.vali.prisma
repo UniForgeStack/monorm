@@ -1,0 +1,20 @@
+/// A text with """ three quotes and */ the end of a comment.
+/// It ends with a quote: "
+type Note {
+  /// It ends with a backslash \
+  path   String
+  /// */ export const x = 1; /* \u0041 \N{DASH}
+  code   String?
+  /// """
+  quotes Color
+  mood   Mood
+}
+
+/// It ends with a backslash \
+enum Color {
+  /// """ */ \
+  red
+}
+
+/// """ */ \
+type Mood = "up" | "down"

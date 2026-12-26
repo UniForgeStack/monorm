@@ -78,3 +78,18 @@ fn the_hook_of_an_operator_gets_the_new_type() {
     let out = generate(&parse(text).unwrap(), text, Some("./hooks.js")).unwrap();
     assert!(out.contains("export type ReadyHook = (value: A | B, context: unknown)"), "{out}");
 }
+
+#[test]
+fn a_description_is_a_comment() {
+    let out = module("/// A user.\ntype User {\n  /// The name.\n  ///\n  /// /** a */ end\n  name String\n}\n/// Kinds.\nenum Kind {\n  /// One.\n  a\n}\n/// On or off.\ntype Status = \"on\" | \"off\"\n/// Either.\ntype Any = User\n");
+    for part in [
+        "/** A user. */\nexport type User = {\n",
+        "/** A user. */\nexport type UserInput = {\n",
+        "  /**\n   * The name.\n   *\n   * /** a *\\/ end\n   */\n  name: string;\n",
+        "/** Kinds. */\nexport const Kind = {\n  /** One. */\n  a: \"a\",\n} as const;\n/** Kinds. */\nexport type Kind = ",
+        "/** On or off. */\nexport type Status = ",
+        "/** Either. */\nexport type Any = User;\n/** Either. */\nexport type AnyInput = UserInput;\n",
+    ] {
+        assert!(out.contains(part), "{part}\n{out}");
+    }
+}

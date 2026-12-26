@@ -24,11 +24,19 @@ interface Case {
   issues?: { path: (string | number)[]; code: string; message: string }[];
 }
 
+interface SchemaCase {
+  name: string;
+  type: string;
+  output?: boolean;
+  openapi?: boolean;
+  schema: unknown;
+}
+
 // This file is `dist/test/cases.test.js` of the package.
 const folder = new URL("../../../cases/", import.meta.url);
 
 for (const file of readdirSync(folder)) {
-  const { cases } = JSON.parse(readFileSync(new URL(file, folder), "utf8")) as { cases: Case[] };
+  const { cases, jsonSchemas = [] } = JSON.parse(readFileSync(new URL(file, folder), "utf8")) as { cases: Case[]; jsonSchemas?: SchemaCase[] };
   const { types } = (await import(`./generated/cases/${file.replace(/json$/, "js")}`)) as { types: Record<string, Type<unknown>> };
   test(`each case of ${file} gives its JSON or its issues`, () => {
     for (const { name, type, input, mode, shapeOnly, onlyText, hooks = {}, ran = [], output, issues } of cases) {
@@ -47,6 +55,9 @@ for (const file of readdirSync(folder)) {
         }
         assert.deepEqual(context.ran, ran, name);
       }
+    }
+    for (const { name, type, output, openapi, schema } of jsonSchemas) {
+      assert.deepEqual(types[type]!.jsonSchema({ output, openapi }).schema, schema, name);
     }
   });
 }

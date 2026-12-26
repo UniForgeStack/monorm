@@ -104,6 +104,7 @@ fn wrong_arguments_show_the_help() {
         (&["json-schema"], "`json-schema` takes the name of a type"),
         (&["json-schema", "User", "--check"], "`--check` is an option of `generate`"),
         (&["generate", "--output-mode"], "`--output-mode` is an option of `json-schema`"),
+        (&["generate", "--openapi"], "`--openapi` is an option of `json-schema`"),
         (&[], "a command is required"),
     ] {
         let out = folder.run(arguments);
@@ -125,4 +126,11 @@ fn a_hook_needs_the_module_of_each_language_with_an_output() {
     // No module is there, so both commands read only the schema.
     assert_eq!(folder.run(&["generate", "--check"]), printed("a.py: is up to date\na.ts: is up to date\n"));
     assert_eq!(folder.run(&["json-schema", "User"]).stderr, "User.name: the JSON Schema does not have `@hook`: JSON Schema calls no function: `noName`\n");
+}
+
+#[test]
+fn json_schema_adds_the_openapi_discriminator_on_request() {
+    let folder = Folder::new("openapi", "type Cat {\n  kind \"cat\"\n}\ntype Dog {\n  kind \"dog\"\n}\ntype Pet = Cat | Dog\n");
+    assert!(!folder.run(&["json-schema", "Pet"]).stdout.contains("discriminator"));
+    assert!(folder.run(&["json-schema", "Pet", "--openapi"]).stdout.contains("\"discriminator\":{\"propertyName\":\"kind\","));
 }
