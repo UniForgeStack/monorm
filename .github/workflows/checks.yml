@@ -70,7 +70,7 @@ jobs:
       - run: npm install
         working-directory: languages/js
       - run: cargo test -q
-      - run: cargo clippy -q -p schema-syntax -p vali -p vali-python -p monorm-core -p monorm-engine -p monorm-python -p monorm-node -p monorm -p monorm-extension-package
+      - run: cargo clippy -q -p schema-syntax -p vali -p vali-python -p vali-node -p monorm-core -p monorm-engine -p monorm-python -p monorm-node -p monorm -p monorm-extension-package
 
   python:
     needs: affected
@@ -260,7 +260,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: astral-sh/setup-uv@v6
       # The oldest and the newest Python that the package supports.
-      - name: Build and test the package
+      - name: Build and test the Python package
         working-directory: packages/vali/python
         run: |
           for version in 3.11 3.14; do
@@ -272,6 +272,13 @@ jobs:
             mypy --strict vali tests
             pyright vali
           done
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+      - name: Build and test the npm package
+        working-directory: packages/vali/js
+        run: npm ci && npm run build:native && npm run typecheck && npm test && npm run test:bun && npm run check:pack
 
   checks-ok:
     needs: [affected, rust, python, node, release-scripts, docs, test-twins, pgbouncer, vali]

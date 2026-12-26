@@ -61,8 +61,8 @@ RULES: list[tuple[str, set[str]]] = [
     (r"^scripts/tests/rename/", {"names", "python"}),
     (r"^(docs/|LICENSE$|.*\.md$)", {"docs"}),
     # Rust crates and the bindings.
-    # Only the package of the validator uses the validator.
-    (r"^(crates/vali|packages/vali/python/native)/", {"rust", "vali"}),
+    # Only the packages of the validator use the validator.
+    (r"^(crates/vali|packages/vali/(python|js)/native)/", {"rust", "vali"}),
     (r"^packages/vali/", {"vali"}),
     (r"^crates/cli/", {"rust", "python", "node", "create-monorm", "packages"}),
     (r"^crates/admin/", {"rust", "python", "node", "packages"}),

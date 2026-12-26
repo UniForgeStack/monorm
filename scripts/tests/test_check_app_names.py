@@ -164,13 +164,13 @@ class CheckAppNamesTest(unittest.TestCase):
         self.assertEqual(run(root).returncode, 1)
 
     def test_the_validator_package_names_no_monorm(self):
-        for name in ("README.md", "python/pyproject.toml", "python/vali/a.py", "python/tests/a.py", "python/native/src/lib.rs"):
+        for name in ("README.md", "python/pyproject.toml", "python/vali/a.py", "python/tests/a.py", "python/native/src/lib.rs", "js/package.json", "js/src/a.ts", "js/native/src/lib.rs", "cases/a.json"):
             result = run(self.tree({f"packages/vali/{name}": "MonOrm\n"}))
             self.assertEqual(result.returncode, 1, name)
             self.assertIn(f"packages/vali/{name}:1:", result.stdout)
 
     def test_the_build_output_of_the_validator_package_is_not_scanned(self):
-        files = {f"packages/vali/python/{name}": "monorm\n" for name in ("vali/_native.so", "vali/__pycache__/a.pyc", ".mypy_cache/a.json")}
+        files = {f"packages/vali/{name}": "monorm\n" for name in ("python/vali/_native.so", "python/vali/__pycache__/a.pyc", "python/.mypy_cache/a.json", "js/dist/a.js", "js/node_modules/a/a.js", "js/prebuilt/a/vali.node")}
         self.assertEqual(run(self.tree(files)).returncode, 0)
 
     def test_the_validator_package_depends_on_the_validator_crate_only(self):

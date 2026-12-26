@@ -39,7 +39,7 @@ ALLOWED = [
 # Each folder that names no MonOrm, with the path dependencies that its crates can have.
 NEUTRAL: dict[str, set[str]] = {"crates/syntax": set(), "crates/vali": {"schema-syntax"}, "packages/vali": {"vali"}}
 # Tools write these below a package folder.
-BUILT = {"__pycache__", ".mypy_cache", ".pytest_cache", "node_modules"}
+BUILT = {"__pycache__", ".mypy_cache", ".pytest_cache", "node_modules", "dist"}
 BUILT_SUFFIXES = {".so", ".pyd", ".node"}
 
 

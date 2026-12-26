@@ -123,9 +123,9 @@ class PlanTest(unittest.TestCase):
             self.assertGreaterEqual(plan(path), affected.BASE_GROUPS, path)
 
     def test_the_validator_selects_its_package_and_the_rust_checks(self) -> None:
-        for path in ["crates/vali/src/lib.rs", "packages/vali/python/native/src/lib.rs"]:
+        for path in ["crates/vali/src/lib.rs", "packages/vali/python/native/src/lib.rs", "packages/vali/js/native/src/lib.rs"]:
             self.assertEqual(plan(path), {"rust", "vali", "names"}, path)
-        for path in ["packages/vali/python/vali/__init__.py", "packages/vali/python/tests/conftest.py"]:
+        for path in ["packages/vali/python/vali/__init__.py", "packages/vali/python/tests/conftest.py", "packages/vali/js/src/index.ts", "packages/vali/cases/objects.json"]:
             self.assertEqual(plan(path), {"vali", "names"}, path)
         self.assertEqual(plan("packages/vali/README.md"), {"docs", "vali", "names"})
 
