@@ -438,7 +438,7 @@ fn field_type(ty: &str, dialect: Dialect, enums: &HashMap<String, String>) -> Op
         ("text", None) => ("String", db("Text")),
         ("character varying", _) => ("String", args.as_ref().and(db("VarChar"))),
         ("character", _) => ("String", db("Char")),
-        ("uuid", None) => ("String", db("Uuid")),
+        ("uuid", None) => ("Uuid", None),
         ("citext", None) => ("String", db("Citext")),
         ("inet", None) => ("String", db("Inet")),
         ("xml", None) => ("String", db("Xml")),
@@ -453,9 +453,9 @@ fn field_type(ty: &str, dialect: Dialect, enums: &HashMap<String, String>) -> Op
         ("timestamp with time zone", None) => ("DateTime", None),
         ("timestamp with time zone", Some(_)) => ("DateTime", db("Timestamptz")),
         ("timestamp without time zone", _) => ("DateTime", db("Timestamp")),
-        ("date", None) => ("DateTime", db("Date")),
-        ("time without time zone", _) => ("DateTime", db("Time")),
-        ("time with time zone", _) => ("DateTime", db("Timetz")),
+        ("date", None) => ("Date", None),
+        ("time without time zone", _) => ("Time", args.as_ref().and(db("Time"))),
+        ("time with time zone", _) => ("Time", db("Timetz")),
         // the precision and the field list are dropped; `interval_note` tells the user
         (n, _) if super::diff::is_interval(n) && !has_month_field(n) => ("Duration", None),
         _ => {
@@ -585,7 +585,7 @@ fn default_attr(default: &str, kind: &FieldKind<'_>) -> String {
     if kind.array {
         return raw();
     }
-    if d == "now()" && kind.ty == "DateTime" {
+    if d == "now()" && matches!(kind.ty, "DateTime" | "Date" | "Time") {
         return "@default(now())".into();
     }
     let numeric = matches!(kind.ty, "BigInt" | "Int" | "Float" | "Decimal");
@@ -601,7 +601,7 @@ fn default_attr(default: &str, kind: &FieldKind<'_>) -> String {
             };
         }
         return match kind.ty {
-            "String" | "DateTime" | "Json" => format!("@default({})", quoted(&value)),
+            "String" | "DateTime" | "Date" | "Time" | "Uuid" | "Json" => format!("@default({})", quoted(&value)),
             _ if numeric && is_number(&value) => format!("@default({value})"),
             _ => raw(),
         };
@@ -799,7 +799,8 @@ pub fn pull_claims(db: &DbSchema, gaps: &[String], claimed: &[ClaimedRule], obje
     let db = &stripped;
     let mut gaps = gaps.to_vec();
     let dialect = db.dialect;
-    let mut type_names = BTreeSet::new();
+    // A model or enum with one of these names would take the fields that pull writes with the type. A field or member can have the name.
+    let mut type_names = BTreeSet::from(["Date", "Time", "Uuid"].map(str::to_owned));
 
     // -- enums ---------------------------------------------------------------------------
     let mut enums: HashMap<String, String> = HashMap::new();
@@ -1630,6 +1631,13 @@ mod tests {
         assert_eq!(t("numeric(10,2)"), Some(("Decimal".into(), Some("@db.Decimal(10, 2)".into()), false)));
         assert_eq!(t("text[]"), Some(("String".into(), Some("@db.Text".into()), true)));
         assert_eq!(t("timestamp(3) with time zone"), Some(("DateTime".into(), Some("@db.Timestamptz(3)".into()), false)));
+        assert_eq!(t("uuid"), Some(("Uuid".into(), None, false)));
+        assert_eq!(t("uuid[]"), Some(("Uuid".into(), None, true)));
+        assert_eq!(t("date"), Some(("Date".into(), None, false)));
+        assert_eq!(t("time without time zone"), Some(("Time".into(), None, false)));
+        assert_eq!(t("time(3) without time zone"), Some(("Time".into(), Some("@db.Time(3)".into()), false)));
+        assert_eq!(t("time with time zone"), Some(("Time".into(), Some("@db.Timetz".into()), false)));
+        assert_eq!(t("time(3) with time zone[]"), Some(("Time".into(), Some("@db.Timetz(3)".into()), true)));
         assert_eq!(t("interval"), Some(("Duration".into(), None, false)));
         assert_eq!(t("interval(3)"), Some(("Duration".into(), None, false)));
         assert_eq!(t("interval day to second"), Some(("Duration".into(), None, false)));
@@ -1651,7 +1659,11 @@ mod tests {
         assert_eq!(default_attr("'-1'::integer", &k("Int")), "@default(-1)");
         assert_eq!(default_attr("0", &k("Int")), "@default(0)");
         assert_eq!(default_attr("gen_random_uuid()", &k("String")), "@default(dbgenerated(\"gen_random_uuid()\"))");
-        assert_eq!(default_attr("now()", &k("DateTime")), "@default(now())");
+        for ty in ["DateTime", "Date", "Time"] {
+            assert_eq!(default_attr("now()", &k(ty)), "@default(now())");
+        }
+        assert_eq!(default_attr("'2026-01-02'::date", &k("Date")), "@default(\"2026-01-02\")");
+        assert_eq!(default_attr("'00000000-0000-0000-0000-000000000000'::uuid", &k("Uuid")), "@default(\"00000000-0000-0000-0000-000000000000\")");
     }
 
     #[test]
@@ -1677,6 +1689,18 @@ mod tests {
         assert!(out.contains("author Users @relation(fields: [author_id], references: [id], onDelete: Cascade, deferrable: deferred, map: \"blog_post_author_id_fk\")"), "{out}");
         assert!(out.contains("blog_post_set BlogPost[]"), "{out}");
         assert!(out.contains("id BigInt @id @default(autoincrement())"), "{out}");
+    }
+
+    #[test]
+    fn a_pulled_name_does_not_hide_the_date_time_and_uuid_types() {
+        let mut day = Table { name: "date".into(), columns: vec![col("id", "uuid"), col("born", "date"), col("Time", "time without time zone")], ..Default::default() };
+        day.primary_key = Some(PrimaryKey { name: "date_pkey".into(), columns: vec!["id".into()] });
+        let enums = vec![crate::migrate::model::EnumType { name: "Uuid".into(), values: vec!["Date".into()], comment: None }];
+        let out = pull(&DbSchema { tables: vec![day], enums, version: 1, ..Default::default() }, &[]).schema;
+        for line in ["model Date2 {", "id Uuid @id", "born Date\n", "Time Time\n", "enum Uuid2 {", "  Date\n"] {
+            assert!(out.contains(line), "{line}: {out}");
+        }
+        crate::dsl::compile(&out, None).unwrap_or_else(|e| panic!("{e}\n{out}"));
     }
 
     /// A Django-made pair of tables: non-default constraint and index names, a check per column.

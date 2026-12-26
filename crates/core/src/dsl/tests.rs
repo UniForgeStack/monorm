@@ -329,7 +329,7 @@ fn errors_point_at_the_problem() {
         ("model A {\n  id BigInt @id\n  x Strng\n}".to_owned(), "<schema>:3:5: A.x: unknown type Strng"),
         (
             "model A {\n  id BigInt @id\n  target Generic?\n}".into(),
-            "unknown type Generic; expected a model or BigInt, Int, Float, Boolean, String, DateTime, Json, Decimal, Bytes, an enum or Unsupported(\"<extension type>\"); is its app in [apps]?",
+            "unknown type Generic; expected a model or BigInt, Int, Float, Boolean, String, DateTime, Date, Time, Duration, Uuid, Json, Decimal, Bytes, an enum or Unsupported(\"<extension type>\"); is its app in [apps]?",
         ),
         ("model A {\n  id BigInt @id @prim\n}".into(), "unknown attribute @prim"),
         ("model A {\n  x Int\n}".into(), "model A has no @id field"),
@@ -3299,5 +3299,113 @@ fn the_check_argument_of_enum_storage() {
     for (field, message) in [("tier Tier @default(gold)", "gold"), ("tier Tier @db.VarChar(3)", "VarChar")] {
         let e = fails(&source("@@storage(text, check: false)").replace("tier Tier @default(free)", field));
         assert!(e.contains(message), "{field}: {e}");
+    }
+}
+
+/// Each `Date`, `Time` and `Uuid` form with the older form of the same column.
+const SHORT_TYPES: [(&str, &str, &str, &str); 7] = [
+    ("Date", "", "DateTime", "@db.Date"),
+    ("Date", "@db.Date", "DateTime", "@db.Date"),
+    ("Time", "", "DateTime", "@db.Time"),
+    ("Time", "@db.Time(3)", "DateTime", "@db.Time(3)"),
+    ("Time", "@db.Timetz", "DateTime", "@db.Timetz"),
+    ("Time", "@db.Timetz(3)", "DateTime", "@db.Timetz(3)"),
+    ("Uuid", "@db.Uuid", "String", "@db.Uuid"),
+];
+
+/// The fields of [`SHORT_TYPES`] with each mark, in the new and in the old form.
+fn short_and_old_fields(marks: &[&str]) -> (String, String) {
+    let (mut new, mut old) = ("  bare Uuid\n".to_owned(), "  bare String @db.Uuid\n".to_owned());
+    for (i, (ty, db, old_ty, old_db)) in SHORT_TYPES.iter().enumerate() {
+        for (j, mark) in marks.iter().enumerate() {
+            new += &format!("  f{i}{j} {ty}{mark} {db}\n");
+            old += &format!("  f{i}{j} {old_ty}{mark} {old_db}\n");
+        }
+    }
+    (new, old)
+}
+
+#[test]
+fn date_time_and_uuid_lower_to_the_ir_of_the_old_forms_without_a_migration() {
+    let attributes = [
+        ("Date", "DateTime @db.Date", "@default(now())"), ("Date", "DateTime @db.Date", "@default(\"2026-01-02\")"),
+        ("Date", "DateTime @db.Date", "@client_default(now())"), ("Date", "DateTime @db.Date", "@check(\"{} > '2020-01-01'\")"),
+        ("Time", "DateTime @db.Time", "@default(\"09:30:00\")"), ("Time", "DateTime @db.Time", "@unique"),
+        ("Uuid", "String @db.Uuid", "@client_default(uuid7())"), ("Uuid", "String @db.Uuid", "@default(uuid())"),
+        ("Uuid", "String @db.Uuid", "@default(\"00000000-0000-0000-0000-000000000000\")"),
+    ];
+    for provider in ["postgresql", "sqlite"] {
+        let marks: &[&str] = if provider == "sqlite" { &["", "?"] } else { &["", "?", "[]"] };
+        let (new, old) = short_and_old_fields(marks);
+        let with = |fields: &str, uuid: &str, ty: usize| {
+            let extra: String = attributes.iter().enumerate().map(|(i, a)| format!("  a{i} {} {}\n", [a.0, a.1][ty], a.2.replace("{}", &format!("a{i}")))).collect();
+            format!(
+                "{}type Slot {{\n{fields}}}\nmodel Room {{\n  id {uuid} @id @client_default(uuid7())\n{fields}{extra}  slot Slot\n  json Slot @storage(json)\n  items Item[]\n  @@index([f00, f20])\n  @@index([bare], where: \"f00 > '2020-01-01'\")\n}}\n\
+                 model Item {{\n  id Int @id\n  room_id {uuid}\n  room Room @relation(fields: [room_id], references: [id])\n}}\nview V {{\n  id {uuid} @id\n{fields}}}\n",
+                db_mark(provider, "")
+            )
+        };
+        let folder = if provider == "sqlite" { "main" } else { "public" };
+        let lowered = |source: &str| views(source, &[(&format!("views/{folder}/V.sql"), "SELECT * FROM room")]).unwrap_or_else(|e| panic!("{e}"));
+        let (new, old) = (lowered(&with(&new, "Uuid", 0)), lowered(&with(&old, "String @db.Uuid", 1)));
+        assert_eq!(serde_json::to_value(&new).unwrap(), serde_json::to_value(&old).unwrap(), "{provider}");
+        let (new, old) = (check(new).unwrap().1, check(old).unwrap().1);
+        for (from, to) in [(&old, &new), (&new, &old)] {
+            let plan = crate::migrate::plan(to, &crate::migrate::snapshot(from).unwrap()).unwrap();
+            assert!(plan.up.is_empty() && plan.down.is_empty(), "{provider}");
+        }
+        assert!(!crate::migrate::create_all(&new).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn date_time_and_uuid_lower_to_the_old_ir_in_a_view_model() {
+    let load = |_: &str| Err("no imports".to_owned());
+    let views = std::collections::HashSet::from(["V".to_owned()]);
+    let lowered = |fields: &str| {
+        let items = syntax::parse(&format!("model V {{\n  id Int @id\n{fields}}}")).unwrap();
+        let (ir, _) = lower::Lowering { load: &load, deferred_identity: &Default::default(), views: &views, owned_types: &Default::default(), database: None, dialect: None }.lower(items).unwrap_or_else(|e| panic!("{}", e.msg));
+        serde_json::to_value(&ir).unwrap()
+    };
+    let (new, old) = short_and_old_fields(&["", "?", "[]"]);
+    assert_eq!(lowered(&new), lowered(&old));
+}
+
+#[test]
+fn date_time_and_uuid_refuse_the_db_attribute_of_another_type() {
+    for (field, message) in [
+        ("x Date @db.Time", "<schema>:3:10: A.x: @db.Time does not fit the type Date; use `Time @db.Time`"),
+        ("x Date @db.Timestamp(3)", "use `DateTime @db.Timestamp`"),
+        ("x Date @db.Date(3)", "@db.Date takes no arguments on a Date field"),
+        ("x Time @db.Date", "@db.Date does not fit the type Time; use `Date @db.Date`"),
+        ("x Time @db.Time(1, 2)", "@db.Time takes one precision on a Time field"),
+        ("x Time @db.Timestamptz", "use `DateTime @db.Timestamptz`"),
+        ("x Uuid @db.VarChar(36)", "@db.VarChar does not fit the type Uuid; use `String @db.VarChar`"),
+        ("x Uuid[] @db.Text", "use `String @db.Text`"),
+        ("x Uuid @db.BigInt", "use `BigInt @db.BigInt`"),
+        ("x Uuid @db.Nope", "unknown native type @db.Nope"),
+        ("x Uuid @db.Uuid @db.Uuid", "only one @db.* attribute"),
+        ("x Date(3)", "Date takes no arguments"),
+    ] {
+        let error = fails(&format!("model A {{\n  id BigInt @id\n  {field}\n}}"));
+        assert!(error.contains(message), "{field}: {error}");
+    }
+}
+
+#[test]
+fn a_declaration_named_date_time_or_uuid_keeps_its_meaning() {
+    for name in ["Date", "Time", "Uuid"] {
+        let ir = ok(&format!("enum {name} {{\n  a\n  b\n}}\nmodel A {{\n  id Int @id\n  x {name}\n}}"));
+        assert_eq!(ir.models[0].fields[1].enum_name.as_deref(), Some(name));
+
+        let ir = ok(&format!("type {name} {{\n  n Int\n}}\nmodel A {{\n  id Int @id\n  x {name}\n}}"));
+        assert_eq!(ir.models[0].fields[1].name, "x_n");
+
+        let ir = ok(&format!("model {name} {{\n  id Int @id\n  a A[]\n}}\nmodel A {{\n  id Int @id\n  x_id Int\n  x {name} @relation(fields: [x_id], references: [id])\n}}"));
+        let a = ir.models.iter().find(|m| m.name == "A").unwrap();
+        assert_eq!((a.fields.len(), a.relations[0].name.as_str(), a.relations[0].target.as_str()), (2, "x", name));
+
+        let declared = link(&format!("type {name} = Post | Photo\nmodel T {{\n id Int @id\n target {name}? @generic.relation\n}}")).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(declared.len(), 1);
     }
 }

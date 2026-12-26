@@ -17,7 +17,7 @@ struct Claim<'a> {
 }
 
 /// The DSL type names that no attribute can own: the scalar types and `Unsupported`.
-pub const RESERVED_TYPES: [&str; 11] = ["BigInt", "Int", "Float", "Boolean", "String", "DateTime", "Json", "Decimal", "Bytes", "Duration", "Unsupported"];
+pub const RESERVED_TYPES: [&str; 14] = ["BigInt", "Int", "Float", "Boolean", "String", "DateTime", "Date", "Time", "Duration", "Uuid", "Json", "Decimal", "Bytes", "Unsupported"];
 
 /// `check_language` validates one language section; the build owns its sources.
 pub fn resolve(mut manifests: Vec<Manifest>, check_language: &dyn Fn(&Manifest, &str, &LanguageSection) -> Result<(), String>) -> Result<Resolved, String> {

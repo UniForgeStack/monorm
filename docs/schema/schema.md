@@ -69,8 +69,8 @@ Foreign key enforcement is enabled. Separate clients using `:memory:` have
 separate databases.
 
 Enums must choose `@@storage(text)` or `@@storage(int)` explicitly. JSON and UUID
-values use text storage; `String @db.Uuid` retains UUID conversion. Dates use
-`DateTime @db.Date`, and timestamps round-trip in UTC. `now()` uses SQLite's
+values use text storage; `Uuid` retains UUID conversion. Dates use
+`Date`, and timestamps round-trip in UTC. `now()` uses SQLite's
 `CURRENT_TIMESTAMP`. AUTOINCREMENT requires an integer primary key. Aggregates,
 windows, CTEs, sliced prefetch, bulk updates and `union()` / `union_all()` of
 `select()` queries use the shared query APIs.
@@ -317,10 +317,11 @@ The first app is [`monorm-auth`](../apps/auth.md): users, roles, permissions and
 | `Boolean` | `boolean` | `bool` |
 | `String`, `String @db.VarChar(n)` | `varchar`, `varchar(n)` | `str` |
 | `String @db.Text` | `text` | `str` |
-| `String @db.Uuid` | `uuid` | `uuid.UUID` (strings accepted) |
-| `DateTime`, `DateTime @db.Date` | `timestamp with time zone`, `date` | `datetime` (aware), `date` |
+| `Uuid` | `uuid` | `uuid.UUID` (strings accepted) |
+| `DateTime` | `timestamp with time zone` | `datetime` (aware) |
+| `Date` | `date` | `date` |
 | `DateTime @db.Timestamp(p)` | `timestamp(p)` (UTC wall clock) | `datetime` (aware, UTC) |
-| `DateTime @db.Time`, `DateTime @db.Timetz` | `time`, `timetz` | naive `datetime.time` |
+| `Time`, `Time @db.Timetz` (also with a precision: `Time @db.Time(3)`) | `time`, `timetz` | naive `datetime.time` |
 | `Duration` | `interval` (SQLite: `INTEGER`, whole microseconds) | `datetime.timedelta` |
 | `Json` | `jsonb` | dicts, lists, scalars |
 | `Decimal`, `Decimal @db.Decimal(p, s)` | `numeric`, `numeric(p, s)` | `decimal.Decimal` (exact; `int`, `float`, `"12.50"` accepted) |
@@ -329,6 +330,12 @@ The first app is [`monorm-auth`](../apps/auth.md): users, roles, permissions and
 | `Type[]`, e.g. `String[]`, `Int[]`, `Role[]` | `text[]`, `integer[]`, `"role"[]`, ... | `list` of the element type |
 | `String @db.Citext` | `citext` (the extension type) | `str` |
 | `Unsupported("vector(384)")`, `Unsupported("geography(Point, 4326)")` | an extension type, from its extension file | from the file's `value` |
+
+`Date`, `Time` and `Uuid` are short names for `DateTime @db.Date`, `DateTime @db.Time` and `String @db.Uuid`, which stay valid.
+Both forms give the same column and the same values, so a change from one to the other needs no migration.
+The only `@db.*` types that they take are their own: `@db.Date`; `@db.Time(n)` and `@db.Timetz(n)`; `@db.Uuid`.
+An enum, a `type` or a model that you name `Date`, `Time` or `Uuid` has precedence in its app.
+`pull` writes the short names.
 
 `Bytes` takes `=`, `!=`, `IN`, `NOT IN` and null checks. An order, a range, `LIKE` and an aggregate other than `count` raise `QueryError`.
 A `Bytes` field has no list form, no `@default` other than null, and is not allowed in a nested `type`. In JSON (admin, nested JSON) it is base64 text.
@@ -371,7 +378,7 @@ A `Duration` times or divided by a number that is not whole rounds to the neares
 A tie can round differently: PostgreSQL rounds half to even, SQLite half away from zero.
 A step whose result is outside the 64-bit range of microseconds, and a division by zero, are errors on both databases; a `NULL` operand gives `NULL`.
 A float factor or a divisor is exact only below 2^53 microseconds (about 285 years), on both databases, because the step is done in double precision.
-A column with `@db.Date` is a `Date`, not a `DateTime`: `Date + Duration` with a `Duration` column or a `Duration` parameter is a plan error, because PostgreSQL would give a timestamp and SQLite an integer.
+A `Date` column (also `DateTime @db.Date`) is not a `DateTime`: `Date + Duration` with a `Duration` column or a `Duration` parameter is a plan error, because PostgreSQL would give a timestamp and SQLite an integer.
 A `param()` operand takes the type that the table allows for its partner: `at + param()` takes a `Duration`, `span * param()` takes a number.
 Apart from a tie, both databases give the same microseconds. On SQLite the work is done by the functions `monorm_dt_add`, `monorm_dt_diff` and `monorm_dur_add`, `monorm_dur_sub`, `monorm_dur_mul`, `monorm_dur_div`, which MonOrm registers on each connection. They are `DIRECTONLY`: a trigger, a view or an index cannot call them, and a query copied into the `sqlite3` tool fails with "no such function".
 `pull` reads `interval` and `interval(p)` as `Duration`; the precision is dropped, and a gap note says so. It leaves out an `interval` whose field list holds `year` or `month`, because a month is not a fixed number of microseconds. A migration between `Duration` and another type is an error that asks for a manual migration.
@@ -610,7 +617,7 @@ It fills an omitted insert value before native transforms and validators, in Pyt
 It is not in the DDL or in a migration snapshot.
 
 ```
-id      String   @id @client_default(uuid7()) @db.Uuid
+id      Uuid     @id @client_default(uuid7())
 token   String   @client_default(uuid())
 status  Status   @default(OLD) @client_default(ACTIVE)
 created DateTime @default(now())
@@ -622,8 +629,8 @@ created DateTime @default(now())
   A `Decimal` takes a number or text (`1.5` or `"1.5"`) and keeps every digit, and a `DateTime` takes an RFC 3339 timestamp with an offset.
   An enum field takes the member name, not a string.
 * A field takes one client default; `@default(uuid())` counts as one.
-* `uuid()` and `uuid7()` fit a `String` field, also with `@db.Uuid`.
-  `now()` fits a `DateTime` field, also with `@db.Date` (the UTC date).
+* `uuid()` and `uuid7()` fit a `Uuid` field and a `String` field.
+  `now()` fits a `DateTime` field and a `Date` field (the UTC date).
 * `autoincrement()` and `dbgenerated(...)` fail, because only the database can make them.
 * A field can have both defaults.
   The client default fills ORM inserts, and the database default covers other writers.
@@ -846,7 +853,7 @@ The IR carries `owns` on the relation. The schema contract is 5.6; the IR is sta
 Mistakes are reported with file, line and column:
 
 ```
-schema.prisma:22:14: Post.title: unknown type Strin; expected a model or BigInt, Int, Float, Boolean, String, ...
+schema.prisma:22:14: Post.title: unknown type Strin; expected a model or BigInt, Int, Float, Boolean, String, DateTime, Date, Time, ...
 schema.prisma:30:24: Post: @@index: unknown argument `wher`
 schema.prisma:44:14: relation Comment.author: author_id is not nullable, so the relation type is `User`
 schema.prisma:34:3: model Post: an attribute must be on one line (put a long trigger body in a `function` block)

@@ -82,8 +82,8 @@ Fields are `name Type @attr...` with no colon. `Type?` is nullable, as before.
 | `Bool` | `Boolean` | native |
 | `String`, `String(n)` | `String`, `String @db.VarChar(n)` | native |
 | `Text` | `String @db.Text` | native |
-| `DateTime`, `Date` | `DateTime`, `DateTime @db.Date` | native |
-| `Uuid` | `String @db.Uuid` | native |
+| `DateTime` | `DateTime` | native |
+| `Date`, `Time`, `Uuid` | `Date`, `Time`, `Uuid`; also `DateTime @db.Date`, `DateTime @db.Time`, `String @db.Uuid` | the first forms are ours, the second native |
 | `Json` | `Json` (jsonb) | native |
 | `@db_type("numeric(10, 2)")` | `Decimal @db.Decimal(10, 2)` (any `@db.*` Prisma has) | native |
 | extension type `citext` | `String @db.Citext` | native |
@@ -378,7 +378,11 @@ Where the mapping above leaves something open:
   `ops:` takes `raw("...")` or a bare name. `name:` and Prisma's `map:` both set the
   database name of an index or unique constraint.
 * Extension types are written `Unsupported("...")` (or `String @db.Citext`), never as
-  bare type names, so Prisma's editor reads every field type.
+  bare type names, so Prisma's editor reads them.
+* `Date`, `Time` and `Uuid` are short names for `DateTime @db.Date`, `DateTime @db.Time` and `String @db.Uuid`.
+  Both forms give the same column, so a change from one to the other needs no migration.
+  Prisma's editor does not know the short names; write the native form where that matters.
+  An enum, a `type` or a model with one of these names has precedence in its app.
 * `Decimal` is `numeric`; values travel in Postgres' binary `numeric` format and become
   Python `Decimal`s, so no precision is lost.
 * `enum` blocks are Prisma's, and by default a Postgres enum type as in Prisma.

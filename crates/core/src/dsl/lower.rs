@@ -222,7 +222,7 @@ fn action(pos: Pos, s: &str) -> Result<OnDelete> {
     })
 }
 
-/// Prisma's scalar types.
+/// Prisma's scalar types, and `Date`, `Time` and `Uuid`.
 fn builtin_type(name: &str) -> Option<ColType> {
     Some(match name {
         "BigInt" => ColType::BigInt,
@@ -235,6 +235,28 @@ fn builtin_type(name: &str) -> Option<ColType> {
         "Decimal" => ColType::Decimal,
         "Bytes" => ColType::Bytes,
         "Duration" => ColType::Duration,
+        "Date" => ColType::Date,
+        "Time" => ColType::Time,
+        "Uuid" => ColType::Uuid,
+        _ => return None,
+    })
+}
+
+/// The field type that takes `@db.{db}`, for an error message.
+fn field_type_of(db: &str) -> Option<&'static str> {
+    Some(match db {
+        "Date" => "Date",
+        "Time" | "Timetz" => "Time",
+        "Uuid" => "Uuid",
+        "Text" | "VarChar" | "Char" | "Bit" | "VarBit" | "Xml" | "Inet" | "Citext" => "String",
+        "Integer" | "SmallInt" | "Oid" => "Int",
+        "BigInt" => "BigInt",
+        "Boolean" => "Boolean",
+        "DoublePrecision" | "Real" => "Float",
+        "Decimal" | "Money" => "Decimal",
+        "Timestamp" | "Timestamptz" => "DateTime",
+        "Json" | "JsonB" => "Json",
+        "ByteA" => "Bytes",
         _ => return None,
     })
 }
@@ -1110,6 +1132,9 @@ fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pending
         if decimal {
             f.db_type = Some("numeric".into());
         }
+        if ty == ColType::Time {
+            f.db_type = Some("time".into());
+        }
         if ty == ColType::Bytes && *list {
             return err(*pos, format!("{what}: Bytes[] is not supported; use a Json array of base64 text or a related model"));
         }
@@ -1123,7 +1148,7 @@ fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pending
             *pos,
             format!(
                 "{what}: unknown type {name}; expected a model or BigInt, Int, Float, Boolean, String, DateTime, \
-                 Json, Decimal, Bytes, an enum or Unsupported(\"<extension type>\"); is its app in [apps]?"
+                 Date, Time, Duration, Uuid, Json, Decimal, Bytes, an enum or Unsupported(\"<extension type>\"); is its app in [apps]?"
             ),
         );
     }
@@ -1204,6 +1229,23 @@ fn field(m: &ModelDecl, member: &Member, ctx: &Ctx<'_>, pending: Option<&Pending
                         _ => {}
                     }
                 }
+            }
+            if enum_ir.is_none() && matches!(name.as_str(), "Date" | "Time" | "Uuid") {
+                match (name.as_str(), db, values.as_slice()) {
+                    ("Date", "Date", []) | ("Uuid", "Uuid", []) => {}
+                    ("Time", "Time" | "Timetz", [] | [_]) => {
+                        let sql = db.to_ascii_lowercase();
+                        f.db_type = Some(if values.is_empty() { sql } else { format!("{sql}({})", values.join(", ")) });
+                    }
+                    _ => {
+                        return err(a.pos, match field_type_of(db) {
+                            Some(fits) if fits == name => format!("{what}: @db.{db} takes {} on a {name} field", if name == "Time" { "one precision" } else { "no arguments" }),
+                            Some(fits) => format!("{what}: @db.{db} does not fit the type {name}; use `{fits} @db.{db}`"),
+                            None => format!("{what}: unknown native type @db.{db}"),
+                        });
+                    }
+                }
+                continue;
             }
             match (f.ty, db, values.as_slice()) {
                 (ColType::String, "VarChar", [_]) if !decimal => {

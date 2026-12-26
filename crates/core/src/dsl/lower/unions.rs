@@ -52,7 +52,8 @@ pub(super) fn resolve(items: &[Item], scopes: &Scopes) -> Result<HashMap<String,
     for item in items {
         let Item::Union(u) = item else { continue };
         let what = format!("type {}", u.name);
-        if is_builtin(&u.name) {
+        // `Date`, `Time` and `Uuid` stay free for a declaration, as for a model, an enum and a `type`.
+        if is_builtin(&u.name) && !matches!(u.name.as_str(), "Date" | "Time" | "Uuid") {
             return err(u.pos, format!("{what}: {} is a scalar type; use another name for the union", u.name));
         }
         let mut members: Vec<String> = vec![];
