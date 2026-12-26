@@ -388,7 +388,7 @@ def test_moving_to_the_generic_field_form_keeps_the_columns(tmp_path):
         made = migrations.make("initial")
         assert made is not None
         if i == 1:
-            assert '"target_type", "target_id" FROM "generic_field_tags"' in migrations.sqlmigrate(made.name, dialect="sqlite")
+            assert '"generic_field_tags"."target_type", "generic_field_tags"."target_id" FROM "generic_field_tags"' in migrations.sqlmigrate(made.name, dialect="sqlite")
             assert migrations.make("again") is None
 
 

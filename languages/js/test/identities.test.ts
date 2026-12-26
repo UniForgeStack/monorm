@@ -281,7 +281,7 @@ test("moving to the generic field form keeps the columns", async () => {
       const made = migrations.make("initial");
       assert.notEqual(made, null);
       if (i === 1) {
-        assert.ok(migrations.sqlmigrate(made!.name, { dialect: "sqlite" }).includes('"target_type", "target_id" FROM "generic_field_node_tags"'));
+        assert.ok(migrations.sqlmigrate(made!.name, { dialect: "sqlite" }).includes('"generic_field_node_tags"."target_type", "generic_field_node_tags"."target_id" FROM "generic_field_node_tags"'));
         assert.equal(migrations.make("again"), null);
       }
     }
