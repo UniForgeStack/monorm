@@ -1,0 +1,5 @@
+[json.typescript]
+"shop" = "../shop-types.js"
+
+[proto.typescript]
+"acme" = "../../proto/gen/acme/note_pb.js"

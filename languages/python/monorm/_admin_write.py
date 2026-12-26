@@ -22,7 +22,7 @@ from typing import Any, Literal, Protocol, TypeVar, cast
 
 from . import _native
 from ._duration import format_duration, parse_duration
-from .adapters import _ADAPTERS as _adapters
+from .adapters import field_adapters
 from .adapters import FieldAdapterError
 from .errors import DoesNotExist, ValidationError, VersionConflict
 from .expr import Condition, IRContext
@@ -336,12 +336,12 @@ def admin_mode_of(adapter: Any) -> str | None:
 
 def _view_adapter(model: Any, name: str) -> Any:
     """The adapter of a field that the admin shows as JSON, or None."""
-    adapter = (_adapters.get(model) or {}).get(name)
+    adapter = field_adapters(model).get(name)
     return adapter if admin_mode_of(adapter) == "json" else None
 
 
 def _shown_as_text(model: Any, name: str) -> bool:
-    return admin_mode_of((_adapters.get(model) or {}).get(name)) == "text"
+    return admin_mode_of(field_adapters(model).get(name)) == "text"
 
 
 def view_of(adapter: Any, stored: Any) -> Any:
@@ -646,7 +646,7 @@ def view_host(models: Mapping[str, Any]) -> Callable[[Any, dict[str, Any]], Awai
 
     async def view(database: Any, args: dict[str, Any]) -> Any:
         model = models[args["model"]]
-        adapter = (_adapters.get(model) or {})[args["field"]]
+        adapter = field_adapters(model)[args["field"]]
         return [view_of(adapter, None if v is None else base64.b64decode(v, validate=True)) for v in args["values"]]
 
     return view

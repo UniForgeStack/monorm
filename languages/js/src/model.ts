@@ -7,6 +7,7 @@
  * the same at runtime without a generated file (untyped).
  */
 
+import type { FieldAdapter } from "./adapters.js";
 import { isAbsent } from "./reference-absence.js";
 import { DoesNotExist, MultipleObjectsReturned, NotLoaded, VersionConflict } from "./errors.js";
 import { Column, PATH, RelationPath, and, differs, type Condition, type NullRule, type PathState, type Source } from "./expr.js";
@@ -201,6 +202,10 @@ export class ModelMeta implements Source {
   readonly relatedSets = new Map<unknown, unknown>();
   private rootQuerySet: QuerySet<ModelSpec> | undefined;
   private decodeRow: ((row: Row) => void) | undefined;
+  /** @internal The adapters registered for this model, by field name. `fieldAdapters` also gives the inherited ones. */
+  readonly ownAdapters = new Map<string, FieldAdapter>();
+  /** @internal The fields that parent models store: per owner, `[own name, name in the owner]`; set once by `define()`. */
+  inherited: readonly (readonly [owner: ModelMeta, names: readonly (readonly [string, string])[]])[] = [];
 
   constructor(
     readonly ir: IRModel,
@@ -1271,6 +1276,35 @@ export function define(schema: string | SchemaIR, options: DefineOptions = {}): 
   return out;
 }
 
+/** Gives each model of `ids` the fields that its parents store. Their adapters are looked up on use, because generated code registers them later. */
+function inheritFields(reg: Registry, ir: SchemaIR, ids: readonly string[]): void {
+  type Storage = { model: string; field: string; owner: string; column: string };
+  const records = ((ir.behavior as { field_storage?: Storage[] } | undefined)?.field_storage ?? []).filter((r) => r.owner !== r.model);
+  const storedByParent = new Set(records.map((r) => JSON.stringify([r.model, r.field])));
+  for (const id of ids) {
+    const owners = new Map<ModelMeta, [string, string][]>();
+    for (const r of records.filter((r) => r.model === id && reg.has(r.owner))) {
+      const owner = reg.get(r.owner);
+      const source = owner.ir.fields.find((f) => f.column === r.column && !storedByParent.has(JSON.stringify([r.owner, f.name])));
+      const own = reg.get(id).fieldByIr.get(r.field);
+      const field = source && owner.fieldByIr.get(source.name);
+      if (own && field) (owners.get(owner) ?? owners.set(owner, []).get(owner)!).push([own.name, field.name]);
+    }
+    if (owners.size === 0) continue;
+    const meta = reg.get(id);
+    meta.inherited = [...owners];
+    meta.addRowDecoder((row) => {
+      for (const [owner, names] of meta.inherited) {
+        if (owner.ownAdapters.size === 0) continue;
+        for (const [name, source] of names) {
+          const adapter = owner.ownAdapters.get(source);
+          if (adapter !== undefined && !meta.ownAdapters.has(name) && Object.hasOwn(row, name)) row[name] = adapter.decode(row[name]);
+        }
+      }
+    });
+  }
+}
+
 /** Builds the models of the prepared schema `prepared` into `destination`. `shells` are the objects that app modules already export. */
 function build(destination: Registry, prepared: string, options: DefineOptions, shells: Readonly<Record<string, object>>): Models {
   const ir = JSON.parse(prepared) as SchemaIR;
@@ -1332,6 +1366,7 @@ function build(destination: Registry, prepared: string, options: DefineOptions, 
       Object.defineProperty(meta.model, "indexes", { value: Object.freeze(refs), enumerable: true });
     }
   }
+  inheritFields(reg, ir, Object.keys(out));
   destination.publish(reg);
   Object.defineProperty(out, "$types", { value: reg.valueClasses() });
   // `load()` hands the models to the caller by identity and, where one name is unique in the batch, by that name

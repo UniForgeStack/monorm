@@ -501,7 +501,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
             write!(instances, ", {class}").unwrap();
         }
         writeln!(body, "export interface {name} extends {name}Data, Instance<{name}Spec>{instances} {{").unwrap();
-        for a in &m.field_adapters {
+        for a in m.field_adapters.iter().filter(|a| a.owner.is_none()) {
             let Some((_, u)) = adapters.of(&a.adapter) else { continue };
             for member in &u.runtime.members {
                 writeln!(body, "  {}", monorm::extension::expand_adapter_template(member, "typescript", &m.fields()[a.position].name)).unwrap();
@@ -623,7 +623,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
             writeln!(body, "export interface {name}Attach {{").unwrap();
             for field in attach.iter().map(|&p| &m.fields()[p]) {
                 let optional = if field.nullable || has_server_value_in(schema, m, field) { "?" } else { "" };
-                writeln!(body, "  {}{optional}: {};", camel(&field.name), input_type(field)).unwrap();
+                writeln!(body, "  {}{optional}: {};", camel(&field.name), field_input(m, field)).unwrap();
             }
             writeln!(body, "}}\n").unwrap();
         }
@@ -838,7 +838,7 @@ fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, runtime: &str, o
         for line in &u.runtime.imports { writeln!(out, "{line}").unwrap(); }
         writeln!(out, "import {{ {} as _fa{i} }} from {};", u.runtime.install, quote(&u.module("typescript"))).unwrap();
         let installs: Vec<String> = own_models.iter().filter_map(|m| {
-            let fields: Vec<String> = m.field_adapters.iter().filter(|a| a.adapter == u.id).map(|a| {
+            let fields: Vec<String> = m.field_adapters.iter().filter(|a| a.owner.is_none() && a.adapter == u.id).map(|a| {
                 format!("[{}, {{ options: {}, nullable: {} }}]", quote(&camel(&m.fields()[a.position].name)), adapters.with_class(a.options.to_string(), &m.ir.name, &m.fields()[a.position].name, false), a.nullable)
             }).collect();
             (!fields.is_empty()).then(|| format!("_fa{i}(models[{}]!, new Map([{}]))", quote(&key(&m.ir.name)), fields.join(", ")))

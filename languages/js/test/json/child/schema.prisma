@@ -1,0 +1,41 @@
+model Person {
+  id   Int    @id
+  name String
+  pet  Json?  @json.type("shop.Pet")
+  pay  Bytes? @proto.message("acme.Note")
+  doc  Json?  @storage.file(storage: "reports")
+  @@map("adapter_person")
+}
+
+model Customer {
+  x      Int?
+  own    Json?   @json.type("shop.Pet")
+  visits Visit[]
+  @@composition.model(parent: "Person", parentRef: "person", childRef: "customer")
+  @@map("adapter_customer")
+}
+
+model Vip {
+  level Int?
+  @@composition.model(parent: "Customer", parentRef: "base", childRef: "vip")
+  @@map("adapter_vip")
+}
+
+model Visit {
+  id         Int       @id
+  customerId Int?
+  customer   Customer? @relation(fields: [customerId], references: [id])
+  @@map("adapter_visit")
+}
+
+model Plain {
+  id   Int   @id
+  pet  Json?
+  @@map("adapter_plain")
+}
+
+model PlainChild {
+  y Int?
+  @@composition.model(parent: "Plain", parentRef: "plain", childRef: "child")
+  @@map("adapter_plain_child")
+}

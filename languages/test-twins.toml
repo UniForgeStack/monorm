@@ -226,6 +226,8 @@
 # languages/python/tests/test_proto_field.py
 "proto_field::the_generated_stub_types_the_field_as_the_message_class" = "one-language: reads the generated Python stub; the TypeScript types are checked by `npm run typecheck`"
 "proto_field::a_class_without_a_codec_names_proto_codec" = "one-language: the TypeScript twin asserts the same error inside `a registered codec serves a class without a protobuf api`"
+# languages/python/tests/test_adapter_child.py
+"adapter_child::the_types_of_a_child_name_the_adapter_types" = "one-language: reads the generated Python stub; the TypeScript twin is `the generated child models are current` with `npm run typecheck`"
 # languages/python/tests/test_json_field.py
 "json_field::the_generated_stub_types_the_field_as_the_generated_type" = "one-language: reads the generated Python stub; the TypeScript types are checked by `npm run typecheck`"
 "json_field::the_generated_types_are_current" = "one-language: one run of the validator's generator writes the Python and the TypeScript fixtures, and this test compares both"
@@ -350,3 +352,7 @@
 "json_field::the_generated_json_models_are_current" = "one-language: checks the generated TypeScript models; the Python tests generate their models in a temporary folder"
 # languages/js/test/json/json-field-sqlite.test.ts
 "json_field_sqlite::the_json_field_cases_pass_on_sqlite" = "one-language: one Node process takes one dialect, so the SQLite run is a child process; pytest runs both dialects in one process"
+# languages/js/test/json/adapter-child.test.ts
+"adapter_child::the_generated_child_models_are_current" = "one-language: checks the generated TypeScript models; the Python tests generate their models in a temporary folder"
+# languages/js/test/json/adapter-child-sqlite.test.ts
+"adapter_child_sqlite::the_adapter_cases_of_a_child_pass_on_sqlite" = "one-language: one Node process takes one dialect, so the SQLite run is a child process; pytest runs both dialects in one process"

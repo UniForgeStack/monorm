@@ -69,28 +69,34 @@ interface InspectableWrite {
 }
 type Statement<T> = (stored: Values) => Promise<T>;
 
-const ADAPTERS = new WeakMap<ModelMeta, Map<string, FieldAdapter>>();
-
 /** True when a field of `meta` has a field adapter: its writes need host behavior. */
 export function hasFieldAdapters(meta: ModelMeta): boolean {
-  return (ADAPTERS.get(meta)?.size ?? 0) > 0;
+  return fieldAdapters(meta).size > 0;
 }
 
-/** The field adapters of `meta`, by field name. */
+/** The field adapters of `meta`, by field name: its own, and the ones of the parent models that store its inherited fields. */
 export function fieldAdapters(meta: ModelMeta): ReadonlyMap<string, FieldAdapter> {
-  return ADAPTERS.get(meta) ?? new Map();
+  if (!meta.inherited.some(([owner]) => owner.ownAdapters.size > 0)) return meta.ownAdapters;
+  const found = new Map<string, FieldAdapter>();
+  for (const [owner, names] of meta.inherited) {
+    for (const [name, source] of names) {
+      const adapter = owner.ownAdapters.get(source);
+      if (adapter !== undefined) found.set(name, adapter);
+    }
+  }
+  for (const [name, adapter] of meta.ownAdapters) found.set(name, adapter);
+  return found;
 }
 
 /** The field adapter of `meta.field`, if it has one. */
 export function fieldAdapter(meta: ModelMeta, field: string): FieldAdapter | undefined {
-  return ADAPTERS.get(meta)?.get(field);
+  return fieldAdapters(meta).get(field);
 }
 
 /** Adapt `meta.field`: its writes run the pipeline and its loaded value reads through `decode`.
  * `methods` become instance methods; a name that a model member already uses throws `FieldAdapterError`. */
 export function registerFieldAdapter(meta: ModelMeta, field: string, adapter: FieldAdapter, methods: Readonly<Record<string, (this: Row, ...args: never[]) => unknown>> = {}): void {
-  const registered = ADAPTERS.get(meta) ?? new Map<string, FieldAdapter>();
-  if (registered.has(field)) throw new FieldAdapterError(`${meta.name}.${field} already has a field adapter`);
+  if (meta.ownAdapters.has(field)) throw new FieldAdapterError(`${meta.name}.${field} already has a field adapter`);
   if (!meta.fieldList.some(f => f.name === field)) throw new FieldAdapterError(`${meta.name} has no field ${field}`);
   const prototype = meta.Row.prototype as object;
   for (const name of Object.keys(methods)) {
@@ -99,8 +105,7 @@ export function registerFieldAdapter(meta: ModelMeta, field: string, adapter: Fi
     }
   }
   for (const [name, value] of Object.entries(methods)) Object.defineProperty(prototype, name, { value, configurable: true, writable: true });
-  ADAPTERS.set(meta, registered);
-  registered.set(field, adapter);
+  meta.ownAdapters.set(field, adapter);
   meta.addRowDecoder((row: Row) => { if (Object.hasOwn(row, field)) row[field] = adapter.decode(row[field]); });
 }
 
@@ -131,8 +136,7 @@ function notHeld(): never {
 
 /** @internal The check of each adapted field among `fields` in the rows of a prepared write, by position. */
 export function rowAdapts(meta: ModelMeta, fields: readonly string[]): [number, SlotTransform][] {
-  const adapters = ADAPTERS.get(meta);
-  if (!adapters) return [];
+  const adapters = fieldAdapters(meta);
   return fields.flatMap((name, i) => {
     const adapter = adapters.get(name);
     return adapter === undefined ? [] : [[i, adapt(meta, name, adapter, PREPARED)]];
@@ -142,8 +146,8 @@ export function rowAdapts(meta: ModelMeta, fields: readonly string[]): [number, 
 /** @internal `values` with its adapted fields validated, for a `path` that runs no `prepare`. `excluded()` of
  * the same field stays, because the row that it reads went through the adapter. */
 export function adaptValues<V extends object>(meta: ModelMeta, values: V, path: string): V {
-  const adapters = ADAPTERS.get(meta);
-  if (!adapters || !Object.keys(values).some(name => adapters.has(name))) return values;
+  const adapters = fieldAdapters(meta);
+  if (adapters.size === 0 || !Object.keys(values).some(name => adapters.has(name))) return values;
   const checked = { ...values } as Values;
   for (const [name, value] of Object.entries(values)) {
     const adapter = adapters.get(name);
@@ -155,9 +159,8 @@ export function adaptValues<V extends object>(meta: ModelMeta, values: V, path: 
 
 /** @internal Validate the adapted values: the values that check the statement, and the pending
  * ones by field. `undefined` when `values` has no adapted field. A `param()` validates in each call. */
-export function splitAdapted(meta: ModelMeta, values: object): { checked: Values; pending: PendingFields } | undefined {
-  const adapters = ADAPTERS.get(meta);
-  if (!adapters || !Object.keys(values).some(name => adapters.has(name))) return undefined;
+export function splitAdapted(meta: ModelMeta, values: object, adapters = fieldAdapters(meta)): { checked: Values; pending: PendingFields } | undefined {
+  if (adapters.size === 0 || !Object.keys(values).some(name => adapters.has(name))) return undefined;
   const checked: Values = { ...values };
   const pending: PendingFields = new Map();
   for (const [name, value] of Object.entries(values)) {
@@ -184,9 +187,10 @@ export function splitAdapted(meta: ModelMeta, values: object): { checked: Values
  * statement, and the pending values by `<row index>.<field>`. */
 export function splitBatch<R extends object>(meta: ModelMeta, rows: readonly R[]): { checked: readonly R[]; pending: PendingFields } {
   const pending: PendingFields = new Map();
-  if (!ADAPTERS.has(meta)) return { checked: rows, pending };
+  const adapters = fieldAdapters(meta);
+  if (adapters.size === 0) return { checked: rows, pending };
   const checked = rows.map((row, index) => {
-    const adapted = splitAdapted(meta, row);
+    const adapted = splitAdapted(meta, row, adapters);
     if (adapted === undefined) return row;
     for (const [field, value] of adapted.pending) pending.set(`${index}.${field}`, { ...value, at: { row: index, field } });
     return adapted.checked as R;

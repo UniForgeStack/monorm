@@ -648,7 +648,9 @@ impl<'a> Adapters<'a> {
     }
 
     fn expand_class(&self, template: &str, m: &Model, f: &FieldIr) -> String {
-        match self.class_of(&m.ir.name, &f.name) {
+        let owner = m.adapter_for(&f.name).and_then(|a| a.owner.as_ref());
+        let (model, field) = owner.map_or((m.ir.name.as_str(), f.name.as_str()), |(model, field)| (model, field));
+        match self.class_of(model, field) {
             Some((alias, symbol)) => template.replace("{class}", &format!("{alias}.{symbol}")),
             None => template.to_owned(),
         }
@@ -1301,6 +1303,41 @@ mod reference_tests {
         let options = Options { extensions: vec![adapter_extension("typescript")], ..Options::default() };
         let ts = typescript::generate_with(&ir, &schema, "report.prisma", "@ufstack/monorm", &options).unwrap();
         assert_eq!(ts.matches("fileUrl(): string;").count(), 2, "{ts}");
+    }
+
+    #[test]
+    fn a_child_model_has_the_adapter_types_of_its_parent_and_no_install_of_its_own() {
+        let field = |name: &str, ty: &str, pk: bool| serde_json::json!({"name": name, "column": name, "type": ty, "primary_key": pk, "nullable": !pk});
+        let parent = serde_json::json!({"name": "Report", "table": "reports", "fields": [field("id", "int", true), field("file", "json", false)]});
+        let to_parent = serde_json::json!([{"name": "report", "kind": "one", "target": "Report", "from": "id", "to": "id", "foreign_key": true}]);
+        let child = |fields: Vec<serde_json::Value>| serde_json::json!({"name": "Invoice", "table": "invoices", "fields": fields, "relations": to_parent});
+        let own = vec![field("id", "int", true), field("cover", "json", false)];
+        let adapter = |model: &str, field: &str| serde_json::json!({"model": model, "field": field, "adapter": TEST_ADAPTER, "options": {"storage": "reports"}});
+        let value = serde_json::json!({
+            "models": [parent, child([own.clone(), vec![field("file", "json", false)]].concat())],
+            "behavior": {
+                "schema_contract": crate::behavior::SCHEMA_CONTRACT, "schema_contract_minor": 6,
+                "storage": {"models": [parent, child(own)]},
+                "field_storage": [{"model": "Invoice", "field": "file", "owner": "Report", "column": "file"}],
+                "owner_links": [{"child": "Invoice", "parent": "Report", "child_key": "id", "parent_key": "id"}],
+                "field_adapters": [adapter("Report", "file"), adapter("Invoice", "cover")],
+            },
+        });
+        let ir: crate::ir::SchemaIr = serde_json::from_value(value).unwrap();
+        let schema = crate::schema::Schema::from_ir(ir.clone()).unwrap();
+        let options = Options { extensions: vec![adapter_extension("python")], ..Options::default() };
+        let py = python::generate_with(&ir, &schema, "report.prisma", &options).unwrap();
+        assert!(py.module.contains("_models[\"Invoice\"], {\"cover\": ({\"storage\": \"reports\"}, True)})"), "{}", py.module);
+        assert_eq!(py.stub.matches("file: f.Json[Ref | None]").count(), 2, "{}", py.stub);
+        assert_eq!(py.stub.matches("def file_url(self)").count(), 1, "{}", py.stub);
+        assert_eq!(py.stub.matches("cover: NotRequired[Ref | Up | None]").count(), py.stub.matches("cover: NotRequired[").count(), "{}", py.stub);
+        let options = Options { extensions: vec![adapter_extension("typescript")], ..Options::default() };
+        let ts = typescript::generate_with(&ir, &schema, "report.prisma", "@ufstack/monorm", &options).unwrap();
+        assert!(ts.contains("_fa0(models[\"Invoice\"]!, new Map([[\"cover\", { options: {\"storage\":\"reports\"}, nullable: true }]]))"), "{ts}");
+        assert_eq!(ts.matches("readonly file: Ref | null;").count(), 2, "{ts}");
+        assert_eq!(ts.matches("fileUrl(): string;").count(), 1, "{ts}");
+        let attach = ts.split("export interface InvoiceAttach {").nth(1).unwrap().split('}').next().unwrap();
+        assert!(attach.contains("cover?: Ref | Up | null;"), "{attach}");
     }
 
     #[test]

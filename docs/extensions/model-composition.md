@@ -72,6 +72,7 @@ const more = await Customer.objects.attachMany([[bobId, { points: 1 }]]);
 Signatures: `Model.objects.attach(parent_id, values)` and `attach_many(items)` in Python; `attach(parentId, values)` and `attachMany(items)` in TypeScript.
 
 - Reads, projections and filters on inherited fields compile to ordinary joins through the parent tables.
+- An inherited field keeps the adapter of its parent field (`monorm.json`, `monorm.proto`, `monorm.file-storage`): a write through the child checks the value, and a read gives the decoded value. The extra methods of a file field (`<field>_signed_url`, `<field>_open`) are on the owner model only.
 - `insert` writes the root row first, then each child row. A composed write outside a transaction opens its own transaction, and a failed child insert rolls back the parent rows.
   Inside a caller transaction it opens no savepoint. A failed statement marks the caller transaction (`TransactionAborted` on the next statement). Wrap the call in a nested `db.transaction()` to recover.
 - `attach(parent_id, values)` inserts only the child row for an existing parent. It takes only the local fields of the child and plain values. A second child row for the same parent, or a parent that does not exist, raises `IntegrityError`.

@@ -12,7 +12,7 @@ import os
 import types
 import uuid
 from os import PathLike
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, TypeAlias, cast
 
 from . import _capabilities as _capabilities  # the import checks the native adapter metadata
 from . import _extensions, _native
@@ -46,6 +46,8 @@ __all__ = ["Model", "ModelMeta", "Registry", "registry", "column", "define", "de
 
 
 _ABSENT = object()
+# Per owner class, `(own name, name in the owner)`.
+_InheritedFields: TypeAlias = "tuple[tuple[type[Model], tuple[tuple[str, str], ...]], ...]"
 
 
 def _detached(value: Any) -> Any:
@@ -146,6 +148,8 @@ class ModelMeta:
         self.upsert_drop: frozenset[str] = frozenset()
         # The unique indexes `Model.indexes` offers (`on_conflict(index=...)`).
         self.index_names: tuple[str, ...] = ()
+        # The fields that parent models store. `None` before the preparation.
+        self.inherited: _InheritedFields | None = None
         # Fields that a proxy declares non-null over a nullable stored column.
         self.narrowed: frozenset[str] = frozenset()
         # The class of `objects` (`use_query_set`): `None` for QuerySet, or a "module:Class"
@@ -415,6 +419,7 @@ class Registry:
                         "class preparation cannot remove inherited members; use define() for this logical view"
                     )
             associations.append((model, ir, fields, relations))
+        inherited = _inherited(prepared["models"], behavior, snapshot._models)
         native = _native.Schema(prepared_json, classes, package_dirs() if prepared.get("behavior", {}).get("hooks") else None, self._staged)
         snapshot._native = native
         read_flags: dict[str, dict[str, Any]] = json.loads(native.read_flags())
@@ -456,6 +461,7 @@ class Registry:
                 for c in prepared.get("behavior", {}).get("result_checks", ())
                 if c["model"] == meta.label and c.get("non_null")
             )
+            meta.inherited = inherited.get(meta.label, ())
             meta.field_names = tuple(fields)
             meta.index_nested()
             meta.attach_fields = (
@@ -469,6 +475,11 @@ class Registry:
                 _reference_adapter.install(model)
         self._native = native
         self._behavior = _detached(snapshot._behavior)
+        if inherited:
+            from .adapters import decode_inherited
+
+            for model, *_ in associations:
+                decode_inherited(model)
         return native
 
     def _candidate(self) -> Registry:
@@ -543,6 +554,24 @@ def _multi_table(models: Sequence[dict[str, Any]], behavior: dict[str, Any]) -> 
         filled = key.get("auto_increment", False) or "default" in key or key.get("default_now", False) or "default_sql" in key
         out[name] = (local, bool(filled))
     return out
+
+
+def _inherited(
+    models: Sequence[dict[str, Any]], behavior: dict[str, Any], classes: Mapping[str, type[Model]]
+) -> dict[str, _InheritedFields]:
+    """Per model with fields that parent models store: the owner classes, each with its ``(own name, owner name)`` pairs."""
+    if not behavior.get("owner_links"):
+        return {}
+    records = [r for r in behavior.get("field_storage", ()) if r["owner"] != r["model"]]
+    stored_by_parent = {(r["model"], r["field"]) for r in records}
+    names = {(_ident(m), f["column"]): f["name"] for m in models for f in m["fields"] if (_ident(m), f["name"]) not in stored_by_parent}
+    found: dict[str, dict[type[Model], list[tuple[str, str]]]] = {}
+    for record in records:
+        model, owner = record["model"], record["owner"]
+        source = names.get((owner, record["column"]))
+        if source is not None and owner in classes:
+            found.setdefault(model, {}).setdefault(classes[owner], []).append((record["field"], source))
+    return {model: tuple((owner, tuple(pairs)) for owner, pairs in owners.items()) for model, owners in found.items()}
 
 
 def _key_default(multi_table: dict[str, tuple[tuple[str, ...], bool]], model: dict[str, Any], field: dict[str, Any]) -> bool:

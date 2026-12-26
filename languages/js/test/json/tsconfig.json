@@ -4,10 +4,16 @@
   "compilerOptions": {
     "rootDir": "../..",
     "outDir": "../../dist",
+    // The source of `extensions/file-storage` compiles only without this check.
+    "exactOptionalPropertyTypes": false,
     "paths": {
       "monorm": ["../../src/index.ts"],
       "monorm/extensions/json": ["../../extensions/json/index.ts"],
       "monorm/extensions/json/model": ["../../extensions/json/model.ts"],
+      "monorm/extensions/proto": ["../../extensions/proto/index.ts"],
+      "monorm/extensions/proto/model": ["../../extensions/proto/model.ts"],
+      "monorm/extensions/file-storage": ["../../extensions/file-storage/index.ts"],
+      "monorm/extensions/file-storage/model": ["../../extensions/file-storage/model.ts"],
       "vali": ["../../../../packages/vali/js/dist/src/index.d.ts"]
     }
   },

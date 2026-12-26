@@ -354,7 +354,7 @@ pub(super) fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, optio
         writeln!(py, "from {} import {} as _fa{i}", u.module("python"), u.runtime.install).unwrap();
         writeln!(py, "_FK{i} = {:?}", u.id).unwrap();
         for m in &models {
-            let fields: Vec<String> = m.field_adapters.iter().filter(|a| a.adapter == u.id).map(|a| {
+            let fields: Vec<String> = m.field_adapters.iter().filter(|a| a.owner.is_none() && a.adapter == u.id).map(|a| {
                 let name = &m.fields()[a.position].name;
                 format!("{name:?}: ({}, {})", adapters.with_class(py_literal(&a.options), &m.ir.name, name, true), if a.nullable { "True" } else { "False" })
             }).collect();
@@ -469,7 +469,7 @@ pub(super) fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, optio
         if let Some(doc) = py_doc(m.ir.label.as_deref(), m.ir.comment.as_deref(), "    ") {
             writeln!(body, "{doc}").unwrap();
         }
-        for a in &m.field_adapters {
+        for a in m.field_adapters.iter().filter(|a| a.owner.is_none()) {
             let Some((_, u)) = adapters.of(&a.adapter) else { continue };
             for member in &u.runtime.members {
                 writeln!(body, "    {}", monorm::extension::expand_adapter_template(member, "python", &m.fields()[a.position].name)).unwrap();
@@ -612,7 +612,7 @@ pub(super) fn generate_plain(ir: &SchemaIr, schema: &Schema, source: &str, optio
             let local: Vec<_> = schema.attach_fields(m).unwrap_or_default().into_iter().map(|p| &m.fields()[p]).collect();
             if local.is_empty() { writeln!(body, "    pass").unwrap(); }
             for field in local {
-                let ty = value_type(field);
+                let ty = input_type(m, field);
                 let ty = if field.nullable || has_server_value_in(schema, m, field) { format!("NotRequired[{ty}]") } else { ty };
                 writeln!(body, "    {}: {ty}", field.name).unwrap();
             }

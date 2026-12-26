@@ -98,6 +98,35 @@ def register_field_adapter(
     registered[field] = adapter
     for name, method in (methods or {}).items():
         setattr(model, name, method)
+    # Children that exist already; a later one takes its decoders when its registry is prepared.
+    for child in list(model._meta.registry):
+        if any(owner is model for owner, _ in child._meta.inherited or ()):
+            decode_inherited(child)
+
+
+def field_adapters(model: type[Model]) -> Mapping[str, FieldAdapter[Any, Any]]:
+    """The adapters of ``model`` by field: its own, and the ones of the parent models that store its inherited fields."""
+    meta = model._meta
+    own = _ADAPTERS.get(model)
+    if meta.inherited is None and meta.registry._app_modules:
+        meta.registry.prepare()
+    if not meta.inherited:
+        return own or {}
+    found: dict[str, FieldAdapter[Any, Any]] = {}
+    for owner, names in meta.inherited:
+        registered = _ADAPTERS.get(owner)
+        if registered:
+            found.update((name, registered[source]) for name, source in names if source in registered)
+    if own:
+        found.update(own)
+    return found
+
+
+def decode_inherited(model: type[Model]) -> None:
+    """Read the inherited adapted fields of ``model`` through the adapters of its parents."""
+    if model._meta.inherited:
+        for name, adapter in field_adapters(model).items():
+            decode_field(model, name, adapter.decode)
 
 
 class Adapt:
@@ -134,13 +163,13 @@ class _AdaptedParam(Param):
 
 def adapts(model: type[Model], path: str) -> dict[str, Adapt]:
     """The :class:`Adapt` of each adapted field of ``model``; empty for a model without one."""
-    return {name: Adapt(model, name, adapter, path) for name, adapter in (_ADAPTERS.get(model) or {}).items()}
+    return {name: Adapt(model, name, adapter, path) for name, adapter in field_adapters(model).items()}
 
 
 def update_values(model: type[Model], values: Mapping[str, Any] | None, path: str) -> Mapping[str, Any] | None:
     """Validate the adapted fields of an ``update_values`` map. ``excluded()`` of the same field stays, because
     the row that it reads went through the adapter."""
-    adapters = _ADAPTERS.get(model)
+    adapters = field_adapters(model)
     if not values or not adapters or not adapters.keys() & values.keys():
         return values
     checked = dict(values)
@@ -155,10 +184,13 @@ def update_values(model: type[Model], values: Mapping[str, Any] | None, path: st
     return checked
 
 
-def split(model: type[Model], values: Mapping[str, Any]) -> tuple[dict[str, Any], _Pending] | None:
+def split(
+    model: type[Model], values: Mapping[str, Any], adapters: Mapping[str, FieldAdapter[Any, Any]] | None = None
+) -> tuple[dict[str, Any], _Pending] | None:
     """Validate the adapted values. Return the values that check the statement, and the pending
     ones by field; ``None`` when ``values`` has no adapted field. A ``param()`` validates in each call."""
-    adapters = _ADAPTERS.get(model)
+    if adapters is None:
+        adapters = field_adapters(model)
     if not adapters or not adapters.keys() & values.keys():
         return None
     checked = dict(values)
@@ -196,12 +228,13 @@ async def prepare_values(model: type[Model], values: Mapping[str, Any]) -> dict[
 def split_rows(model: type[Model], rows: Iterable[Mapping[str, Any]]) -> tuple[list[Mapping[str, Any]], _BatchPending]:
     """Validate the adapted values of every row of a batch write. Return the rows that check the
     statement, and the pending values by ``(row index, field)``."""
-    if not _ADAPTERS.get(model):
+    adapters = field_adapters(model)
+    if not adapters:
         return list(rows), {}
     out: list[Mapping[str, Any]] = []
     pending: _BatchPending = {}
     for index, row in enumerate(rows):
-        split_row = split(model, row)
+        split_row = split(model, row, adapters)
         if split_row is None:
             out.append(row)
             continue

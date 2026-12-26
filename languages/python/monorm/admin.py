@@ -33,7 +33,7 @@ from ._duration import format_duration
 from ._admin_write import ActionDef, AdminFieldView, Context, InputDef, action, action_def, action_function, admin_mode_of, download, input, is_sync, is_threaded, log, message, redirect, refresh, service_function, threaded, view_host, writer_host
 from ._admin_permissions import PermissionStore, RoleSeedReport, SyncReport
 from ._admin_types import HOST_FIELDS, AggregateColumn, BadgeColour, BrandConfig, BrandLink, ComputedColumn, DateHierarchy, EmbedConfig, Fieldset, FrameConfig, ListConfig, NamedChoice, NamedFilter, PackageTabConfig, RelationConfig, ResourceConfig, SectionConfig, SwitcherBuild, SwitcherConfig, SwitcherService, ThemeConfig
-from .adapters import _ADAPTERS as _adapters
+from .adapters import field_adapters
 from .errors import QueryError
 from .expr import ColumnRef, Condition, Expression, IRContext, Ordering, RelationPath, SlotParams, _Slot, as_condition, resolve_null_rule
 from .model import Model, registry as default_registry
@@ -924,9 +924,9 @@ class Admin:
             resource["inputs"] = [d.json() for d in defs]
         if config.get("allow_protected_writes"):
             resource["allow_protected_writes"] = True
-        if _adapters.get(model):
+        if adapted := field_adapters(model):
             resource["host_behavior"] = True
-            views = {field: mode for field, adapter in _adapters[model].items() if (mode := admin_mode_of(adapter))}
+            views = {field: mode for field, adapter in adapted.items() if (mode := admin_mode_of(adapter))}
             if views:
                 resource["views"] = views
         if "actions" in config:

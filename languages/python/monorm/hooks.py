@@ -134,4 +134,6 @@ def decode_field(model: type[Model], name: str, decode: Callable[[Any], Any]) ->
     if name not in model._meta.fields:
         raise TypeError(f"{model._meta.name} has no field {name!r}")
     column = next(vars(cls)[name] for cls in model.__mro__ if name in vars(cls))
+    if isinstance(column, _DecodedField):
+        column = column.column
     setattr(model, name, _DecodedField(column, name, decode))
