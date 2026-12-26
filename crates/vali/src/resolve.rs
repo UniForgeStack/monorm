@@ -5,12 +5,12 @@ use schema_syntax::{err, quoted, Attr, EnumDecl, Error, Item, Member, ModelDecl,
 
 use crate::expr::{self, Check};
 use crate::spread::{self, Shape};
-use crate::{rules, Discriminator, Extra, Field, FieldDefault, FieldType, Mode, Rules, Scalar, Schema, TypeDecl, TypeId, TypeKind, TOOL};
+use crate::{hooks, rules, Discriminator, Extra, Field, FieldDefault, FieldType, Mode, Rules, Scalar, Schema, TypeDecl, TypeId, TypeKind, TOOL};
 
 /// A scalar of the schema language that names a database type.
 const DATABASE_SCALAR: &str = "Unsupported";
 
-const FIELD_ATTRIBUTES: [&str; 9] = ["length", "range", "pattern", "default", "check", "optional", "alias", "trim", "lower"];
+const FIELD_ATTRIBUTES: [&str; 10] = ["length", "range", "pattern", "default", "check", "hook", "optional", "alias", "trim", "lower"];
 
 /// Read the text of one file.
 pub fn parse(source: &str) -> Result<Schema> {
@@ -36,6 +36,7 @@ pub fn parse(source: &str) -> Result<Schema> {
         let fields: Vec<Field> = shape.fields.iter().map(|part| own[part.item][part.index].clone()).collect();
         spread::refuse_shared_names(&items, shape, &fields)?;
         schema.types[shape.item].checks = checks(&schema, &lines, &items, shape, &fields)?;
+        schema.types[shape.item].hooks = hooks::read(&items, shape)?;
         schema.types[shape.item].kind = TypeKind::Object(fields);
     }
     for (i, item) in items.iter().enumerate() {
@@ -46,6 +47,7 @@ pub fn parse(source: &str) -> Result<Schema> {
         }
     }
     check_ends(&schema)?;
+    hooks::mark(&mut schema.types);
     Ok(schema)
 }
 
@@ -101,7 +103,7 @@ impl<'a> Names<'a> {
             Item::Union(u) => (u.pos, &u.name, self.union(u)?),
             _ => unreachable!("`Names::of` refuses each other item"),
         };
-        Ok(TypeDecl { pos, name: name.clone(), kind, extra, mode, checks: vec![], value_places })
+        Ok(TypeDecl { pos, name: name.clone(), kind, extra, mode, checks: vec![], hooks: vec![], reaches_hooks: false, value_places })
     }
 
     /// The own fields, without their attributes.
@@ -203,7 +205,7 @@ pub(crate) fn refuse_attribute<T>(owner: &str, a: &Attr) -> Result<T> {
 fn object_options(t: &ModelDecl) -> Result<(Extra, Option<Mode>)> {
     let owner = format!("type {}", t.name);
     let (mut extra, mut mode) = (None, None);
-    for b in t.blocks.iter().filter(|b| b.name != "check") {
+    for b in t.blocks.iter().filter(|b| b.name != "check" && b.name != "hook") {
         let written = match (b.args.positional.as_slice(), b.args.named.as_slice()) {
             ([(_, Value::Path(path, None))], []) if path.len() == 1 => path[0].as_str(),
             _ => "",
@@ -284,7 +286,7 @@ fn copied_check(schema: &Schema, lines: &[&str], t: &ModelDecl, origin: (usize, 
 fn refuse_block<T>(owner: &str, b: &Attr) -> Result<T> {
     let name = b.name.as_str();
     err(b.pos, match name {
-        "check" | "extra" | "mode" => format!("{owner}: `@@{name}` is only for an object type"),
+        "check" | "hook" | "extra" | "mode" => format!("{owner}: `@@{name}` is only for an object type"),
         _ if FIELD_ATTRIBUTES.contains(&name) => format!("{owner}: `@{name}` is only for a field of an object type"),
         _ => format!("{owner}: `@@{name}` is not supported yet"),
     })

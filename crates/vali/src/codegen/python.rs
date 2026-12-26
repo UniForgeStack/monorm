@@ -4,10 +4,10 @@ use std::fmt::Write;
 
 use chrono::{Datelike, Timelike};
 
-use super::{argument, check_names, escaped, string, Argument, Names, FORMAT};
-use crate::{scalar, Field, FieldType, Mode, Result, Scalar, Schema, TypeDecl, TypeKind, Value, TOOL};
+use super::{argument, check_names, escaped, functions, string, Argument, Function, Names, FORMAT};
+use crate::{scalar, Error, Field, FieldType, Mode, Result, Scalar, Schema, TypeDecl, TypeKind, Value, TOOL};
 
-const KEYWORDS: [&str; 35] = [
+pub(crate) const KEYWORDS: [&str; 35] = [
     "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally",
     "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield",
 ];
@@ -16,7 +16,7 @@ const KEYWORDS: [&str; 35] = [
 const BUILTINS: [&str; 7] = ["bool", "bytes", "dict", "float", "int", "list", "str"];
 
 /// What the module itself defines or imports; a field with such a name hides it in its class.
-const OWN: [&str; 8] = ["_builtins", "_datetime", "_decimal", "_enum", "_module", "_typing", "_uuid", "_runtime"];
+const OWN: [&str; 9] = ["_builtins", "_datetime", "_decimal", "_enum", "_hooks", "_module", "_typing", "_uuid", "_runtime"];
 
 /// The methods of a generated class.
 const METHODS: [&str; 5] = ["dump", "dump_json", "json_schema", "parse", "parse_json"];
@@ -60,14 +60,20 @@ fn runtime_name(name: &str) -> String {
 }
 
 /// The module for `schema`, which `text` is the source of. `mode` is for a type with no `@@mode`.
-pub fn generate(schema: &Schema, text: &str, mode: Mode) -> Result<String> {
+/// `hooks` is the module with the functions of the hooks.
+pub fn generate(schema: &Schema, text: &str, mode: Mode, hooks: Option<&str>) -> Result<String> {
     check_names(schema, &NAMES)?;
+    let functions = functions(schema, hooks, "python.hooks", |field| annotation(schema, &[], field))?;
+    if let Some(function) = functions.iter().find(|function| KEYWORDS.contains(&function.snake_name.as_str())) {
+        let hook = schema.types().iter().flat_map(|t| &t.hooks).find(|hook| hook.name == function.name).expect("each function has a hook");
+        return Err(Error { pos: hook.pos, msg: format!("the hook `{}`: the name `{}` is a keyword of Python; give the hook another name", hook.name, function.snake_name) });
+    }
     let mut out = String::new();
-    write(&mut out, schema, text, mode).expect("a string takes all text");
+    write(&mut out, schema, text, mode, &functions, hooks.unwrap_or_default()).expect("a string takes all text");
     Ok(out)
 }
 
-fn write(out: &mut String, schema: &Schema, text: &str, mode: Mode) -> std::fmt::Result {
+fn write(out: &mut String, schema: &Schema, text: &str, mode: Mode, functions: &[Function], hooks: &str) -> std::fmt::Result {
     let mut body = String::new();
     let of_kind = |wanted: fn(&TypeKind) -> bool| schema.types().iter().filter(move |t| wanted(&t.kind));
     // A default argument reads an enum, and a union reads its classes, when Python loads the module.
@@ -90,10 +96,14 @@ fn write(out: &mut String, schema: &Schema, text: &str, mode: Mode) -> std::fmt:
             write!(body, "\n{}: _typing.TypeAlias = {}\n", target.name, members.join(" | "))?;
         }
     }
+    if !functions.is_empty() {
+        write_hooks(&mut body, schema, functions, hooks)?;
+    }
     body += "\n_module = _runtime.Module(\n";
     write!(body, "    format={FORMAT},\n    mode=\"{}\",\n    classes=[", mode.name())?;
     let classes: Vec<_> = of_kind(|kind| matches!(kind, TypeKind::Object(_) | TypeKind::Enum(_))).map(|t| t.name.as_str()).collect();
-    write!(body, "{}],\n    schema={},\n)\n", classes.join(", "), block(text))?;
+    write!(body, "{}],\n    schema={},\n", classes.join(", "), block(text))?;
+    body += if functions.is_empty() { ")\n" } else { "    hooks=_hooks,\n)\n" };
     for target in of_kind(|kind| !matches!(kind, TypeKind::Object(_))) {
         let name = &target.name;
         writeln!(body, "{}: _typing.Final[_runtime.Type[{name}]] = _module.type(\"{name}\")", runtime_name(name))?;
@@ -115,6 +125,27 @@ fn write(out: &mut String, schema: &Schema, text: &str, mode: Mode) -> std::fmt:
         }
     }
     write!(out, "\nimport {TOOL} as _runtime\n{body}")
+}
+
+/// The type of each function, and a function that imports them at the first use, because their module can import this one.
+fn write_hooks(out: &mut String, schema: &Schema, functions: &[Function], module: &str) -> std::fmt::Result {
+    let object = if schema.find("object").is_some() { "_builtins.object" } else { "object" };
+    out.push('\n');
+    for Function { type_name, values, .. } in functions {
+        let value = values.join(" | ");
+        writeln!(out, "{type_name}: _typing.TypeAlias = _typing.Callable[[{value}, {object}], _typing.Iterable[_runtime.Issue] | None]")?;
+    }
+    writeln!(out, "\n\ndef _hooks() -> dict[str, {object}]:")?;
+    for Function { snake_name, .. } in functions {
+        writeln!(out, "    from {module} import {snake_name}")?;
+    }
+    out.push('\n');
+    // No function has a name such as `F0`, because each one is in snake case.
+    for (i, Function { snake_name, type_name, .. }) in functions.iter().enumerate() {
+        writeln!(out, "    F{i}: {type_name} = {snake_name}")?;
+    }
+    let entries: Vec<_> = functions.iter().enumerate().map(|(i, function)| format!("\"{}\": F{i}", function.name)).collect();
+    writeln!(out, "    return {{{}}}\n", entries.join(", "))
 }
 
 fn write_enum(out: &mut String, name: &str, values: &[String]) -> std::fmt::Result {

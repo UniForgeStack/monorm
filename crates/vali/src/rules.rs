@@ -157,8 +157,8 @@ pub(crate) fn read(schema: &Schema, owner: &str, field: &mut Field, attrs: &[Att
     for (i, a) in attrs.iter().enumerate() {
         let repeated = attrs[..i].iter().any(|b| b.name == a.name);
         match a.name.as_str() {
-            // `resolve` reads the checks when each field of the type has its rules.
-            "check" => {}
+            // `resolve` reads the checks and the hooks when each field of the type has its rules.
+            "check" | "hook" => {}
             _ if repeated => return err(a.pos, format!("{owner}: `@{}` is written twice", a.name)),
             "length" => rules.length = Some(length(owner, field, a)?),
             "range" => rules.range = Some(range(owner, field, a)?),

@@ -79,11 +79,11 @@ impl Command {
         match &self.task {
             Task::Generate { check } => {
                 let mut files = vec![];
-                if let Some(file) = &settings.python {
-                    files.push((file, codegen::python::generate(&schema, &text, settings.mode).map_err(at)?));
+                if let Some(python) = &settings.python {
+                    files.push((&python.output, codegen::python::generate(&schema, &text, settings.mode, python.hooks.as_deref()).map_err(at)?));
                 }
-                if let Some(file) = &settings.typescript {
-                    files.push((file, codegen::typescript::generate(&schema, &text, settings.mode).map_err(at)?));
+                if let Some(typescript) = &settings.typescript {
+                    files.push((&typescript.output, codegen::typescript::generate(&schema, &text, settings.mode, typescript.hooks.as_deref()).map_err(at)?));
                 }
                 if files.is_empty() {
                     return Err(format!("{}: `python.output` or `typescript.output` is required: the path of the generated module", settings.file.display()));

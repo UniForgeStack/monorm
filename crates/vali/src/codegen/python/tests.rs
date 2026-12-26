@@ -4,11 +4,11 @@ use crate::parse;
 const SHOP: &str = include_str!("shop.vali.prisma");
 
 fn module(text: &str) -> String {
-    generate(&parse(text).unwrap(), text, Mode::Strict).unwrap()
+    generate(&parse(text).unwrap(), text, Mode::Strict, None).unwrap()
 }
 
 fn refused(text: &str) -> String {
-    let e = generate(&parse(text).unwrap(), text, Mode::Strict).unwrap_err();
+    let e = generate(&parse(text).unwrap(), text, Mode::Strict, None).unwrap_err();
     format!("{}:{} {}", e.pos.line, e.pos.col, e.msg)
 }
 
@@ -20,7 +20,7 @@ fn the_module_of_a_schema_with_each_kind_of_type() {
 #[test]
 fn the_mode_of_the_settings_is_in_the_module() {
     let text = "type A {\n}\n";
-    assert!(generate(&parse(text).unwrap(), text, Mode::Lax).unwrap().contains("    mode=\"lax\",\n"));
+    assert!(generate(&parse(text).unwrap(), text, Mode::Lax, None).unwrap().contains("    mode=\"lax\",\n"));
 }
 
 #[test]
@@ -50,4 +50,43 @@ fn a_name_that_breaks_the_module_is_an_error() {
     }
     // Only a type that is not a class has a second object.
     module("type Pet {\n}\ntype PetType {\n}");
+}
+
+const HOOKS: &str = "type A {\n  x Int? @hook(\"isEven\") @optional\n  y String[] @hook(\"noHTTP\") @hook(\"isEven\")\n  @@hook(\"ready\")\n}\ntype B {\n  ...A\n}\n";
+
+#[test]
+fn the_module_imports_the_functions_of_the_hooks_at_their_first_use() {
+    let text = generate(&parse(HOOKS).unwrap(), HOOKS, Mode::Strict, Some("app.hooks")).unwrap();
+    let start = text.find("\nIsEvenHook").unwrap();
+    let end = text.find("\n_module").unwrap();
+    assert_eq!(&text[start..end], r#"
+IsEvenHook: _typing.TypeAlias = _typing.Callable[[int | list[str], object], _typing.Iterable[_runtime.Issue] | None]
+NoHttpHook: _typing.TypeAlias = _typing.Callable[[list[str], object], _typing.Iterable[_runtime.Issue] | None]
+ReadyHook: _typing.TypeAlias = _typing.Callable[[A | B, object], _typing.Iterable[_runtime.Issue] | None]
+
+
+def _hooks() -> dict[str, object]:
+    from app.hooks import is_even
+    from app.hooks import no_http
+    from app.hooks import ready
+
+    F0: IsEvenHook = is_even
+    F1: NoHttpHook = no_http
+    F2: ReadyHook = ready
+    return {"isEven": F0, "noHTTP": F1, "ready": F2}
+
+"#);
+    assert!(text.contains("\"\"\",\n    hooks=_hooks,\n)\n"), "{text}");
+}
+
+#[test]
+fn a_name_of_a_hook_that_breaks_the_module_is_an_error() {
+    for (text, message) in [
+        ("type A {\n  x Int @hook(\"isEven\") @hook(\"is_even\")\n}", "2:25 the hook `is_even`: the hook `isEven` has the same name in snake case, `is_even`; give one of them another name"),
+        ("type A {\n  @@hook(\"Return\")\n}", "2:3 the hook `Return`: the name `return` is a keyword of Python; give the hook another name"),
+        ("type A {\n  @@hook(\"is\")\n}\ntype IsHook {\n}", "2:3 the hook `is`: the type `IsHook` has the name of the type of its function; give one of them another name"),
+    ] {
+        let e = generate(&parse(text).unwrap(), text, Mode::Strict, Some("hooks")).unwrap_err();
+        assert_eq!(format!("{}:{} {}", e.pos.line, e.pos.col, e.msg), message);
+    }
 }

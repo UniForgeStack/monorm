@@ -187,6 +187,12 @@ fn an_attribute_with_no_use_and_type_arguments_are_errors() {
     check(&[
         ("type A {\n x Int @id\n}", "2:8: A.x: `@id` is not supported yet"),
         ("type A {\n x String @db.Text\n}", "2:11: A.x: `@db.Text` is not supported yet"),
+        ("enum E {\n a\n @@hook(\"x\")\n}", "3:2: enum E: `@@hook` is only for an object type"),
+        ("type U = \"a\" @hook(\"x\")", "1:14: type U: `@hook` is only for a field of an object type"),
+        ("type A {\n x Int @hook(even)\n}", "2:8: A.x: `@hook` takes the name of one function: `@hook(\"allowedDomain\")`"),
+        ("type A {\n x Int @hook(\"a.b\")\n}", "2:8: A.x: `@hook` takes the name of one function: `@hook(\"allowedDomain\")`"),
+        ("type A {\n x Int @hook(\"a\", \"b\")\n}", "2:8: A.x: `@hook` takes the name of one function: `@hook(\"allowedDomain\")`"),
+        ("type A {\n @@hook(\"\")\n}", "2:2: type A: `@@hook` takes the name of one function: `@@hook(\"allowedDomain\")`"),
         ("enum E {\n a\n @@check(a)\n}", "3:2: enum E: `@@check` is only for an object type"),
         ("type A {\n x Int\n @@map(\"a\")\n}", "3:2: type A: `@@map` is not supported yet"),
         ("enum E {\n a @map(\"b\")\n}", "2:4: E.a: `@map` is not supported yet"),

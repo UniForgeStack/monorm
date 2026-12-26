@@ -4,11 +4,11 @@ use crate::parse;
 const SHOP: &str = include_str!("../python/shop.vali.prisma");
 
 fn module(text: &str) -> String {
-    generate(&parse(text).unwrap(), text, Mode::Strict).unwrap()
+    generate(&parse(text).unwrap(), text, Mode::Strict, None).unwrap()
 }
 
 fn refused(text: &str) -> String {
-    let e = generate(&parse(text).unwrap(), text, Mode::Strict).unwrap_err();
+    let e = generate(&parse(text).unwrap(), text, Mode::Strict, None).unwrap_err();
     format!("{}:{} {}", e.pos.line, e.pos.col, e.msg)
 }
 
@@ -20,7 +20,7 @@ fn the_module_of_a_schema_with_each_kind_of_type() {
 #[test]
 fn the_mode_of_the_settings_is_in_the_module() {
     let text = "type A {\n}\n";
-    assert!(generate(&parse(text).unwrap(), text, Mode::Lax).unwrap().contains("  mode: \"lax\",\n"));
+    assert!(generate(&parse(text).unwrap(), text, Mode::Lax, None).unwrap().contains("  mode: \"lax\",\n"));
 }
 
 #[test]
@@ -47,4 +47,27 @@ fn a_name_that_breaks_the_module_is_an_error() {
     }
     // A field is a property, an enum has no input type, and the module takes the types of the package from a namespace.
     module("enum E {\n  class\n}\ntype EInput {\n  class Int\n  E Int\n}\ntype Issue {\n}\ntype Type {\n}");
+}
+
+#[test]
+fn the_module_imports_the_functions_of_the_hooks() {
+    let text = "type A {\n  x Int? @hook(\"isEven\") @optional\n  y String[] @hook(\"isEven\")\n  @@hook(\"ready\")\n}\ntype B {\n  ...A\n}\n";
+    let out = generate(&parse(text).unwrap(), text, Mode::Strict, Some("./hooks.js")).unwrap();
+    let start = out.find("import").unwrap();
+    let end = out.find("  mode").unwrap();
+    assert_eq!(&out[start..end], r#"import * as $vali from "vali";
+import * as $hooks from "./hooks.js";
+
+export type IsEvenHook = (value: number | string[], context: unknown) => globalThis.Iterable<$vali.Issue> | null | undefined | void;
+export type ReadyHook = (value: A | B, context: unknown) => globalThis.Iterable<$vali.Issue> | null | undefined | void;
+
+const $functions: {
+  isEven: IsEvenHook;
+  ready: ReadyHook;
+} = $hooks;
+
+const $module = $vali.load({
+  format: 1,
+"#);
+    assert!(out.contains("  ].join(\"\\n\"),\n  hooks: $functions,\n});\n"), "{out}");
 }

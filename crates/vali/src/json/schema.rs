@@ -154,6 +154,13 @@ impl Builder<'_> {
             };
             self.gap(field, rule, format!("JSON Schema has no expressions: `{}`", check.expression));
         }
+        for hook in &target.hooks {
+            let (field, rule) = match hook.field {
+                Some(i) => (Some(&fields[i]), "@hook"),
+                None => (None, "@@hook"),
+            };
+            self.gap(field, rule, format!("JSON Schema calls no function: `{}`", hook.name));
+        }
         Tree::Object(out)
     }
 

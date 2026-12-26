@@ -81,6 +81,76 @@ pub(crate) fn check_names(schema: &Schema, names: &Names) -> Result<()> {
     Ok(())
 }
 
+/// A hook of the schema and the function that it names.
+pub(crate) struct Function {
+    /// As the schema writes it.
+    pub name: String,
+    pub snake_name: String,
+    /// The name of the type of the function in the generated file.
+    pub type_name: String,
+    /// The types of the first argument, one for each kind of place with the hook.
+    pub values: Vec<String>,
+}
+
+/// The functions that the generated file imports. `module` is the setting `key`, and `annotation` is the type of a field.
+pub(crate) fn functions(schema: &Schema, module: Option<&str>, key: &str, annotation: impl Fn(&Field) -> String) -> Result<Vec<Function>> {
+    let mut out: Vec<Function> = vec![];
+    for (target, hook) in schema.types().iter().flat_map(|t| t.hooks.iter().map(move |hook| (t, hook))) {
+        let name = &hook.name;
+        let wrong = |text: String| Err(Error { pos: hook.pos, msg: format!("the hook `{name}`: {text}") });
+        if module.is_none() {
+            return wrong(format!("the setting `{key}` is required: the module that has its function"));
+        }
+        let value = match hook.field {
+            // A hook gets no null and no absent field.
+            Some(i) => annotation(&Field { nullable: false, optional: false, ..target.fields()[i].clone() }),
+            None => target.name.clone(),
+        };
+        let snake_name = snake_case(name);
+        match out.iter_mut().find(|other| other.snake_name == snake_name) {
+            Some(other) if other.name != *name => return wrong(format!("the hook `{}` has the same name in snake case, `{snake_name}`; give one of them another name", other.name)),
+            Some(other) if other.values.contains(&value) => {}
+            Some(other) => other.values.push(value),
+            None => {
+                let type_name = format!("{}Hook", pascal_case(&snake_name));
+                if schema.find(&type_name).is_some() {
+                    return wrong(format!("the type `{type_name}` has the name of the type of its function; give one of them another name"));
+                }
+                out.push(Function { name: name.clone(), snake_name, type_name, values: vec![value] });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `noHTTPName` is `no_http_name`.
+fn snake_case(name: &str) -> String {
+    let letters: Vec<char> = name.chars().collect();
+    let mut out = String::new();
+    for (i, c) in letters.iter().enumerate() {
+        let before = i.checked_sub(1).map(|i| letters[i]);
+        let ends_capitals = before.is_some_and(|b| b.is_uppercase()) && letters.get(i + 1).is_some_and(|c| c.is_lowercase());
+        if c.is_uppercase() && (ends_capitals || before.is_some_and(|b| b.is_lowercase() || b.is_ascii_digit())) {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
+/// Two names in snake case never give one name here: an underscore stays where no letter follows it.
+fn pascal_case(name: &str) -> String {
+    let mut out = String::new();
+    for (i, word) in name.split('_').enumerate() {
+        match word.chars().next() {
+            Some(first) if first.is_ascii_lowercase() => out += &format!("{}{}", first.to_ascii_uppercase(), &word[1..]),
+            _ if i > 0 || word.is_empty() => out += &format!("_{word}"),
+            _ => out += word,
+        }
+    }
+    out
+}
+
 /// `text` as a string on one line; Python and TypeScript have the same form.
 pub(crate) fn string(text: &str) -> String {
     format!("\"{}\"", escaped(text).replace('\n', "\\n").replace('"', "\\\""))
@@ -99,3 +169,6 @@ pub(crate) fn escaped(text: &str) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests;

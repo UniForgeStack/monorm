@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use chrono::{DateTime, Utc};
 
-use crate::{scalar, Code, Extra, Field, FieldType, Issue, Mode, PathPart, Schema, Tree, TypeDecl, TypeId, TypeKind, Value};
+use crate::{scalar, Code, Extra, Field, FieldType, HookCall, Issue, Mode, PathPart, Schema, Tree, TypeDecl, TypeId, TypeKind, Value};
 
 /// The most levels of objects and lists in a checked value. The checked value itself is level 1.
 /// The limit covers a key that the type does not have, and the content of a `Json` field.
@@ -19,7 +19,7 @@ pub const MAX_ISSUES: usize = 1_000;
 /// How to check a value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Options {
-    /// Check only types, `null`, required and extra keys, and unions. Skip the rules of the fields, `@trim`, `@lower` and the checks.
+    /// Check only types, `null`, required and extra keys, and unions. Skip the rules of the fields, `@trim`, `@lower`, the checks and the hooks.
     pub shape_only: bool,
     /// The mode of each type, in place of `@@mode` and of the default of the schema.
     pub mode: Option<Mode>,
@@ -27,18 +27,27 @@ pub struct Options {
 
 impl Schema {
     /// The value of the type `id` that `input` holds, or everything that is wrong with it in the order of the type.
+    /// It leaves the hooks out.
     pub fn check(&self, id: TypeId, input: Tree, options: Options) -> Result<Value, Vec<Issue>> {
         self.check_at(id, input, options, Utc::now())
     }
 
     pub(crate) fn check_at(&self, id: TypeId, input: Tree, options: Options, now: DateTime<Utc>) -> Result<Value, Vec<Issue>> {
+        self.walk(id, input, options, now, None)
+    }
+
+    /// `calls` gets each call of a hook, with the count of issues before it.
+    pub(crate) fn walk(&self, id: TypeId, input: Tree, options: Options, now: DateTime<Utc>, calls: Option<&mut Vec<(usize, HookCall)>>) -> Result<Value, Vec<Issue>> {
         if input.is_deeper(MAX_DEPTH) {
             input.dismantle();
             return Err(vec![Issue::depth()]);
         }
-        let mut walker = Walker { schema: self, options, now: scalar::cut(now), mode: options.mode.unwrap_or(self.mode), path: vec![], issues: vec![] };
+        let mut walker = Walker { schema: self, options, now: scalar::cut(now), mode: options.mode.unwrap_or(self.mode), path: vec![], issues: vec![], calls };
         let value = if input.is_null() { walker.wrong(Issue::null_not_allowed()) } else { walker.declared(id, input) };
         if let Some(i) = walker.issues.iter().position(|issue| issue.code == Code::Depth) {
+            if let Some(calls) = walker.calls {
+                calls.clear();
+            }
             return Err(vec![walker.issues.swap_remove(i)]);
         }
         match value {
@@ -64,8 +73,17 @@ enum Step<'a> {
     Index(usize),
 }
 
+impl Step<'_> {
+    fn part(&self) -> PathPart {
+        match self {
+            Step::Key(key) => PathPart::Key(key.to_string()),
+            Step::Index(i) => PathPart::Index(*i),
+        }
+    }
+}
+
 /// The walk through one value.
-struct Walker<'a> {
+struct Walker<'a, 'c> {
     schema: &'a Schema,
     options: Options,
     now: DateTime<Utc>,
@@ -73,19 +91,24 @@ struct Walker<'a> {
     mode: Mode,
     path: Vec<Step<'a>>,
     issues: Vec<Issue>,
+    calls: Option<&'c mut Vec<(usize, HookCall)>>,
 }
 
-impl<'a> Walker<'a> {
+impl<'a> Walker<'a, '_> {
     fn report(&mut self, mut issue: Issue) {
         if self.is_full() {
             return;
         }
-        let place = self.path.iter().map(|step| match step {
-            Step::Key(key) => PathPart::Key(key.to_string()),
-            Step::Index(i) => PathPart::Index(*i),
-        });
-        issue.path.splice(..0, place);
+        issue.path.splice(..0, self.path.iter().map(Step::part));
         self.issues.push(issue);
+    }
+
+    /// Record the call of a hook at the current place.
+    fn call(&mut self, id: TypeId, hook: usize, object: usize, value: Value) {
+        let path = self.path.iter().map(Step::part).collect();
+        if let Some(calls) = &mut self.calls {
+            calls.push((self.issues.len(), HookCall { path, object, id, hook, value }));
+        }
     }
 
     fn is_full(&self) -> bool {
@@ -107,7 +130,7 @@ impl<'a> Walker<'a> {
     fn declared(&mut self, id: TypeId, input: Tree) -> Checked {
         let target = self.schema.get(id);
         match &target.kind {
-            TypeKind::Object(fields) => self.object(target, fields, input),
+            TypeKind::Object(fields) => self.object(id, target, fields, input),
             TypeKind::Enum(accepted) | TypeKind::Literals(accepted) => self.one_of(accepted, input),
             TypeKind::Union { .. } => {
                 let Tree::Object(keys) = &input else { return self.wrong(Issue::object()) };
@@ -126,16 +149,17 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn object(&mut self, target: &'a TypeDecl, fields: &'a [Field], input: Tree) -> Checked {
+    fn object(&mut self, id: TypeId, target: &'a TypeDecl, fields: &'a [Field], input: Tree) -> Checked {
         let around = self.mode;
         self.mode = self.options.mode.or(target.mode).unwrap_or(around);
-        let value = self.fields(target, fields, input);
+        let value = self.fields(id, target, fields, input);
         self.mode = around;
         value
     }
 
-    fn fields(&mut self, target: &'a TypeDecl, fields: &'a [Field], input: Tree) -> Checked {
+    fn fields(&mut self, id: TypeId, target: &'a TypeDecl, fields: &'a [Field], input: Tree) -> Checked {
         let Tree::Object(keys) = input else { return self.wrong(Issue::object()) };
+        let issues_before = self.issues.len();
         let mut inputs: Vec<Option<Tree>> = fields.iter().map(|_| None).collect();
         let mut extra = vec![];
         for (key, item) in keys {
@@ -169,19 +193,37 @@ impl<'a> Walker<'a> {
                 self.at(Step::Key(key.into()), |c| c.report(Issue::extra()));
             }
         }
+        // The fields whose `@check` failed.
+        let mut failed = vec![];
         if !self.options.shape_only {
             for check in &target.checks {
                 if check.can_run(&values) && !check.passes(&values, self.now) {
                     match check.field {
-                        Some(i) => self.at(Step::Key(fields[i].wire_name().into()), |c| c.report(Issue::check(check))),
+                        Some(i) => {
+                            failed.push(i);
+                            self.at(Step::Key(fields[i].wire_name().into()), |c| c.report(Issue::check(check)));
+                        }
                         None => self.report(Issue::check(check)),
                     }
                 }
             }
         }
+        let hooks = if self.options.shape_only || self.calls.is_none() { &[] } else { target.hooks.as_slice() };
+        let place = self.path.len();
+        for (hook, i) in hooks.iter().enumerate().filter_map(|(hook, h)| Some((hook, h.field?))) {
+            if let Some(value) = values[i].as_ref().filter(|value| **value != Value::Null && !failed.contains(&i)) {
+                self.at(Step::Key(fields[i].wire_name().into()), |c| c.call(id, hook, place, value.clone()));
+            }
+        }
         let present = fields.iter().zip(values).zip(absent).filter(|(_, absent)| !absent);
         let out: Option<Vec<_>> = present.map(|((field, value), _)| Some((field.name.clone(), value?))).collect();
-        out.map(Value::Object).ok_or(Fault::Below)
+        let value = out.map(Value::Object).ok_or(Fault::Below)?;
+        if self.issues.len() == issues_before {
+            for (hook, _) in hooks.iter().enumerate().filter(|(_, h)| h.field.is_none()) {
+                self.call(id, hook, place, value.clone());
+            }
+        }
+        Ok(value)
     }
 
     fn field(&mut self, field: &'a Field, input: Option<Tree>) -> Checked {

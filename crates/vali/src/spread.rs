@@ -1,4 +1,4 @@
-//! The spreads of the object types: which fields and checks each type has.
+//! The spreads of the object types: which fields, checks and hooks each type has.
 
 use std::collections::HashMap;
 
@@ -20,7 +20,10 @@ pub(crate) struct Part {
 pub(crate) struct Shape {
     pub item: usize,
     pub fields: Vec<Part>,
+    /// The `@@check`s.
     pub checks: Vec<Part>,
+    /// The `@@hook`s.
+    pub hooks: Vec<Part>,
 }
 
 /// The type at an index that holds one.
@@ -87,7 +90,7 @@ fn shape(items: &[Item], item: usize, bases: &[&Shape]) -> Result<Shape> {
     let t = object(items, item);
     let own = |index| Part { item, index, spread: None };
     let mut origins: HashMap<&str, Part> = t.members.iter().enumerate().map(|(i, m)| (m.name.as_str(), own(i))).collect();
-    let (mut fields, mut checks): (Vec<Part>, Vec<Part>) = (vec![], vec![]);
+    let mut fields = vec![];
     for (s, base) in bases.iter().enumerate() {
         for part in &base.fields {
             let part = Part { spread: Some(s), ..*part };
@@ -102,15 +105,23 @@ fn shape(items: &[Item], item: usize, bases: &[&Shape]) -> Result<Shape> {
                 return err(*pos, format!("type {}: the field `{name}` comes from `...{}` and from `...{second}`; declare it in the type to replace both", t.name, t.spreads[before].1));
             }
         }
-        for part in &base.checks {
-            if !checks.iter().any(|c| (c.item, c.index) == (part.item, part.index)) {
-                checks.push(Part { spread: Some(s), ..*part });
-            }
-        }
     }
     fields.extend((0..t.members.len()).map(own));
-    checks.extend(t.blocks.iter().enumerate().filter(|(_, b)| b.name == "check").map(|(i, _)| own(i)));
-    Ok(Shape { item, fields, checks })
+    // Two bases can copy one block of a common base.
+    let blocks = |name: &str, copied: fn(&Shape) -> &[Part]| {
+        let mut out: Vec<Part> = vec![];
+        for (s, base) in bases.iter().enumerate() {
+            for part in copied(base) {
+                if !out.iter().any(|other| (other.item, other.index) == (part.item, part.index)) {
+                    out.push(Part { spread: Some(s), ..*part });
+                }
+            }
+        }
+        out.extend(t.blocks.iter().enumerate().filter(|(_, b)| b.name == name).map(|(i, _)| own(i)));
+        out
+    };
+    let (checks, hooks) = (blocks("check", |base| &base.checks), blocks("hook", |base| &base.hooks));
+    Ok(Shape { item, fields, checks, hooks })
 }
 
 /// The error for the first cycle; each type in `waiting` has a base that is there too.

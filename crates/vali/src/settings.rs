@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value as Json};
 
+use crate::codegen::python::KEYWORDS;
+use crate::hooks::is_identifier;
 use crate::{Mode, TOOL};
 
 const PYPROJECT: &str = "pyproject.toml";
@@ -20,10 +22,16 @@ pub struct Settings {
     pub schema: PathBuf,
     /// For a type with no `@@mode`.
     pub mode: Mode,
-    /// `python.output`.
-    pub python: Option<PathBuf>,
-    /// `typescript.output`.
-    pub typescript: Option<PathBuf>,
+    pub python: Option<Language>,
+    pub typescript: Option<Language>,
+}
+
+/// The settings of one language: `python` or `typescript`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Language {
+    pub output: PathBuf,
+    /// The module with the functions of the hooks, in the form that an import of the language has.
+    pub hooks: Option<String>,
 }
 
 impl Settings {
@@ -62,11 +70,16 @@ impl Settings {
             Some(Json::String(text)) if !text.is_empty() => Ok(Some(folder.join(text))),
             Some(_) => Err(wrong(format!("`{shown}` must be a path"))),
         };
-        let output = |language: &str| match keys.get(language) {
+        let language = |language: &str, is_module: fn(&str) -> bool| match keys.get(language) {
             None => Ok(None),
             Some(Json::Object(own)) => {
-                known(own, &["output"], &format!("{language}.")).map_err(wrong)?;
-                path(own, "output", &format!("{language}.output"))
+                known(own, &["output", "hooks"], &format!("{language}.")).map_err(wrong)?;
+                let hooks = match own.get("hooks") {
+                    None => None,
+                    Some(Json::String(text)) if is_module(text) => Some(text.clone()),
+                    Some(_) => return Err(wrong(format!("`{language}.hooks` must be the name of a module, as an import has it"))),
+                };
+                Ok(path(own, "output", &format!("{language}.output"))?.map(|output| Language { output, hooks }))
             }
             Some(_) => Err(wrong(format!("`{language}` must be a table"))),
         };
@@ -75,7 +88,7 @@ impl Settings {
             Some(mode) => mode.as_str().and_then(Mode::from_name).ok_or_else(|| wrong("`mode` must be \"strict\" or \"lax\"".into()))?,
         };
         let schema = path(keys, "schema", "schema")?.ok_or_else(|| wrong("`schema` is required: the path of the file of types".into()))?;
-        Ok(Settings { file: file.into(), schema, mode, python: output("python")?, typescript: output("typescript")? })
+        Ok(Settings { file: file.into(), schema, mode, python: language("python", |text| text.split('.').all(|part| is_identifier(part) && !KEYWORDS.contains(&part)))?, typescript: language("typescript", |text| !text.is_empty())? })
     }
 }
 

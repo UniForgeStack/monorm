@@ -58,7 +58,7 @@
 //!
 //! | Syntax | Meaning |
 //! |---|---|
-//! | `...Base` | copies the fields of an object type with their attributes, and each `@@check`, but not `@@extra` and `@@mode`. The copied fields come first. An own field takes the place of a copied one with its name, and the copied `@@check`s then read the own field. A copied check cannot read a field that its own type does not have |
+//! | `...Base` | copies the fields of an object type with their attributes, each `@@check` and each `@@hook`, but not `@@extra` and `@@mode`. The copied fields come first. An own field takes the place of a copied one with its name, and the copied `@@check`s then read the own field. A copied check cannot read a field that its own type does not have |
 //! | `@optional` | the key can be absent, and then the value does not have the field. A check reads it as `null`. The key takes a `null` only with `?` |
 //! | `@alias("key")` | the key in the input and in the path of an issue; the value and the expressions use the name of the field |
 //! | `@trim`, `@lower` | change a `String`, or each item of a list, before the rules: first `@trim`, then `@lower` |
@@ -96,18 +96,28 @@
 //! A whole number can have any size, and an exponent has at most 3 digits. `coalesce` gives the value that it finds, with its own type.
 //! An expression has at most 500 nested levels; the chain `a | b | c` has one level for each operator.
 //!
+//! # Hooks
+//!
+//! `@hook("name")` on a field and `@@hook("name")` on an object type name a function of the user.
+//! It gets the value of the field or the object, and gives a list of issues or nothing. It cannot change the value. A place can have more than one hook.
+//!
+//! The hooks of an object run after its rules and its checks.
+//! The hooks of the objects in it are first, then each `@hook` in the order of the fields, then each `@@hook`. A hook does not run when its value has an issue, and a `@hook` does not run for `null` or for an absent key.
+//! A list field gives the whole list. This crate calls no function: the host does that, with [`Schema::check_with_hooks`].
+//!
 //! # Limits
 //!
 //! | Limit | Result |
 //! |---|---|
 //! | [`MAX_DEPTH`], 128 levels of objects and lists | the one issue `depth` |
 //! | [`MAX_VALUES`], 10,000,000 values in an object of a host | the one issue `size`; JSON text has no such limit, because its length is the limit |
-//! | [`MAX_ISSUES`], 1,000 issues | the check stops, and the result has these issues |
+//! | [`MAX_ISSUES`], 1,000 issues | the check and the hooks stop, and the result has these issues |
 
 mod check;
 pub mod cli;
 pub mod codegen;
 mod expr;
+mod hooks;
 pub mod host;
 mod issue;
 pub mod json;
@@ -122,6 +132,7 @@ use bigdecimal::BigDecimal;
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 
 pub use check::{Options, MAX_DEPTH, MAX_ISSUES, MAX_VALUES};
+pub use hooks::{Found, Hook, HookCall, Hooked};
 pub use issue::{Code, Issue, PathPart};
 pub use resolve::parse;
 pub use rules::{Bounds, FieldDefault, Pattern, Rules};
@@ -235,6 +246,10 @@ pub struct TypeDecl {
     pub mode: Option<Mode>,
     /// The checks of an object type, in the order in which they run.
     pub(crate) checks: Vec<expr::Check>,
+    /// The hooks of an object type, in the order of their calls.
+    pub(crate) hooks: Vec<Hook>,
+    /// The type or a type below it has a hook.
+    pub(crate) reaches_hooks: bool,
     /// The place of each value of an enum.
     pub(crate) value_places: Vec<Pos>,
 }

@@ -111,3 +111,18 @@ fn wrong_arguments_show_the_help() {
     }
     assert!(super::run("tool", &["--help".into()]).stdout.starts_with("usage: tool generate"));
 }
+
+#[test]
+fn a_hook_needs_the_module_of_each_language_with_an_output() {
+    let folder = Folder::new("hooks", "type User {\n  name String @hook(\"noName\")\n}\n");
+    let settings = |text: &str| fs::write(folder.0.join("vali.toml"), format!("schema = \"a.prisma\"\n{text}")).unwrap();
+    settings("python.output = \"a.py\"\n");
+    assert_eq!(folder.run(&["generate"]), failed("a.prisma:2:15: the hook `noName`: the setting `python.hooks` is required: the module that has its function\n"));
+    settings("python = {output = \"a.py\", hooks = \"b\"}\ntypescript.output = \"a.ts\"\n");
+    assert_eq!(folder.run(&["generate"]), failed("a.prisma:2:15: the hook `noName`: the setting `typescript.hooks` is required: the module that has its function\n"));
+    settings("python = {output = \"a.py\", hooks = \"b\"}\ntypescript = {output = \"a.ts\", hooks = \"./b.js\"}\n");
+    assert_eq!(folder.run(&["generate"]), printed("a.py: is written\na.ts: is written\n"));
+    // No module is there, so both commands read only the schema.
+    assert_eq!(folder.run(&["generate", "--check"]), printed("a.py: is up to date\na.ts: is up to date\n"));
+    assert_eq!(folder.run(&["json-schema", "User"]).stderr, "User.name: the JSON Schema does not have `@hook`: JSON Schema calls no function: `noName`\n");
+}

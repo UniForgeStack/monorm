@@ -178,3 +178,11 @@ fn a_reference_is_a_uri() {
     assert_eq!(text.matches("#/$defs/Gr%C3%B6%C3%9Fe\"").count(), 2, "{text}");
     assert!(text.contains(r#""$defs":{"Größe""#), "{text}");
 }
+
+#[test]
+fn each_hook_is_a_gap() {
+    let types = parse("type A {\n x Int @alias(\"y\") @hook(\"even\")\n @@hook(\"ready\")\n}").unwrap();
+    let gaps: Vec<_> = schema(&types, types.id("A").unwrap(), Direction::Input).gaps.into_iter().map(|gap| (gap.field, gap.rule, gap.reason)).collect();
+    let gap = |field: Option<&str>, rule, reason: &str| (field.map(String::from), rule, reason.to_string());
+    assert_eq!(gaps, [gap(Some("x"), "@hook", "JSON Schema calls no function: `even`"), gap(None, "@@hook", "JSON Schema calls no function: `ready`")]);
+}
