@@ -108,7 +108,7 @@
 //! A literal takes the type of the other side: an enum value is a name (`role == admin`), and a date, a time, a UUID, a duration or a `Decimal` can be a string.
 //! A number keeps its exact digits, so `price == count * 0.1` calculates exactly. It becomes a `Float` only when it meets a `Float` in the same operation or comparison.
 //! A whole number can have any size, and an exponent has at most 3 digits. `coalesce` gives the value that it finds, with its own type.
-//! An expression, and a chain of type operators, has at most 500 nested levels; the chain `a | b | c` has one level for each operator.
+//! An expression, and a chain of type operators, has at most 200 nested levels; the chain `a | b | c` has one level for each operator.
 //!
 //! # Hooks
 //!
@@ -116,7 +116,7 @@
 //! It gets the value of the field or the object, and gives a list of issues or nothing. It cannot change the value. A place can have more than one hook.
 //!
 //! The hooks of an object run after its rules and its checks.
-//! The hooks of the objects in it are first, then each `@hook` in the order of the fields, then each `@@hook`. A hook does not run when its value has an issue, and a `@hook` does not run for `null` or for an absent key.
+//! The hooks of the objects in it are first, then each `@hook` in the order of the fields, then each `@@hook`. A hook does not run when its value has an issue, and a `@hook` does not run for `null` or for an absent key, also when the field has a default.
 //! A list field gives the whole list. This crate calls no function: the host does that, with [`Schema::check_with_hooks`].
 //!
 //! # Limits
@@ -125,6 +125,7 @@
 //! |---|---|
 //! | [`MAX_DEPTH`], 128 levels of objects and lists | the one issue `depth` |
 //! | [`MAX_VALUES`], 10,000,000 values in an object of a host | the one issue `size`; JSON text has no such limit, because its length is the limit |
+//! | [`MAX_VALUES`] in the values of all the hook calls of one check, where a value in two calls counts two times | the one issue `size`, and no hook runs; this is also for JSON text |
 //! | [`MAX_ISSUES`], 1,000 issues | the check and the hooks stop, and the result has these issues |
 
 mod check;
@@ -143,6 +144,8 @@ pub mod settings;
 mod spread;
 mod tree;
 
+use std::sync::Arc;
+
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 
@@ -157,7 +160,7 @@ pub use tree::{Number, Tree};
 /// The name of the tool in error texts.
 pub const TOOL: &str = "vali";
 
-/// A checked value.
+/// A checked value. A clone shares the parts below it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Null,
@@ -177,10 +180,10 @@ pub enum Value {
     Duration(i64),
     Bytes(Vec<u8>),
     /// It holds no [`Tree::Scalar`].
-    Json(Box<Tree>),
-    List(Vec<Value>),
+    Json(Arc<Tree>),
+    List(Arc<Vec<Value>>),
     /// By the name of the field, in the order of the type. A field with `@optional` whose key is absent is not there.
-    Object(Vec<(String, Value)>),
+    Object(Arc<Vec<(String, Value)>>),
 }
 
 /// The types of one file, in source order.

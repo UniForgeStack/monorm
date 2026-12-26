@@ -28,13 +28,13 @@ fn a_value_has_the_order_and_the_keys_of_the_type() {
     assert_eq!(read_strict(&schema, "Owner", written.as_bytes()), value);
     assert_eq!(text(write(&schema, schema.id("Status").unwrap(), &Value::String("off".into()))), "\"off\"");
     let empty = parse("type A {\n x Int @optional\n}").unwrap();
-    assert_eq!(text(write(&empty, empty.id("A").unwrap(), &Value::Object(vec![("other".into(), Value::Int(1))]))), "{}");
+    assert_eq!(text(write(&empty, empty.id("A").unwrap(), &Value::Object(vec![("other".into(), Value::Int(1))].into()))), "{}");
 }
 
 /// The JSON of a field `x`.
 fn field(ty: &str, value: Value) -> Result<String, Issue> {
     let schema = parse(&format!("{TYPES}type A {{\n x {ty}\n}}")).unwrap();
-    let json = String::from_utf8(write(&schema, schema.id("A").unwrap(), &Value::Object(vec![("x".into(), value)]))?).unwrap();
+    let json = String::from_utf8(write(&schema, schema.id("A").unwrap(), &Value::Object(vec![("x".into(), value)].into()))?).unwrap();
     Ok(json.strip_prefix("{\"x\":").and_then(|json| json.strip_suffix('}')).unwrap().into())
 }
 
@@ -72,8 +72,8 @@ fn each_scalar_has_one_form() {
         ("Uuid", Value::Uuid("A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11".into()), "\"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11\""),
         ("Bytes", Value::Bytes(vec![0xfb, 0xff]), "\"+/8=\""),
         ("Json?", Value::Json(Tree::Null.into()), "null"),
-        ("Int[]", Value::List(vec![Value::Int(1), Value::Int(2)]), "[1,2]"),
-        ("Int[]", Value::List(vec![]), "[]"),
+        ("Int[]", Value::List(vec![Value::Int(1), Value::Int(2)].into()), "[1,2]"),
+        ("Int[]", Value::List(vec![].into()), "[]"),
     ] {
         assert_eq!(field(ty, value).as_deref(), Ok(json), "{ty}");
     }
@@ -82,13 +82,13 @@ fn each_scalar_has_one_form() {
 #[test]
 fn a_value_that_does_not_have_the_type_is_an_error_with_its_path() {
     let text = |text: &str| Value::String(text.into());
-    let object = |entries: &[(&str, Value)]| Value::Object(entries.iter().map(|(key, value)| (key.to_string(), value.clone())).collect());
+    let object = |entries: &[(&str, Value)]| Value::Object(entries.iter().map(|(key, value)| (key.to_string(), value.clone())).collect::<Vec<_>>().into());
     for (ty, value, path, code) in [
         ("Int", Value::BigInt(1), "x", Code::Type),
         ("Int", Value::Null, "x", Code::NullNotAllowed),
         ("Int[]", Value::Int(1), "x", Code::Type),
-        ("Int[]", Value::List(vec![Value::Int(1), text("SECRET")]), "x.1", Code::Type),
-        ("Int[]", Value::List(vec![Value::Null]), "x.0", Code::NullNotAllowed),
+        ("Int[]", Value::List(vec![Value::Int(1), text("SECRET")].into()), "x.1", Code::Type),
+        ("Int[]", Value::List(vec![Value::Null].into()), "x.0", Code::NullNotAllowed),
         ("Float", Value::Float(f64::NAN), "x", Code::Type),
         ("Uuid", Value::Uuid("SECRET".into()), "x", Code::Type),
         ("Date", Value::Date(NaiveDate::from_ymd_opt(10_000, 1, 1).unwrap()), "x", Code::Type),
@@ -121,7 +121,7 @@ fn a_value_has_at_most_128_levels() {
     assert!(field("Json", Value::Json(lists(127).into())).is_ok());
     assert_eq!(field("Json", Value::Json(lists(128).into())), Err(Issue::depth()));
     let schema = parse("type Node {\n next Node[]\n}").unwrap();
-    let node = |levels: usize| (1..levels).fold(Value::Object(vec![("next".into(), Value::List(vec![]))]), |inner, _| Value::Object(vec![("next".into(), Value::List(vec![inner]))]));
+    let node = |levels: usize| (1..levels).fold(Value::Object(vec![("next".into(), Value::List(vec![].into()))].into()), |inner, _| Value::Object(vec![("next".into(), Value::List(vec![inner].into()))].into()));
     let write_node = |levels| write(&schema, schema.id("Node").unwrap(), &node(levels));
     assert!(json::read(&write_node(64).unwrap()).is_ok());
     assert_eq!(write_node(65), Err(Issue::depth()));
@@ -233,7 +233,7 @@ impl Random {
 #[test]
 fn a_json_null_is_a_null() {
     let null = Value::Json(Tree::Null.into());
-    for (ty, value) in [("Json", null.clone()), ("Json[]", null.clone()), ("Json[]", Value::List(vec![null]))] {
+    for (ty, value) in [("Json", null.clone()), ("Json[]", null.clone()), ("Json[]", Value::List(vec![null].into()))] {
         assert_eq!(field(ty, value).unwrap_err().code, Code::NullNotAllowed, "{ty}");
     }
 }
@@ -245,11 +245,11 @@ fn the_strict_reader_gives_each_written_value_back() {
     for scalar in scalars {
         let schema = parse(&format!("type A {{\n x {}[]\n}}", scalar.name())).unwrap();
         let values: Vec<Value> = (0..3_000).map(|_| random.value(scalar)).filter(|value| *value != Value::Json(Tree::Null.into())).collect();
-        let json = write(&schema, schema.id("A").unwrap(), &Value::Object(vec![("x".into(), Value::List(values.clone()))])).unwrap();
+        let json = write(&schema, schema.id("A").unwrap(), &Value::Object(vec![("x".into(), Value::List(values.clone().into()))].into())).unwrap();
         let Value::Object(keys) = read_strict(&schema, "A", &json) else { panic!() };
         let Value::List(back) = &keys[0].1 else { panic!() };
         assert_eq!(back.len(), values.len());
-        for (value, back) in values.iter().zip(back) {
+        for (value, back) in values.iter().zip(back.iter()) {
             match (value, back) {
                 (Value::Float(a), Value::Float(b)) => assert_eq!(a.to_bits(), b.to_bits()),
                 (Value::Decimal(a), Value::Decimal(b)) if a.sign() != bigdecimal::num_bigint::Sign::NoSign => assert_eq!(a.to_plain_string(), b.to_plain_string()),

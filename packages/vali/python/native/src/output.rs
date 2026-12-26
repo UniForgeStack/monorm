@@ -13,17 +13,17 @@ use crate::{Fail, Schema};
 type Made<'py> = Result<Bound<'py, PyAny>, Fail>;
 
 /// With an instance for each object type. `class` is the class of the outer one, in place of the generated class.
-pub(crate) fn object<'py>(host: &Schema, py: Python<'py>, id: TypeId, class: Option<&Bound<'py, PyType>>, value: Value) -> Made<'py> {
+pub(crate) fn object<'py>(host: &Schema, py: Python<'py>, id: TypeId, class: Option<&Bound<'py, PyType>>, value: &Value) -> Made<'py> {
     Writer { host, py, plain: false }.declared(id, class, value)
 }
 
 /// The value of one field, as `object` has it.
-pub(crate) fn field<'py>(host: &Schema, py: Python<'py>, field: &Field, value: Value) -> Made<'py> {
+pub(crate) fn field<'py>(host: &Schema, py: Python<'py>, field: &Field, value: &Value) -> Made<'py> {
     Writer { host, py, plain: false }.field(field, value)
 }
 
 /// With a dict for each object type, and a `str` for an enum.
-pub(crate) fn plain<'py>(host: &Schema, py: Python<'py>, id: TypeId, value: Value) -> Made<'py> {
+pub(crate) fn plain<'py>(host: &Schema, py: Python<'py>, id: TypeId, value: &Value) -> Made<'py> {
     Writer { host, py, plain: true }.declared(id, None, value)
 }
 
@@ -35,7 +35,7 @@ pub(crate) fn tree<'py>(host: &Schema, py: Python<'py>, value: &Tree) -> Made<'p
 pub(crate) fn issue<'py>(host: &Schema, py: Python<'py>, issue: &Issue) -> PyResult<Bound<'py, PyTuple>> {
     let parameters = PyDict::new(py);
     for (name, value) in &issue.parameters {
-        let value = Writer { host, py, plain: true }.scalar(value.clone()).map_err(|fail| host.raised(py, fail))?;
+        let value = Writer { host, py, plain: true }.scalar(value).map_err(|fail| host.raised(py, fail))?;
         parameters.set_item(name, value)?;
     }
     (path(py, &issue.path)?, issue.code.as_str(), parameters, &issue.message).into_pyobject(py)
@@ -56,8 +56,8 @@ struct Writer<'a, 'py> {
 }
 
 impl<'py> Writer<'_, 'py> {
-    fn declared(&self, id: TypeId, class: Option<&Bound<'py, PyType>>, value: Value) -> Made<'py> {
-        let id = self.host.schema.member_of(id, &value)?;
+    fn declared(&self, id: TypeId, class: Option<&Bound<'py, PyType>>, value: &Value) -> Made<'py> {
+        let id = self.host.schema.member_of(id, value)?;
         match (&self.host.schema.get(id).kind, value) {
             (TypeKind::Object(_), Value::Object(keys)) => self.object(id, class, keys),
             (TypeKind::Enum(_), Value::String(text)) if !self.plain => Ok(self.host.enums[&id].bind(self.py).call1((text,))?),
@@ -65,11 +65,11 @@ impl<'py> Writer<'_, 'py> {
         }
     }
 
-    fn object(&self, id: TypeId, class: Option<&Bound<'py, PyType>>, keys: Vec<(String, Value)>) -> Made<'py> {
+    fn object(&self, id: TypeId, class: Option<&Bound<'py, PyType>>, keys: &[(String, Value)]) -> Made<'py> {
         let fields = self.host.schema.fields(id);
         let object = &self.host.objects[&id];
         let out = PyDict::new(self.py);
-        let mut keys = keys.into_iter().peekable();
+        let mut keys = keys.iter().peekable();
         // The keys have the order of the fields.
         for (field, name) in fields.iter().zip(&object.names) {
             let Some((_, value)) = keys.next_if(|(key, _)| *key == field.name) else {
@@ -88,17 +88,17 @@ impl<'py> Writer<'_, 'py> {
         Ok(class.unwrap_or(object.class.bind(self.py)).call((), Some(&out))?)
     }
 
-    fn field(&self, field: &Field, value: Value) -> Made<'py> {
+    fn field(&self, field: &Field, value: &Value) -> Made<'py> {
         match value {
             Value::List(items) if field.list => {
-                let items = items.into_iter().enumerate().map(|(index, item)| self.item(&field.ty, item).map_err(|fail| fail.at(|| PathPart::Index(index))));
+                let items = items.iter().enumerate().map(|(index, item)| self.item(&field.ty, item).map_err(|fail| fail.at(|| PathPart::Index(index))));
                 Ok(PyList::new(self.py, items.collect::<Result<Vec<_>, _>>()?)?.into_any())
             }
             value => self.item(&field.ty, value),
         }
     }
 
-    fn item(&self, ty: &FieldType, value: Value) -> Made<'py> {
+    fn item(&self, ty: &FieldType, value: &Value) -> Made<'py> {
         match (ty, value) {
             (_, Value::Null) => Ok(self.py.None().into_bound(self.py)),
             (FieldType::Type(id), value) => self.declared(*id, None, value),
@@ -107,28 +107,28 @@ impl<'py> Writer<'_, 'py> {
     }
 
     /// A value whose form does not depend on the types of the schema.
-    fn scalar(&self, value: Value) -> Made<'py> {
+    fn scalar(&self, value: &Value) -> Made<'py> {
         let py = self.py;
         Ok(match value {
             Value::Null => py.None().into_bound(py),
             Value::Int(n) => n.into_bound_py_any(py)?,
             Value::BigInt(n) => n.into_bound_py_any(py)?,
-            Value::Float(n) => PyFloat::new(py, n).into_any(),
-            Value::Boolean(b) => PyBool::new(py, b).to_owned().into_any(),
-            Value::String(text) => PyString::new(py, &text).into_any(),
-            Value::Bytes(bytes) => PyBytes::new(py, &bytes).into_any(),
-            Value::Decimal(n) => self.host.decimal.bind(py).call1((decimal_text(&n),))?,
+            Value::Float(n) => PyFloat::new(py, *n).into_any(),
+            Value::Boolean(b) => PyBool::new(py, *b).to_owned().into_any(),
+            Value::String(text) => PyString::new(py, text).into_any(),
+            Value::Bytes(bytes) => PyBytes::new(py, bytes).into_any(),
+            Value::Decimal(n) => self.host.decimal.bind(py).call1((decimal_text(n),))?,
             Value::Uuid(text) => self.host.uuid.bind(py).call1((text,))?,
             Value::DateTime(at) => {
                 let ((year, month, day), (hour, minute, second, micros)) = (date(at.date_naive()), time(at.time()));
                 PyDateTime::new(py, year, month, day, hour, minute, second, micros, Some(&*PyTzInfo::utc(py)?))?.into_any()
             }
             Value::Date(at) => {
-                let (year, month, day) = date(at);
+                let (year, month, day) = date(*at);
                 PyDate::new(py, year, month, day)?.into_any()
             }
             Value::Time(at) => {
-                let (hour, minute, second, micros) = time(at);
+                let (hour, minute, second, micros) = time(*at);
                 PyTime::new(py, hour, minute, second, micros, None)?.into_any()
             }
             Value::Duration(micros) => {
@@ -136,14 +136,14 @@ impl<'py> Writer<'_, 'py> {
                 let (days, seconds) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
                 PyDelta::new(py, days as i32, seconds as i32, micros as i32, false)?.into_any()
             }
-            Value::Json(tree) => self.tree(&tree)?,
+            Value::Json(tree) => self.tree(tree)?,
             Value::List(items) => {
-                let items = items.into_iter().map(|item| self.scalar(item)).collect::<Result<Vec<_>, _>>()?;
+                let items = items.iter().map(|item| self.scalar(item)).collect::<Result<Vec<_>, _>>()?;
                 PyList::new(py, items)?.into_any()
             }
             Value::Object(keys) => {
                 let out = PyDict::new(py);
-                for (key, item) in keys {
+                for (key, item) in keys.iter() {
                     out.set_item(key, self.scalar(item)?)?;
                 }
                 out.into_any()
@@ -169,7 +169,7 @@ impl<'py> Writer<'_, 'py> {
                 }
                 out.into_any()
             }
-            Tree::Scalar(value) => self.scalar(value.clone())?,
+            Tree::Scalar(value) => self.scalar(value)?,
         })
     }
 }

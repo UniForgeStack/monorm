@@ -1,5 +1,7 @@
 //! The input of a check: what a format reads, or what a host builds from its own objects.
 
+use std::sync::Arc;
+
 use serde_json::Value as Json;
 
 use crate::{Value, MAX_DEPTH};
@@ -62,6 +64,15 @@ impl Tree {
         }
     }
 
+    /// The count of values in it.
+    pub(crate) fn size(&self) -> usize {
+        match self {
+            Tree::List(items) => 1 + items.iter().map(Tree::size).sum::<usize>(),
+            Tree::Object(keys) => 1 + keys.iter().map(|(_, item)| item.size()).sum::<usize>(),
+            _ => 1,
+        }
+    }
+
     /// Drop a tree of any depth; the drop of the compiler is recursive and can use up the stack.
     pub(crate) fn dismantle(self) {
         let mut rest = vec![self];
@@ -69,9 +80,9 @@ impl Tree {
             match tree {
                 Tree::List(items) => rest.extend(items),
                 Tree::Object(keys) => rest.extend(keys.into_iter().map(|(_, item)| item)),
-                Tree::Scalar(Value::Json(tree)) => rest.push(*tree),
-                Tree::Scalar(Value::List(items)) => rest.extend(items.into_iter().map(Tree::Scalar)),
-                Tree::Scalar(Value::Object(keys)) => rest.extend(keys.into_iter().map(|(_, item)| Tree::Scalar(item))),
+                Tree::Scalar(Value::Json(tree)) => rest.extend(Arc::into_inner(tree)),
+                Tree::Scalar(Value::List(items)) => rest.extend(Arc::into_inner(items).into_iter().flatten().map(Tree::Scalar)),
+                Tree::Scalar(Value::Object(keys)) => rest.extend(Arc::into_inner(keys).into_iter().flatten().map(|(_, item)| Tree::Scalar(item))),
                 _ => {}
             }
         }

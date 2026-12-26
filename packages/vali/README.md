@@ -92,6 +92,8 @@ A check has fixed limits, so that a hostile value cannot use all the memory or t
 
 - 128 levels of lists and objects. A deeper value, or a cycle, gives one issue with the code `depth`.
 - 10,000,000 values in the lists and objects that `parse`, `dump` and `dump_json` (`dumpJson`) take. A list that is in two places counts two times, and each item of a sparse array counts. More values give one issue with the code `size`.
+- 10,000,000 values in all the hook calls of one `parse`. Each call gets its own copy, so a value in an object with a hook that is in another object with a hook counts two times. More values give one issue with the code `size`, and no hook runs.
+- 200 levels of parentheses and operators in an expression of the schema, and 200 levels of type operators. Each operator of a chain such as `a | b | c` is a level. More levels are a build error.
 - 1,000 issues in one result. The check and the hooks stop there.
 
 ## Parse and dump in Python
@@ -269,7 +271,7 @@ try {
 - The second argument is the `context` of the call of `parse`: `None` or `undefined` without one.
 - A hook only checks. It gets its own copy of the value, so a change that it makes is not in the result of `parse`.
 - The hooks of an object run after its rules and checks. The hooks of the objects in it are first, then those of its fields, then its own.
-- A hook does not run when its value has an issue. A second hook of a value does not run after an issue of the first one. A hook of a field does not run for `null` or for an absent key.
+- A hook does not run when its value has an issue. A second hook of a value does not run after an issue of the first one. A hook of a field does not run for `null` or for an absent key, also when the field has a default.
 - A hook is synchronous. A coroutine, a promise or another wrong result is a `TypeError`. An exception that a hook raises goes out of `parse` as it is.
 - Only `parse` and `parse_json` (`parseJson`) run hooks. `dump`, `shape_only` (`shapeOnly`) and the commands do not.
 - The generated module has a type for each hook, such as `AllowedDomainHook`, and the type checkers compare your function with it.

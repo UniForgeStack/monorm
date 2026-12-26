@@ -718,8 +718,8 @@ fn a_typed_scalar_has_the_limits_of_its_text() {
         ("Time", Value::Time(leap)),
         ("Uuid", Value::Uuid("x".into())),
         ("Json", Value::Json(Tree::Null.into())),
-        ("Int[]", Value::List(vec![Value::Int(1)])),
-        ("O", Value::Object(vec![("k".into(), Value::String("o".into()))])),
+        ("Int[]", Value::List(vec![Value::Int(1)].into())),
+        ("O", Value::Object(vec![("k".into(), Value::String("o".into()))].into())),
     ] {
         assert_eq!(typed(ty, value.clone()), "type", "{ty} {value:?}");
     }
@@ -747,8 +747,8 @@ fn a_deep_value_of_a_host_is_the_depth_issue() {
     let schema = parse("type A {\n x Json\n}").unwrap();
     let id = schema.id("A").unwrap();
     let deep_tree = || (0..200_000).fold(Tree::Null, |inner, _| Tree::List(vec![inner]));
-    let deep_value = || (0..200_000).fold(Value::Null, |inner, _| Value::List(vec![inner]));
-    for input in [deep_tree(), Tree::Scalar(Value::Json(deep_tree().into())), Tree::Scalar(deep_value()), Tree::Scalar(Value::Object(vec![("k".into(), deep_value())]))] {
+    let deep_value = || (0..200_000).fold(Value::Null, |inner, _| Value::List(vec![inner].into()));
+    for input in [deep_tree(), Tree::Scalar(Value::Json(deep_tree().into())), Tree::Scalar(deep_value()), Tree::Scalar(Value::Object(vec![("k".into(), deep_value())].into()))] {
         let input = Tree::Object(vec![("x".into(), input)]);
         assert_eq!(schema.check(id, input, Options::default()), Err(vec![Issue::depth()]));
     }

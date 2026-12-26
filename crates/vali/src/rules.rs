@@ -1,6 +1,7 @@
 //! The rules and the default of a field: from the attributes to the compiled form, and the check of a value.
 
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use regex::Regex;
@@ -72,7 +73,7 @@ impl Rules {
     pub(crate) fn clean(&self, value: Value) -> Value {
         match value {
             Value::String(text) if self.trim || self.lower => Value::String(self.clean_text(text)),
-            Value::List(items) if self.trim || self.lower => Value::List(items.into_iter().map(|item| self.clean(item)).collect()),
+            Value::List(items) if self.trim || self.lower => Value::List(Arc::new(Arc::unwrap_or_clone(items).into_iter().map(|item| self.clean(item)).collect())),
             other => other,
         }
     }
@@ -300,7 +301,7 @@ fn default(schema: &Schema, owner: &str, field: &Field, a: &Attr) -> Result<(Pos
         return err(a.pos, format!("{owner}: `@default` takes one value"));
     };
     let (found, form) = if field.list {
-        (matches!(literal, Literal::List(items) if items.is_empty()).then(|| Value::List(vec![])), "`[]`".into())
+        (matches!(literal, Literal::List(items) if items.is_empty()).then(|| Value::List(vec![].into())), "`[]`".into())
     } else {
         match &field.ty {
             FieldType::Scalar(Scalar::Json) => return err(a.pos, format!("{owner}: a `Json` field takes no default")),

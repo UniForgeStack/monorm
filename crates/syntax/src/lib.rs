@@ -499,8 +499,8 @@ pub enum LiteralHint {
     Enum,
 }
 
-/// The limit of nested levels. The parser and the readers of the tree use the stack for each level.
-pub const MAX_NESTING: usize = 500;
+/// The limit of nested levels. The parser and the readers of the tree use the stack for each level: a release build fits in 1 MB.
+pub const MAX_NESTING: usize = 200;
 
 struct Parser<'a> {
     lexer: Lexer<'a>,
@@ -1640,42 +1640,50 @@ mod tests {
     }
 
     #[test]
-    fn an_expression_has_at_most_500_nested_levels() {
-        // The stack of a thread, or of the main thread for the large frames of a debug build.
-        let stack = if cfg!(debug_assertions) { 8 << 20 } else { 2 << 20 };
-        std::thread::Builder::new().stack_size(stack).spawn(expression_levels).unwrap().join().unwrap();
+    fn an_expression_has_a_limit_of_nested_levels() {
+        on_half_of_a_stack(expression_levels);
+    }
+
+    /// A thread has a stack of 2 MB, and the caller of the parser can have used a part of it. The frames of a debug build are larger.
+    fn on_half_of_a_stack(run: fn()) {
+        std::thread::Builder::new().stack_size(if cfg!(debug_assertions) { 8 << 20 } else { 1 << 20 }).spawn(run).unwrap().join().unwrap();
     }
 
     fn expression_levels() {
+        let message = format!("the expression has more than {MAX_NESTING} nested levels");
         // The most copies that fit: a copy can have more than one level.
         for (open, inner, close, most) in [
-            ("(", "a", ")", 500), ("[", "a", "]", 500), ("{k: ", "a", "}", 500), ("{k: [", "a", "]}", 250), ("f(", "a", ")", 500), ("f(k: ", "a", ")", 500),
-            ("f().g(", "a", ")", 499), ("~", "a", "", 500), ("- ", "1", "", 500), ("~(", "a", ")", 250), ("1 + (", "a", ")", 250), ("(", "a", " + 1)", 499),
-            ("a | b & c == d + e * -(", "a", ")", 71), ("", "a", " + a", 500), ("", "f()", ".g()", 499),
+            ("(", "a", ")", MAX_NESTING), ("[", "a", "]", MAX_NESTING), ("{k: ", "a", "}", MAX_NESTING), ("{k: [", "a", "]}", MAX_NESTING / 2), ("f(", "a", ")", MAX_NESTING), ("f(k: ", "a", ")", MAX_NESTING),
+            ("f().g(", "a", ")", MAX_NESTING - 1), ("~", "a", "", MAX_NESTING), ("- ", "1", "", MAX_NESTING), ("~(", "a", ")", MAX_NESTING / 2), ("1 + (", "a", ")", MAX_NESTING / 2), ("(", "a", " + 1)", MAX_NESTING - 1),
+            ("a | b & c == d + e * -(", "a", ")", MAX_NESTING / 7), ("", "a", " + a", MAX_NESTING), ("", "f()", ".g()", MAX_NESTING - 1),
         ] {
             let each = [open, close].concat();
             let text = nested(open, inner, close, most);
             assert!(parse_expression(&text).is_ok(), "{each}: {:?}", parse_expression(&text).err());
             for levels in [most + 1, 100_000] {
                 let e = parse_expression(&nested(open, inner, close, levels)).unwrap_err();
-                assert_eq!((e.pos.line, e.msg.as_str()), (1, "the expression has more than 500 nested levels"), "{each}");
+                assert_eq!((e.pos.line, e.msg.as_str()), (1, message.as_str()), "{each}");
             }
         }
         // A chain in each group: few levels in the source, many in the tree.
-        let chain = format!("{})", " + a".repeat(400));
-        let e = parse_expression(&nested("(", "a", &chain, 300)).unwrap_err();
-        assert_eq!(e.msg, "the expression has more than 500 nested levels");
+        let chain = format!("{})", " + a".repeat(MAX_NESTING * 4 / 5));
+        let e = parse_expression(&nested("(", "a", &chain, MAX_NESTING * 3 / 5)).unwrap_err();
+        assert_eq!(e.msg, message);
         // A long list is not deep.
         assert!(parse_expression(&format!("[{}]", vec!["-(a + 1)"; 5_000].join(", "))).is_ok());
         // An error gives the position of the first level that is too deep.
         let e = parse_expression(&"~".repeat(2_000)).unwrap_err();
-        assert_eq!(e.pos.col, 501);
+        assert_eq!(e.pos.col as usize, MAX_NESTING + 1);
     }
 
     #[test]
-    fn a_type_operator_has_at_most_500_nested_levels() {
-        assert!(parse(&format!("type A = {}", nested("Partial<", "B", ">", 500))).is_ok());
+    fn a_type_operator_has_a_limit_of_nested_levels() {
+        on_half_of_a_stack(operator_levels);
+    }
+
+    fn operator_levels() {
+        assert!(parse(&format!("type A = {}", nested("Partial<", "B", ">", MAX_NESTING))).is_ok());
         let e = parse(&format!("type A = {}", nested("Partial<", "B", ">", 100_000))).unwrap_err();
-        assert_eq!((e.pos.col, e.msg.as_str()), (10 + 500 * 8, "the type operator has more than 500 nested levels"));
+        assert_eq!((e.pos.col as usize, e.msg.as_str()), (10 + MAX_NESTING * 8, format!("the type operator has more than {MAX_NESTING} nested levels").as_str()));
     }
 }

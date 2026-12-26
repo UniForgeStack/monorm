@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gc
 import itertools
+import json
 import subprocess
 import sys
 import warnings
@@ -92,6 +93,38 @@ def test_a_change_that_a_hook_makes_is_not_in_the_value(make: Callable[..., Any]
     assert USER["item"] == {"tags": ["a"], "data": {"k": [1]}}
 
 
+def test_the_arguments_of_all_hooks_have_one_limit(generate: Generate, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+
+    def node(value: object, context: object) -> None:
+        nonlocal calls
+        calls += 1
+
+    hooks = ModuleType("some_hooks")
+    hooks.__dict__.update(node=node)
+    monkeypatch.setitem(sys.modules, "some_hooks", hooks)
+    text = 'type Node {\n  next Node? @optional\n  items Int[] @default([])\n  @@hook("node")\n}\n'
+    module: Any = generate(text, hooks="some_hooks")
+
+    def deep(levels: int, count: int) -> dict[str, Any]:
+        value: dict[str, Any] = {"items": list(range(count))}
+        for _ in range(levels - 1):
+            value = {"next": value, "items": []}
+        return value
+
+    for parse, form in ((module.Node.parse, lambda value: value), (module.Node.parse_json, json.dumps)):
+        for levels, count in ((1, 200_000), (60, 100)):
+            calls = 0
+            assert module.Node.dump(parse(form(deep(levels, count)))) == deep(levels, count)
+            assert calls == levels
+        calls = 0
+        # 60 arguments with 200,000 integers each are more than 10,000,000 values.
+        with pytest.raises(ValidationError) as caught:
+            parse(form(deep(60, 200_000)))
+        assert [(issue.path, issue.code) for issue in caught.value.issues] == [((), "size")]
+        assert calls == 0
+
+
 def test_an_issue_is_as_the_hook_gives_it(make: Callable[..., Any]) -> None:
     parameters = {"allowed": object()}
 
@@ -172,6 +205,10 @@ def test_a_hook_is_synchronous(make: Callable[..., Any]) -> None:
         [Issue((True,), "a", {}, "")],
         [Issue((2**70,), "a", {}, "")],
         [Issue(("\ud800",), "a", {}, "")],
+        [Issue(("name\udc00x",), "a", {}, "")],
+        [Issue(("name", None, "x"), "a", {}, "")],  # type: ignore[arg-type]
+        [Issue((), "a", [], "")],  # type: ignore[arg-type]
+        [Issue((), "a", [1], "")],  # type: ignore[arg-type]
         [Issue((1.5,), "a", {}, "")],  # type: ignore[arg-type]
         [Issue("name", "a", {}, "")],  # type: ignore[arg-type]
         [Issue((), 1, {}, "")],  # type: ignore[arg-type]

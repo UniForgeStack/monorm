@@ -123,13 +123,13 @@ impl Issue {
             [one] => format!("must be {one}"),
             _ => format!("must be one of {}", shown.join(", ")),
         };
-        let accepted = accepted.iter().cloned().map(Value::String).collect();
-        Self::new(code, vec![("accepted", Value::List(accepted))], message)
+        let accepted: Vec<_> = accepted.iter().cloned().map(Value::String).collect();
+        Self::new(code, vec![("accepted", Value::List(accepted.into()))], message)
     }
 
     pub(crate) fn check(check: &expr::Check) -> Self {
-        let fields = check.names.iter().cloned().map(Value::String).collect();
-        Self::new(Code::Check, vec![("expression", Value::String(check.expression.clone())), ("fields", Value::List(fields))], check.message.clone())
+        let fields: Vec<_> = check.names.iter().cloned().map(Value::String).collect();
+        Self::new(Code::Check, vec![("expression", Value::String(check.expression.clone())), ("fields", Value::List(fields.into()))], check.message.clone())
     }
 
     /// A value has more than [`MAX_DEPTH`] levels. It has no path, because the limit is on the whole value.

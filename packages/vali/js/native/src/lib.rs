@@ -36,22 +36,28 @@ impl ToNapiValue for Raw {
 #[napi]
 pub struct Schema {
     schema: vali::Schema,
-    decimal: sys::napi_ref,
-    duration: sys::napi_ref,
+}
+
+/// A schema for one call, with what the caller gives to that call.
+/// The caller keeps these values: a reference from here to a hook that uses its own schema is a cycle that no collector sees.
+struct Host<'a> {
+    schema: &'a vali::Schema,
+    /// The classes.
+    decimal: V,
+    duration: V,
     /// Makes the error from a list of issues.
-    error: sys::napi_ref,
+    error: V,
     /// Calls a hook with its name, the value and the context, and gives an array of new issues.
-    call_hook: sys::napi_ref,
+    call_hook: V,
 }
 
 #[napi]
 impl Schema {
     #[napi(constructor)]
-    pub fn new(env: Env, text: String, mode: String, decimal: Raw, duration: Raw, error: Raw, call_hook: Raw) -> napi::Result<Self> {
-        let js = Js(env.raw());
+    pub fn new(text: String, mode: String) -> napi::Result<Self> {
         let schema = vali::parse(&text).map_err(|e| napi::Error::from_reason(format!("{}:{}: {}", e.pos.line, e.pos.col, e.msg)))?;
         let schema = schema.with_mode(read_mode(&mode)?);
-        Ok(Schema { schema, decimal: js.reference(decimal.0)?, duration: js.reference(duration.0)?, error: js.reference(error.0)?, call_hook: js.reference(call_hook.0)? })
+        Ok(Schema { schema })
     }
 
     /// The number of a type, for the other methods.
@@ -62,50 +68,52 @@ impl Schema {
     }
 
     #[napi(catch_unwind)]
-    pub fn parse(&self, env: Env, target: u32, value: Raw, mode: Option<String>, shape_only: bool, context: Raw) -> napi::Result<Raw> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn parse(&self, env: Env, host: Raw, target: u32, value: Raw, mode: Option<String>, shape_only: bool, context: Raw) -> napi::Result<Raw> {
         let (js, id, options) = (Js(env.raw()), self.id(target)?, options(mode, shape_only)?);
-        self.finish(js, || {
-            let tree = input::tree(self, js, id, value.0, Names::Wire)?;
-            output::value(self, js, id, self.parsed(js, id, tree, options, context.0)?, Names::Field)
+        self.host(js, host.0)?.finish(js, |host| {
+            let tree = input::tree(host, js, id, value.0, Names::Wire)?;
+            output::value(host, js, id, &host.parsed(js, id, tree, options, context.0)?, Names::Field)
         })
     }
 
     /// `data` is a string or a `Uint8Array`.
     #[napi(catch_unwind)]
-    pub fn parse_json(&self, env: Env, target: u32, data: Raw, mode: Option<String>, shape_only: bool, context: Raw) -> napi::Result<Raw> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn parse_json(&self, env: Env, host: Raw, target: u32, data: Raw, mode: Option<String>, shape_only: bool, context: Raw) -> napi::Result<Raw> {
         let (js, id, options) = (Js(env.raw()), self.id(target)?, options(mode, shape_only)?);
-        self.finish(js, || {
+        self.host(js, host.0)?.finish(js, |host| {
             let bytes = if js.type_of(data.0)? == sys::ValueType::napi_string {
                 js.string(data.0)?.map_or_else(|units| input::encoded(&units), String::into_bytes)
             } else {
                 js.uint8array(data.0)?.ok_or_else(|| napi::Error::from_reason("the JSON text must be a string or a `Uint8Array`"))?
             };
-            output::value(self, js, id, self.parsed(js, id, json::read(&bytes)?, options, context.0)?, Names::Field)
+            output::value(host, js, id, &host.parsed(js, id, json::read(&bytes)?, options, context.0)?, Names::Field)
         })
     }
 
     #[napi(catch_unwind)]
-    pub fn dump(&self, env: Env, target: u32, value: Raw) -> napi::Result<Raw> {
+    pub fn dump(&self, env: Env, host: Raw, target: u32, value: Raw) -> napi::Result<Raw> {
         let (js, id) = (Js(env.raw()), self.id(target)?);
-        self.finish(js, || output::value(self, js, id, self.typed(js, id, value.0)?, Names::Wire))
+        self.host(js, host.0)?.finish(js, |host| output::value(host, js, id, &host.typed(js, id, value.0)?, Names::Wire))
     }
 
     #[napi(catch_unwind)]
-    pub fn dump_json(&self, env: Env, target: u32, value: Raw) -> napi::Result<Raw> {
+    pub fn dump_json(&self, env: Env, host: Raw, target: u32, value: Raw) -> napi::Result<Raw> {
         let (js, id) = (Js(env.raw()), self.id(target)?);
-        self.finish(js, || {
-            let text = json::write(&self.schema, id, &self.typed(js, id, value.0)?)?;
+        self.host(js, host.0)?.finish(js, |host| {
+            let text = json::write(&self.schema, id, &host.typed(js, id, value.0)?)?;
             Ok(js.str(std::str::from_utf8(&text).expect("the writer gives UTF-8"))?)
         })
     }
 
     /// `{ schema, gaps }`
     #[napi(catch_unwind)]
-    pub fn json_schema(&self, env: Env, target: u32, output: bool) -> napi::Result<Raw> {
+    pub fn json_schema(&self, env: Env, host: Raw, target: u32, output: bool) -> napi::Result<Raw> {
         let (js, id) = (Js(env.raw()), self.id(target)?);
-        self.finish(js, || {
+        self.host(js, host.0)?.finish(js, |host| {
             let found = json::schema(&self.schema, id, if output { Direction::Output } else { Direction::Input });
-            Ok(output::json_schema(self, js, &found)?)
+            Ok(output::json_schema(host, js, &found)?)
         })
     }
 }
@@ -116,6 +124,14 @@ impl Schema {
         target.and_then(|target| self.schema.id(&target.name)).ok_or_else(|| napi::Error::from_reason("no such type in the schema"))
     }
 
+    /// `values` is an array with the four values of [`Host`].
+    fn host(&self, js: Js, values: V) -> napi::Result<Host<'_>> {
+        let value = |index| js.item(values, index);
+        Ok(Host { schema: &self.schema, decimal: value(0)?, duration: value(1)?, error: value(2)?, call_hook: value(3)? })
+    }
+}
+
+impl Host<'_> {
     fn check(&self, id: TypeId, tree: Tree, options: Options) -> Result<Value, Fail> {
         self.schema.check(id, tree, options).map_err(Fail::Issues)
     }
@@ -135,8 +151,8 @@ impl Schema {
     }
 
     /// napi-rs replaces an exception that the code of a value threw, so that one stays pending and the result has no meaning.
-    fn finish(&self, js: Js, run: impl FnOnce() -> Result<V, Fail>) -> napi::Result<Raw> {
-        let thrown = match run() {
+    fn finish(&self, js: Js, run: impl FnOnce(&Self) -> Result<V, Fail>) -> napi::Result<Raw> {
+        let thrown = match run(self) {
             Ok(value) => return Ok(Raw(value)),
             Err(Fail::Issues(issues)) => self.throw(js, js.list(issues.iter().map(|issue| output::issue(self, js, issue)))),
             Err(Fail::Host(e)) => e,
@@ -149,7 +165,7 @@ impl Schema {
 
     /// Throw the error of the issues. The result is only for a failed call of Node-API.
     fn throw(&self, js: Js, issues: napi::Result<V>) -> napi::Error {
-        let thrown = issues.and_then(|issues| js.throw(js.call(js.deref(self.error)?, [issues])?));
+        let thrown = issues.and_then(|issues| js.throw(js.call(self.error, [issues])?));
         thrown.err().unwrap_or_else(|| napi::Error::from_reason("the value has issues"))
     }
 }

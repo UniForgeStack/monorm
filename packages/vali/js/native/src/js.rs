@@ -42,8 +42,8 @@ impl Js {
         get!(false, napi_is_array(self.0, value))
     }
 
-    pub fn is_instance(self, value: V, class: sys::napi_ref) -> napi::Result<bool> {
-        get!(false, napi_instanceof(self.0, value, self.deref(class)?))
+    pub fn is_instance(self, value: V, class: V) -> napi::Result<bool> {
+        get!(false, napi_instanceof(self.0, value, class))
     }
 
     /// True for an object literal, also of another realm, and for an object with no prototype.
@@ -218,8 +218,8 @@ impl Js {
     }
 
     /// `new class(argument)`
-    pub fn construct(self, class: sys::napi_ref, argument: V) -> napi::Result<V> {
-        get!(ptr::null_mut(), napi_new_instance(self.0, self.deref(class)?, 1, &argument))
+    pub fn construct(self, class: V, argument: V) -> napi::Result<V> {
+        get!(ptr::null_mut(), napi_new_instance(self.0, class, 1, &argument))
     }
 
     pub fn call<const N: usize>(self, function: V, arguments: [V; N]) -> napi::Result<V> {
@@ -234,11 +234,11 @@ impl Js {
         get!(false, napi_is_exception_pending(self.0))
     }
 
-    pub fn reference(self, value: V) -> napi::Result<sys::napi_ref> {
-        get!(ptr::null_mut(), napi_create_reference(self.0, value, 1))
-    }
-
-    pub fn deref(self, reference: sys::napi_ref) -> napi::Result<V> {
-        get!(ptr::null_mut(), napi_get_reference_value(self.0, reference))
+    /// Run `make`, and keep only its result alive: the collector can free the other values that it made.
+    pub fn scope<E: From<napi::Error>>(self, make: impl FnOnce() -> Result<V, E>) -> Result<V, E> {
+        let scope = get!(ptr::null_mut(), napi_open_escapable_handle_scope(self.0))?;
+        let made = make().and_then(|value| Ok(get!(ptr::null_mut(), napi_escape_handle(self.0, scope, value))?));
+        call!(napi_close_escapable_handle_scope(self.0, scope))?;
+        made
     }
 }

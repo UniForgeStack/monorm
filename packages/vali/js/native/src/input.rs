@@ -8,7 +8,7 @@ use vali::host::{foreign, Budget};
 use vali::{Discriminator, Field, FieldType, Issue, Number, Scalar, Tree, TypeId, Value, MAX_DEPTH};
 
 use crate::js::{Js, V};
-use crate::{Fail, Schema};
+use crate::{Fail, Host};
 
 /// The keys of an object of JavaScript.
 #[derive(Clone, Copy, PartialEq)]
@@ -19,7 +19,7 @@ pub(crate) enum Names {
     Field,
 }
 
-pub(crate) fn tree(host: &Schema, js: Js, id: TypeId, value: V, names: Names) -> Result<Tree, Fail> {
+pub(crate) fn tree(host: &Host, js: Js, id: TypeId, value: V, names: Names) -> Result<Tree, Fail> {
     Reader { host, js, names, budget: Budget::default() }.any(Some(&FieldType::Type(id)), value, MAX_DEPTH)
 }
 
@@ -39,7 +39,7 @@ pub(crate) fn encoded(units: &[u16]) -> Vec<u8> {
 }
 
 struct Reader<'a> {
-    host: &'a Schema,
+    host: &'a Host<'a>,
     js: Js,
     names: Names,
     budget: Budget,

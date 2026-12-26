@@ -142,7 +142,7 @@ impl Type {
             } else {
                 host.schema.check(self.id, tree, options).map_err(Fail::Issues)?
             };
-            output::object(host, py, self.id, class, value)
+            output::object(host, py, self.id, class, &value)
         };
         run().map_err(|fail| host.raised(py, fail))
     }
@@ -173,14 +173,14 @@ impl Type {
             } else {
                 py.detach(|| host.schema.check(self.id, json::read(bytes).map_err(|issue| vec![issue])?, options)).map_err(Fail::Issues)?
             };
-            output::object(host, py, self.id, class, value)
+            output::object(host, py, self.id, class, &value)
         };
         run().map_err(|fail| host.raised(py, fail))
     }
 
     fn dump<'py>(&self, value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let (py, host) = (value.py(), self.schema.get());
-        self.typed(value).and_then(|value| output::plain(host, py, self.id, value)).map_err(|fail| host.raised(py, fail))
+        self.typed(value).and_then(|value| output::plain(host, py, self.id, &value)).map_err(|fail| host.raised(py, fail))
     }
 
     fn dump_json<'py>(&self, value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBytes>> {

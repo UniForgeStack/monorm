@@ -27,13 +27,15 @@ const read = (name: string, result: unknown): Issue[] => {
   return issues;
 };
 
-const isPart = (part: unknown) => typeof part === "string" || (Number.isSafeInteger(part) && (part as number) >= 0);
+/** The regular expression finds a surrogate with no partner, which no key of JSON has. */
+const isPart = (part: unknown) => (typeof part === "string" ? !/\p{Surrogate}/u.test(part) : Number.isSafeInteger(part) && (part as number) >= 0);
 
 /** A new object, because the caller changes the path. */
 const copy = (name: string, issue: unknown): Issue => {
   const { path, code, parameters, message } = (issue ?? {}) as Partial<Issue>;
-  if (!Array.isArray(path) || !path.every(isPart)) throw new TypeError(`the hook \`${name}\`: the path of an issue must be an array of names and indexes`);
-  if (typeof code !== "string" || typeof parameters !== "object" || parameters === null || typeof message !== "string") {
+  // `Array.from` also gives the holes, which `every` skips.
+  if (!Array.isArray(path) || !Array.from(path).every(isPart)) throw new TypeError(`the hook \`${name}\`: the path of an issue must be an array of names and indexes`);
+  if (typeof code !== "string" || typeof parameters !== "object" || parameters === null || Array.isArray(parameters) || typeof message !== "string") {
     throw new TypeError(`the hook \`${name}\`: an issue must have a string as its code, an object as its parameters and a string as its message`);
   }
   return { path: [...path], code, parameters, message };

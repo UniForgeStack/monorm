@@ -11,19 +11,19 @@ use vali::{json, Code, Field, FieldType, Issue, PathPart, Tree, TypeId, Value};
 
 use crate::input::Names;
 use crate::js::{Js, V};
-use crate::{Fail, Schema};
+use crate::{Fail, Host};
 
-pub(crate) fn value(host: &Schema, js: Js, id: TypeId, value: Value, names: Names) -> Result<V, Fail> {
+pub(crate) fn value(host: &Host, js: Js, id: TypeId, value: &Value, names: Names) -> Result<V, Fail> {
     let writer = Writer { host, js, names, keys: RefCell::default() };
     writer.declared(id, value)
 }
 
 /// The value of one field, as `value` with [`Names::Field`] has it.
-pub(crate) fn field(host: &Schema, js: Js, field: &Field, value: Value) -> Result<V, Fail> {
+pub(crate) fn field(host: &Host, js: Js, field: &Field, value: &Value) -> Result<V, Fail> {
     Writer { host, js, names: Names::Field, keys: RefCell::default() }.field(field, value)
 }
 
-pub(crate) fn json_schema(host: &Schema, js: Js, found: &json::JsonSchema) -> napi::Result<V> {
+pub(crate) fn json_schema(host: &Host, js: Js, found: &json::JsonSchema) -> napi::Result<V> {
     let gaps = found.gaps.iter().map(|gap| {
         let field = gap.field.as_deref().map_or_else(|| js.null(), |field| js.str(field))?;
         object(js, [("typeName", js.str(&gap.type_name)?), ("field", field), ("rule", js.str(gap.rule)?), ("reason", js.str(&gap.reason)?)])
@@ -32,7 +32,7 @@ pub(crate) fn json_schema(host: &Schema, js: Js, found: &json::JsonSchema) -> na
 }
 
 /// `{ path, code, parameters, message }`
-pub(crate) fn issue(host: &Schema, js: Js, issue: &Issue) -> napi::Result<V> {
+pub(crate) fn issue(host: &Host, js: Js, issue: &Issue) -> napi::Result<V> {
     let parameters = js.object()?;
     for (name, parameter) in &issue.parameters {
         let parameter = match parameter {
@@ -61,7 +61,7 @@ fn object<const N: usize>(js: Js, keys: [(&str, V); N]) -> napi::Result<V> {
 }
 
 struct Writer<'a> {
-    host: &'a Schema,
+    host: &'a Host<'a>,
     js: Js,
     names: Names,
     /// The keys of each object type, made one time.
@@ -69,19 +69,19 @@ struct Writer<'a> {
 }
 
 impl Writer<'_> {
-    fn declared(&self, id: TypeId, value: Value) -> Result<V, Fail> {
-        let id = self.host.schema.member_of(id, &value)?;
+    fn declared(&self, id: TypeId, value: &Value) -> Result<V, Fail> {
+        let id = self.host.schema.member_of(id, value)?;
         match value {
             Value::Object(keys) => self.object(id, keys),
-            value => Ok(scalar(self.host, self.js, &value)?),
+            value => Ok(scalar(self.host, self.js, value)?),
         }
     }
 
-    fn object(&self, id: TypeId, keys: Vec<(String, Value)>) -> Result<V, Fail> {
+    fn object(&self, id: TypeId, keys: &[(String, Value)]) -> Result<V, Fail> {
         let fields = self.host.schema.fields(id);
         let names = self.names_of(id)?;
         let out = self.js.object()?;
-        let mut keys = keys.into_iter().peekable();
+        let mut keys = keys.iter().peekable();
         // The keys have the order of the fields.
         for (field, name) in fields.iter().zip(names.iter()) {
             let Some((_, value)) = keys.next_if(|(key, _)| *key == field.name) else {
@@ -107,27 +107,27 @@ impl Writer<'_> {
         Ok(names)
     }
 
-    fn field(&self, field: &Field, value: Value) -> Result<V, Fail> {
+    fn field(&self, field: &Field, value: &Value) -> Result<V, Fail> {
         match value {
             Value::List(items) if field.list => {
-                let items = items.into_iter().map(|item| self.item(&field.ty, item)).collect::<Result<Vec<_>, _>>()?;
+                let items = items.iter().map(|item| self.item(&field.ty, item)).collect::<Result<Vec<_>, _>>()?;
                 Ok(self.js.list(items.into_iter().map(Ok))?)
             }
             value => self.item(&field.ty, value),
         }
     }
 
-    fn item(&self, ty: &FieldType, value: Value) -> Result<V, Fail> {
+    fn item(&self, ty: &FieldType, value: &Value) -> Result<V, Fail> {
         match (ty, value) {
             (_, Value::Null) => Ok(self.js.null()?),
             (FieldType::Type(id), value) => self.declared(*id, value),
-            (_, value) => Ok(scalar(self.host, self.js, &value)?),
+            (_, value) => Ok(scalar(self.host, self.js, value)?),
         }
     }
 }
 
 /// A value whose form does not depend on the types of the schema.
-fn scalar(host: &Schema, js: Js, value: &Value) -> napi::Result<V> {
+fn scalar(host: &Host, js: Js, value: &Value) -> napi::Result<V> {
     match value {
         Value::Null => js.null(),
         Value::Int(n) => js.new_number((*n).into()),
@@ -145,7 +145,7 @@ fn scalar(host: &Schema, js: Js, value: &Value) -> napi::Result<V> {
         Value::List(items) => js.list(items.iter().map(|item| scalar(host, js, item))),
         Value::Object(keys) => {
             let out = js.object()?;
-            for (key, item) in keys {
+            for (key, item) in keys.iter() {
                 js.define(out, js.str(key)?, scalar(host, js, item)?)?;
             }
             Ok(out)
@@ -153,7 +153,7 @@ fn scalar(host: &Schema, js: Js, value: &Value) -> napi::Result<V> {
     }
 }
 
-fn tree(host: &Schema, js: Js, value: &Tree) -> napi::Result<V> {
+fn tree(host: &Host, js: Js, value: &Tree) -> napi::Result<V> {
     match value {
         Tree::Null => js.null(),
         Tree::Boolean(b) => js.new_boolean(*b),

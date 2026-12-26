@@ -6,14 +6,13 @@ use vali::{Field, Found, HookCall, Hooked, PathPart, Value};
 
 use crate::input::Names;
 use crate::js::{Js, V};
-use crate::{output, Fail, Schema};
+use crate::{output, Fail, Host};
 
 /// `context` is the second argument of each hook. An issue of a hook is an object of JavaScript that `call_hook` made.
-pub(crate) fn run(host: &Schema, js: Js, mut hooked: Hooked<V>, context: V) -> Result<Value, Fail> {
-    let call_hook = js.deref(host.call_hook)?;
+pub(crate) fn run(host: &Host, js: Js, mut hooked: Hooked<V>, context: V) -> Result<Value, Fail> {
     while let Some(call) = hooked.next_call() {
         let (hook, field) = host.schema.hook(&call);
-        let found = js.call(call_hook, [js.str(&hook.name)?, argument(host, js, &call, field)?, context])?;
+        let found = js.scope(|| -> Result<V, Fail> { Ok(js.call(host.call_hook, [js.str(&hook.name)?, argument(host, js, &call, field)?, context])?) })?;
         for index in 0..js.len(found)? {
             let issue = js.item(found, index)?;
             let place = host.schema.place(&call, path(js, js.get(issue, js.str("path")?)?)?);
@@ -30,10 +29,10 @@ pub(crate) fn run(host: &Schema, js: Js, mut hooked: Hooked<V>, context: V) -> R
     })
 }
 
-fn argument(host: &Schema, js: Js, call: &HookCall, field: Option<&Field>) -> Result<V, Fail> {
+fn argument(host: &Host, js: Js, call: &HookCall, field: Option<&Field>) -> Result<V, Fail> {
     match field {
-        Some(field) => output::field(host, js, field, call.value.clone()),
-        None => output::value(host, js, call.id, call.value.clone(), Names::Field),
+        Some(field) => output::field(host, js, field, &call.value),
+        None => output::value(host, js, call.id, &call.value, Names::Field),
     }
 }
 

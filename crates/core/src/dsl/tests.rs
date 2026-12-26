@@ -1098,13 +1098,15 @@ fn a_type_operator_is_refused_at_its_position() {
 }
 
 #[test]
-fn an_expression_has_at_most_500_nested_levels() {
+fn an_expression_has_a_limit_of_nested_levels() {
     let check = |levels: usize| format!("model A {{\n id Int @id\n b Boolean\n @@check({}b)\n}}", "~".repeat(levels));
-    // A debug build needs more than the 2 MB of a test thread.
-    std::thread::Builder::new().stack_size(8 << 20).spawn(move || {
-        compile_project(&check(500), None).map(|_| ()).unwrap();
+    let chain = format!("model A {{\n id Int @id\n b Boolean\n @@check(b{})\n}}", " | b".repeat(schema_syntax::MAX_NESTING));
+    // Half of the 2 MB of a thread, because the caller can have used the other half. The frames of a debug build are larger.
+    std::thread::Builder::new().stack_size(if cfg!(debug_assertions) { 8 << 20 } else { 1 << 20 }).spawn(move || {
+        compile_project(&check(schema_syntax::MAX_NESTING), None).map(|_| ()).unwrap();
+        compile_project(&chain, None).map(|_| ()).unwrap();
         let error = compile_project(&check(100_000), None).map(|_| ()).unwrap_err();
-        assert!(error.ends_with(": the expression has more than 500 nested levels"), "{error}");
+        assert!(error.ends_with(": the expression has more than 200 nested levels"), "{error}");
     }).unwrap().join().unwrap();
 }
 

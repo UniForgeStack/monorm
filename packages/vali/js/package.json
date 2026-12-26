@@ -26,7 +26,7 @@
     "build": "rm -rf dist && node scripts/generate-tests.mjs && tsc -p tsconfig.build.json",
     "prepack": "npm run build:native -- --release && npm run build",
     "typecheck": "node scripts/generate-tests.mjs && tsc -p tsconfig.build.json --noEmit && tsc -p test/typing/tsconfig.json && tsc -p test/typing/tsconfig.json --exactOptionalPropertyTypes false",
-    "test": "npm run build && node --test \"dist/test/**/*.test.js\"",
+    "test": "npm run build && node --expose-gc --test \"dist/test/**/*.test.js\"",
     "test:bun": "npm run build && bun test --timeout 60000 ./dist/test/",
     "check:pack": "node scripts/check-pack.mjs"
   },

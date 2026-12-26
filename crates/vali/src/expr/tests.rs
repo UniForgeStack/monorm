@@ -1,3 +1,5 @@
+use schema_syntax::MAX_NESTING;
+
 use crate::{json, parse, Issue, Options, PathPart, Value};
 
 const NOW: &str = "2026-01-31T23:30:00.123456789Z";
@@ -109,7 +111,7 @@ fn a_check_gives_an_issue_at_its_field_or_its_object() {
     assert!(issues(ORDER, "Order", &both.replace("gift", "sale").replace("-02T", "-01T").replace("\"end\": \"2026-01-01", "\"end\": \"2026-01-02")).is_empty());
     let found = run_with(ORDER, "Order", both, Options::default()).unwrap_err();
     let text = |s: &str| Value::String(s.into());
-    assert_eq!(found[0].parameters, [("expression", text("kind != \"gift\" | note != null")), ("fields", Value::List(vec![text("kind"), text("note")]))]);
+    assert_eq!(found[0].parameters, [("expression", text("kind != \"gift\" | note != null")), ("fields", Value::List(vec![text("kind"), text("note")].into()))]);
     assert!(run_with(ORDER, "Order", both, Options { shape_only: true, ..Default::default() }).is_ok());
 }
 
@@ -130,7 +132,7 @@ fn the_expression_is_the_text_of_the_schema() {
         let source = format!("type A {{\n a Int\n b Int\n s String @check({written})\n}}");
         let found = run_with(&source, "A", r#"{"a": 1, "b": 0, "s": "é"}"#, Options::default()).unwrap_err();
         assert_eq!(found[0].parameters[0].1, Value::String(written.into()));
-        assert_eq!(found[0].parameters[1].1, Value::List(names.into_iter().map(|n| Value::String(n.into())).collect()), "{written}");
+        assert_eq!(found[0].parameters[1].1, Value::List(names.into_iter().map(|n| Value::String(n.into())).collect::<Vec<_>>().into()), "{written}");
         assert_eq!(found[0].message, format!("must pass the check `{written}`"));
     }
     let shifted = "type A {\n s String @pattern(\"[éü]\") @check(s == \"ü\")\n}";
@@ -226,22 +228,30 @@ fn coalesce_gives_the_value_that_it_finds() {
 }
 
 #[test]
-fn an_expression_has_at_most_500_levels() {
-    // A debug build needs more than the 2 MB of a test thread.
-    std::thread::Builder::new().stack_size(32 << 20).spawn(levels).unwrap().join().unwrap();
+fn an_expression_has_a_limit_of_nested_levels() {
+    // Half of the 2 MB of a thread, because the caller can have used the other half. The frames of a debug build are larger.
+    std::thread::Builder::new().stack_size(if cfg!(debug_assertions) { 8 << 20 } else { 1 << 20 }).spawn(levels).unwrap().join().unwrap();
 }
 
 fn levels() {
     let chain = |terms: usize| vec!["i == 7"; terms].join(" | ");
     let sum = |terms: usize| format!("{} > 0", vec!["i"; terms].join(" + "));
     let not = |levels: usize| format!("{}t", "~".repeat(levels));
-    assert_eq!(truth(&chain(499), "{}"), "true");
-    for expression in [chain(500), sum(500), not(500)] {
+    let group = |levels: usize| format!("{}t{}", "(".repeat(levels), ")".repeat(levels));
+    let minus = |levels: usize| format!("{}i > -100", "- ".repeat(levels));
+    assert_eq!(truth(&chain(MAX_NESTING - 1), "{}"), "true");
+    for expression in [chain(MAX_NESTING), sum(MAX_NESTING), not(MAX_NESTING), group(MAX_NESTING), minus(MAX_NESTING - 1)] {
         assert!(passes(&expression, "{}"), "{expression}");
     }
-    for expression in [chain(501), sum(501), not(501)] {
-        assert_eq!(parse(&with(&expression)).expect_err(&expression).msg, "the expression has more than 500 nested levels");
+    for expression in [chain(MAX_NESTING + 1), sum(MAX_NESTING + 1), not(MAX_NESTING + 1), group(MAX_NESTING + 1), minus(MAX_NESTING)] {
+        assert_eq!(parse(&with(&expression)).expect_err(&expression).msg, "the expression has more than 200 nested levels");
     }
+    // A form that has no type in an expression is an error, and uses the stack before it.
+    let list = format!("{}i{} == t", "[".repeat(MAX_NESTING - 1), "]".repeat(MAX_NESTING - 1));
+    parse(&with(&list)).unwrap_err();
+    let operator = |levels: usize| format!("type A {{\n  x Int\n}}\ntype B = {}A{}", "Partial<".repeat(levels), ">".repeat(levels));
+    parse(&operator(MAX_NESTING)).unwrap();
+    assert_eq!(parse(&operator(MAX_NESTING + 1)).unwrap_err().msg, "the type operator has more than 200 nested levels");
 }
 
 #[test]

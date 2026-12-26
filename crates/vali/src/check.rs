@@ -11,6 +11,7 @@ use crate::{scalar, Code, Extra, Field, FieldType, HookCall, Issue, Mode, PathPa
 pub const MAX_DEPTH: usize = 128;
 
 /// The most values in an object of a host. The host stops there, while it builds a [`Tree`].
+/// The arguments of all hooks of one check have the same limit: a host builds each of them, and one value can be in many.
 pub const MAX_VALUES: usize = 10_000_000;
 
 /// The most issues in one result. The check stops there.
@@ -36,17 +37,16 @@ impl Schema {
         self.walk(id, input, options, now, None)
     }
 
-    /// `calls` gets each call of a hook, with the count of issues before it.
-    pub(crate) fn walk(&self, id: TypeId, input: Tree, options: Options, now: DateTime<Utc>, calls: Option<&mut Vec<(usize, HookCall)>>) -> Result<Value, Vec<Issue>> {
+    pub(crate) fn walk(&self, id: TypeId, input: Tree, options: Options, now: DateTime<Utc>, calls: Option<&mut Calls>) -> Result<Value, Vec<Issue>> {
         if input.is_deeper(MAX_DEPTH) {
             input.dismantle();
             return Err(vec![Issue::depth()]);
         }
-        let mut walker = Walker { schema: self, options, now: scalar::cut(now), mode: options.mode.unwrap_or(self.mode), path: vec![], issues: vec![], calls };
+        let mut walker = Walker { schema: self, options, now: scalar::cut(now), mode: options.mode.unwrap_or(self.mode), path: vec![], issues: vec![], built: 0, calls };
         let value = if input.is_null() { walker.wrong(Issue::null_not_allowed()) } else { walker.declared(id, input) };
         if let Some(i) = walker.issues.iter().position(|issue| issue.code == Code::Depth) {
             if let Some(calls) = walker.calls {
-                calls.clear();
+                *calls = Calls::default();
             }
             return Err(vec![walker.issues.swap_remove(i)]);
         }
@@ -55,6 +55,15 @@ impl Schema {
             _ => Err(walker.issues),
         }
     }
+}
+
+/// The calls of the hooks.
+#[derive(Default)]
+pub(crate) struct Calls {
+    /// Each call with the count of issues before it.
+    pub list: Vec<(usize, HookCall)>,
+    /// The count of values in all arguments.
+    pub values: usize,
 }
 
 /// Why a part has no value. Its issues are already in the list.
@@ -91,7 +100,9 @@ struct Walker<'a, 'c> {
     mode: Mode,
     path: Vec<Step<'a>>,
     issues: Vec<Issue>,
-    calls: Option<&'c mut Vec<(usize, HookCall)>>,
+    /// The count of values up to here.
+    built: usize,
+    calls: Option<&'c mut Calls>,
 }
 
 impl<'a> Walker<'a, '_> {
@@ -103,11 +114,12 @@ impl<'a> Walker<'a, '_> {
         self.issues.push(issue);
     }
 
-    /// Record the call of a hook at the current place.
-    fn call(&mut self, id: TypeId, hook: usize, object: usize, value: Value) {
+    /// Record the call of a hook at the current place. `size` is the count of values in `value`.
+    fn call(&mut self, id: TypeId, hook: usize, object: usize, value: Value, size: usize) {
         let path = self.path.iter().map(Step::part).collect();
         if let Some(calls) = &mut self.calls {
-            calls.push((self.issues.len(), HookCall { path, object, id, hook, value }));
+            calls.values = calls.values.saturating_add(size);
+            calls.list.push((self.issues.len(), HookCall { path, object, id, hook, value }));
         }
     }
 
@@ -143,6 +155,7 @@ impl<'a> Walker<'a, '_> {
     }
 
     fn one_of(&mut self, accepted: &[String], input: Tree) -> Checked {
+        self.built += 1;
         match input {
             Tree::Text(text) | Tree::Scalar(Value::String(text)) if accepted.contains(&text) => Ok(Value::String(text)),
             _ => self.wrong(Issue::not_one_of(Code::NotAccepted, accepted)),
@@ -159,7 +172,8 @@ impl<'a> Walker<'a, '_> {
 
     fn fields(&mut self, id: TypeId, target: &'a TypeDecl, fields: &'a [Field], input: Tree) -> Checked {
         let Tree::Object(keys) = input else { return self.wrong(Issue::object()) };
-        let issues_before = self.issues.len();
+        let (issues_before, built_before) = (self.issues.len(), self.built);
+        self.built += 1;
         let mut inputs: Vec<Option<Tree>> = fields.iter().map(|_| None).collect();
         let mut extra = vec![];
         for (key, item) in keys {
@@ -171,6 +185,8 @@ impl<'a> Walker<'a, '_> {
         // `None` for a field with an issue, at the field or below it.
         let mut values = Vec::with_capacity(fields.len());
         let mut absent = vec![false; fields.len()];
+        // The count of values in each field that the input has.
+        let mut sizes = vec![None; fields.len()];
         for (i, (field, input)) in fields.iter().zip(inputs).enumerate() {
             if self.is_full() {
                 return Err(Fault::Here);
@@ -181,8 +197,9 @@ impl<'a> Walker<'a, '_> {
                 values.push(Some(Value::Null));
                 continue;
             }
-            let before = self.issues.len();
+            let (before, built, given) = (self.issues.len(), self.built, input.is_some());
             let value = self.at(Step::Key(field.wire_name().into()), |c| c.field(field, input));
+            sizes[i] = given.then_some(self.built - built);
             values.push(value.ok().filter(|_| self.issues.len() == before));
         }
         if target.extra == Extra::Forbid {
@@ -211,16 +228,18 @@ impl<'a> Walker<'a, '_> {
         let hooks = if self.options.shape_only || self.calls.is_none() { &[] } else { target.hooks.as_slice() };
         let place = self.path.len();
         for (hook, i) in hooks.iter().enumerate().filter_map(|(hook, h)| Some((hook, h.field?))) {
+            // A default is the text of the author, so its hook has nothing to check.
+            let Some(size) = sizes[i] else { continue };
             if let Some(value) = values[i].as_ref().filter(|value| **value != Value::Null && !failed.contains(&i)) {
-                self.at(Step::Key(fields[i].wire_name().into()), |c| c.call(id, hook, place, value.clone()));
+                self.at(Step::Key(fields[i].wire_name().into()), |c| c.call(id, hook, place, value.clone(), size));
             }
         }
         let present = fields.iter().zip(values).zip(absent).filter(|(_, absent)| !absent);
         let out: Option<Vec<_>> = present.map(|((field, value), _)| Some((field.name.clone(), value?))).collect();
-        let value = out.map(Value::Object).ok_or(Fault::Below)?;
+        let value = out.map(|keys| Value::Object(keys.into())).ok_or(Fault::Below)?;
         if self.issues.len() == issues_before {
             for (hook, _) in hooks.iter().enumerate().filter(|(_, h)| h.field.is_none()) {
-                self.call(id, hook, place, value.clone());
+                self.call(id, hook, place, value.clone(), self.built - built_before);
             }
         }
         Ok(value)
@@ -235,10 +254,15 @@ impl<'a> Walker<'a, '_> {
                 return Err(Fault::Here);
             }
             // The build of the schema ran the rules on a default.
-            (None, Some(default)) => return Ok(default.value(self.now)),
+            (None, Some(default)) => {
+                let value = default.value(self.now);
+                self.built += size(&value);
+                return Ok(value);
+            }
             (None, None) => return self.wrong(Issue::required()),
         };
         if input.is_null() {
+            self.built += 1;
             return if field.nullable { Ok(Value::Null) } else { self.wrong(Issue::null_not_allowed()) };
         }
         if field.list {
@@ -255,6 +279,7 @@ impl<'a> Walker<'a, '_> {
     fn list(&mut self, field: &'a Field, input: Tree) -> Checked {
         let Tree::List(items) = input else { return self.wrong(Issue::list()) };
         let count = items.len();
+        self.built += 1;
         let mut out = Vec::with_capacity(count);
         let mut fault = None;
         for (i, item) in items.into_iter().enumerate() {
@@ -278,18 +303,30 @@ impl<'a> Walker<'a, '_> {
                 self.at(Step::Index(i), |c| issues.into_iter().for_each(|issue| c.report(issue)));
             }
         }
-        fault.map_or(Ok(Value::List(out)), Err)
+        fault.map_or(Ok(Value::List(out.into())), Err)
     }
 
     fn item(&mut self, ty: &'a FieldType, input: Tree) -> Checked {
         match ty {
             FieldType::Scalar(scalar) => match scalar::read(*scalar, input, self.mode) {
-                Some(value) => Ok(value),
+                Some(value) => {
+                    self.built += size(&value);
+                    Ok(value)
+                }
                 None => self.wrong(Issue::scalar(*scalar)),
             },
             FieldType::Literal(text) => self.one_of(std::slice::from_ref(text), input),
             FieldType::Type(id) => self.declared(*id, input),
         }
+    }
+}
+
+/// The count of values in a scalar or in a default.
+fn size(value: &Value) -> usize {
+    match value {
+        Value::Json(tree) => tree.size(),
+        Value::List(items) => 1 + items.iter().map(size).sum::<usize>(),
+        _ => 1,
     }
 }
 

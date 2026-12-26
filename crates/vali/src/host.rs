@@ -54,7 +54,7 @@ impl<E> From<Issue> for Fail<E> {
 
 /// The tree of a value that no type has. Each check of it gives an issue.
 pub fn foreign() -> Tree {
-    Tree::Scalar(Value::List(vec![]))
+    Tree::Scalar(Value::List(vec![].into()))
 }
 
 /// The digits and the exponent, which the decimal class of each host reads without a loss.

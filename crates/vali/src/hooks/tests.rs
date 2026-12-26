@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::*;
 use crate::{json, parse, Mode};
 
@@ -100,7 +102,50 @@ fn the_issues_have_the_order_of_the_places() {
 #[test]
 fn null_and_an_absent_field_have_no_call() {
     let types = "type A {\n a Int? @hook(\"h\")\n b Int @optional @hook(\"h\")\n c Int @default(1) @hook(\"h\")\n d Int[] @hook(\"h\")\n}";
-    assert_eq!(run_with(types, "A", r#"{"a": null, "d": []}"#, Options::default(), &[]).0, "h@c h@d");
+    assert_eq!(run_with(types, "A", r#"{"a": null, "d": []}"#, Options::default(), &[]).0, "h@d");
+    assert_eq!(run_with(types, "A", r#"{"a": 2, "b": 2, "c": 1, "d": []}"#, Options::default(), &[]).0, "h@a h@b h@c h@d");
+}
+
+const NODES: &str = "type Node {\n  next Node? @optional\n  items Int[] @default([])\n  note Json? @optional\n  @@hook(\"node\")\n}";
+
+/// Nodes in nodes, with `inner` as the deepest one.
+fn nested(levels: usize, inner: &str) -> String {
+    format!("{}{inner}{}", r#"{"next":"#.repeat(levels - 1), "}".repeat(levels - 1))
+}
+
+#[test]
+fn the_values_of_the_calls_share_their_parts() {
+    let schema = parse(NODES).unwrap();
+    let mut hooked = schema.check_with_hooks::<()>(schema.id("Node").unwrap(), json::read(nested(2, r#"{"items":[1]}"#).as_bytes()).unwrap(), Options::default());
+    let (inner, outer) = (hooked.next_call().unwrap(), hooked.next_call().unwrap());
+    let result = hooked.finish().unwrap();
+    let keys = |value: &Value| match value {
+        Value::Object(keys) => keys.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(Arc::ptr_eq(&keys(&outer.value), &keys(&result)));
+    assert!(Arc::ptr_eq(&keys(&inner.value), &keys(&keys(&result)[0].1)));
+}
+
+#[test]
+fn the_values_of_all_calls_have_one_limit() {
+    let schema = parse(NODES).unwrap();
+    let run = |input: String| {
+        let mut hooked = schema.check_with_hooks::<()>(schema.id("Node").unwrap(), json::read(input.as_bytes()).unwrap(), Options::default());
+        let calls = std::iter::from_fn(|| hooked.next_call()).count();
+        (calls, hooked.finish())
+    };
+    // An object, its list and the items of the list; each object around it has one more object and an empty list.
+    let node = |items: usize| format!(r#"{{"items":[{}]}}"#, vec!["1"; items].join(","));
+    let items = 199_998;
+    assert!(matches!(run(nested(1, &node(items))), (1, Ok(_))));
+    let around: usize = (0..49).map(|n| (n + 1) * 2).sum();
+    assert!(matches!(run(nested(50, &node(items - around / 50))), (50, Ok(_))));
+    assert_eq!(run(nested(50, &node(items - around / 50 + 1))), (0, Err(vec![Found::Core(Issue::size())])));
+    // The content of a `Json` field counts too.
+    let json = format!(r#"{{"note":[{}]}}"#, vec![r#"{"a":1}"#; 100_000].join(","));
+    assert!(matches!(run(nested(40, &json)), (40, Ok(_))));
+    assert_eq!(run(nested(60, &json)).1, Err(vec![Found::Core(Issue::size())]));
 }
 
 #[test]

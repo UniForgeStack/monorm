@@ -96,6 +96,63 @@ test("an exception of a hook goes out as it is", () => {
   assert.deepEqual(issues(() => User.parse(user())), [["x", "range"]]);
 });
 
+interface Node {
+  next?: Node;
+  items: number[];
+}
+const DEEP = `
+type Node {
+  next Node? @optional
+  items Int[] @default([])
+  @@hook("node")
+}
+`;
+
+test("the arguments of all hooks have one limit", () => {
+  let calls = 0;
+  const node = () => void (calls += 1);
+  const Node = load({ format: 1, mode: "strict", schema: DEEP, hooks: { node } }).type<Node>("Node");
+  const deep = (levels: number, count: number) => {
+    let value: Node = { items: Array.from({ length: count }, (_, i) => i) };
+    for (let level = 1; level < levels; level += 1) value = { next: value, items: [] };
+    return value;
+  };
+  for (const run of [Node.parse, (value: Node) => Node.parseJson(JSON.stringify(value))]) {
+    for (const [levels, count] of [[1, 200_000], [60, 100]] as const) {
+      calls = 0;
+      assert.deepEqual(run(deep(levels, count)), deep(levels, count));
+      assert.equal(calls, levels);
+    }
+    calls = 0;
+    // 60 arguments with 200,000 integers each are more than 10,000,000 values.
+    assert.deepEqual(issues(() => run(deep(60, 200_000))), [["", "size"]]);
+    assert.equal(calls, 0);
+  }
+});
+
+test("the collector frees the hooks of a schema", async () => {
+  const { bun } = process.versions;
+  const gc: ((force: boolean) => void) | undefined = bun === undefined ? globalThis.gc as never : (globalThis as { Bun?: { gc(force: boolean): void } }).Bun?.gc;
+  assert.ok(gc, "run the tests with `--expose-gc`");
+  const freed = new Set<number>();
+  const registry = new FinalizationRegistry<number>((index) => freed.add(index));
+  const one = (index: number) => {
+    // The hook uses its own type, as a module of hooks does.
+    const hook = () => void types.Plain.parse({ x: 1 });
+    const types = make(undefined, hook);
+    types.User.parse(user());
+    registry.register(hook, index);
+    return new WeakRef(hook);
+  };
+  const made = Array.from({ length: 50 }, (_, index) => one(index));
+  for (let turn = 0; turn < 20 && freed.size < 45; turn += 1) {
+    await new Promise((done) => setTimeout(done, 5));
+    gc(true);
+  }
+  // The stack can still hold the last ones.
+  assert.ok(made.filter((hook) => hook.deref() === undefined).length >= 45, `${freed.size} of 50 are free`);
+});
+
 test("a hook is synchronous", async () => {
   const unhandled: unknown[] = [];
   const see = (error: unknown) => void unhandled.push(error);
@@ -110,7 +167,7 @@ test("a hook is synchronous", async () => {
 });
 
 test("a wrong result is a TypeError with the name of the hook", () => {
-  const wrong = [true, 1, "text", {}, issue([]), ["text"], [null], [issue("name")], [issue([-1])], [issue([1.5])], [issue([null])], [issue([], 1)], [issue([], "a", null)], [issue([], "a", {}, 1)]];
+  const wrong = [true, 1, "text", {}, issue([]), ["text"], [null], [issue("name")], [issue([-1])], [issue([1.5])], [issue([null])], [issue([], 1)], [issue([], "a", null)], [issue([], "a", [])], [issue([], "a", [1])], [issue(["name", , "x"])], [issue(new Array(1))], [issue(["\ud800"])], [issue(["name\udc00x"])], [issue([], "a", {}, 1)]];
   for (const result of wrong) {
     const { User } = make(undefined, () => result);
     assert.throws(() => User.parse(user()), { name: "TypeError", message: /`goodUser`/ }, String(result));

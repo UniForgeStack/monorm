@@ -9,8 +9,9 @@ use std::vec::IntoIter;
 
 use schema_syntax::{err, Attr, Item, Pos, Result, Value as Written};
 
+use crate::check::Calls;
 use crate::spread::{self, Shape};
-use crate::{Field, FieldType, Issue, Options, PathPart, Schema, Tree, TypeDecl, TypeId, TypeKind, Value, MAX_ISSUES};
+use crate::{Field, FieldType, Issue, Options, PathPart, Schema, Tree, TypeDecl, TypeId, TypeKind, Value, MAX_ISSUES, MAX_VALUES};
 
 /// `@hook("name")` of a field or `@@hook("name")` of an object type.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,13 +85,19 @@ impl Schema {
     }
 
     /// [`Schema::check`] for a host that has the functions of the hooks.
+    /// When the arguments of all calls have more than [`MAX_VALUES`] values, no hook runs and the only issue is `size`.
     pub fn check_with_hooks<T>(&self, id: TypeId, input: Tree, options: Options) -> Hooked<T> {
-        let mut calls = vec![];
-        let (value, issues) = match self.walk(id, input, options, chrono::Utc::now(), Some(&mut calls)) {
+        let mut calls = Calls::default();
+        let checked = self.walk(id, input, options, chrono::Utc::now(), Some(&mut calls));
+        let (value, issues) = match checked {
+            _ if calls.values > MAX_VALUES => {
+                calls.list.clear();
+                (None, vec![Issue::size()])
+            }
             Ok(value) => (Some(value), vec![]),
             Err(issues) => (None, issues),
         };
-        Hooked { value, issues: issues.into_iter(), calls: calls.into_iter().peekable(), taken: 0, found: vec![], places: vec![] }
+        Hooked { value, issues: issues.into_iter(), calls: calls.list.into_iter().peekable(), taken: 0, found: vec![], places: vec![] }
     }
 
     /// The place of an issue in the checked value. `path` is what the hook gave: it starts at the value of the call,
