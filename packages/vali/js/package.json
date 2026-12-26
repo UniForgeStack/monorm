@@ -1,0 +1,44 @@
+{
+  "name": "vali",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Checks data against the types of one schema file, and gives typed objects",
+  "license": "MIT",
+  "author": "mh-alahdadi <mhalah15@gmail.com> (https://github.com/mh-alahdadi)",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "vali": "./dist/src/cli.js"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build:native": "node scripts/build-native.mjs",
+    "build": "rm -rf dist && node scripts/generate-tests.mjs && tsc -p tsconfig.build.json",
+    "prepack": "npm run build:native -- --release && npm run build",
+    "typecheck": "node scripts/generate-tests.mjs && tsc -p tsconfig.build.json --noEmit && tsc -p test/typing/tsconfig.json && tsc -p test/typing/tsconfig.json --exactOptionalPropertyTypes false",
+    "test": "npm run build && node --test \"dist/test/**/*.test.js\"",
+    "test:bun": "npm run build && bun test --timeout 60000 ./dist/test/",
+    "check:pack": "node scripts/check-pack.mjs"
+  },
+  "dependencies": {
+    "decimal.js": "^10.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.0"
+  },
+  "files": [
+    "dist/src",
+    "prebuilt"
+  ]
+}

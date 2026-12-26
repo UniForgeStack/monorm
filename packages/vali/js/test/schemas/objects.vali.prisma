@@ -1,0 +1,52 @@
+enum Role {
+  admin
+  guest
+}
+
+type Status = "active" | "off"
+
+type Pet = Cat | Dog
+
+type Cat {
+  kind  "cat"
+  lives Int @default(9) @range(min: 1)
+}
+
+type Dog {
+  kind "dog"
+  name String @alias("dogName")
+}
+
+type User {
+  name   String   @length(1, 20)
+  email  String   @pattern("@")
+  age    Int?     @optional
+  note   String?  @optional
+  role   Role     @default(guest)
+  status Status   @default("active")
+  tags   String[] @default([])
+  pets   Pet[]    @default([])
+  made   DateTime @default(now())
+}
+
+type Node {
+  value Int
+  next  Node? @optional
+  other Json  @optional
+}
+
+type One = Extra
+
+type Extra {
+  x Int
+}
+
+type Holder {
+  one One
+}
+
+type Span {
+  low  BigInt @range(min: 5)
+  high BigInt
+  @@check(low <= high)
+}

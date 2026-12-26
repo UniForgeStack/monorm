@@ -1,7 +1,8 @@
 # vali
 
-`vali` checks data against the types of one schema file, and gives typed Python objects.
-It needs Python 3.11 or newer and no other package.
+`vali` checks data against the types of one schema file, and gives typed objects in Python and TypeScript.
+The Python package needs Python 3.11 or newer and no other package.
+The npm package needs Node 22.12 or newer, or Bun, and has ES modules only.
 It is not published yet.
 
 ## The schema
@@ -41,7 +42,12 @@ mode = "strict"
 
 [python]
 output = "app/shop_types.py"
+
+[typescript]
+output = "src/shop-types.ts"
 ```
+
+Name one output or both.
 
 The settings can also be in `[tool.vali]` of `pyproject.toml` or in `"vali"` of `package.json`, but in one of the three only.
 Each path starts at the folder of the settings file.
@@ -51,16 +57,17 @@ Each path starts at the folder of the settings file.
 ## Generate
 
 ```bash
-python -m vali generate                  # write the module
-python -m vali generate --check          # write nothing; exit code 1 when the module is old
+python -m vali generate                  # write each module that the settings name
+python -m vali generate --check          # write nothing; exit code 1 when a module is old
 python -m vali json-schema User          # print the JSON Schema of the input
 python -m vali json-schema User --output-mode   # print the JSON Schema of what `dump_json` gives
 ```
 
+`npx vali` has the same commands and does the same: each of the two command lines writes the Python and the TypeScript module.
 Each command reads `vali.toml` in the current folder, or the file of `--settings <file>`.
 The module holds the schema, so the program does not read the schema file.
 
-## Parse and dump
+## Parse and dump in Python
 
 ```python
 from app.shop_types import Cat, Pet, PetType, User
@@ -96,7 +103,7 @@ Each other type has an object `<Name>Type` with the same functions.
 | `Bytes` | `bytes` |
 | `Json` | `dict`, `list`, `str`, `int`, `float`, `bool` or `None` |
 
-## Errors
+### Errors
 
 ```python
 try:
@@ -111,3 +118,51 @@ except ValidationError as error:
 
 `ValidationError` is a `ValueError`.
 Its text has one line for each issue, and it does not hold the input value.
+
+## Parse and dump in TypeScript
+
+```ts
+import { ValidationError } from "vali";
+import { Pet, User, type UserInput } from "./shop-types.js";
+
+const input: UserInput = { name: "Ada", email: "a@b.c" };
+const user = User.parse(input);
+"note" in user; // false: the data has no `note`; `null` is a `null`
+User.dump(user); // an object, with the scalars of JavaScript
+const text = User.dumpJson(user);
+User.parseJson(text);
+
+const pet: Pet = Pet.parse({ kind: "cat", lives: 9 });
+if (pet.kind === "cat") pet.lives;
+
+try {
+  User.parseJson("{}");
+} catch (error) {
+  if (error instanceof ValidationError) error.issues[0]?.path; // ["name"]
+}
+```
+
+Each type of the schema is a type and an object with `parse`, `parseJson`, `dump`, `dumpJson` and `jsonSchema`.
+An enum is an object of its members, so its functions are in `<Name>$Type`.
+`types` gives the object of each type by its name.
+
+- `parse` takes `unknown` and gives a new plain object. `<Name>Input` is the type of the data: a field with a default can be absent, and a key is the one of `@alias`.
+- The options are `{ mode: "lax", shapeOnly: true }`.
+- `dump` and `dumpJson` check the types, but not the rules.
+- A property with the value `undefined` is absent. A class instance, a `Map` and a `Set` are not objects of the data.
+
+| Schema | TypeScript |
+|---|---|
+| `Int`, `Float` | `number` |
+| `BigInt` | `bigint` |
+| `Decimal` | `Decimal` of `decimal.js`, which `vali` exports too |
+| `Boolean`, `String`, `Uuid` | `boolean`, `string`, `string` |
+| `DateTime` | `Date` |
+| `Date`, `Time` | `Date` at midnight UTC, and `Date` on 1970-01-01 UTC |
+| `Duration` | `Duration` of `vali`: `micros`, `Duration.parse(text)`, `toString()` |
+| `Bytes` | `Uint8Array` |
+| `Json` | `JsonValue` of `vali` |
+
+A `Date` has milliseconds, so `parseJson` cuts the microseconds of a `DateTime` and a `Time`.
+`decimal.js` does not keep the zeros at the end: `"1.50"` goes out as `"1.5"`. Python keeps them.
+A number in a `Json` value is the one of `JSON.parse`, so a number with more digits than a `number` has loses them.

@@ -2575,6 +2575,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "vali-node"
+version = "0.0.0"
+dependencies = [
+ "bigdecimal",
+ "chrono",
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "vali",
+]
+
+[[package]]
 name = "vali-python"
 version = "0.0.0"
 dependencies = [

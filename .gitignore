@@ -39,3 +39,8 @@ languages/js/extensions/
 bench/internal/results/*-quick/
 bench/internal/results/*-smoke/
 bench/internal/js/node_modules/
+
+# packages/vali/js: the build, and the modules that the tests generate
+packages/vali/js/dist/
+packages/vali/js/prebuilt/
+packages/vali/js/test/generated/

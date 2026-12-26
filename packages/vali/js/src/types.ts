@@ -1,0 +1,75 @@
+import { Decimal } from "decimal.js";
+
+import { Duration } from "./duration.js";
+import { ValidationError } from "./errors.js";
+import { native, type Mode, type NativeSchema } from "./native.js";
+
+export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
+export interface ParseOptions {
+  /** Replaces the mode of the settings for this call. */
+  readonly mode?: Mode | undefined;
+  /** Check the types, but not the rules. */
+  readonly shapeOnly?: boolean | undefined;
+}
+
+export interface JsonSchemaOptions {
+  /** The schema of what `dumpJson` gives, and not of what `parseJson` takes. */
+  readonly output?: boolean | undefined;
+}
+
+/** A rule that JSON Schema cannot hold. */
+export interface Gap {
+  readonly typeName: string;
+  /** `null` for a rule of the whole type. */
+  readonly field: string | null;
+  readonly rule: string;
+  readonly reason: string;
+}
+
+/** The functions of one type of the schema. Each works on its own too: `list.map(User.parse)`. */
+export interface Type<T> {
+  readonly name: string;
+  /** Runs all rules and gives a new value. The number is the index of `map`, and has no effect. */
+  parse(this: void, value: unknown, options?: ParseOptions | number): T;
+  parseJson(this: void, text: string | Uint8Array, options?: ParseOptions | number): T;
+  /** The keys of the JSON with the values of JavaScript. Checks the types, but not the rules. */
+  dump(this: void, value: T): unknown;
+  dumpJson(this: void, value: T): string;
+  jsonSchema(this: void, options?: JsonSchemaOptions): { schema: { [key: string]: JsonValue }; gaps: Gap[] };
+}
+
+/** What a generated module gives to `load`. */
+export interface GeneratedModule {
+  readonly format: number;
+  readonly mode: Mode;
+  readonly schema: string;
+}
+
+const read = (options: ParseOptions | number | undefined): ParseOptions => (typeof options === "object" && options !== null ? options : {});
+
+const make = <T>(schema: NativeSchema, name: string): Type<T> => {
+  const target = schema.type(name);
+  return Object.freeze<Type<T>>({
+    name,
+    parse(value, options) {
+      const { mode, shapeOnly } = read(options);
+      return schema.parse(target, value, mode, shapeOnly === true) as T;
+    },
+    parseJson(text, options) {
+      if (typeof text !== "string" && !(text instanceof Uint8Array)) throw new TypeError("parseJson takes a string or a Uint8Array");
+      const { mode, shapeOnly } = read(options);
+      return schema.parseJson(target, text, mode, shapeOnly === true) as T;
+    },
+    dump: (value) => schema.dump(target, value),
+    dumpJson: (value) => schema.dumpJson(target, value),
+    jsonSchema: (options) => schema.jsonSchema(target, options?.output === true) as ReturnType<Type<T>["jsonSchema"]>,
+  });
+};
+
+/** For generated modules only. */
+export const load = ({ format, mode, schema }: GeneratedModule): { type<T>(name: string): Type<T> } => {
+  if (format !== native.FORMAT) throw new Error("another version of vali made this module: generate it again");
+  const loaded = new native.Schema(schema, mode, Decimal, Duration, (issues) => new ValidationError(issues));
+  return { type: (name) => make(loaded, name) };
+};

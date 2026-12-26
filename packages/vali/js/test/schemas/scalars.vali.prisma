@@ -1,0 +1,64 @@
+type IntBox {
+  v    Int
+  many Int[] @optional
+}
+
+type BigIntBox {
+  v    BigInt
+  many BigInt[] @optional
+}
+
+type FloatBox {
+  v    Float
+  many Float[] @optional
+}
+
+type DecimalBox {
+  v    Decimal
+  many Decimal[] @optional
+}
+
+type BooleanBox {
+  v    Boolean
+  many Boolean[] @optional
+}
+
+type StringBox {
+  v    String
+  many String[] @optional
+}
+
+type DateTimeBox {
+  v    DateTime
+  many DateTime[] @optional
+}
+
+type DateBox {
+  v    Date
+  many Date[] @optional
+}
+
+type TimeBox {
+  v    Time
+  many Time[] @optional
+}
+
+type DurationBox {
+  v    Duration
+  many Duration[] @optional
+}
+
+type UuidBox {
+  v    Uuid
+  many Uuid[] @optional
+}
+
+type BytesBox {
+  v    Bytes
+  many Bytes[] @optional
+}
+
+type JsonBox {
+  v    Json
+  many Json[] @optional
+}

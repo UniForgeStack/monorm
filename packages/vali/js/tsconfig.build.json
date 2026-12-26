@@ -1,0 +1,10 @@
+{
+  // The generated modules of the tests import `vali` before `dist` exists.
+  // Bun reads `tsconfig.json` at run time and would load a second copy of `src`, so the map stays out of that file.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "vali": ["./src/index.ts"]
+    }
+  }
+}

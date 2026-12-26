@@ -166,6 +166,7 @@ def test_the_examples_of_the_readme_run(tmp_path: Path) -> None:
     (tmp_path / "shop.vali.prisma").write_text(schema)
     (tmp_path / "vali.toml").write_text(settings)
     (tmp_path / "app").mkdir()
+    (tmp_path / "src").mkdir()
     assert command(tmp_path, "generate").returncode == 0
     ran = subprocess.run([sys.executable, "-c", "\n".join(examples)], cwd=tmp_path, capture_output=True, text=True)
     assert ran.returncode == 0, ran.stderr

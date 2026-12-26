@@ -1,0 +1,72 @@
+/** `tsc` checks this file; nothing runs it. */
+
+import type { Decimal, Duration, Issue, JsonValue, Type } from "vali";
+import { ValidationError } from "vali";
+
+import { Cat, Pet, type PetInput, Role, Role$Type, type Status, types, User, type UserInput } from "../generated/objects.js";
+import { DecimalBox, DurationBox, JsonBox } from "../generated/scalars.js";
+
+type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+const same = <A, B>(_: Same<A, B>) => {};
+
+const user = User.parse({});
+same<typeof user, User>(true);
+same<User["age"], number | null | undefined>(true);
+same<User["made"], Date>(true);
+same<Role, "admin" | "guest">(true);
+same<Status, "active" | "off">(true);
+same<ReturnType<typeof User.dump>, unknown>(true);
+same<ReturnType<typeof User.dumpJson>, string>(true);
+same<ReturnType<typeof DecimalBox.parse>["v"], Decimal>(true);
+same<ReturnType<typeof DurationBox.parse>["v"], Duration>(true);
+same<ReturnType<typeof JsonBox.parse>["v"], JsonValue>(true);
+Role$Type satisfies Type<Role>;
+types.Pet satisfies Type<Pet>;
+const all: Record<string, Type<unknown>> = types;
+[{}, {}].map(User.parse) satisfies User[];
+["{}"].map(User.parseJson) satisfies User[];
+[user].map(User.dumpJson) satisfies string[];
+
+// A union narrows by its discriminator.
+const pet: Pet = Pet.parse({ kind: "cat", lives: 9 });
+if (pet.kind === "cat") pet.lives satisfies number;
+else pet.name satisfies string;
+// @ts-expect-error `lives` is of `Cat` only
+pet.lives;
+
+// The input type: a field with a default can be absent, and the keys are the ones of the JSON.
+const least: UserInput = { name: "Ada", email: "a@b.co" };
+const dog: PetInput = { kind: "dog", dogName: "Rex" };
+// @ts-expect-error the key of the JSON is `dogName`
+const named: PetInput = { kind: "dog", name: "Rex" };
+// @ts-expect-error `email` has no default
+const short: UserInput = { name: "Ada" };
+// @ts-expect-error a value has each field that has a default
+const value: User = { name: "Ada", email: "a@b.co" };
+
+// @ts-expect-error `note` can be absent
+user.note.length;
+// @ts-expect-error not a member
+const role: Role = "root";
+// @ts-expect-error not a field
+user.nmae;
+// @ts-expect-error `dump` takes a value of the type
+Cat.dump({ kind: "cat", lives: "9" });
+// @ts-expect-error `parseJson` takes a text
+User.parseJson({});
+// @ts-expect-error no such mode
+User.parse({}, { mode: "loose" });
+// @ts-expect-error no such option
+User.parse({}, { shape_only: true });
+// @ts-expect-error a type does not change
+User.parse = Pet.parse;
+
+try {
+  User.parse({});
+} catch (error) {
+  if (error instanceof ValidationError) {
+    error.issues satisfies readonly Issue[];
+    // @ts-expect-error the issues do not change
+    error.issues.push();
+  }
+}

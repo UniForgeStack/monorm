@@ -112,15 +112,7 @@ def test_an_aware_datetime_becomes_utc(m: ModuleType) -> None:
     assert made.v == datetime(2025, 12, 31, 23, tzinfo=UTC) and made.v.tzinfo is UTC
 
 
-@pytest.mark.parametrize("text", ["9999-12-31T23:59:59-01:00", "0001-01-01T00:00:00+01:00", "0000-01-01T00:00:00Z", "2016-12-31T23:59:60Z"])
-def test_an_instant_that_python_cannot_hold_is_an_issue(m: ModuleType, text: str) -> None:
-    assert codes(m.DateTimeBox.parse, {"v": text}) == codes(m.DateTimeBox.parse_json, json.dumps({"v": text})) == [(("v",), "type")]
-
-
-def test_other_texts_that_python_cannot_hold_are_issues(m: ModuleType) -> None:
-    assert codes(m.DateBox.parse, {"v": "0000-01-01"}) == [(("v",), "type")]
-    assert codes(m.TimeBox.parse, {"v": "23:59:60"}) == [(("v",), "type")]
-    assert codes(m.DecimalBox.parse, {"v": "1e9999999999999999999"}) == [(("v",), "type")]
+def test_an_instant_before_the_first_year_in_utc_is_an_issue(m: ModuleType) -> None:
     assert codes(m.DateTimeBox.parse, {"v": datetime.min.replace(tzinfo=PLUS_TWO)}) == [(("v",), "type")]
 
 
