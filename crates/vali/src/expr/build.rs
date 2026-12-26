@@ -7,9 +7,6 @@ use schema_syntax::{err, quoted, Args, Attr, BinOp, Path, Pos, Result, Value as 
 use super::{Check, Function, Kind, Node, Search};
 use crate::{scalar, Field, FieldType, Scalar, Schema, TypeKind, Value};
 
-/// The most operators, calls and lists around one part of an expression, so that a thread does not run out of stack: a release build needs less than 1 MB.
-const MAX_NESTING: usize = 500;
-
 /// The type of an expression.
 #[derive(Clone, Debug, PartialEq)]
 enum Ty<'a> {
@@ -69,9 +66,6 @@ pub(crate) fn read(schema: &Schema, lines: &[&str], owner: &str, type_name: &str
         [root, message] if a.args.named.is_empty() => (root, Some(message)),
         _ => return err(a.pos, format!("{owner}: `{sign}check` takes an expression and an optional message")),
     };
-    if is_deeper(&root.1, MAX_NESTING) {
-        return err(root.0, format!("{owner}: the expression has more than {MAX_NESTING} nested levels; write more than one check"));
-    }
     let expression = source(lines, root.0);
     let message = match message {
         None => format!("must pass the check `{expression}`"),
@@ -426,25 +420,4 @@ fn is_null(value: &Syntax) -> bool {
 
 fn position(path: &Path, i: usize, start: Pos) -> Pos {
     path.position(i).unwrap_or(start)
-}
-
-/// True when an expression has more than `levels` levels. It has its own stack, because the expression can have any depth.
-fn is_deeper(value: &Syntax, levels: usize) -> bool {
-    let mut rest = vec![(value, 0)];
-    while let Some((value, level)) = rest.pop() {
-        if level > levels {
-            return true;
-        }
-        let parts: Vec<&Operand> = match value {
-            Syntax::Path(_, Some(args)) => args.positional.iter().collect(),
-            Syntax::Method(receiver, _, _, args) => args.positional.iter().chain([&**receiver]).collect(),
-            Syntax::Binary(_, _, l, r) => vec![l, r],
-            Syntax::Not(_, operand) | Syntax::Neg(_, operand) | Syntax::Desc(operand) => vec![operand],
-            Syntax::List(items) => items.iter().collect(),
-            // No check takes the other forms, and the type checker does not go into them.
-            _ => vec![],
-        };
-        rest.extend(parts.into_iter().map(|(_, part)| (part, level + 1)));
-    }
-    false
 }

@@ -17,7 +17,7 @@ use crate::migrate::pg::ident;
 
 mod nested;
 mod unions;
-pub(super) use unions::refuse_literals_and_attributes;
+pub(super) use unions::refuse_foreign_forms;
 use nested::Paths;
 #[cfg(test)]
 mod tests;
@@ -539,7 +539,7 @@ impl Lowering<'_> {
                     return err(*pos, format!("datasource is not a schema block; put provider and the other keys under [database] in {file}"));
                 }
                 Item::Function { pos, name, props } => ir.functions.push(function(*pos, name, props)?),
-                Item::Model(_) | Item::Type(_) | Item::Union(_) | Item::Enum(_) | Item::Import { .. } | Item::Partition { .. } | Item::Generator { .. } | Item::AppSettings { .. } => {}
+                Item::Model(_) | Item::Type(_) | Item::Union(_) | Item::Operator(_) | Item::Enum(_) | Item::Import { .. } | Item::Partition { .. } | Item::Generator { .. } | Item::AppSettings { .. } => {}
             }
         }
         if let Some(dialect) = self.dialect { ir.dialect = dialect; }
@@ -2782,7 +2782,7 @@ pub(super) struct Scopes {
 
 impl Scopes {
     pub(super) fn of(items: &[Item]) -> Result<Self> {
-        unions::refuse_literals_and_attributes(items)?;
+        unions::refuse_foreign_forms(items)?;
         let models = items.iter().filter_map(|i| match i { Item::Model(m) => Some((m.app.as_str(), m.name.as_str())), _ => None });
         let named = items.iter().filter_map(|i| match i { Item::Enum(e) => Some((e.app.as_str(), e.name.as_str())), Item::Type(t) => Some((t.app.as_str(), t.name.as_str())), _ => None });
         let unions = items.iter().filter_map(|i| match i { Item::Union(u) => Some((u.app.as_str(), u.name.as_str())), _ => None });

@@ -719,6 +719,8 @@ fn schema_imports_share_root_settings_and_preserve_ownership() {
     assert!(error.contains("datasource is not a schema block"), "{error}");
     std::fs::write(&child, "model Invoice {\n id Strin @id\n}\n").unwrap();
     assert!(compile_file_with(&root, &lite).unwrap_err().contains("billing/schema.prisma:2:"));
+    std::fs::write(&child, "\ntype Patch = Pick<User, id>\n").unwrap();
+    assert!(compile_file_with(&root, &lite).unwrap_err().contains("billing/schema.prisma:2:14: type Patch: a schema has no type operators"));
     std::fs::write(&child, "import \"../schema.prisma\"\n").unwrap();
     assert!(compile_file_with(&root, &lite).unwrap_err().contains("cyclic schema import"));
     std::fs::write(&child, "model User {\n id Int @id\n}\n").unwrap();
@@ -1086,6 +1088,24 @@ fn the_suggested_union_name_is_one_that_the_app_does_not_declare() {
         let error = link(&format!("{taken}model Tag {{\n id Int @id\n {tag}\n}}")).unwrap_err();
         assert!(error.contains("add the line `type TagTarget3 = Post`"), "{error}");
     }
+}
+
+#[test]
+fn a_type_operator_is_refused_at_its_position() {
+    let source = "model A {\n id Int @id\n}\ntype Patch = Partial<Omit<A, id>>";
+    let error = compile_project(source, None).map(|_| ()).unwrap_err();
+    assert!(error.ends_with("4:14: type Patch: a schema has no type operators such as `Partial`; write the fields in `type Patch { ... }`"), "{error}");
+}
+
+#[test]
+fn an_expression_has_at_most_500_nested_levels() {
+    let check = |levels: usize| format!("model A {{\n id Int @id\n b Boolean\n @@check({}b)\n}}", "~".repeat(levels));
+    // A debug build needs more than the 2 MB of a test thread.
+    std::thread::Builder::new().stack_size(8 << 20).spawn(move || {
+        compile_project(&check(500), None).map(|_| ()).unwrap();
+        let error = compile_project(&check(100_000), None).map(|_| ()).unwrap_err();
+        assert!(error.ends_with(": the expression has more than 500 nested levels"), "{error}");
+    }).unwrap().join().unwrap();
 }
 
 #[test]

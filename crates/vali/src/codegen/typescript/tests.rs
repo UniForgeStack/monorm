@@ -71,3 +71,10 @@ const $module = $vali.load({
 "#);
     assert!(out.contains("  ].join(\"\\n\"),\n  hooks: $functions,\n});\n"), "{out}");
 }
+
+#[test]
+fn the_hook_of_an_operator_gets_the_new_type() {
+    let text = "type A {\n  x Int\n  y Int\n  @@hook(\"ready\")\n}\ntype B = Partial<Omit<A, y>>\n";
+    let out = generate(&parse(text).unwrap(), text, Mode::Strict, Some("./hooks.js")).unwrap();
+    assert!(out.contains("export type ReadyHook = (value: A | B, context: unknown)"), "{out}");
+}

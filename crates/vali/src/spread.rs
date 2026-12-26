@@ -1,19 +1,21 @@
-//! The spreads of the object types: which fields, checks and hooks each type has.
+//! The spreads of the object types, and the types that copy others: which fields, checks and hooks each type has.
 
 use std::collections::HashMap;
 
-use schema_syntax::{err, quoted, Item, Member, ModelDecl, Pos, Result};
+use schema_syntax::{err, quoted, Attr, Item, Member, ModelDecl, Pos, Result};
 
 use crate::resolve::{Declared, Names};
-use crate::{Field, Scalar};
+use crate::{operator, Field, Scalar};
 
 /// A field or a block attribute, by the type that declares it and the index there.
 #[derive(Clone, Copy)]
 pub(crate) struct Part {
     pub item: usize,
     pub index: usize,
-    /// The index of the spread that copies it; `None` for an own part.
+    /// The index of the spread that copies it, 0 for the target of an operator; `None` for an own part.
     pub spread: Option<usize>,
+    /// `Partial` changes the field.
+    pub partial: bool,
 }
 
 /// The parts of one object type: the copied ones in the order of the spreads, and then the own ones.
@@ -24,27 +26,59 @@ pub(crate) struct Shape {
     pub checks: Vec<Part>,
     /// The `@@hook`s.
     pub hooks: Vec<Part>,
+    /// The fields that an operator removes: the name, where the operator does it, and the operator.
+    pub removed: Vec<(String, Pos, String)>,
 }
 
-/// The type at an index that holds one.
-pub(crate) fn object(items: &[Item], index: usize) -> &ModelDecl {
+/// The declaration with the fields and blocks of a part.
+fn block(items: &[Item], index: usize) -> &ModelDecl {
     match &items[index] {
         Item::Type(t) => t,
-        _ => unreachable!("a shape holds only the indexes of object types"),
+        _ => unreachable!("a part is from a type with a block"),
     }
 }
 
 pub(crate) fn member<'a>(items: &'a [Item], part: &Part) -> &'a Member {
-    &object(items, part.item).members[part.index]
+    &block(items, part.item).members[part.index]
+}
+
+/// The `@@check` or `@@hook` of a part.
+pub(crate) fn attribute<'a>(items: &'a [Item], part: &Part) -> &'a Attr {
+    &block(items, part.item).blocks[part.index]
+}
+
+/// The name of an object type.
+pub(crate) fn name(items: &[Item], index: usize) -> &str {
+    match &items[index] {
+        Item::Operator(o) => &o.name,
+        _ => &block(items, index).name,
+    }
+}
+
+/// The types that an object type copies: the names of the spreads, or the target of the operators.
+fn sources(items: &[Item], index: usize) -> Vec<(Pos, &str)> {
+    match &items[index] {
+        Item::Operator(o) => vec![operator::target(o)],
+        _ => block(items, index).spreads.iter().map(|(pos, name)| (*pos, name.as_str())).collect(),
+    }
+}
+
+/// The place that copies a part, and its text for an error.
+pub(crate) fn origin(items: &[Item], index: usize, spread: usize) -> (Pos, String) {
+    let (pos, base) = sources(items, index)[spread];
+    (pos, if matches!(items[index], Item::Operator(_)) { format!("the target `{base}`") } else { format!("the spread `...{base}`") })
 }
 
 /// The shape of each object type. A base comes before each type that spreads it.
 pub(crate) fn shapes(items: &[Item], names: &Names) -> Result<Vec<Shape>> {
     let mut waiting = vec![];
     for (i, item) in items.iter().enumerate() {
-        if let Item::Type(t) = item {
-            waiting.push((i, bases(t, names)?));
+        match item {
+            Item::Type(_) => {}
+            Item::Operator(o) => operator::check_form(o)?,
+            _ => continue,
         }
+        waiting.push((i, bases(items, i, names)?));
     }
     let mut out: Vec<Shape> = vec![];
     // The place in `out` of each type.
@@ -55,7 +89,10 @@ pub(crate) fn shapes(items: &[Item], names: &Names) -> Result<Vec<Shape>> {
         for (i, bases) in waiting {
             if bases.iter().all(|base| done.contains_key(base)) {
                 let bases: Vec<_> = bases.iter().map(|base| &out[done[base]]).collect();
-                let shape = shape(items, i, &bases)?;
+                let shape = match &items[i] {
+                    Item::Operator(o) => operator::shape(items, i, o, bases[0])?,
+                    _ => shape(items, i, &bases)?,
+                };
                 done.insert(i, out.len());
                 out.push(shape);
             } else {
@@ -70,25 +107,26 @@ pub(crate) fn shapes(items: &[Item], names: &Names) -> Result<Vec<Shape>> {
     Ok(out)
 }
 
-fn bases(t: &ModelDecl, names: &Names) -> Result<Vec<usize>> {
-    let owner = format!("type {}", t.name);
-    t.spreads.iter().map(|(pos, name)| {
+fn bases(items: &[Item], index: usize, names: &Names) -> Result<Vec<usize>> {
+    let owner = format!("type {}", name(items, index));
+    let copies = if matches!(items[index], Item::Operator(_)) { "a type operator takes" } else { "a spread copies" };
+    sources(items, index).into_iter().map(|(pos, name)| {
         let what = if Scalar::from_name(name).is_some() {
             "a scalar"
         } else {
-            match names.get(&owner, *pos, name)? {
+            match names.get(&owner, pos, name)? {
                 (id, Declared::Object) => return Ok(id.0),
                 (_, Declared::Enum) => "an enum",
                 (_, Declared::Union) => "a union",
             }
         };
-        err(*pos, format!("{owner}: `{name}` is {what}; a spread copies an object type"))
+        err(pos, format!("{owner}: `{name}` is {what}; {copies} an object type"))
     }).collect()
 }
 
 fn shape(items: &[Item], item: usize, bases: &[&Shape]) -> Result<Shape> {
-    let t = object(items, item);
-    let own = |index| Part { item, index, spread: None };
+    let t = block(items, item);
+    let own = |index| Part { item, index, spread: None, partial: false };
     let mut origins: HashMap<&str, Part> = t.members.iter().enumerate().map(|(i, m)| (m.name.as_str(), own(i))).collect();
     let mut fields = vec![];
     for (s, base) in bases.iter().enumerate() {
@@ -100,7 +138,7 @@ fn shape(items: &[Item], item: usize, bases: &[&Shape]) -> Result<Shape> {
                 fields.push(part);
                 continue;
             };
-            if let Some(before) = first.spread.filter(|_| (first.item, first.index) != (part.item, part.index)) {
+            if let Some(before) = first.spread.filter(|_| (first.item, first.index, first.partial) != (part.item, part.index, part.partial)) {
                 let (pos, second) = &t.spreads[s];
                 return err(*pos, format!("type {}: the field `{name}` comes from `...{}` and from `...{second}`; declare it in the type to replace both", t.name, t.spreads[before].1));
             }
@@ -121,7 +159,7 @@ fn shape(items: &[Item], item: usize, bases: &[&Shape]) -> Result<Shape> {
         out
     };
     let (checks, hooks) = (blocks("check", |base| &base.checks), blocks("hook", |base| &base.hooks));
-    Ok(Shape { item, fields, checks, hooks })
+    Ok(Shape { item, fields, checks, hooks, removed: vec![] })
 }
 
 /// The error for the first cycle; each type in `waiting` has a base that is there too.
@@ -132,17 +170,17 @@ fn cycle<T>(items: &[Item], waiting: &[(usize, Vec<usize>)]) -> Result<T> {
     // The first type can lead to a cycle that does not hold it: report the cycle only.
     while !path.iter().any(|(i, _)| *i == at) {
         let (spread, base) = waiting[&at].iter().enumerate().find(|(_, base)| waiting.contains_key(base)).expect("a waiting type waits for a base");
-        path.push((at, object(items, at).spreads[spread].0));
+        path.push((at, sources(items, at)[spread].0));
         at = *base;
     }
     let start = path.iter().position(|(i, _)| *i == at).expect("the loop ends at a type of the path");
-    let names: Vec<_> = path[start..].iter().map(|(i, _)| *i).chain([at]).map(|i| object(items, i).name.as_str()).collect();
-    err(path[start].1, format!("type {}: the spreads have no end: {}", names[0], names.join(" -> ")))
+    let names: Vec<_> = path[start..].iter().map(|(i, _)| *i).chain([at]).map(|i| name(items, i)).collect();
+    let copies = if path[start..].iter().any(|(i, _)| matches!(items[*i], Item::Operator(_))) { "type operators" } else { "spreads" };
+    err(path[start].1, format!("type {}: the {copies} have no end: {}", names[0], names.join(" -> ")))
 }
 
 /// Refuse two fields with one name in the input, and an alias that is the name of another field.
 pub(crate) fn refuse_shared_names(items: &[Item], shape: &Shape, fields: &[Field]) -> Result<()> {
-    let t = object(items, shape.item);
     let names: HashMap<&str, usize> = fields.iter().enumerate().map(|(i, f)| (f.name.as_str(), i)).collect();
     let mut aliases = HashMap::new();
     for (i, field) in fields.iter().enumerate() {
@@ -156,9 +194,9 @@ pub(crate) fn refuse_shared_names(items: &[Item], shape: &Shape, fields: &[Field
         let pos = match (part.spread, shape.fields[other].spread) {
             (None, _) => member(items, part).attrs.iter().find(|a| a.name == "alias").map_or(field.pos, |a| a.pos),
             (Some(_), None) => fields[other].pos,
-            (Some(a), Some(b)) => t.spreads[a.max(b)].0,
+            (Some(a), Some(b)) => origin(items, shape.item, a.max(b)).0,
         };
-        return err(pos, format!("{}.{}: the alias {} is also the {what} of `{}`", t.name, field.name, quoted(alias), fields[other].name));
+        return err(pos, format!("{}.{}: the alias {} is also the {what} of `{}`", name(items, shape.item), field.name, quoted(alias), fields[other].name));
     }
     Ok(())
 }

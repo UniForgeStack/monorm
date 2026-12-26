@@ -203,7 +203,7 @@ impl<T> Hooked<T> {
 
 /// The hooks of an object type in the order of their calls.
 pub(crate) fn read(items: &[Item], shape: &Shape) -> Result<Vec<Hook>> {
-    let owner = &spread::object(items, shape.item).name;
+    let owner = spread::name(items, shape.item);
     let mut out = vec![];
     for (i, part) in shape.fields.iter().enumerate() {
         let m = spread::member(items, part);
@@ -212,7 +212,7 @@ pub(crate) fn read(items: &[Item], shape: &Shape) -> Result<Vec<Hook>> {
         }
     }
     for part in &shape.hooks {
-        let a = &spread::object(items, part.item).blocks[part.index];
+        let a = spread::attribute(items, part);
         out.push(Hook { pos: a.pos, name: name(&format!("type {owner}"), "@@", a)?, field: None });
     }
     Ok(out)

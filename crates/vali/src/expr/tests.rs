@@ -240,10 +240,8 @@ fn levels() {
         assert!(passes(&expression, "{}"), "{expression}");
     }
     for expression in [chain(501), sum(501), not(501)] {
-        let error = build_error(&expression);
-        assert!(error.ends_with(": the expression has more than 500 nested levels; write more than one check"), "{error}");
+        assert_eq!(parse(&with(&expression)).expect_err(&expression).msg, "the expression has more than 500 nested levels");
     }
-    assert!(build_error(&not(501)).starts_with("1: "));
 }
 
 #[test]

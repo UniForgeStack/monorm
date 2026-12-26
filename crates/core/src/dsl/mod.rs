@@ -558,7 +558,7 @@ fn compile_project_inner(source: &str, origin: Option<&Path>, update: Option<Ide
     }
     lower::check_spread_places(&items).map_err(|e| loader.located(e))?;
     // Before the checks of view bodies and of repeated names: an error in the source text itself comes first.
-    lower::refuse_literals_and_attributes(&items).map_err(|e| loader.located(e))?;
+    lower::refuse_foreign_forms(&items).map_err(|e| loader.located(e))?;
     let sidecars = view_bodies(&mut items, &loader, installed.database.as_ref())?;
     let mut declared = std::collections::HashMap::new();
     // `nested::declare` reports every other repeated `type`.

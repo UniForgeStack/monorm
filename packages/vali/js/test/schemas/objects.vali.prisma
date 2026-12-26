@@ -50,3 +50,7 @@ type Span {
   high BigInt
   @@check(low <= high)
 }
+
+type SpanPatch = Partial<Span>
+
+type UserPatch = Partial<Pick<User, name, note, role>>

@@ -3,7 +3,7 @@
 import type { Decimal, Duration, Issue, JsonValue, Type } from "vali";
 import { ValidationError } from "vali";
 
-import { Cat, Pet, type PetInput, Role, Role$Type, type Status, types, User, type UserInput } from "../generated/objects.js";
+import { Cat, Pet, type PetInput, Role, Role$Type, type Status, types, User, type UserInput, type UserPatch } from "../generated/objects.js";
 import { DecimalBox, DurationBox, JsonBox } from "../generated/scalars.js";
 
 type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -13,6 +13,8 @@ const user = User.parse({});
 same<typeof user, User>(true);
 same<User["age"], number | null | undefined>(true);
 same<User["made"], Date>(true);
+same<UserPatch["role"], Role | undefined>(true);
+same<keyof UserPatch, "name" | "note" | "role">(true);
 same<Role, "admin" | "guest">(true);
 same<Status, "active" | "off">(true);
 same<ReturnType<typeof User.dump>, unknown>(true);

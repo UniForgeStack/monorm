@@ -8,6 +8,7 @@
 //! item      := "model" IDENT "{" member* "}"
 //!            | "type" IDENT "{" member* "}"         (a nested type; members as in a model)
 //!            | "type" IDENT "=" member_type ("|" member_type)* attr*   (a named union, on one line)
+//!            | "type" IDENT "=" operator            (a type made from another type, on one line)
 //!            | "enum" IDENT "{" (IDENT attr* | "@@" NAME args?)* "}"
 //!            | "datasource" IDENT "{" prop* "}"
 //!            | "app" "settings" "{" prop* "}"        (the app block: label, prefix, managed, migrations)
@@ -21,6 +22,7 @@
 //! type      := NAME args? "[]"? "?"?              (`Name` or `label.Name`)
 //!            | STRING "?"?                        (a string literal: the only value of the field)
 //! member_type := NAME | STRING                    (`Name` or `label.Name`, or a string literal)
+//! operator  := NAME "<" (NAME | operator) ("," IDENT)* ">"   (`Name<Target, field>`; the reader of the tree knows the names)
 //! attr      := "@" NAME args?
 //! NAME      := IDENT ("." IDENT)*                 (`map`, `db.VarChar`)
 //! args      := "(" (arg ("," arg)*)? ","? ")"
@@ -37,6 +39,8 @@
 //!
 //! The operators bind, tightest first: methods, unary `-`, `* /`, `+ -`, comparisons, `~`, `&`, `|`.
 //! Comparisons do not chain. An expression stays on one line. `parse_expression` parses one.
+//! Expressions and type operators have at most [`MAX_NESTING`] nested levels; each operator of a chain
+//! `a + b + c` is a level.
 //!
 //! Strings are `"..."` with `\"`, `\\`, `\n`, `\t` escapes, or `"""..."""` taken
 //! verbatim (for SQL bodies). Comments are `// ...`.
@@ -422,6 +426,30 @@ pub struct UnionDecl {
     pub attrs: Vec<Attr>,
 }
 
+/// `type UserName = Pick<User, id, name>`: a type made from another type.
+#[derive(Clone, Debug)]
+pub struct OperatorDecl {
+    pub pos: Pos,
+    pub name: String,
+    pub operator: Operator,
+}
+
+/// `Name<Target, field, ...>`.
+#[derive(Clone, Debug)]
+pub struct Operator {
+    pub pos: Pos,
+    pub name: String,
+    pub target: OperatorTarget,
+    pub fields: Vec<(Pos, String)>,
+}
+
+#[derive(Clone, Debug)]
+pub enum OperatorTarget {
+    /// `Name` or `label.Name`.
+    Name(Pos, String),
+    Operator(Box<Operator>),
+}
+
 /// The name that an error suggests for the union of `model.field`: `TagTarget` for `Tag.target`.
 pub fn union_name(model: &str, field: &str) -> String {
     let mut name = model.to_owned();
@@ -448,6 +476,8 @@ pub enum Item {
     Type(ModelDecl),
     /// `type Name = A | B`.
     Union(UnionDecl),
+    /// `type Name = Operator<Target, field>`.
+    Operator(OperatorDecl),
     Enum(EnumDecl),
     Datasource { pos: Pos },
     /// `app settings { label = ... }`: the keys of the app block of an entry file (checked by the loader).
@@ -469,6 +499,9 @@ pub enum LiteralHint {
     Enum,
 }
 
+/// The limit of nested levels. The parser and the readers of the tree use the stack for each level.
+pub const MAX_NESTING: usize = 500;
+
 struct Parser<'a> {
     lexer: Lexer<'a>,
     tok: Tok,
@@ -484,6 +517,10 @@ struct Parser<'a> {
     /// Inside a `datasource` block: an object key may be followed by `=`, as the keys of the block are.
     eq_keys: bool,
     literal_hint: LiteralHint,
+    /// The nested levels around the current token.
+    depth: usize,
+    /// The levels of the last value. A chain is deep in the tree but not in the source.
+    height: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -492,7 +529,7 @@ impl<'a> Parser<'a> {
         let mut lexer = Lexer { chars: source.chars().peekable(), rest: source, pos: Pos { line, col: 1, len: 0 } };
         let (pos, tok) = lexer.next()?;
         let end = lexer.pos;
-        Ok(Parser { lexer, tok, pos, end, prev_end: Pos::default(), in_model: false, first_break: None, eq_keys: false, literal_hint: LiteralHint::default() })
+        Ok(Parser { lexer, tok, pos, end, prev_end: Pos::default(), in_model: false, first_break: None, eq_keys: false, literal_hint: LiteralHint::default(), depth: 0, height: 0 })
     }
 
     /// `start` with the source length up to the end of the last consumed token.
@@ -511,6 +548,18 @@ impl<'a> Parser<'a> {
         let prev = std::mem::replace(&mut self.tok, tok);
         let prev_pos = std::mem::replace(&mut self.pos, pos);
         Ok((prev_pos, prev))
+    }
+
+    /// Go one level down; the caller goes up again after the level.
+    fn enter(&mut self, pos: Pos, what: &str) -> Result<()> {
+        self.depth += 1;
+        limit(self.depth, pos, what)
+    }
+
+    /// The last value gets a level above its deepest part, which has `part` levels.
+    fn grow(&mut self, part: usize, pos: Pos) -> Result<()> {
+        self.height = part + 1;
+        limit(self.height, pos, "the expression")
     }
 
     fn is(&self, p: &str) -> bool {
@@ -563,7 +612,7 @@ impl<'a> Parser<'a> {
                 "type" => {
                     let (_, name) = self.ident("a type name")?;
                     if self.is("=") {
-                        items.push(Item::Union(self.union(pos, name)?));
+                        items.push(self.named_type(pos, name)?);
                         continue;
                     }
                     self.in_model = true;
@@ -724,8 +773,9 @@ impl<'a> Parser<'a> {
         Ok((pos, UnionMember::Name(name)))
     }
 
-    /// The part of a named union after its name: `= Post | blog.Photo @attr`, up to the end of the line.
-    fn union(&mut self, pos: Pos, name: String) -> Result<UnionDecl> {
+    /// The part of a named union or a type operator after its name: `= Post | blog.Photo @attr` or
+    /// `= Pick<Post, id>`, up to the end of the line.
+    fn named_type(&mut self, pos: Pos, name: String) -> Result<Item> {
         let owner = format!("type {name}");
         let one_line = || format!("{owner}: a union must be on one line: `type {name} = Post | Photo`");
         let mut members = vec![];
@@ -742,7 +792,16 @@ impl<'a> Parser<'a> {
             if member == UnionMember::Name("null".into()) {
                 return err(mpos, format!("{owner}: `null` is not a member of a union; write `{name}?` as the type of the field"));
             }
-            members.push((mpos, member));
+            match member {
+                UnionMember::Name(operator) if members.is_empty() && self.is("<") && self.pos.line == pos.line => {
+                    let operator = self.operator(&owner, mpos, operator)?;
+                    if self.pos.line == pos.line && self.tok != Tok::Eof {
+                        return err(self.pos, format!("{owner}: expected the end of the line after the type operator, found {}", describe(&self.tok)));
+                    }
+                    return Ok(Item::Operator(OperatorDecl { pos, name, operator }));
+                }
+                member => members.push((mpos, member)),
+            }
             if !self.is("|") {
                 break;
             }
@@ -757,7 +816,43 @@ impl<'a> Parser<'a> {
         if self.pos.line == pos.line && self.tok != Tok::Eof {
             return err(self.pos, format!("{owner}: expected `|` or the end of the line, found {}", describe(&self.tok)));
         }
-        Ok(UnionDecl { app: String::new(), pos, name, members, attrs })
+        Ok(Item::Union(UnionDecl { app: String::new(), pos, name, members, attrs }))
+    }
+
+    /// The part of a type operator after its name: `<Target, field>`.
+    fn operator(&mut self, owner: &str, pos: Pos, name: String) -> Result<Operator> {
+        self.enter(pos, "the type operator")?;
+        self.advance()?;
+        self.operator_line(owner, pos)?;
+        let (target_pos, target) = self.type_name(owner, "the name of a type or a type operator")?;
+        self.operator_line(owner, pos)?;
+        let target = if self.is("<") {
+            OperatorTarget::Operator(Box::new(self.operator(owner, target_pos, target)?))
+        } else {
+            OperatorTarget::Name(target_pos, target)
+        };
+        let mut fields = vec![];
+        loop {
+            self.operator_line(owner, pos)?;
+            if self.eat(">")? {
+                break;
+            }
+            if !self.is(",") {
+                return err(self.pos, format!("{owner}: expected `,` or `>`, found {}", describe(&self.tok)));
+            }
+            self.advance()?;
+            self.operator_line(owner, pos)?;
+            fields.push(self.ident("a field name")?);
+        }
+        self.depth -= 1;
+        Ok(Operator { pos, name, target, fields })
+    }
+
+    fn operator_line(&self, owner: &str, start: Pos) -> Result<()> {
+        if self.pos.line != start.line && self.tok != Tok::Eof {
+            return err(self.pos, format!("{owner}: a type operator must be on one line"));
+        }
+        Ok(())
     }
 
     /// The error for `target Post | Photo` in a block: it shows the named union to write.
@@ -907,33 +1002,44 @@ impl<'a> Parser<'a> {
     fn args(&mut self) -> Result<Args> {
         let pos = self.expect("(")?;
         let mut args = Args { pos, ..Default::default() };
+        let mut height = 0;
         while !self.is(")") {
-            let vpos = self.pos;
-            // `name: value` or a value
-            let named = matches!(&self.tok, Tok::Ident(_)) && self.peek_is_colon()?;
-            if named {
-                let (_, key) = self.ident("an argument name")?;
-                self.expect(":")?;
-                let value_start = self.pos;
-                let v = self.value()?;
-                if args.named.iter().any(|(k, _, _)| *k == key) {
-                    return err(vpos, format!("argument {key} given twice"));
-                }
-                args.named.push((key, vpos, v));
-                args.named_values.push(self.extent(value_start));
-            } else {
-                if !args.named.is_empty() {
-                    return err(vpos, "positional argument after named arguments");
-                }
-                let v = self.value()?;
-                args.positional.push((self.extent(vpos), v));
-            }
+            self.arg(&mut args)?;
+            height = height.max(self.height);
             if !self.eat(",")? {
                 break;
             }
         }
         self.expect(")")?;
+        self.height = height;
         Ok(args)
+    }
+
+    /// `name: value` or a value.
+    fn arg(&mut self, args: &mut Args) -> Result<()> {
+        let pos = self.pos;
+        let key = if matches!(&self.tok, Tok::Ident(_)) && self.peek_is_colon()? {
+            let (_, key) = self.ident("an argument name")?;
+            self.expect(":")?;
+            Some(key)
+        } else if args.named.is_empty() {
+            None
+        } else {
+            return err(pos, "positional argument after named arguments");
+        };
+        let start = self.pos;
+        let value = self.value()?;
+        let extent = self.extent(start);
+        let Some(key) = key else {
+            args.positional.push((extent, value));
+            return Ok(());
+        };
+        if args.named.iter().any(|(k, _, _)| *k == key) {
+            return err(pos, format!("argument {key} given twice"));
+        }
+        args.named.push((key, pos, value));
+        args.named_values.push(extent);
+        Ok(())
     }
 
     /// True if the token after the current identifier is `:`.
@@ -946,6 +1052,7 @@ impl<'a> Parser<'a> {
     fn object(&mut self) -> Result<Vec<(String, Pos, Value)>> {
         self.expect("{")?;
         let mut out: Vec<(String, Pos, Value)> = vec![];
+        let mut height = 0;
         while !self.is("}") {
             let pos = self.pos;
             let key = match self.advance()? {
@@ -958,11 +1065,13 @@ impl<'a> Parser<'a> {
                 return err(pos, format!("key {key} given twice"));
             }
             out.push((key, pos, v));
+            height = height.max(self.height);
             if !self.eat(",")? {
                 break;
             }
         }
         self.expect("}")?;
+        self.height = height;
         Ok(out)
     }
 
@@ -995,17 +1104,7 @@ impl<'a> Parser<'a> {
     /// An expression stays on the line where it starts.
     fn expr(&mut self, min: u8, line: u32) -> Result<Value> {
         let start = self.pos;
-        let mut lhs = if self.is("~") {
-            let tilde = self.pos;
-            self.advance()?;
-            self.same_line(line)?;
-            let operand = self.pos;
-            // `~` is looser than a comparison: `~a == 1` is `~(a == 1)`.
-            let inner = self.expr(4, line)?;
-            Value::Not(tilde, Box::new((self.extent(operand), inner)))
-        } else {
-            self.operand(line)?
-        };
+        let mut lhs = if self.is("~") { self.not(line)? } else { self.operand(line)? };
         loop {
             if self.pos.line == line {
                 self.reject_word_operator()?;
@@ -1014,22 +1113,44 @@ impl<'a> Parser<'a> {
             if power < min {
                 break;
             }
-            let op_pos = self.pos;
-            if op_pos.line != line {
-                return err(op_pos, "an expression must be on one line");
-            }
-            let left = (self.extent(start), lhs);
-            self.advance()?;
-            self.same_line(line)?;
-            let rhs_pos = self.pos;
-            let rhs = self.expr(power + 1, line)?;
-            let right = (self.extent(rhs_pos), rhs);
-            if power == 4 && self.binary_op().is_some_and(|(_, next)| next == 4) {
-                return err(self.pos, "comparisons do not chain; join them with `&`");
-            }
-            lhs = Value::Binary(op, op_pos, Box::new(left), Box::new(right));
+            lhs = self.binary((start, lhs), op, power, line)?;
         }
         Ok(lhs)
+    }
+
+    /// The operator at the current token and its right side; `left` starts at its position.
+    fn binary(&mut self, left: (Pos, Value), op: BinOp, power: u8, line: u32) -> Result<Value> {
+        let pos = self.pos;
+        if pos.line != line {
+            return err(pos, "an expression must be on one line");
+        }
+        let left = Box::new((self.extent(left.0), left.1));
+        let height = self.height;
+        self.enter(pos, "the expression")?;
+        self.advance()?;
+        self.same_line(line)?;
+        let start = self.pos;
+        let right = self.expr(power + 1, line)?;
+        let right = Box::new((self.extent(start), right));
+        self.depth -= 1;
+        self.grow(height.max(self.height), pos)?;
+        if power == 4 && self.binary_op().is_some_and(|(_, next)| next == 4) {
+            return err(self.pos, "comparisons do not chain; join them with `&`");
+        }
+        Ok(Value::Binary(op, pos, left, right))
+    }
+
+    /// `~` and its operand.
+    fn not(&mut self, line: u32) -> Result<Value> {
+        let (pos, _) = self.advance()?;
+        self.enter(pos, "the expression")?;
+        self.same_line(line)?;
+        let operand = self.pos;
+        // `~` is looser than a comparison: `~a == 1` is `~(a == 1)`.
+        let inner = self.expr(4, line)?;
+        self.depth -= 1;
+        self.grow(self.height, pos)?;
+        Ok(Value::Not(pos, Box::new((self.extent(operand), inner))))
     }
 
     /// `and` and `or` are not operators; the error names the symbol to write.
@@ -1052,65 +1173,94 @@ impl<'a> Parser<'a> {
 
     /// A literal, a name or call, a list, an object, a group, or `-` and one of those; then
     /// any `.method(...)` after a call or a group.
+    // Each form has its own function: the frame of a level stays small.
     fn operand(&mut self, line: u32) -> Result<Value> {
         let pos = self.pos;
-        if self.is("[") {
-            self.advance()?;
-            let mut items = vec![];
-            while !self.is("]") {
-                let p = self.pos;
-                let item = self.value()?;
-                items.push((self.extent(p), item));
-                if !self.eat(",")? {
-                    break;
-                }
-            }
-            self.expect("]")?;
-            return Ok(Value::List(items));
-        }
-        if self.is("[]") {
-            self.advance()?;
-            return Ok(Value::List(vec![]));
-        }
-        if self.is("{") {
-            return Ok(Value::Object(self.object()?));
-        }
-        if self.is("(") {
-            self.advance()?;
-            self.same_line(line)?;
-            let inner = self.expr(0, line)?;
-            self.same_line(line)?;
-            self.expect(")")?;
-            return self.methods(pos, inner);
-        }
-        if self.eat("-")? {
-            self.same_line(line)?;
-            let operand_start = self.pos;
-            let operand = self.operand(line)?;
-            let operand_pos = self.extent(operand_start);
-            return match operand {
-                v @ Value::Path(..) => Ok(Value::Desc(Box::new((operand_pos, v)))),
-                Value::Num(n) if !n.starts_with('-') => Ok(Value::Num(format!("-{n}"))),
-                v @ (Value::Num(_) | Value::Method(..) | Value::Binary(..) | Value::Not(..) | Value::Neg(..) | Value::Desc(_)) => {
-                    Ok(Value::Neg(pos, Box::new((operand_pos, v))))
-                }
-                _ => err(pos, "`-` goes before a field name, e.g. -created_at"),
+        let Tok::Punct(form @ ("[" | "{" | "(" | "-")) = self.tok else {
+            return match self.leaf(line)? {
+                Value::Path(path, _) if self.is("(") => self.call(pos, path),
+                value => Ok(value),
             };
+        };
+        self.enter(pos, "the expression")?;
+        let value = match form {
+            "[" => self.list(),
+            "{" => self.object().map(Value::Object),
+            "(" => self.group(line),
+            _ => self.negated(pos, line),
+        }?;
+        self.depth -= 1;
+        if form == "(" {
+            return self.methods(pos, value);
+        }
+        self.grow(self.height, pos)?;
+        Ok(value)
+    }
+
+    fn list(&mut self) -> Result<Value> {
+        let mut items = vec![];
+        let mut height = 0;
+        self.advance()?;
+        while !self.is("]") {
+            let p = self.pos;
+            let item = self.value()?;
+            items.push((self.extent(p), item));
+            height = height.max(self.height);
+            if !self.eat(",")? {
+                break;
+            }
+        }
+        self.expect("]")?;
+        self.height = height;
+        Ok(Value::List(items))
+    }
+
+    fn group(&mut self, line: u32) -> Result<Value> {
+        self.advance()?;
+        self.same_line(line)?;
+        let inner = self.expr(0, line)?;
+        self.same_line(line)?;
+        self.expect(")")?;
+        Ok(inner)
+    }
+
+    fn negated(&mut self, pos: Pos, line: u32) -> Result<Value> {
+        self.advance()?;
+        self.same_line(line)?;
+        let operand_start = self.pos;
+        let operand = self.operand(line)?;
+        let operand_pos = self.extent(operand_start);
+        match operand {
+            v @ Value::Path(..) => Ok(Value::Desc(Box::new((operand_pos, v)))),
+            Value::Num(n) if !n.starts_with('-') => Ok(Value::Num(format!("-{n}"))),
+            v @ (Value::Num(_) | Value::Method(..) | Value::Binary(..) | Value::Not(..) | Value::Neg(..) | Value::Desc(_)) => {
+                Ok(Value::Neg(pos, Box::new((operand_pos, v))))
+            }
+            _ => err(pos, "`-` goes before a field name, e.g. -created_at"),
+        }
+    }
+
+    /// A literal or a name.
+    fn leaf(&mut self, line: u32) -> Result<Value> {
+        let pos = self.pos;
+        self.height = 0;
+        if self.eat("[]")? {
+            return Ok(Value::List(vec![]));
         }
         if let Tok::Ident(word) = &self.tok {
             if word == "not" && self.pos.line == line && self.operand_follows()? {
                 return err(pos, "`not` is not an operator; use `~`");
             }
         }
-        let value = match self.advance()? {
-            (_, Tok::Str(s)) => Value::Str(s),
+        match self.advance()? {
+            (_, Tok::Str(s)) => Ok(Value::Str(s)),
             (p, Tok::Text(_)) if self.in_model => {
-                return err(p, "\"\"\" strings only go in top-level blocks; put the SQL in a `function` block or use \"...\"")
+                err(p, "\"\"\" strings only go in top-level blocks; put the SQL in a `function` block or use \"...\"")
             }
-            (_, Tok::Text(s)) => Value::Str(s),
-            (_, Tok::Num(n)) => Value::Num(n),
-            (_, Tok::Ident(s)) if s == "true" => Value::Bool(true),
-            (_, Tok::Ident(s)) if s == "false" => Value::Bool(false),
+            (_, Tok::Text(s)) => Ok(Value::Str(s)),
+            (_, Tok::Num(n)) => Ok(Value::Num(n)),
+            (_, Tok::Ident(s)) if s == "true" => Ok(Value::Bool(true)),
+            (_, Tok::Ident(s)) if s == "false" => Ok(Value::Bool(false)),
             (_, Tok::Ident(s)) => {
                 let mut path = Path { positions: vec![self.extent(pos)], names: vec![s] };
                 while self.eat(".")? {
@@ -1118,14 +1268,19 @@ impl<'a> Parser<'a> {
                     path.positions.push(self.extent(at));
                     path.names.push(name);
                 }
-                let called = self.is("(");
-                let args = if called { Some(self.args()?) } else { None };
-                let path = Value::Path(path, args);
-                return if called { self.methods(pos, path) } else { Ok(path) };
+                Ok(Value::Path(path, None))
             }
-            (_, t) => return err(pos, format!("expected a value, found {}", describe(&t))),
-        };
-        Ok(value)
+            (_, t) => err(pos, format!("expected a value, found {}", describe(&t))),
+        }
+    }
+
+    /// The arguments of a call, and the methods after it.
+    fn call(&mut self, pos: Pos, path: Path) -> Result<Value> {
+        self.enter(pos, "the expression")?;
+        let args = self.args()?;
+        self.depth -= 1;
+        self.grow(self.height, pos)?;
+        self.methods(pos, Value::Path(path, Some(args)))
     }
 
     /// True if the token after the current identifier starts an operand.
@@ -1141,11 +1296,22 @@ impl<'a> Parser<'a> {
             self.advance()?;
             let (name_pos, name) = self.ident("a method name after `.`")?;
             let name_pos = self.extent(name_pos);
+            let height = self.height;
+            self.enter(name_pos, "the expression")?;
             let args = self.args()?;
+            self.depth -= 1;
+            self.grow(height.max(self.height), name_pos)?;
             receiver = Value::Method(Box::new(receiver_pair), name, name_pos, args);
         }
         Ok(receiver)
     }
+}
+
+fn limit(levels: usize, pos: Pos, what: &str) -> Result<()> {
+    if levels > MAX_NESTING {
+        return err(pos, format!("{what} has more than {MAX_NESTING} nested levels"));
+    }
+    Ok(())
 }
 
 fn describe(t: &Tok) -> String {
@@ -1426,5 +1592,90 @@ mod tests {
             .unwrap_err();
         assert!(e.msg.contains("only go in top-level blocks"), "{}", e.msg);
         assert!(parse("function f {\nbody = \"\"\"\nBEGIN RETURN NEW; END;\n\"\"\"\n}").is_ok());
+    }
+
+    fn operator(source: &str) -> OperatorDecl {
+        match parse(source).unwrap().pop() {
+            Some(Item::Operator(o)) => o,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_type_operator_keeps_the_position_of_each_part() {
+        let o = operator("type UserPatch = Partial<Omit<app.User, id, createdAt>> // text\n");
+        assert_eq!((o.pos.col, o.name.as_str()), (1, "UserPatch"));
+        assert_eq!((o.operator.pos.col, o.operator.name.as_str(), o.operator.fields.len()), (18, "Partial", 0));
+        let OperatorTarget::Operator(omit) = &o.operator.target else { panic!("{o:?}") };
+        assert_eq!((omit.pos.col, omit.name.as_str()), (26, "Omit"));
+        assert!(matches!(&omit.target, OperatorTarget::Name(pos, name) if pos.col == 31 && name == "app.User"), "{omit:?}");
+        let fields: Vec<_> = omit.fields.iter().map(|(pos, name)| (pos.col, name.as_str())).collect();
+        assert_eq!(fields, [(41, "id"), (45, "createdAt")]);
+        assert_eq!(parse("type A = Pick<B, c>\ntype B {\n  c Int\n}").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_type_operator_reports_what_is_wrong() {
+        for (source, at, msg) in [
+            ("type A = Omit<\n  B, c>", "2:3", "type A: a type operator must be on one line"),
+            ("type A = Omit<B,\n  c>", "2:3", "type A: a type operator must be on one line"),
+            ("type A = Omit<B, c\n>", "2:1", "type A: a type operator must be on one line"),
+            ("type A = Omit<B c>", "1:17", "type A: expected `,` or `>`, found `c`"),
+            ("type A = Omit<B, c", "1:19", "type A: expected `,` or `>`, found end of file"),
+            ("type A = Omit<B, >", "1:18", "expected a field name, found `>`"),
+            ("type A = Omit<\"b\", c>", "1:15", "expected the name of a type or a type operator, found a string"),
+            ("type A = Partial<B> | C", "1:21", "type A: expected the end of the line after the type operator, found `|`"),
+            ("type A = Partial<B> @x", "1:21", "type A: expected the end of the line after the type operator, found `@`"),
+            ("type A = C | Partial<B>", "1:21", "type A: expected `|` or the end of the line, found `<`"),
+        ] {
+            let e = parse(source).unwrap_err();
+            assert_eq!((format!("{}:{}", e.pos.line, e.pos.col).as_str(), e.msg.as_str()), (at, msg), "{source}");
+        }
+        assert!(parse("type A {\n  b Partial<B>\n}").is_err());
+    }
+
+    /// `levels` nested copies of `open` and `close` around `inner`.
+    fn nested(open: &str, inner: &str, close: &str, levels: usize) -> String {
+        format!("{}{inner}{}", open.repeat(levels), close.repeat(levels))
+    }
+
+    #[test]
+    fn an_expression_has_at_most_500_nested_levels() {
+        // The stack of a thread, or of the main thread for the large frames of a debug build.
+        let stack = if cfg!(debug_assertions) { 8 << 20 } else { 2 << 20 };
+        std::thread::Builder::new().stack_size(stack).spawn(expression_levels).unwrap().join().unwrap();
+    }
+
+    fn expression_levels() {
+        // The most copies that fit: a copy can have more than one level.
+        for (open, inner, close, most) in [
+            ("(", "a", ")", 500), ("[", "a", "]", 500), ("{k: ", "a", "}", 500), ("{k: [", "a", "]}", 250), ("f(", "a", ")", 500), ("f(k: ", "a", ")", 500),
+            ("f().g(", "a", ")", 499), ("~", "a", "", 500), ("- ", "1", "", 500), ("~(", "a", ")", 250), ("1 + (", "a", ")", 250), ("(", "a", " + 1)", 499),
+            ("a | b & c == d + e * -(", "a", ")", 71), ("", "a", " + a", 500), ("", "f()", ".g()", 499),
+        ] {
+            let each = [open, close].concat();
+            let text = nested(open, inner, close, most);
+            assert!(parse_expression(&text).is_ok(), "{each}: {:?}", parse_expression(&text).err());
+            for levels in [most + 1, 100_000] {
+                let e = parse_expression(&nested(open, inner, close, levels)).unwrap_err();
+                assert_eq!((e.pos.line, e.msg.as_str()), (1, "the expression has more than 500 nested levels"), "{each}");
+            }
+        }
+        // A chain in each group: few levels in the source, many in the tree.
+        let chain = format!("{})", " + a".repeat(400));
+        let e = parse_expression(&nested("(", "a", &chain, 300)).unwrap_err();
+        assert_eq!(e.msg, "the expression has more than 500 nested levels");
+        // A long list is not deep.
+        assert!(parse_expression(&format!("[{}]", vec!["-(a + 1)"; 5_000].join(", "))).is_ok());
+        // An error gives the position of the first level that is too deep.
+        let e = parse_expression(&"~".repeat(2_000)).unwrap_err();
+        assert_eq!(e.pos.col, 501);
+    }
+
+    #[test]
+    fn a_type_operator_has_at_most_500_nested_levels() {
+        assert!(parse(&format!("type A = {}", nested("Partial<", "B", ">", 500))).is_ok());
+        let e = parse(&format!("type A = {}", nested("Partial<", "B", ">", 100_000))).unwrap_err();
+        assert_eq!((e.pos.col, e.msg.as_str()), (10 + 500 * 8, "the type operator has more than 500 nested levels"));
     }
 }

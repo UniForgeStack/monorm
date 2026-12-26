@@ -64,6 +64,20 @@
 //! | `@trim`, `@lower` | change a `String`, or each item of a list, before the rules: first `@trim`, then `@lower` |
 //! | `@@extra(forbid)` | an issue for each key that is not a field, after the issues of the fields. They have the order of the input. `@@extra(ignore)` is the default |
 //!
+//! # Type operators
+//!
+//! `type UserPatch = Partial<Omit<User, id>>` makes a new object type from another one. The target is an object type, after its spreads, or an operator.
+//! The result has the fields of the target in their order with their attributes, each `@@check`, each `@@hook`, `@@extra` and `@@mode`.
+//!
+//! | Operator | Meaning |
+//! |---|---|
+//! | `Partial<T>` | each field is `@optional` and has no default. A field takes a `null` only with `?`, as before |
+//! | `Omit<T, a, ...>` | without these fields |
+//! | `Pick<T, a, ...>` | only these fields |
+//!
+//! A `@check` and a `@hook` of a removed field go away with it. Each other check of `T` that names a removed field is a build error.
+//! An operator stands only in a `type` line. No type can have the name of an operator.
+//!
 //! # Rules
 //!
 //! | Rule | Type of the field |
@@ -94,7 +108,7 @@
 //! A literal takes the type of the other side: an enum value is a name (`role == admin`), and a date, a time, a UUID, a duration or a `Decimal` can be a string.
 //! A number keeps its exact digits, so `price == count * 0.1` calculates exactly. It becomes a `Float` only when it meets a `Float` in the same operation or comparison.
 //! A whole number can have any size, and an exponent has at most 3 digits. `coalesce` gives the value that it finds, with its own type.
-//! An expression has at most 500 nested levels; the chain `a | b | c` has one level for each operator.
+//! An expression, and a chain of type operators, has at most 500 nested levels; the chain `a | b | c` has one level for each operator.
 //!
 //! # Hooks
 //!
@@ -121,6 +135,7 @@ mod hooks;
 pub mod host;
 mod issue;
 pub mod json;
+mod operator;
 mod resolve;
 mod rules;
 mod scalar;

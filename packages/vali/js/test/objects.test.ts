@@ -4,7 +4,7 @@ import { runInNewContext } from "node:vm";
 
 import { load, type Type, ValidationError } from "vali";
 
-import { Cat, Dog, Extra, Holder, Node, One, Pet, Role, Role$Type, Span, Status, types, User } from "./generated/objects.js";
+import { Cat, Dog, Extra, Holder, Node, One, Pet, Role, Role$Type, Span, SpanPatch, Status, types, User, UserPatch } from "./generated/objects.js";
 import { issues } from "./issues.js";
 
 const ADA = { name: "Ada", email: "a@b.co" };
@@ -69,7 +69,7 @@ test("a union, an enum and a literal type", () => {
 });
 
 test("the types table has each type", () => {
-  assert.deepEqual(Object.keys(types).sort(), ["Cat", "Dog", "Extra", "Holder", "Node", "One", "Pet", "Role", "Span", "Status", "User"]);
+  assert.deepEqual(Object.keys(types).sort(), ["Cat", "Dog", "Extra", "Holder", "Node", "One", "Pet", "Role", "Span", "SpanPatch", "Status", "User", "UserPatch"]);
   for (const [name, target] of Object.entries(types)) assert.equal(target.name, name);
   const some: Record<string, Type<unknown>> = types;
   assert.equal(some["User"], User);
@@ -241,4 +241,14 @@ test("the text of an error has one line for each issue", () => {
 test("JSON text that cannot be read", () => {
   for (const text of ['"\ud800"', new Uint8Array([34, 255, 34]), "", new Uint8Array()]) assert.deepEqual(issues(() => User.parseJson(text)), [["", "json"]]);
   for (const value of [5, ADA, null, undefined, new ArrayBuffer(1)]) assert.throws(() => User.parseJson(value as unknown as string), TypeError);
+});
+
+test("the result of a type operator is a type of its own", () => {
+  assert.deepEqual(UserPatch.parse({}), {});
+  const patch: UserPatch = UserPatch.parseJson('{"note": null, "email": "no"}');
+  assert.deepEqual(patch, { note: null });
+  assert.deepEqual(UserPatch.dump(patch), { note: null });
+  assert.deepEqual(issues(() => UserPatch.parse({ name: "", role: null })), [["name", "length"], ["role", "null_not_allowed"]]);
+  assert.deepEqual(SpanPatch.parse({ low: 9 }), { low: 9n });
+  assert.deepEqual(issues(() => SpanPatch.parse({ low: 9, high: 8 })), [["", "check"]]);
 });

@@ -36,7 +36,16 @@ type Invite {
   email String @pattern("@")
   @@hook("allowedDomain")
 }
+
+type UserPatch = Partial<Omit<User, pets>>
+
+type UserName = Pick<User, name>
 ```
+
+A type operator makes a new object type from another one.
+`Partial<T>` makes each field optional and removes its default, `Omit<T, a, b>` removes fields, and `Pick<T, a, b>` keeps only these fields.
+The result keeps the rules, the checks, the hooks, `@@extra` and `@@mode` of `T`.
+A check of `T` that names a removed field is a build error.
 
 ## The settings
 

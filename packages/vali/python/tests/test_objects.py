@@ -373,3 +373,14 @@ def test_a_number_that_python_cannot_hold_is_an_issue(m: ModuleType) -> None:
     assert issues(m.Node.parse_json, text % ("9" * 5000)) == [(("other", "a", 1), "type")]
     for wrong in (math.nan, math.inf, Decimal("NaN")):
         assert issues(m.Node.parse, {"value": wrong}) == [(("value",), "type")]
+
+
+def test_the_result_of_an_operator_is_a_class_of_its_own(generate: Generate) -> None:
+    module = generate("type User {\n  id Int\n  name String?\n  age Int @default(1)\n}\ntype UserPatch = Partial<Omit<User, id>>\ntype UserName = Pick<User, id, name>\n")
+    patch = module.UserPatch(name=None)
+    assert patch.name is None and patch.age is UNSET
+    assert patch.dump() == {"name": None}
+    assert module.UserPatch.parse_json(b"{}").dump() == {}
+    assert not isinstance(patch, module.User) and not hasattr(patch, "id")
+    assert module.UserName.parse({"id": 1, "name": "Ada"}).dump() == {"id": 1, "name": "Ada"}
+    assert issues(module.UserName.parse, {}) == [(("id",), "required"), (("name",), "required")]

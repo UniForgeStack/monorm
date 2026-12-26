@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 
 use chrono::DateTime;
-use schema_syntax::{err, quoted, Attr, EnumDecl, Error, Item, Member, ModelDecl, Pos, Result, UnionDecl, UnionMember, Value};
+use schema_syntax::{err, quoted, Attr, EnumDecl, Error, Item, Member, ModelDecl, OperatorDecl, Pos, Result, UnionDecl, UnionMember, Value};
 
 use crate::expr::{self, Check};
 use crate::spread::{self, Shape};
-use crate::{hooks, rules, Discriminator, Extra, Field, FieldDefault, FieldType, Mode, Rules, Scalar, Schema, TypeDecl, TypeId, TypeKind, TOOL};
+use crate::{hooks, operator, rules, Discriminator, Extra, Field, FieldDefault, FieldType, Mode, Rules, Scalar, Schema, TypeDecl, TypeId, TypeKind, TOOL};
 
 /// A scalar of the schema language that names a database type.
 const DATABASE_SCALAR: &str = "Unsupported";
@@ -33,10 +33,19 @@ pub fn parse(source: &str) -> Result<Schema> {
         own.push(fields);
     }
     for shape in &shapes {
-        let fields: Vec<Field> = shape.fields.iter().map(|part| own[part.item][part.index].clone()).collect();
+        let fields: Vec<Field> = shape.fields.iter().map(|part| {
+            let field = own[part.item][part.index].clone();
+            if part.partial { Field { optional: true, default: None, ..field } } else { field }
+        }).collect();
         spread::refuse_shared_names(&items, shape, &fields)?;
         schema.types[shape.item].checks = checks(&schema, &lines, &items, shape, &fields)?;
         schema.types[shape.item].hooks = hooks::read(&items, shape)?;
+        if let Item::Operator(o) = &items[shape.item] {
+            let target = names.target(o)?;
+            let (extra, mode) = (schema.get(target).extra, schema.get(target).mode);
+            schema.types[shape.item].extra = extra;
+            schema.types[shape.item].mode = mode;
+        }
         schema.types[shape.item].kind = TypeKind::Object(fields);
     }
     for (i, item) in items.iter().enumerate() {
@@ -70,6 +79,7 @@ impl<'a> Names<'a> {
                 Item::Type(t) => (t.pos, &t.name, Declared::Object),
                 Item::Enum(e) => (e.pos, &e.name, Declared::Enum),
                 Item::Union(u) => (u.pos, &u.name, Declared::Union),
+                Item::Operator(o) => (o.pos, &o.name, Declared::Object),
                 Item::Model(m) => return refuse_item(m.pos, if m.is_view { "view" } else { "model" }),
                 Item::Datasource { pos } => return refuse_item(*pos, "datasource"),
                 Item::AppSettings { pos, .. } => return refuse_item(*pos, "app settings"),
@@ -80,6 +90,9 @@ impl<'a> Names<'a> {
             };
             if name == DATABASE_SCALAR || Scalar::from_name(name).is_some() {
                 return err(pos, format!("`{name}` is the name of a scalar; use another name for the type"));
+            }
+            if operator::is_operator(name) {
+                return err(pos, format!("`{name}` is the name of a type operator; use another name for the type"));
             }
             declare(&mut first, name, pos, name)?;
             names.insert(name.as_str(), (TypeId(i), kind));
@@ -101,9 +114,16 @@ impl<'a> Names<'a> {
                 (e.pos, &e.name, enum_values(e)?)
             }
             Item::Union(u) => (u.pos, &u.name, self.union(u)?),
+            // `parse` copies the options of the target.
+            Item::Operator(o) => (o.pos, &o.name, TypeKind::Object(vec![])),
             _ => unreachable!("`Names::of` refuses each other item"),
         };
         Ok(TypeDecl { pos, name: name.clone(), kind, extra, mode, checks: vec![], hooks: vec![], reaches_hooks: false, value_places })
+    }
+
+    fn target(&self, o: &OperatorDecl) -> Result<TypeId> {
+        let (pos, name) = operator::target(o);
+        Ok(self.get(&o.name, pos, name)?.0)
     }
 
     /// The own fields, without their attributes.
@@ -233,15 +253,15 @@ fn object_options(t: &ModelDecl) -> Result<(Extra, Option<Mode>)> {
 
 /// The checks of an object type in the order in which they run.
 fn checks(schema: &Schema, lines: &[&str], items: &[Item], shape: &Shape, fields: &[Field]) -> Result<Vec<Check>> {
-    let t = spread::object(items, shape.item);
+    let name = spread::name(items, shape.item);
     let mut out = vec![];
     for (i, part) in shape.fields.iter().enumerate() {
         let m = spread::member(items, part);
-        let owner = format!("{}.{}", t.name, m.name);
+        let owner = format!("{name}.{}", m.name);
         for a in m.attrs.iter().filter(|a| a.name == "check") {
             let check = match part.spread {
-                None => expr::read(schema, lines, &owner, &t.name, fields, Some(i), a)?,
-                Some(spread) => copied_check(schema, lines, t, (spread, part.item), fields, Some(i), a)?,
+                None => expr::read(schema, lines, &owner, name, fields, Some(i), a)?,
+                Some(spread) => copied_check(schema, lines, items, shape, (spread, part.item), fields, Some(i), a)?,
             };
             // The type that declares the field tests its default.
             if let (None, Some(FieldDefault::Value(value)), true) = (part.spread, &fields[i].default, check.is_static(i)) {
@@ -257,28 +277,38 @@ fn checks(schema: &Schema, lines: &[&str], items: &[Item], shape: &Shape, fields
         }
     }
     for part in &shape.checks {
-        let a = &spread::object(items, part.item).blocks[part.index];
+        let a = spread::attribute(items, part);
         out.push(match part.spread {
-            None => expr::read(schema, lines, &format!("type {}", t.name), &t.name, fields, None, a)?,
-            Some(spread) => copied_check(schema, lines, t, (spread, part.item), fields, None, a)?,
+            None => expr::read(schema, lines, &format!("type {name}"), name, fields, None, a)?,
+            Some(spread) => copied_check(schema, lines, items, shape, (spread, part.item), fields, None, a)?,
         });
     }
     Ok(out)
 }
 
-/// Read a check of a base again, because the type can replace a field that it names.
+/// Read a check of a base again, because the type can replace, change or remove a field that it names.
 /// `origin` is the spread that copies the check and the type that declares it.
-fn copied_check(schema: &Schema, lines: &[&str], t: &ModelDecl, origin: (usize, usize), fields: &[Field], field: Option<usize>, a: &Attr) -> Result<Check> {
+#[allow(clippy::too_many_arguments)]
+fn copied_check(schema: &Schema, lines: &[&str], items: &[Item], shape: &Shape, origin: (usize, usize), fields: &[Field], field: Option<usize>, a: &Attr) -> Result<Check> {
     let (spread, declared_in) = origin;
-    let (pos, base) = &t.spreads[spread];
+    let name = spread::name(items, shape.item);
+    let (pos, copy) = spread::origin(items, shape.item, spread);
     let sign = if field.is_some() { "@" } else { "@@" };
     let expression = a.args.positional.first().map_or(String::new(), |(pos, _)| expr::source(lines, *pos));
-    let owner = format!("type {}: the spread `...{base}`: `{sign}check({expression})`", t.name);
-    let check = expr::read(schema, lines, &owner, &t.name, fields, field, a).map_err(|e| Error { pos: *pos, ..e })?;
-    // A name that was an enum value would silently become a field.
+    let owner = format!("type {name}: {copy}: `{sign}check({expression})`");
     let TypeKind::Object(known) = &schema.types[declared_in].kind else { unreachable!("only an object type declares a check") };
+    if !shape.removed.is_empty() {
+        // Without its field, a name could silently become an enum value.
+        let own = field.and_then(|i| known.iter().position(|f| f.name == fields[i].name));
+        let check = expr::read(schema, lines, &owner, name, known, own, a)?;
+        if let Some((field, pos, operator)) = shape.removed.iter().find(|(field, ..)| check.names.contains(field)) {
+            return err(*pos, format!("{owner} names the field `{field}`, which `{operator}` removes"));
+        }
+    }
+    let check = expr::read(schema, lines, &owner, name, fields, field, a).map_err(|e| Error { pos, ..e })?;
+    // A name that was an enum value would silently become a field.
     match check.names.iter().find(|name| !known.iter().any(|f| f.name == **name)) {
-        Some(name) => err(*pos, format!("{owner}: `{name}` is an enum value there and a field of {}; rename the field", t.name)),
+        Some(field) => err(pos, format!("{owner}: `{field}` is an enum value there and a field of {name}; rename the field")),
         None => Ok(check),
     }
 }

@@ -80,6 +80,13 @@ def _hooks() -> dict[str, object]:
 }
 
 #[test]
+fn the_hook_of_an_operator_gets_the_new_class() {
+    let text = "type A {\n  x Int\n  y Int\n  @@hook(\"ready\")\n}\ntype B = Partial<Omit<A, y>>\n";
+    let out = generate(&parse(text).unwrap(), text, Mode::Strict, Some("app.hooks")).unwrap();
+    assert!(out.contains("ReadyHook: _typing.TypeAlias = _typing.Callable[[A | B, object],"), "{out}");
+}
+
+#[test]
 fn a_name_of_a_hook_that_breaks_the_module_is_an_error() {
     for (text, message) in [
         ("type A {\n  x Int @hook(\"isEven\") @hook(\"is_even\")\n}", "2:25 the hook `is_even`: the hook `isEven` has the same name in snake case, `is_even`; give one of them another name"),
