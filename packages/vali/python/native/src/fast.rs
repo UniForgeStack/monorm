@@ -4,24 +4,29 @@
 //! The caller then runs the full check on the same input, so each issue comes from the full check.
 //! The fast path runs no code of a value or of a class. This is also why a second run of the full check is not visible.
 //! Only a signal handler can run in it, and its error goes to the caller.
+//! The hooks run when the full value is made, and nothing after them starts the full check. So no hook runs two times.
 
 mod class;
 mod objects;
 mod read_json;
 mod scalars;
+mod values;
 
-use std::collections::HashMap;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
+use chrono::{DateTime, Utc};
 use pyo3::ffi;
 use pyo3::gc::{PyTraverseError, PyVisit};
+use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyString, PyType};
+use pyo3::types::{PyBytes, PyDict, PyString, PyType};
 
-use vali::shared::{put_text, Layers};
+use vali::shared::{cut, put_text, Layers};
 use vali::{Extra, Field, FieldDefault, FieldType, Rules, Scalar, TypeId, TypeKind, Value};
 
-use crate::{output, Fail, Schema};
+use crate::{hooks, output, Fail, Schema};
 use class::{Instance, Known, UuidClass};
 
 static ON: AtomicBool = AtomicBool::new(true);
@@ -56,6 +61,10 @@ struct Plan {
     slots: Vec<Slot>,
     /// A key that is not a field is an issue.
     forbids: bool,
+    /// The place of the dict with the keys that `@@extra(allow)` keeps.
+    extra: Option<usize>,
+    /// The slots that the checks read.
+    checks: Option<Vec<usize>>,
 }
 
 /// A field, and its place in an instance.
@@ -68,6 +77,8 @@ struct Slot {
     offset: usize,
     shape: Shape,
     absent: Absent,
+    /// The field has a `@hook`, which does not run for a default.
+    has_hook: bool,
 }
 
 /// What a field with no key gets.
@@ -78,7 +89,9 @@ enum Absent {
     Unset,
     /// The default, when it is an object that Python never makes twice in a way that a user can see.
     Same(Py<PyAny>),
-    /// The default of the field with this index, new for each instance. An empty list needs a level.
+    /// `now()` or `today()`.
+    Now(FieldDefault),
+    /// The default of the field with this index, new for each instance. An empty list or map needs a level.
     New { index: usize, levels: usize },
 }
 
@@ -101,7 +114,19 @@ enum Kind {
     Texts(Vec<Text>),
     /// The index of a plan.
     Object(usize),
+    Union(Union),
     List(Box<Shape>),
+    Map(Box<Shape>),
+}
+
+/// Object types with a discriminator.
+struct Union {
+    /// The key of the discriminator.
+    key: Py<PyString>,
+    /// The key in JSON text, with its quotes.
+    quoted: Box<[u8]>,
+    /// The literal and the plan of each member.
+    members: Vec<(Box<str>, usize)>,
 }
 
 /// A text that an enum or a literal type accepts.
@@ -120,33 +145,40 @@ impl Plans {
         }
         let schema = &host.schema;
         let all: Vec<TypeId> = schema.types().iter().filter_map(|target| schema.id(&target.name)).collect();
+        let failed = RefCell::new(None);
         let mut ids = vec![];
         for id in &all {
             if let Some(object) = host.objects.get(id) {
-                let is_plain = !schema.has_checks(*id) && !schema.keeps_extra(*id);
-                if let Some(known) = is_plain.then_some(object).and_then(|object| Known::new(object.class.bind(py), &object.names)) {
+                let extra = schema.keeps_extra(*id).then(|| intern!(py, "extra").clone().unbind());
+                let names: Vec<_> = object.names.iter().map(|name| name.clone_ref(py)).chain(extra).collect();
+                if let Some(known) = Known::new(object.class.bind(py), names) {
                     ids.push((*id, known));
                 }
             }
         }
         loop {
             let known: Vec<TypeId> = ids.iter().map(|(id, _)| *id).collect();
-            let builder = Builder { py, host, known: &known };
-            ids.retain(|(id, _)| schema.fields(*id).iter().enumerate().all(|(index, field)| builder.slot(index, field, 0).is_some()));
+            let builder = Builder { py, host, known: &known, failed: &failed };
+            ids.retain(|(id, _)| schema.fields(*id).iter().enumerate().all(|(index, field)| builder.slot(*id, index, field, 0).is_some()));
+            if let Some(e) = failed.take() {
+                return Err(e);
+            }
             if ids.len() == known.len() {
                 break;
             }
         }
         let known: Vec<TypeId> = ids.iter().map(|(id, _)| *id).collect();
-        let builder = Builder { py, host, known: &known };
+        let builder = Builder { py, host, known: &known, failed: &failed };
         let plan = |(id, known): (TypeId, Known)| {
-            let slots = schema.fields(id).iter().zip(known.offsets()).enumerate().map(|(index, (field, offset))| builder.slot(index, field, *offset)).collect::<Option<_>>()?;
-            Some(Plan { id, known, slots, forbids: schema.extra_of(schema.get(id)) == Extra::Forbid })
+            let slots = schema.fields(id).iter().zip(known.offsets()).enumerate().map(|(index, (field, offset))| builder.slot(id, index, field, *offset)).collect::<Option<_>>()?;
+            let extra = schema.keeps_extra(id).then(|| known.offsets().last().copied()).flatten();
+            Some(Plan { id, known, slots, forbids: schema.extra_of(schema.get(id)) == Extra::Forbid, extra, checks: schema.check_uses(id) })
         };
         let objects = ids.into_iter().map(plan).collect::<Option<_>>().unwrap_or_default();
-        let roots = all.into_iter().filter_map(|id| Some((id, builder.shape(&FieldType::Type(id), false, &Rules::default())?))).collect();
-        // A failed call of a class of the module is for the full check to report.
-        drop(PyErr::take(py));
+        let roots: HashMap<_, _> = all.into_iter().filter_map(|id| Some((id, builder.shape(&FieldType::Type(id), false, &Rules::default())?))).collect();
+        if let Some(e) = failed.take() {
+            return Err(e);
+        }
         Ok(Plans { objects, roots, uuid: UuidClass::new(py)? })
     }
 
@@ -166,7 +198,7 @@ impl Shape {
     fn traverse(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
         match &self.kind {
             Kind::Texts(texts) => texts.iter().try_for_each(|text| visit.call(&text.object)),
-            Kind::List(item) => item.traverse(visit),
+            Kind::List(item) | Kind::Map(item) => item.traverse(visit),
             _ => Ok(()),
         }
     }
@@ -177,29 +209,46 @@ struct Builder<'a, 'py> {
     host: &'a Schema,
     /// The object types with a plan, in the order of the plans.
     known: &'a [TypeId],
+    /// The first error of Python. It can come from a signal handler, so [`Plans::new`] gives it to the caller.
+    failed: &'a RefCell<Option<PyErr>>,
 }
 
 /// `None` is for a form that only the full check has.
 impl Builder<'_, '_> {
-    fn slot(&self, index: usize, field: &Field, offset: usize) -> Option<Slot> {
+    fn slot(&self, id: TypeId, index: usize, field: &Field, offset: usize) -> Option<Slot> {
         let shape = self.shape(&field.ty, field.nullable, &field.rules)?;
         let absent = match &field.default {
             _ if field.optional => Absent::Unset,
             None => Absent::Issue,
-            Some(FieldDefault::Value(value)) => self.default(index, field, value)?,
-            Some(_) => return None,
+            Some(FieldDefault::Value(value)) => self.default(index, field, value, &shape)?,
+            Some(default) => Absent::Now(default.clone()),
         };
+        let has_hook = self.host.schema.hooks(id).iter().any(|hook| hook.field == Some(index));
         let mut key = vec![];
         put_text(&mut key, field.wire_name());
         key.push(b':');
         let intern = |text: &str| PyString::intern(self.py, text).unbind();
-        Some(Slot { name: intern(&field.name), wire: intern(field.wire_name()), key: key.into(), offset, shape, absent })
+        Some(Slot { name: intern(&field.name), wire: intern(field.wire_name()), key: key.into(), offset, shape, absent, has_hook })
     }
 
-    fn default(&self, index: usize, field: &Field, value: &Value) -> Option<Absent> {
-        Some(match value {
-            Value::Null | Value::Int(_) | Value::BigInt(_) | Value::Float(_) | Value::Boolean(_) | Value::String(_) => Absent::Same(output::field(self.host, self.py, field, value).ok()?.unbind()),
-            value => Absent::New { index, levels: usize::from(matches!(value, Value::List(_))) },
+    fn made<T>(&self, result: Result<T, impl Into<Fail>>) -> Option<T> {
+        match result.map_err(Into::into) {
+            Ok(found) => Some(found),
+            Err(fail) => {
+                if let Fail::Host(e) = fail {
+                    self.failed.borrow_mut().get_or_insert(e);
+                }
+                None
+            }
+        }
+    }
+
+    fn default(&self, index: usize, field: &Field, value: &Value, shape: &Shape) -> Option<Absent> {
+        Some(match (&shape.kind, value) {
+            // A check finds the text through its object.
+            (Kind::Texts(texts), Value::String(value)) => Absent::Same(texts.iter().find(|text| *text.text == **value)?.object.clone_ref(self.py)),
+            (_, Value::Null | Value::Int(_) | Value::BigInt(_) | Value::Float(_) | Value::Boolean(_) | Value::String(_)) => Absent::Same(self.made(output::field(self.host, self.py, field, value))?.unbind()),
+            (_, value) => Absent::New { index, levels: usize::from(matches!(value, Value::List(_) | Value::Object(_))) },
         })
     }
 
@@ -223,23 +272,37 @@ impl Builder<'_, '_> {
                 let (ty, layers) = layers.items(schema, &items.ty);
                 Kind::List(Box::new(self.behind(ty, items.nullable, layers)?))
             }
-            FieldType::Map(_) => return None,
+            FieldType::Map(items) => {
+                let (ty, layers) = layers.items(schema, &items.ty);
+                Kind::Map(Box::new(self.behind(ty, items.nullable, layers)?))
+            }
             FieldType::Type(id) => match &schema.get(*id).kind {
-                TypeKind::Object(_) => Kind::Object(self.known.iter().position(|known| known == id)?),
+                TypeKind::Object(_) => Kind::Object(self.plan(*id)?),
                 TypeKind::Enum(values) => Kind::Texts(values.iter().map(|text| self.text(Some(&self.host.enums[id]), text)).collect::<Option<_>>()?),
                 TypeKind::Literals(values) => Kind::Texts(values.iter().map(|text| self.text(None, text)).collect::<Option<_>>()?),
-                _ => return None,
+                TypeKind::Named { .. } => return None,
+                TypeKind::Union { members, discriminator: None } => Kind::Object(self.plan(members[0])?),
+                TypeKind::Union { members, discriminator: Some(by) } => {
+                    let mut quoted = vec![];
+                    put_text(&mut quoted, &by.key);
+                    let members = by.literals.iter().zip(members).map(|(text, id)| Some((text.as_str().into(), self.plan(*id)?))).collect::<Option<_>>()?;
+                    Kind::Union(Union { key: PyString::intern(self.py, &by.key).unbind(), quoted: quoted.into(), members })
+                }
             },
         };
         // These forms have no place where the fast path runs a rule.
-        let has_no_rules = matches!(kind, Kind::Boolean | Kind::Json | Kind::Texts(..) | Kind::Object(_));
+        let has_no_rules = matches!(kind, Kind::Boolean | Kind::Json | Kind::Texts(..) | Kind::Object(_) | Kind::Union(_));
         (!has_no_rules || layers.is_empty()).then(|| Shape { kind, nullable, layers: layers.into_owned() })
+    }
+
+    fn plan(&self, id: TypeId) -> Option<usize> {
+        self.known.iter().position(|known| *known == id)
     }
 
     fn text(&self, class: Option<&Py<PyType>>, text: &str) -> Option<Text> {
         let plain = PyString::intern(self.py, text);
         let object = match class {
-            Some(class) => class.bind(self.py).call1((&plain,)).ok()?,
+            Some(class) => self.made(class.bind(self.py).call1((&plain,)))?,
             None => plain.clone().into_any(),
         };
         let mut json = vec![];
@@ -248,14 +311,59 @@ impl Builder<'_, '_> {
     }
 }
 
-/// `class` makes the outer instance, in place of the generated class.
-pub(crate) fn parse<'py>(host: &Schema, id: TypeId, class: Option<&Bound<'py, PyType>>, value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
-    run(value.py(), host, id, |shape| objects::parse(host, shape, class, value))
+/// The time of one call: `now()` has the same value in all fields and checks of it, on both paths.
+#[derive(Default)]
+pub(crate) struct Now {
+    at: OnceCell<DateTime<Utc>>,
+    /// The objects for `now()` and `today()`.
+    objects: [OnceCell<Py<PyAny>>; 2],
 }
 
-/// `class` makes the outer instance, in place of the generated class.
-pub(crate) fn parse_json<'py>(py: Python<'py>, host: &Schema, id: TypeId, class: Option<&Bound<'py, PyType>>, input: &[u8]) -> PyResult<Option<Bound<'py, PyAny>>> {
-    run(py, host, id, |shape| read_json::parse(py, host, shape, class, input))
+impl Now {
+    pub(crate) fn at(&self) -> DateTime<Utc> {
+        *self.at.get_or_init(|| cut(Utc::now()))
+    }
+
+    fn object<'py>(&self, py: Python<'py>, host: &Schema, default: &FieldDefault) -> Option<Bound<'py, PyAny>> {
+        let cell = &self.objects[usize::from(matches!(default, FieldDefault::Today))];
+        if cell.get().is_none() {
+            // A signal handler can fill the cell in the call.
+            let _ = cell.set(kept(py, output::scalar(host, py, &default.value(self.at())))?.unbind());
+        }
+        cell.get().map(|made| made.bind(py).clone())
+    }
+}
+
+/// What all objects of one call share.
+struct Call<'a> {
+    now: &'a Now,
+    /// The address of an instance and the index of a slot, for each default of a field with a `@hook`.
+    defaults: RefCell<HashSet<(usize, usize)>>,
+}
+
+/// `class` makes the outer instance, in place of the generated class. `context` is for the hooks.
+pub(crate) fn parse<'py>(host: &Schema, id: TypeId, class: Option<&Bound<'py, PyType>>, value: &Bound<'py, PyAny>, now: &Now, context: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
+    read(host, id, now, context, |shape, call| objects::parse(host, shape, class, value, call))
+}
+
+/// `class` makes the outer instance, in place of the generated class. `context` is for the hooks.
+pub(crate) fn parse_json<'py>(host: &Schema, id: TypeId, class: Option<&Bound<'py, PyType>>, input: &[u8], now: &Now, context: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
+    read(host, id, now, context, |shape, call| read_json::parse(context.py(), host, shape, class, input, call))
+}
+
+fn read<'a, 'py>(host: &'a Schema, id: TypeId, now: &Now, context: &Bound<'py, PyAny>, make: impl FnOnce(&'a Shape, &Call) -> Option<Bound<'py, PyAny>>) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let py = context.py();
+    let call = Call { now, defaults: RefCell::default() };
+    let found = run(py, host, id, |shape| {
+        let made = make(shape, &call)?;
+        let hooked = if host.schema.has_hooks(id) { Some(values::calls(host, &call, shape, &made)?) } else { None };
+        Some((made, hooked))
+    })?;
+    let Some((made, hooked)) = found else { return Ok(None) };
+    if let Some((calls, arguments)) = hooked {
+        hooks::run(host, host.schema.hooked(calls), &arguments, context).map_err(|fail| host.raised(py, fail))?;
+    }
+    Ok(Some(made))
 }
 
 pub(crate) fn dump<'py>(host: &Schema, id: TypeId, value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
@@ -291,7 +399,19 @@ fn kept<T>(py: Python, result: Result<T, impl Into<Fail>>) -> Option<T> {
     }
 }
 
+impl Kind {
+    /// Does it have immutable values? A value of `Json` can be a list or a dict.
+    fn is_scalar(&self) -> bool {
+        !matches!(self, Kind::Json | Kind::Object(_) | Kind::Union(_) | Kind::List(_) | Kind::Map(_))
+    }
+}
+
 impl Slot {
+    /// Is it an absent key?
+    fn is_unset(&self, host: &Schema, item: &Bound<PyAny>) -> bool {
+        matches!(self.absent, Absent::Unset) && item.is(&host.unset)
+    }
+
     /// The key in JSON text, with its quotes.
     fn quoted(&self) -> &[u8] {
         &self.key[..self.key.len() - 1]
@@ -304,14 +424,57 @@ impl Slot {
     }
 }
 
+impl Union {
+    /// The plan of the member that a text selects.
+    fn named(&self, text: &str) -> Option<usize> {
+        self.members.iter().find(|(literal, _)| **literal == *text).map(|(_, plan)| *plan)
+    }
+
+    /// The plan of the first member with the class of an instance.
+    fn of(&self, host: &Schema, instance: &Bound<PyAny>) -> Option<usize> {
+        let is_class_of = |plan: &usize| instance.is_exact_instance(host.plans.objects[*plan].known.class(instance.py()));
+        let plans = || self.members.iter().map(|(_, plan)| *plan);
+        // Two members can have a common subclass, so then the first member in the order of the schema wins.
+        plans().find(is_class_of).or_else(|| plans().find(|plan| host.plans.objects[*plan].known.is_base_of(&instance.get_type())))
+    }
+}
+
 impl Plan {
-    /// Fill the slots of the keys that the input does not have. `levels` is for the values of the fields.
-    fn complete(&self, py: Python, host: &Schema, instance: &Instance, levels: usize) -> Option<()> {
-        for slot in self.slots.iter().filter(|slot| slot.of(instance.object()).is_none()) {
+    /// The dict for the keys that the type does not have, when it keeps them.
+    fn new_extra<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyDict>> {
+        self.extra.map(|_| PyDict::new(py))
+    }
+
+    /// The dict with the keys that the type does not have, of a class that [`Known::covers`] accepts.
+    fn extra_of<'py>(&self, instance: &Bound<'py, PyAny>) -> Option<Option<Bound<'py, PyDict>>> {
+        let Some(offset) = self.extra else { return Some(None) };
+        // SAFETY: as in `Slot::of`.
+        unsafe { class::slot(instance, offset) }?.cast_into_exact().ok().map(Some)
+    }
+
+    /// Make an instance with `filled` full slots complete, and run the checks on it. `levels` is for the values of the fields.
+    #[allow(clippy::too_many_arguments)]
+    fn finish(&self, py: Python, host: &Schema, call: &Call, instance: &Instance, filled: usize, extra: Option<Bound<PyDict>>, levels: usize) -> Option<()> {
+        if let (Some(offset), Some(extra)) = (self.extra, extra) {
+            instance.fill(offset, extra.into_any());
+        }
+        if filled != self.slots.len() {
+            self.complete(py, host, call, instance, levels)?;
+        }
+        match &self.checks {
+            Some(uses) => values::passes(host, call, self, uses, instance.object())?.then_some(()),
+            None => Some(()),
+        }
+    }
+
+    /// Fill the slots of the keys that the input does not have.
+    fn complete(&self, py: Python, host: &Schema, call: &Call, instance: &Instance, levels: usize) -> Option<()> {
+        for (i, slot) in self.slots.iter().enumerate().filter(|(_, slot)| slot.of(instance.object()).is_none()) {
             let value = match &slot.absent {
                 Absent::Issue => return None,
                 Absent::Unset => host.unset.bind(py).clone(),
                 Absent::Same(value) => value.bind(py).clone(),
+                Absent::Now(default) => call.now.object(py, host, default)?,
                 Absent::New { levels: own, .. } if *own > levels => return None,
                 Absent::New { index, .. } => {
                     let field = &host.schema.fields(self.id)[*index];
@@ -319,6 +482,9 @@ impl Plan {
                     kept(py, output::field(host, py, field, value))?
                 }
             };
+            if slot.has_hook {
+                call.defaults.borrow_mut().insert((instance.object().as_ptr() as usize, i));
+            }
             instance.fill(slot.offset, value);
         }
         Some(())

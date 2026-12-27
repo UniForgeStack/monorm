@@ -1,11 +1,15 @@
 //! The parts of the check that a host can call on its own objects, with no [`Tree`](crate::Tree) and no [`Value`](crate::Value).
 //! The check of this crate calls the same functions, so that a host cannot have a second set of rules.
 
-use crate::{Schema, TypeId};
+use std::collections::BTreeSet;
+
+use chrono::{DateTime, Utc};
+
+use crate::{Schema, TypeId, Value};
 
 pub use crate::json::{put_float, put_int, put_scalar, put_text, text_at, tree_at};
 pub use crate::rules::Layers;
-pub use crate::scalar::{float, from_number, from_text, from_whole, int, is_decimal_text, typed, uuid_number, uuid_text};
+pub use crate::scalar::{cut, float, from_number, from_text, from_whole, int, is_decimal_text, typed, uuid_number, uuid_text};
 /// The length of the JSON number at the start of a text. The error is the place that does not fit.
 pub use crate::tree::scan as number_length;
 
@@ -33,10 +37,17 @@ pub fn plain(text: &[u8]) -> (usize, bool) {
 }
 
 impl Schema {
-    /// The type has a check or a hook, so its value is not only the value of its fields.
-    pub fn has_checks(&self, id: TypeId) -> bool {
-        let target = self.get(id);
-        !target.checks.is_empty() || !target.hooks.is_empty()
+    /// The indexes of the fields that the checks of a type read, in order. `None` for a type with no check.
+    pub fn check_uses(&self, id: TypeId) -> Option<Vec<usize>> {
+        let checks = &self.get(id).checks;
+        let uses: BTreeSet<usize> = checks.iter().flat_map(|check| check.uses()).copied().collect();
+        (!checks.is_empty()).then(|| uses.into_iter().collect())
+    }
+
+    /// Does each check of a type pass? `values` are its fields by index, and `now` has no more than microseconds.
+    /// Only the fields of [`Schema::check_uses`] need a value, and an absent one is null.
+    pub fn passes_checks(&self, id: TypeId, values: &[Option<Value>], now: DateTime<Utc>) -> bool {
+        self.get(id).checks.iter().all(|check| check.can_run(values) && check.passes(values, now))
     }
 }
 

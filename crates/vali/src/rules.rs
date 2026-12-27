@@ -81,7 +81,8 @@ pub enum FieldDefault {
 }
 
 impl FieldDefault {
-    pub(crate) fn value(&self, now: DateTime<Utc>) -> Value {
+    /// The value for a check at the time `now`, which has no more than microseconds.
+    pub fn value(&self, now: DateTime<Utc>) -> Value {
         match self {
             FieldDefault::Value(value) => value.clone(),
             FieldDefault::Now => Value::DateTime(now),

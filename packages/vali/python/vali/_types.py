@@ -4,9 +4,8 @@ import reprlib
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, ClassVar, Generic, Literal, Self, TypeAlias, TypeVar
 
-from . import _native
+from . import _hooks, _native
 from ._errors import Gap, error
-from ._hooks import caller
 from ._unset import UNSET
 
 T = TypeVar("T")
@@ -119,7 +118,7 @@ class Module:
     def __init__(self, *, format: int, mode: str, extra: str = "ignore", imports: Sequence[str] | None = None, classes: Sequence[type], schema: str, hooks: Callable[[], Mapping[str, Any]] | None = None) -> None:
         if format != _native.FORMAT:
             raise RuntimeError(f"this version of {_native.TOOL} cannot use the generated module: its format is {format}, not {_native.FORMAT}; generate it again")
-        self._schema = _native.Schema(schema, mode, extra, None if imports is None else list(imports), list(classes), UNSET, error, caller(hooks or dict))
+        self._schema = _native.Schema(schema, mode, extra, None if imports is None else list(imports), list(classes), UNSET, error, hooks or dict, _hooks.read)
         for cls in classes:
             if issubclass(cls, Object):
                 cls.__fields__ = tuple(cls.__slots__)

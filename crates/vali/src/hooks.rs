@@ -7,9 +7,10 @@ use std::collections::HashSet;
 use std::iter::Peekable;
 use std::vec::IntoIter;
 
+use chrono::{DateTime, Utc};
 use schema_syntax::{err, Attr, Item, Pos, Result, Value as Written};
 
-use crate::check::Calls;
+use crate::check::{size, Calls};
 use crate::spread::{self, Shape};
 use crate::{Field, FieldType, Issue, Options, PathPart, Schema, Tree, TypeDecl, TypeId, TypeKind, Value, MAX_ISSUES, MAX_VALUES};
 
@@ -35,9 +36,21 @@ pub struct HookCall {
     pub hook: usize,
     /// The argument: the value of the field, or the object.
     pub value: Value,
+    /// The place in the list that the host gave to [`Schema::hooked`].
+    pub number: usize,
 }
 
 impl HookCall {
+    /// `object` is the length of the path of the object with the hook.
+    pub fn new(path: Vec<PathPart>, object: usize, id: TypeId, hook: usize, value: Value) -> Self {
+        HookCall { path, object, id, hook, value, number: 0 }
+    }
+
+    /// The count of values in the argument. All calls of one check can have [`MAX_VALUES`].
+    pub fn size(&self) -> usize {
+        size(&self.value)
+    }
+
     /// The place of the value in the checked value.
     pub fn path(&self) -> &[PathPart] {
         &self.path
@@ -87,8 +100,13 @@ impl Schema {
     /// [`Schema::check`] for a host that has the functions of the hooks.
     /// When the arguments of all calls have more than [`MAX_VALUES`] values, no hook runs and the only issue is `size`.
     pub fn check_with_hooks<T>(&self, id: TypeId, input: Tree, options: Options) -> Hooked<T> {
+        self.check_with_hooks_at(id, input, options, Utc::now())
+    }
+
+    /// [`Schema::check_with_hooks`] with the time that `now()` gives.
+    pub fn check_with_hooks_at<T>(&self, id: TypeId, input: Tree, options: Options, now: DateTime<Utc>) -> Hooked<T> {
         let mut calls = Calls::default();
-        let checked = self.walk(id, input, options, chrono::Utc::now(), Some(&mut calls));
+        let checked = self.walk(id, input, options, now, Some(&mut calls));
         let (value, issues) = match checked {
             _ if calls.values > MAX_VALUES => {
                 calls.list.clear();
@@ -97,7 +115,13 @@ impl Schema {
             Ok(value) => (Some(value), vec![]),
             Err(issues) => (None, issues),
         };
-        Hooked { value, issues: issues.into_iter(), calls: calls.list.into_iter().peekable(), taken: 0, found: vec![], places: vec![] }
+        Hooked::new(value, issues, calls.list)
+    }
+
+    /// The calls of a correct value that the host made with no [`Value`]: [`Hooked::finish`] gives `null` in its place.
+    /// The host counts [`HookCall::size`]. When it has the argument of a scalar itself, the value can be `null`.
+    pub fn hooked<T>(&self, calls: Vec<HookCall>) -> Hooked<T> {
+        Hooked::new(Some(Value::Null), vec![], calls.into_iter().enumerate().map(|(number, call)| (0, HookCall { number, ..call })).collect())
     }
 
     /// The place of an issue in the checked value. `path` is what the hook gave: it starts at the value of the call,
@@ -164,6 +188,10 @@ enum At<'a> {
 }
 
 impl<T> Hooked<T> {
+    fn new(value: Option<Value>, issues: Vec<Issue>, calls: Vec<(usize, HookCall)>) -> Self {
+        Hooked { value, issues: issues.into_iter(), calls: calls.into_iter().peekable(), taken: 0, found: vec![], places: vec![] }
+    }
+
     /// The next call. A hook has no call when its value has an issue.
     pub fn next_call(&mut self) -> Option<HookCall> {
         while let Some((before, call)) = self.calls.next() {

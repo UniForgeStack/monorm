@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
-use pyo3::exceptions::PyAttributeError;
+use pyo3::exceptions::{PyAttributeError, PyValueError};
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDate, PyDateAccess, PyDateTime, PyDelta, PyDeltaAccess, PyDict, PyFloat, PyInt, PyList, PyString, PyTime, PyTimeAccess, PyTuple};
@@ -20,6 +20,11 @@ type Read<'py> = Result<(Tree, Option<Same<'py>>), Fail>;
 
 pub(crate) fn tree<'py>(host: &Schema, id: TypeId, value: &Bound<'py, PyAny>) -> Read<'py> {
     Reader { host, budget: Budget::default() }.any(Some(&FieldType::Type(id)), value, MAX_DEPTH)
+}
+
+/// A value of a `Json` field that the fast path made.
+pub(crate) fn json(host: &Schema, value: &Bound<PyAny>) -> Result<Tree, Fail> {
+    Reader { host, budget: Budget::default() }.any(None, value, MAX_DEPTH).map(|(tree, _)| tree)
 }
 
 struct Reader<'a> {
@@ -182,7 +187,7 @@ pub(crate) fn scalar(host: &Schema, value: &Bound<PyAny>) -> PyResult<Option<Tre
     if let Ok(n) = value.cast::<PyInt>() {
         let number = match n.extract::<i64>() {
             Ok(n) => Some(Number::from(n)),
-            Err(_) => int_text(n).and_then(Number::new),
+            Err(_) => int_text(n)?.and_then(Number::new),
         };
         return Ok(Some(number.map_or_else(foreign, Tree::Number)));
     }
@@ -216,9 +221,20 @@ pub(crate) fn scalar(host: &Schema, value: &Bound<PyAny>) -> PyResult<Option<Tre
     Ok(None)
 }
 
-/// Python refuses to write a very long `int`.
-fn int_text(n: &Bound<PyInt>) -> Option<String> {
-    n.py().get_type::<PyInt>().call_method1("__repr__", (n,)).ok()?.extract().ok()
+/// `None` for an `int` that is too long for Python to write.
+pub(crate) fn int_text(n: &Bound<PyInt>) -> PyResult<Option<String>> {
+    match n.py().get_type::<PyInt>().call_method1(intern!(n.py(), "__repr__"), (n,)) {
+        Ok(text) => text.extract().map(Some),
+        Err(e) if is_digit_limit(n.py(), &e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Python limits the digits of an `int` in text. Another error can come from a signal handler, also a `ValueError`.
+pub(crate) fn is_digit_limit(py: Python, error: &PyErr) -> bool {
+    // `str(error)` can run a signal handler, and its error has no way out from here.
+    let is_limit = |text: Bound<PyAny>| text.cast::<PyString>().is_ok_and(|text| text.to_str().is_ok_and(|text| text.starts_with("Exceeds the limit (")));
+    error.get_type(py).is(py.get_type::<PyValueError>()) && error.value(py).getattr(intern!(py, "args")).and_then(|args| args.get_item(0)).is_ok_and(is_limit)
 }
 
 fn date(value: &impl PyDateAccess) -> Option<NaiveDate> {

@@ -7,6 +7,7 @@ mod output;
 mod same;
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::gc::{PyTraverseError, PyVisit};
@@ -39,8 +40,12 @@ struct Schema {
     uuid: Py<PyType>,
     /// Makes the exception from a list of `(path, code, parameters, message)`.
     make_error: Py<PyAny>,
-    /// Calls a hook with `(name, value, context)`, and gives a list of `(path, code, parameters, message)`.
-    call_hook: Py<PyAny>,
+    /// Gives a `dict` of the functions of the hooks by their names.
+    load_hooks: Py<PyAny>,
+    /// Makes a list of `(path, code, parameters, message)` from `(name, result)` of a hook.
+    read_hook: Py<PyAny>,
+    /// The functions of [`vali::Schema::hooks`] of each type. The first call of a hook makes it.
+    hooks: OnceLock<HashMap<TypeId, Vec<Py<PyAny>>>>,
 }
 
 impl Schema {
@@ -63,14 +68,16 @@ impl Schema {
 impl Schema {
     #[new]
     #[allow(clippy::too_many_arguments)]
-    fn new(text: &str, mode: &str, extra: &str, imports: Option<Vec<String>>, classes: Vec<Bound<PyType>>, unset: Py<PyAny>, error: Bound<PyAny>, call_hook: Py<PyAny>) -> PyResult<Self> {
+    fn new(text: &str, mode: &str, extra: &str, imports: Option<Vec<String>>, classes: Vec<Bound<PyType>>, unset: Py<PyAny>, error: Bound<PyAny>, load_hooks: Py<PyAny>, read_hook: Py<PyAny>) -> PyResult<Self> {
         let py = error.py();
         let schema = vali::parse_with(text, imports.map_or_else(Imports::default, |names| Imports::read(&names))).map_err(|e| PyValueError::new_err(format!("{}:{}: {}", e.pos.line, e.pos.col, e.msg)))?;
         let schema = schema.with_mode(read_mode(mode)?).with_extra(Extra::read(extra).map_err(PyValueError::new_err)?);
         let (mut objects, mut enums) = (HashMap::new(), HashMap::new());
         for class in classes {
-            let name = class.name()?.to_string();
-            let id = schema.id(&name).ok_or_else(|| PyValueError::new_err(format!("no type `{name}` in the schema")))?;
+            let name = class.name()?;
+            // `to_string` runs signal handlers and loses their errors.
+            let name = name.to_str()?;
+            let id = schema.id(name).ok_or_else(|| PyValueError::new_err(format!("no type `{name}` in the schema")))?;
             match &schema.get(id).kind {
                 TypeKind::Object(fields) => {
                     let names = fields.iter().map(|field| PyString::intern(py, &field.name).unbind()).collect();
@@ -93,7 +100,7 @@ impl Schema {
             }
         }
         let class = |module: &str, name: &str| PyResult::Ok(py.import(module)?.getattr(name)?.cast_into::<PyType>()?.unbind());
-        let mut host = Schema { schema, objects, enums, plans: fast::Plans::default(), unset, decimal: class("decimal", "Decimal")?, uuid: class("uuid", "UUID")?, make_error: error.unbind(), call_hook };
+        let mut host = Schema { schema, objects, enums, plans: fast::Plans::default(), unset, decimal: class("decimal", "Decimal")?, uuid: class("uuid", "UUID")?, make_error: error.unbind(), load_hooks, read_hook, hooks: OnceLock::new() };
         host.plans = fast::Plans::new(py, &host)?;
         Ok(host)
     }
@@ -114,7 +121,11 @@ impl Schema {
         self.plans.traverse(&visit)?;
         visit.call(&self.unset)?;
         visit.call(&self.make_error)?;
-        visit.call(&self.call_hook)
+        for function in self.hooks.get().into_iter().flat_map(HashMap::values).flatten() {
+            visit.call(function)?;
+        }
+        visit.call(&self.load_hooks)?;
+        visit.call(&self.read_hook)
     }
 }
 
@@ -145,17 +156,18 @@ impl Type {
     fn parse<'py>(&self, value: &Bound<'py, PyAny>, class: Option<&Bound<'py, PyType>>, mode: Option<&str>, shape_only: bool, context: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let (py, host) = (value.py(), self.schema.get());
         let options = Options { shape_only, mode: mode.map(read_mode).transpose()? };
+        let now = fast::Now::default();
         if !shape_only {
-            if let Some(found) = fast::parse(host, self.id, class, value)? {
+            if let Some(found) = fast::parse(host, self.id, class, value, &now, context)? {
                 return Ok(found);
             }
         }
         let run = || {
             let (tree, same) = input::tree(host, self.id, value)?;
             let value = if self.runs_hooks(shape_only) {
-                hooks::run(host, host.schema.check_with_hooks(self.id, tree, options), context)?
+                hooks::run(host, host.schema.check_with_hooks_at(self.id, tree, options, now.at()), &[], context)?
             } else {
-                host.schema.check(self.id, tree, options).map_err(Fail::Issues)?
+                host.schema.check_at(self.id, tree, options, now.at()).map_err(Fail::Issues)?
             };
             output::object(host, py, self.id, class, &value, same.as_ref())
         };
@@ -181,17 +193,19 @@ impl Type {
         } else {
             return Err(PyTypeError::new_err("the JSON text must be `str` or `bytes`"));
         };
+        let now = fast::Now::default();
         if !shape_only {
-            if let Some(found) = fast::parse_json(py, host, self.id, class, bytes)? {
+            if let Some(found) = fast::parse_json(host, self.id, class, bytes, &now, context)? {
                 return Ok(found);
             }
         }
+        let now = now.at();
         let run = || {
             let value = if self.runs_hooks(shape_only) {
-                let hooked = py.detach(|| json::read(bytes).map(|tree| host.schema.check_with_hooks(self.id, tree, options)))?;
-                hooks::run(host, hooked, context)?
+                let hooked = py.detach(|| json::read(bytes).map(|tree| host.schema.check_with_hooks_at(self.id, tree, options, now)))?;
+                hooks::run(host, hooked, &[], context)?
             } else {
-                py.detach(|| host.schema.check(self.id, json::read(bytes).map_err(|issue| vec![issue])?, options)).map_err(Fail::Issues)?
+                py.detach(|| host.schema.check_at(self.id, json::read(bytes).map_err(|issue| vec![issue])?, options, now)).map_err(Fail::Issues)?
             };
             output::object(host, py, self.id, class, &value, None)
         };

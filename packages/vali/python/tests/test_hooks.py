@@ -250,3 +250,19 @@ def test_the_module_of_the_hooks_can_import_the_generated_one(tmp_path: Path, fi
     program = f"import {first}\nfrom types_module import User\nfrom vali import ValidationError\ntry:\n    User.parse({USER!r})\nexcept ValidationError as e:\n    print(e.issues[0].path)"
     ran = subprocess.run([sys.executable, "-c", program], cwd=tmp_path, capture_output=True, text=True)
     assert ran.stdout == "('userName',)\n", ran.stderr
+
+
+def test_the_module_of_the_hooks_can_parse_in_its_import(generate: Generate, monkeypatch: pytest.MonkeyPatch) -> None:
+    ran: list[str] = []
+
+    class Loading(ModuleType):
+        def __getattr__(self, name: str) -> Hook:
+            if not ran:
+                ran.append(name)
+                assert module.User.parse(USER).name == "Ada"
+            return nothing
+
+    monkeypatch.setitem(sys.modules, "loading_hooks", Loading("loading_hooks"))
+    module: Any = generate(SCHEMA, hooks="loading_hooks")
+    assert module.User.parse(USER).name == "Ada"
+    assert len(ran) == 1

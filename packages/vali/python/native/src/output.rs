@@ -9,6 +9,7 @@ use pyo3::IntoPyObjectExt;
 use vali::host::decimal_text;
 use vali::{Code, Field, FieldType, Issue, PathPart, Tree, TypeId, TypeKind, Value};
 
+use crate::input::is_digit_limit;
 use crate::same::Same;
 use crate::{Fail, Schema};
 
@@ -178,7 +179,7 @@ impl<'py> Writer<'_, 'py> {
         Ok(match tree {
             Tree::Null => py.None().into_bound(py),
             Tree::Boolean(b) => PyBool::new(py, *b).to_owned().into_any(),
-            Tree::Number(n) => number(py, n.as_str()).ok_or_else(too_large)?,
+            Tree::Number(n) => number(py, n.as_str())?.ok_or_else(too_large)?,
             Tree::Text(text) => PyString::new(py, text).into_any(),
             Tree::List(items) => {
                 let items = items.iter().enumerate().map(|(index, item)| self.tree(item).map_err(|fail| fail.at(|| PathPart::Index(index))));
@@ -197,14 +198,18 @@ impl<'py> Writer<'_, 'py> {
 }
 
 /// `None` when Python has no such number: it limits the digits of an `int`, and a `float` would be infinite.
-fn number<'py>(py: Python<'py>, text: &str) -> Option<Bound<'py, PyAny>> {
+fn number<'py>(py: Python<'py>, text: &str) -> PyResult<Option<Bound<'py, PyAny>>> {
     if text.contains(['.', 'e', 'E']) {
-        let n = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
-        return Some(PyFloat::new(py, n).into_any());
+        let n = text.parse::<f64>().ok().filter(|n| n.is_finite());
+        return Ok(n.map(|n| PyFloat::new(py, n).into_any()));
     }
-    match text.parse::<i64>() {
-        Ok(n) => n.into_bound_py_any(py).ok(),
-        Err(_) => py.get_type::<PyInt>().call1((text,)).ok(),
+    let found = match text.parse::<i64>() {
+        Ok(n) => n.into_bound_py_any(py),
+        Err(_) => py.get_type::<PyInt>().call1((text,)),
+    };
+    match found {
+        Err(e) if is_digit_limit(py, &e) => Ok(None),
+        found => found.map(Some),
     }
 }
 

@@ -21,17 +21,21 @@ pub(super) struct Known {
 
 impl Known {
     /// `None` when an instance is more than an allocation and its slots.
-    pub fn new(class: &Bound<PyType>, names: &[Py<PyString>]) -> Option<Self> {
+    pub fn new(class: &Bound<PyType>, names: Vec<Py<PyString>>) -> Option<Self> {
         let py = class.py();
         let offsets = names.iter().map(|name| offset(class, name.bind(py))).collect::<Option<_>>()?;
         let init = own(class, intern!(py, "__init__")).ok()?.map(Bound::unbind);
-        let names = names.iter().map(|name| name.clone_ref(py)).collect();
         let known = Known { class: class.clone().unbind(), init, names, offsets, versions: Default::default() };
         known.covers(class).then_some(known)
     }
 
     pub fn class<'py>(&self, py: Python<'py>) -> &Bound<'py, PyType> {
         self.class.bind(py)
+    }
+
+    pub fn is_base_of(&self, class: &Bound<PyType>) -> bool {
+        // SAFETY: both classes live. The call reads only the bases, and runs no code of a user.
+        unsafe { ffi::PyType_IsSubtype(class.as_type_ptr(), self.class(class.py()).as_type_ptr()) != 0 }
     }
 
     pub fn offsets(&self) -> &[usize] {
@@ -58,8 +62,8 @@ impl Known {
         if !class.get_type().is(py.get_type::<PyType>()) || !class.is_subclass(self.class.bind(py))? {
             return Ok(false);
         }
-        // The fast path can drop a half-filled instance, and `__del__` would see it.
-        let special = [intern!(py, "__new__"), intern!(py, "__setattr__"), intern!(py, "__getattribute__"), intern!(py, "__getattr__"), intern!(py, "__del__")];
+        // The fast path can drop a half-filled instance, and `__del__` would see it. `__class__` can name another member of a union.
+        let special = [intern!(py, "__new__"), intern!(py, "__setattr__"), intern!(py, "__getattribute__"), intern!(py, "__getattr__"), intern!(py, "__del__"), intern!(py, "__class__")];
         let init = intern!(py, "__init__");
         for base in class.mro().iter() {
             if base.is(py.get_type::<PyAny>()) {

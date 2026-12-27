@@ -32,6 +32,11 @@ impl Check {
         self.uses.iter().all(|i| values[*i].is_some())
     }
 
+    /// The indexes of the fields that the check names.
+    pub fn uses(&self) -> &[usize] {
+        &self.uses
+    }
+
     /// An unknown result passes, as in SQL. `values` are the fields of the object by index.
     pub fn passes(&self, values: &[Option<Value>], now: DateTime<Utc>) -> bool {
         matches!(eval::Scope { values, now }.truth(&self.root), Ok(None | Some(true)))

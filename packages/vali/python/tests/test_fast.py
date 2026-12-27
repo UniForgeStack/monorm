@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 from conftest import Generate
-from vali import ValidationError
+from vali import ValidationError, _native
 from vali._native import fast
 
 SCHEMA = r"""
@@ -790,41 +790,37 @@ type Ruled {
 """
 
 
-class Stop(BaseException):
-    pass
+needs_timer = pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="this system has no timer signal")
 
 
-@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="this system has no timer signal")
-@pytest.mark.parametrize("on", [True, False])
-@pytest.mark.parametrize("name", ["parse", "parse with a rule", "dump", "dump_json"])
-def test_the_exception_of_a_signal_handler(generate: Generate, name: str, on: bool) -> None:
-    kind = getattr(generate(INTERRUPTED), "Ruled" if name == "parse with a rule" else "Prices")
+def interrupts(call: Callable[[int], object], count: int = 50_000) -> None:
+    """The exception of a signal handler that runs in `call` comes out of it; `call` gets the count of its items."""
     is_inside = was_inside = False
     seen = 0
 
     def stop(*_: object) -> None:
         nonlocal was_inside
         was_inside = is_inside
-        raise Stop
+        # An ordinary class, because a timeout is often one.
+        raise ValueError("stop")
 
     before = signal.signal(signal.SIGALRM, stop)
-    fast(on)
     try:
-        count = 50_000
         # The signal can also come in a part that keeps each error, so one time is not a proof.
         while seen < 8:
             assert count < 10**7, "the handler did not run in the call"
-            value = kind(items=[Decimal("1.5")] * count)
-            call = partial(kind.parse, {"items": value.items}) if name.startswith("parse") else getattr(value, name)
             was_inside = False
+            made = call(count)
+            assert callable(made)
             try:
                 signal.setitimer(signal.ITIMER_REAL, 0.001 + 0.0005 * seen)
                 is_inside = True
-                call()
+                made()
                 is_inside = False
                 signal.setitimer(signal.ITIMER_REAL, 0)
-            except Stop:
+            except ValueError as error:
                 is_inside = False
+                assert error.args == ("stop",)
                 seen += was_inside
             else:
                 assert not was_inside, "the exception is lost"
@@ -832,3 +828,51 @@ def test_the_exception_of_a_signal_handler(generate: Generate, name: str, on: bo
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, before)
+
+
+@needs_timer
+@pytest.mark.parametrize("on", [True, False])
+@pytest.mark.parametrize("name", ["parse", "parse with a rule", "dump", "dump_json"])
+def test_the_exception_of_a_signal_handler(generate: Generate, name: str, on: bool) -> None:
+    kind = getattr(generate(INTERRUPTED), "Ruled" if name == "parse with a rule" else "Prices")
+
+    def call(count: int) -> object:
+        value = kind(items=[Decimal("1.5")] * count)
+        return partial(kind.parse, {"items": value.items}) if name.startswith("parse") else getattr(value, name)
+
+    fast(on)
+    interrupts(call)
+
+
+@needs_timer
+@pytest.mark.parametrize("on", [True, False])
+@pytest.mark.parametrize("name", ["parse", "dump", "parse_json", "dump_json"])
+def test_the_exception_of_a_signal_handler_in_a_long_number(generate: Generate, name: str, on: bool) -> None:
+    kind = generate("type Numbers {\n  items Json\n}\n").Numbers
+    number = 10**4000
+
+    def call(count: int) -> object:
+        items = [number] * count
+        if name == "parse_json":
+            return partial(kind.parse_json, '{"items":[' + ",".join([str(number)] * count) + "]}")
+        return partial(kind.parse, {"items": items}) if name == "parse" else getattr(kind(items=items), name)
+
+    fast(on)
+    interrupts(call, 50)
+
+
+@needs_fast
+@needs_timer
+def test_the_exception_of_a_signal_handler_at_the_load(generate: Generate, monkeypatch: pytest.MonkeyPatch) -> None:
+    kinds = "".join(f"  value{i}\n" for i in range(1000))
+    made: list[tuple[Any, ...]] = []
+
+    class Schema:
+        def __new__(cls, *arguments: Any) -> Any:
+            made.append(arguments)
+            return native(*arguments)
+
+    native = _native.Schema
+    monkeypatch.setattr(_native, "Schema", Schema)
+    generate(f"enum Kind {{\n{kinds}}}\n\n" + "".join(f"type T{i} {{\n  kind Kind\n}}\n\n" for i in range(60)))
+    interrupts(lambda _: partial(native, *made[0]), 1)

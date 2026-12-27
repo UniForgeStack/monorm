@@ -294,7 +294,7 @@ fn in_years(at: DateTime<Utc>) -> Option<DateTime<Utc>> {
 }
 
 /// The microseconds of the time; the rest is cut.
-pub(crate) fn cut(at: DateTime<Utc>) -> DateTime<Utc> {
+pub fn cut(at: DateTime<Utc>) -> DateTime<Utc> {
     at.trunc_subsecs(6)
 }
 

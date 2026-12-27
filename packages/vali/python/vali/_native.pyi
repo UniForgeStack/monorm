@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 FORMAT: int
@@ -6,7 +6,7 @@ MAX_ISSUES: int
 TOOL: str
 
 class Schema:
-    def __new__(cls, text: str, mode: str, extra: str, imports: list[str] | None, classes: list[type], unset: object, error: Callable[..., Exception], call_hook: Callable[[str, object, object], object]) -> Schema: ...
+    def __new__(cls, text: str, mode: str, extra: str, imports: list[str] | None, classes: list[type], unset: object, error: Callable[..., Exception], load_hooks: Callable[[], Mapping[str, Any]], read_hook: Callable[[str, object], object]) -> Schema: ...
     def type(self, name: str) -> Type: ...
 
 class Type:

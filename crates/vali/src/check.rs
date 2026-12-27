@@ -34,7 +34,8 @@ impl Schema {
         self.check_at(id, input, options, Utc::now())
     }
 
-    pub(crate) fn check_at(&self, id: TypeId, input: Tree, options: Options, now: DateTime<Utc>) -> Result<Value, Vec<Issue>> {
+    /// [`Schema::check`] with the time that `now()` gives.
+    pub fn check_at(&self, id: TypeId, input: Tree, options: Options, now: DateTime<Utc>) -> Result<Value, Vec<Issue>> {
         self.walk(id, input, options, now, None)
     }
 
@@ -120,7 +121,7 @@ impl<'a> Walker<'a, '_> {
         let path = self.path.iter().map(Step::part).collect();
         if let Some(calls) = &mut self.calls {
             calls.values = calls.values.saturating_add(size);
-            calls.list.push((self.issues.len(), HookCall { path, object, id, hook, value }));
+            calls.list.push((self.issues.len(), HookCall::new(path, object, id, hook, value)));
         }
     }
 
@@ -383,7 +384,7 @@ impl<'a> Walker<'a, '_> {
 }
 
 /// The count of values in a scalar or in a default.
-fn size(value: &Value) -> usize {
+pub(crate) fn size(value: &Value) -> usize {
     match value {
         Value::Json(tree) => tree.size(),
         Value::List(items) => 1 + items.iter().map(size).sum::<usize>(),

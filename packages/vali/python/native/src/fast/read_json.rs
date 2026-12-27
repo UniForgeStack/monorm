@@ -5,18 +5,18 @@ use std::collections::HashSet;
 
 use pyo3::ffi;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyFloat, PyInt, PyList, PyString, PyType};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyType};
 
 use vali::shared::{float, from_number, from_text, int, number_length, plain, text_at, tree_at};
 use vali::{Value, MAX_DEPTH};
 
 use super::class::instance;
-use super::{kept, scalars, Kind, Plan, Shape, Slot};
+use super::{kept, scalars, Call, Kind, Plan, Shape, Slot, Union};
 use crate::{output, Schema};
 
-pub(super) fn parse<'py>(py: Python<'py>, host: &Schema, shape: &Shape, class: Option<&Bound<'py, PyType>>, input: &[u8]) -> Option<Bound<'py, PyAny>> {
+pub(super) fn parse<'py>(py: Python<'py>, host: &Schema, shape: &Shape, class: Option<&Bound<'py, PyType>>, input: &[u8], call: &Call) -> Option<Bound<'py, PyAny>> {
     let text = std::str::from_utf8(input).ok()?;
-    let mut reader = Reader { py, host, text, at: 0, items: vec![] };
+    let mut reader = Reader { py, host, call, text, at: 0, items: vec![], ends: vec![] };
     reader.space();
     let found = match (&shape.kind, class) {
         (Kind::Object(plan), Some(class)) => reader.object(&host.plans.objects[*plan], class, MAX_DEPTH)?,
@@ -30,11 +30,14 @@ pub(super) fn parse<'py>(py: Python<'py>, host: &Schema, shape: &Shape, class: O
 struct Reader<'a, 'py> {
     py: Python<'py>,
     host: &'a Schema,
+    call: &'a Call<'a>,
     text: &'a str,
     /// Always between two characters.
     at: usize,
     /// The items of the open lists.
     items: Vec<Bound<'py, PyAny>>,
+    /// The start and the end of each list and object that [`Reader::pass`] read, in order. So nested unions do not read a part of the text again and again.
+    ends: Vec<(usize, usize)>,
 }
 
 /// `levels` is the count of nested levels that a value can have.
@@ -80,6 +83,7 @@ impl<'a, 'py> Reader<'a, 'py> {
         let instance = instance(class)?;
         let (mut next, mut filled) = (0, 0);
         let mut others = Others::default();
+        let extra = plan.new_extra(self.py);
         self.space();
         let mut is_open = !self.skip(b"}");
         while is_open {
@@ -95,18 +99,81 @@ impl<'a, 'py> Reader<'a, 'py> {
                     filled += 1;
                 }
                 Key::Other(key) => {
-                    if plan.forbids || !others.add(key) {
+                    if plan.forbids {
                         return None;
                     }
-                    self.other(levels)?;
+                    if let Some(extra) = &extra {
+                        let made = self.json(levels)?;
+                        self.put(extra, &key, false, made)?;
+                    } else {
+                        others.add(key).then_some(())?;
+                        self.other(levels)?;
+                    }
                 }
             }
             is_open = self.next(b"}")?;
         }
-        if filled != plan.slots.len() {
-            plan.complete(self.py, self.host, &instance, levels)?;
-        }
+        plan.finish(self.py, self.host, self.call, &instance, filled, extra, levels)?;
         Some(instance.into_object())
+    }
+
+    /// `None` when the dict already has the key.
+    fn put(&self, dict: &Bound<'py, PyDict>, key: &str, is_ascii: bool, value: Bound<'py, PyAny>) -> Option<()> {
+        let count = dict.len();
+        dict.set_item(new_string(self.py, key, is_ascii)?, value).ok()?;
+        (dict.len() > count).then_some(())
+    }
+
+    /// The plan that the discriminator selects. It stays at the same place, and the read of the object checks the text again.
+    fn member(&mut self, union: &Union) -> Option<usize> {
+        let start = self.at;
+        let mut is_open = self.skip(b"{");
+        self.space();
+        while is_open {
+            let is_key = self.skip(&union.quoted) || self.string()?.0 == union.key.bind(self.py).to_str().ok()?;
+            if !self.colon() {
+                return None;
+            }
+            self.space();
+            if is_key {
+                let found = union.named(&self.string()?.0);
+                self.at = start;
+                return found;
+            }
+            self.pass()?;
+            is_open = self.next(b"}")?;
+        }
+        None
+    }
+
+    /// Go to the end of a value. It finds only the end of a correct one.
+    fn pass(&mut self) -> Option<()> {
+        // The indexes in `ends` of the open lists and objects.
+        let mut open = vec![];
+        loop {
+            match self.peek()? {
+                b'"' => drop(self.string()?),
+                b'[' | b'{' => {
+                    if let Ok(i) = self.ends.binary_search_by_key(&self.at, |(start, _)| *start) {
+                        self.at = self.ends[i].1;
+                    } else {
+                        open.push(self.ends.len());
+                        self.ends.push((self.at, 0));
+                        self.at += 1;
+                    }
+                }
+                b']' | b'}' => {
+                    self.at += 1;
+                    self.ends[open.pop()?].1 = self.at;
+                }
+                // A character outside a text has one byte.
+                byte if byte.is_ascii() => self.at += 1,
+                _ => return None,
+            }
+            if open.is_empty() && matches!(self.peek(), None | Some(b' ' | b'\t' | b'\n' | b'\r' | b',' | b']' | b'}')) {
+                return Some(());
+            }
+        }
     }
 
     /// The key at this place and the colon. `next` is the slot after the one of the last key.
@@ -146,6 +213,16 @@ impl<'a, 'py> Reader<'a, 'py> {
         Some(())
     }
 
+    fn json(&mut self, levels: usize) -> Option<Bound<'py, PyAny>> {
+        if self.peek() == Some(b'"') {
+            let (text, is_ascii) = self.string()?;
+            return new_string(self.py, &text, is_ascii);
+        }
+        let (tree, end) = tree_at(self.text, self.at, levels)?;
+        self.at = end;
+        kept(self.py, output::tree(self.host, self.py, &tree))
+    }
+
     fn value(&mut self, shape: &'a Shape, levels: usize) -> Option<Bound<'py, PyAny>> {
         let py = self.py;
         if self.peek()? == b'n' {
@@ -176,11 +253,7 @@ impl<'a, 'py> Reader<'a, 'py> {
                 let count = || unsafe { ffi::PyUnicode_GET_LENGTH(made.as_ptr()) } as usize;
                 layers.holds_text(&text, count).then_some(made)
             }
-            Kind::Json => {
-                let (tree, end) = tree_at(self.text, self.at, levels)?;
-                self.at = end;
-                kept(py, output::tree(self.host, py, &tree))
-            }
+            Kind::Json => self.json(levels),
             Kind::Scalar(scalar) => {
                 let found = if self.peek() == Some(b'"') {
                     let text = self.string()?.0;
@@ -206,6 +279,10 @@ impl<'a, 'py> Reader<'a, 'py> {
                 let plan = &self.host.plans.objects[*plan];
                 self.object(plan, plan.known.class(py), levels)
             }
+            Kind::Union(union) => {
+                let plan = &self.host.plans.objects[self.member(union)?];
+                self.object(plan, plan.known.class(py), levels)
+            }
             Kind::List(item) => {
                 let levels = levels.checked_sub(1)?;
                 if !self.skip(b"[") {
@@ -223,6 +300,26 @@ impl<'a, 'py> Reader<'a, 'py> {
                     return None;
                 }
                 PyList::new(py, self.items.drain(first..)).ok().map(Bound::into_any)
+            }
+            Kind::Map(item) => {
+                let levels = levels.checked_sub(1)?;
+                if !self.skip(b"{") {
+                    return None;
+                }
+                let made = PyDict::new(py);
+                self.space();
+                let mut is_open = !self.skip(b"}");
+                while is_open {
+                    let (key, is_ascii) = self.string()?;
+                    if !self.colon() {
+                        return None;
+                    }
+                    self.space();
+                    let value = self.value(item, levels)?;
+                    self.put(&made, &key, is_ascii, value)?;
+                    is_open = self.next(b"}")?;
+                }
+                layers.holds_count(made.len()).then(|| made.into_any())
             }
         }
     }
