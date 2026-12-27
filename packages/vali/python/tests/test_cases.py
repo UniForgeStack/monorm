@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -36,5 +37,12 @@ def test_each_case_gives_its_json_or_its_issues(generate: Generate, name: str) -
             assert found == {key: case[key] for key in ("output", "issues") if key in case}, case["name"]
             assert context.ran == case.get("ran", []), case["name"]
     for case in FILES[name].get("jsonSchemas", []):
-        schema, _ = module.__types__[case["type"]].json_schema(case.get("output", False), case.get("openapi", False), case.get("target", "draft-2020-12"))
+        options = {"output": case.get("output", False), "openapi": case.get("openapi", False), "target": case.get("target", "draft-2020-12")}
+        if "error" in case:
+            with pytest.raises(ValueError, match=f"^{re.escape(case['error'])}$"):
+                module.__types__[case["type"]].json_schema(**options)
+            continue
+        schema, gaps = module.__types__[case["type"]].json_schema(**options)
         assert schema == case["schema"], case["name"]
+        if "gaps" in case:
+            assert [[gap.type_name, gap.field, gap.rule, gap.reason] for gap in gaps] == case["gaps"], case["name"]

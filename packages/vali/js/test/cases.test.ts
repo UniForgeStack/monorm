@@ -29,9 +29,11 @@ interface SchemaCase {
   type: string;
   output?: boolean;
   openapi?: boolean;
-  /** A case with a target uses `~standard`. */
-  target?: string;
-  schema: unknown;
+  target?: "draft-2020-12" | "draft-07";
+  schema?: unknown;
+  /** Each `[typeName, field, rule, reason]`. */
+  gaps?: (string | null)[][];
+  error?: string;
 }
 
 // This file is `dist/test/cases.test.js` of the package.
@@ -58,9 +60,16 @@ for (const file of readdirSync(folder)) {
         assert.deepEqual(context.ran, ran, name);
       }
     }
-    for (const { name, type, output, openapi, target, schema } of jsonSchemas) {
-      const found = target ? types[type]!["~standard"].jsonSchema[output ? "output" : "input"]({ target }) : types[type]!.jsonSchema({ output, openapi }).schema;
-      assert.deepEqual(found, schema, name);
+    for (const { name, type, output, openapi, target, schema, gaps, error } of jsonSchemas) {
+      const { jsonSchema, "~standard": standard } = types[type]!;
+      if (error !== undefined) {
+        assert.throws(() => jsonSchema({ output, openapi, target }), { message: error }, name);
+        continue;
+      }
+      const found = jsonSchema({ output, openapi, target });
+      assert.deepEqual(found.schema, schema, name);
+      if (gaps) assert.deepEqual(found.gaps.map((gap) => [gap.typeName, gap.field, gap.rule, gap.reason]), gaps, name);
+      if (target && !openapi) assert.deepEqual(standard.jsonSchema[output ? "output" : "input"]({ target }), schema, name);
     }
   });
 }

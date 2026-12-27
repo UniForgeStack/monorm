@@ -189,7 +189,7 @@ The default output does not have it, because Ajv in its default strict mode refu
 The values of `mapping` point into `$defs`, or into `definitions` in draft-07. A tool that moves the types must also change these values.
 
 The targets are `draft-2020-12`, which is the default, and `draft-07`.
-`--target` and `json_schema(target="draft-07")` of Python take one of them, and so does `~standard` of [TypeScript](#standard-schema).
+`--target`, `json_schema(target="draft-07")` and `jsonSchema({ target: "draft-07" })` take one of them, and so does `~standard` of [TypeScript](#standard-schema). Another target is an error.
 Draft-07 has `definitions` in place of `$defs`, and a `$ref` with other keywords beside it is in an `allOf`.
 
 `npx vali` has the same commands and does the same: each of the two command lines writes the Python and the TypeScript module.
@@ -345,7 +345,7 @@ Role$Type["~standard"].jsonSchema.output({ target: "draft-2020-12" });
 - `libraryOptions` of `validate` can have `mode` and `context`. With no option, the mode is the one of the schema.
 - `InferInput` gives `<Name>Input`, and `InferOutput` gives `<Name>`.
 - `jsonSchema.input` and `jsonSchema.output` take the [target](#generate). Another target throws an error.
-- The result of `jsonSchema` has no list of the gaps, because the interface has no place for it. Read `jsonSchema()` for them.
+- The result of `jsonSchema` has no list of the gaps, because the interface has no place for it. Read `jsonSchema({ target })` for them.
 
 `Type<T, I = T>` has the output type and the input type.
 So `Type<User>` does not take a type object whose input type differs from `User`: write `Type<User, UserInput>`, or `Type<unknown>` for each type.

@@ -22,6 +22,8 @@ export interface JsonSchemaOptions {
   readonly output?: boolean | undefined;
   /** Add the OpenAPI `discriminator` of a union. Ajv in its strict mode refuses this keyword. */
   readonly openapi?: boolean | undefined;
+  /** `draft-2020-12` when it is absent. Another text throws an error. */
+  readonly target?: "draft-2020-12" | "draft-07" | undefined;
 }
 
 /** A rule that JSON Schema cannot hold. */
@@ -125,7 +127,7 @@ const make = <T, I>(schema: NativeSchema, host: Host, name: string): Type<T, I> 
     },
     dump: (value) => schema.dump(host, target, value),
     dumpJson: (value) => schema.dumpJson(host, target, value),
-    jsonSchema: (options) => schema.jsonSchema(host, target, options?.output === true, options?.openapi === true, "draft-2020-12") as ReturnType<Type<T>["jsonSchema"]>,
+    jsonSchema: (options) => schema.jsonSchema(host, target, options?.output === true, options?.openapi === true, options?.target ?? "draft-2020-12") as ReturnType<Type<T>["jsonSchema"]>,
   });
 };
 

@@ -1,0 +1,34 @@
+{
+  "schema": [
+    "type Cat {",
+    "  kind \"cat\"",
+    "}",
+    "",
+    "type Dog {",
+    "  kind \"dog\"",
+    "}",
+    "",
+    "type Pet = Cat | Dog",
+    "",
+    "type Order {",
+    "  id String @pattern(\"^[a-z]+$\")",
+    "  price Decimal @range(min: 0)",
+    "  code Bytes @length(max: 3)",
+    "  made DateTime @default(now())",
+    "  pet Pet",
+    "  @@check(id != \"x\")",
+    "}"
+  ],
+  "cases": [
+    {"name": "a value", "type": "Pet", "input": "{\"kind\":\"cat\"}", "output": "{\"kind\":\"cat\"}"}
+  ],
+  "jsonSchemas": [
+    {"name": "each gap of an input", "type": "Order", "schema": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/Order", "$defs": {"Cat": {"type": "object", "properties": {"kind": {"const": "cat"}}, "required": ["kind"]}, "Dog": {"type": "object", "properties": {"kind": {"const": "dog"}}, "required": ["kind"]}, "Pet": {"oneOf": [{"$ref": "#/$defs/Cat"}, {"$ref": "#/$defs/Dog"}]}, "Order": {"type": "object", "properties": {"id": {"type": "string", "pattern": "^[a-z]+$"}, "price": {"type": ["string", "number"], "pattern": "^-?[0-9]+(\\.[0-9]+)?$"}, "code": {"type": "string", "contentEncoding": "base64"}, "made": {"type": "string", "format": "date-time"}, "pet": {"$ref": "#/$defs/Pet"}}, "required": ["id", "price", "code", "pet"]}}}, "gaps": [["Order", "price", "@range", "a `Decimal` is a string, and JSON Schema compares only numbers"], ["Order", "code", "@length", "it counts bytes, and JSON Schema counts the characters of the base64 text"], ["Order", "made", "@default", "the default is the time of the check"], ["Order", null, "@@check", "JSON Schema has no expressions: `id != \"x\"`"]]},
+    {"name": "the output has other gaps", "type": "Order", "output": true, "schema": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/Order", "$defs": {"Cat": {"type": "object", "properties": {"kind": {"const": "cat"}}, "required": ["kind"]}, "Dog": {"type": "object", "properties": {"kind": {"const": "dog"}}, "required": ["kind"]}, "Pet": {"oneOf": [{"$ref": "#/$defs/Cat"}, {"$ref": "#/$defs/Dog"}]}, "Order": {"type": "object", "properties": {"id": {"type": "string", "pattern": "^[a-z]+$"}, "price": {"type": "string", "pattern": "^-?[0-9]+(\\.[0-9]+)?$"}, "code": {"type": "string", "contentEncoding": "base64"}, "made": {"type": "string", "format": "date-time"}, "pet": {"$ref": "#/$defs/Pet"}}, "required": ["id", "price", "code", "made", "pet"]}}}, "gaps": [["Order", "price", "@range", "a `Decimal` is a string, and JSON Schema compares only numbers"], ["Order", "code", "@length", "it counts bytes, and JSON Schema counts the characters of the base64 text"], ["Order", null, "@@check", "JSON Schema has no expressions: `id != \"x\"`"]]},
+    {"name": "draft-07 has the same gaps", "type": "Order", "target": "draft-07", "schema": {"$schema": "http://json-schema.org/draft-07/schema#", "allOf": [{"$ref": "#/definitions/Order"}], "definitions": {"Cat": {"type": "object", "properties": {"kind": {"const": "cat"}}, "required": ["kind"]}, "Dog": {"type": "object", "properties": {"kind": {"const": "dog"}}, "required": ["kind"]}, "Pet": {"oneOf": [{"$ref": "#/definitions/Cat"}, {"$ref": "#/definitions/Dog"}]}, "Order": {"type": "object", "properties": {"id": {"type": "string", "pattern": "^[a-z]+$"}, "price": {"type": ["string", "number"], "pattern": "^-?[0-9]+(\\.[0-9]+)?$"}, "code": {"type": "string", "contentEncoding": "base64"}, "made": {"type": "string", "format": "date-time"}, "pet": {"$ref": "#/definitions/Pet"}}, "required": ["id", "price", "code", "pet"]}}}, "gaps": [["Order", "price", "@range", "a `Decimal` is a string, and JSON Schema compares only numbers"], ["Order", "code", "@length", "it counts bytes, and JSON Schema counts the characters of the base64 text"], ["Order", "made", "@default", "the default is the time of the check"], ["Order", null, "@@check", "JSON Schema has no expressions: `id != \"x\"`"]]},
+    {"name": "draft-07 with the discriminator of OpenAPI", "type": "Pet", "target": "draft-07", "openapi": true, "schema": {"$schema": "http://json-schema.org/draft-07/schema#", "allOf": [{"$ref": "#/definitions/Pet"}], "definitions": {"Cat": {"type": "object", "properties": {"kind": {"const": "cat"}}, "required": ["kind"]}, "Dog": {"type": "object", "properties": {"kind": {"const": "dog"}}, "required": ["kind"]}, "Pet": {"oneOf": [{"$ref": "#/definitions/Cat"}, {"$ref": "#/definitions/Dog"}], "discriminator": {"propertyName": "kind", "mapping": {"cat": "#/definitions/Cat", "dog": "#/definitions/Dog"}}}}}, "gaps": []},
+    {"name": "the discriminator in a field", "type": "Order", "openapi": true, "output": true, "target": "draft-07", "schema": {"$schema": "http://json-schema.org/draft-07/schema#", "allOf": [{"$ref": "#/definitions/Order"}], "definitions": {"Cat": {"type": "object", "properties": {"kind": {"const": "cat"}}, "required": ["kind"]}, "Dog": {"type": "object", "properties": {"kind": {"const": "dog"}}, "required": ["kind"]}, "Pet": {"oneOf": [{"$ref": "#/definitions/Cat"}, {"$ref": "#/definitions/Dog"}], "discriminator": {"propertyName": "kind", "mapping": {"cat": "#/definitions/Cat", "dog": "#/definitions/Dog"}}}, "Order": {"type": "object", "properties": {"id": {"type": "string", "pattern": "^[a-z]+$"}, "price": {"type": "string", "pattern": "^-?[0-9]+(\\.[0-9]+)?$"}, "code": {"type": "string", "contentEncoding": "base64"}, "made": {"type": "string", "format": "date-time"}, "pet": {"$ref": "#/definitions/Pet"}}, "required": ["id", "price", "code", "made", "pet"]}}}, "gaps": [["Order", "price", "@range", "a `Decimal` is a string, and JSON Schema compares only numbers"], ["Order", "code", "@length", "it counts bytes, and JSON Schema counts the characters of the base64 text"], ["Order", null, "@@check", "JSON Schema has no expressions: `id != \"x\"`"]]},
+    {"name": "the unknown target `draft-7`", "type": "Pet", "target": "draft-7", "error": "unknown target `draft-7`; the targets are `draft-2020-12` and `draft-07`"},
+    {"name": "the unknown target ``", "type": "Pet", "target": "", "error": "unknown target ``; the targets are `draft-2020-12` and `draft-07`"}
+  ]
+}
