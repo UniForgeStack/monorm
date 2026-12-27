@@ -324,3 +324,39 @@ fn a_float_has_the_shortest_text() {
         assert_eq!(digits(&written), digits(&rust), "{written} {rust}");
     }
 }
+
+#[test]
+fn a_text_has_an_escape_at_each_place() {
+    let slow = |text: &str| {
+        let escape = |c| match c {
+            '"' => "\\\"".into(),
+            '\\' => "\\\\".into(),
+            '\n' => "\\n".into(),
+            '\r' => "\\r".into(),
+            '\t' => "\\t".into(),
+            '\0'..='\x1f' => format!("\\u{:04x}", u32::from(c)),
+            c => c.to_string(),
+        };
+        format!("x\"{}\"", text.chars().map(escape).collect::<String>())
+    };
+    let check = |text: &str| {
+        let mut out = b"x".to_vec();
+        put_text(&mut out, text);
+        assert_eq!(String::from_utf8(out).unwrap(), slow(text), "{text:?}");
+    };
+    for filler in ["a !#[]~\u{7f}", "é漢👍\u{80}"] {
+        for length in 0..=40 {
+            let plain: Vec<char> = filler.chars().cycle().take(length).collect();
+            check(&plain.iter().collect::<String>());
+            for special in ('\0'..=' ').chain(['"', '\\']) {
+                for place in 0..length {
+                    let mut text = plain.clone();
+                    text[place] = special;
+                    check(&text.iter().collect::<String>());
+                    text[length - 1] = '"';
+                    check(&text.iter().collect::<String>());
+                }
+            }
+        }
+    }
+}

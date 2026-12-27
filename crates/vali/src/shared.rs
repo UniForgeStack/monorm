@@ -16,24 +16,32 @@ pub use crate::tree::scan as number_length;
 const ONES: u64 = u64::from_ne_bytes([1; 8]);
 const TOPS: u64 = ONES << 7;
 
+/// The place of the first quote, backslash or control character in 8 bytes of text.
+#[inline(always)]
+pub(crate) fn special(word: [u8; 8]) -> Option<usize> {
+    let word = u64::from_le_bytes(word);
+    let below = |x: u64, n: u64| x.wrapping_sub(ONES * n) & !x;
+    // A false mark is only above a true one, so the lowest mark is exact.
+    let marks = (below(word, 0x20) | below(word ^ (ONES * u64::from(b'"')), 1) | below(word ^ (ONES * u64::from(b'\\')), 1)) & TOPS;
+    (marks != 0).then(|| marks.trailing_zeros() as usize / 8)
+}
+
 /// The count of bytes before the first quote, backslash or control character, and whether these bytes are all ASCII.
 pub fn plain(text: &[u8]) -> (usize, bool) {
     let mut seen = 0;
     let (words, rest) = text.as_chunks::<8>();
     for (i, word) in words.iter().enumerate() {
-        let word = u64::from_le_bytes(*word);
-        let below = |x: u64, n: u64| x.wrapping_sub(ONES * n) & !x;
-        // A false mark is only above a true one, so the lowest mark is exact.
-        let marks = (below(word, 0x20) | below(word ^ (ONES * u64::from(b'"')), 1) | below(word ^ (ONES * u64::from(b'\\')), 1)) & TOPS;
-        if marks != 0 {
-            let place = marks.trailing_zeros() / 8;
-            let before = word & !(u64::MAX << (place * 8));
-            return (i * 8 + place as usize, (seen | before) & TOPS == 0);
+        if let Some(place) = special(*word) {
+            return (i * 8 + place, seen & TOPS == 0 && word[..place].is_ascii());
         }
-        seen |= word;
+        seen |= u64::from_le_bytes(*word);
     }
-    let length = rest.iter().position(|b| matches!(b, b'"' | b'\\' | 0..=0x1f)).unwrap_or(rest.len());
+    let length = rest.iter().position(|b| is_special(*b)).unwrap_or(rest.len());
     (words.len() * 8 + length, seen & TOPS == 0 && rest[..length].is_ascii())
+}
+
+pub(crate) fn is_special(byte: u8) -> bool {
+    matches!(byte, b'"' | b'\\' | 0..=0x1f)
 }
 
 impl Schema {

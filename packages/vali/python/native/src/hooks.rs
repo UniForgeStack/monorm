@@ -7,17 +7,23 @@ use pyo3::types::{PyDict, PyTuple};
 
 use vali::{Found, HookCall, Hooked, PathPart, TypeId, Value};
 
+use crate::fast::Argument;
 use crate::{output, Fail, Schema};
 
 /// The place of an issue, and its `(code, parameters, message)`.
 pub(crate) type HookIssue = (Vec<PathPart>, Rest);
 type Rest = (Py<PyAny>, Py<PyDict>, Py<PyAny>);
 
-/// `context` is the second argument of each hook. `made` has the first one of a call, by its number, when it exists already.
-pub(crate) fn run(host: &Schema, mut hooked: Hooked<HookIssue>, made: &[Option<Py<PyAny>>], context: &Bound<PyAny>) -> Result<Value, Fail> {
+/// `context` is the second argument of each hook. `made` has the first one of each call, by its number; it is empty when the calls have a value.
+pub(crate) fn run(host: &Schema, mut hooked: Hooked<HookIssue>, made: &[Argument], context: &Bound<PyAny>) -> Result<Value, Fail> {
     let mut last = None;
-    while let Some(call) = hooked.next_call() {
-        for (path, rest) in issues(host, &call, made.get(call.number).and_then(Option::as_ref), &mut last, context)? {
+    while let Some(mut call) = hooked.next_call() {
+        let argument = made.get(call.number);
+        let found = issues(host, &call, argument, &mut last, context)?;
+        if let Some(argument) = argument.filter(|_| found.iter().any(|(path, _)| !path.is_empty())) {
+            call.value = argument.value(host, context.py(), &call)?.unwrap_or(Value::Null);
+        }
+        for (path, rest) in found {
             let place = host.schema.place(&call, path);
             hooked.add(place.clone(), (place, rest));
         }
@@ -49,11 +55,11 @@ fn functions<'a>(host: &'a Schema, py: Python) -> PyResult<&'a HashMap<TypeId, V
 /// The type of a call and its functions: the next call has mostly the same type.
 type Last<'a> = Option<(TypeId, &'a [Py<PyAny>])>;
 
-fn issues<'a>(host: &'a Schema, call: &HookCall, made: Option<&Py<PyAny>>, last: &mut Last<'a>, context: &Bound<PyAny>) -> Result<Vec<HookIssue>, Fail> {
+fn issues<'a>(host: &'a Schema, call: &HookCall, made: Option<&Argument>, last: &mut Last<'a>, context: &Bound<PyAny>) -> Result<Vec<HookIssue>, Fail> {
     let py = context.py();
     let (hook, field) = host.schema.hook(call);
     let argument = match (made, field) {
-        (Some(made), _) => Ok(made.bind(py).clone()),
+        (Some(made), _) => Ok(made.object.bind(py).clone()),
         (None, Some(field)) => output::field(host, py, field, &call.value),
         (None, None) => output::object(host, py, call.id, None, &call.value, None),
     };

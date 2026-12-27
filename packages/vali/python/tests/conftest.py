@@ -9,6 +9,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+from vali._native import fast
 
 Generate = Callable[..., ModuleType]
 _names = itertools.count()
@@ -25,6 +26,13 @@ def write(folder: Path, schema: str, mode: str = "strict", module: str = "types_
     ran = command(folder, "generate")
     assert ran.returncode == 0, ran.stderr
     return folder / f"{module}.py"
+
+
+@pytest.fixture(autouse=True)
+def switch() -> Iterator[None]:
+    """No test leaves the fast path off for the next one."""
+    yield
+    fast(True)
 
 
 @pytest.fixture(scope="session")

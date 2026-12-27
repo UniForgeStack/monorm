@@ -10,7 +10,7 @@ use std::vec::IntoIter;
 use chrono::{DateTime, Utc};
 use schema_syntax::{err, Attr, Item, Pos, Result, Value as Written};
 
-use crate::check::{size, Calls};
+use crate::check::Calls;
 use crate::spread::{self, Shape};
 use crate::{Field, FieldType, Issue, Options, PathPart, Schema, Tree, TypeDecl, TypeId, TypeKind, Value, MAX_ISSUES, MAX_VALUES};
 
@@ -44,11 +44,6 @@ impl HookCall {
     /// `object` is the length of the path of the object with the hook.
     pub fn new(path: Vec<PathPart>, object: usize, id: TypeId, hook: usize, value: Value) -> Self {
         HookCall { path, object, id, hook, value, number: 0 }
-    }
-
-    /// The count of values in the argument. All calls of one check can have [`MAX_VALUES`].
-    pub fn size(&self) -> usize {
-        size(&self.value)
     }
 
     /// The place of the value in the checked value.
@@ -119,7 +114,8 @@ impl Schema {
     }
 
     /// The calls of a correct value that the host made with no [`Value`]: [`Hooked::finish`] gives `null` in its place.
-    /// The host counts [`HookCall::size`]. When it has the argument of a scalar itself, the value can be `null`.
+    /// The host makes the arguments and counts their values: all calls of one check can have [`MAX_VALUES`].
+    /// The value of a call can be `null` until [`Schema::place`] reads it.
     pub fn hooked<T>(&self, calls: Vec<HookCall>) -> Hooked<T> {
         Hooked::new(Some(Value::Null), vec![], calls.into_iter().enumerate().map(|(number, call)| (0, HookCall { number, ..call })).collect())
     }

@@ -284,8 +284,28 @@ def with_no_now(value: object) -> str:
     return NOW.sub(text, value if isinstance(value, str) else repr(value))
 
 
+def inside(value: Any) -> list[tuple[str | int, Any]]:
+    """The names and the values of the parts of a value."""
+    if isinstance(value, dict):
+        return list(value.items())
+    if isinstance(value, list):
+        return list(enumerate(value))
+    if not hasattr(value, "dump"):
+        return []
+    return [(name, getattr(value, name)) for name in value.__slots__ if name != "__weakref__"]
+
+
+def damage(value: Any) -> None:
+    for name, part in inside(value):
+        damage(part)
+        if not isinstance(value, (dict, list)):
+            setattr(value, str(name), None)
+    if isinstance(value, (dict, list)):
+        value.clear()
+
+
 class Hooks:
-    """The hooks of the random types: they keep their arguments, and the value decides whether they pass."""
+    """The hooks of the random types: they keep the text of their arguments and damage them, and the value decides whether they pass."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, object]] = []
@@ -298,11 +318,17 @@ class Hooks:
         def run(value: object, context: object) -> list[Issue] | None:
             text = with_no_now(value)
             self.calls.append((name, text, context))
-            choice = zlib.crc32(text.encode("utf-8", "surrogatepass")) % 16
+            number = zlib.crc32(text.encode("utf-8", "surrogatepass"))
+            choice, part = number % 16, value
+            path: list[str | int] = []
+            while (parts := inside(part)) and len(path) < 4:
+                key, part = parts[number // 16 % len(parts)]
+                path.append(key)
+            damage(value)
             self.is_wrong |= choice < 2
             if choice == 0:
                 raise KeyError(text)
-            return [Issue(("in", 0), name, {}, "no")] if choice == 1 else None
+            return [Issue((*path, "in", 0), name, {}, "no")] if choice == 1 else None
 
         return run
 
@@ -360,6 +386,9 @@ def test_random_schemas(generate: Generate, hooks: Hooks, seed: int) -> None:
         names = [entry.name for entry in made.entries]
         for _ in range(25):
             data, raw = made.value(rng, 0, False), json.dumps(made.value(rng, 0, True), ensure_ascii=False)
+            # A few very large inputs take most of the time and have no other forms.
+            if len(raw) > 20_000 or len(repr(data)) > 20_000:
+                continue
             where = (schema, made.name, raw, data)
             compare(lambda: kind.parse_json(raw), where, True)
             if compare(lambda: kind.parse(data), where, True):

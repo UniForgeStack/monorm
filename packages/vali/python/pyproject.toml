@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.5,<2"]
+requires = ["maturin>=1.16,<2"]
 build-backend = "maturin"
 
 [project]
@@ -11,7 +11,12 @@ license = { text = "MIT" }
 requires-python = ">=3.11"
 classifiers = ["Private :: Do Not Upload", "Programming Language :: Python :: 3", "Programming Language :: Rust", "Typing :: Typed"]
 
+[dependency-groups]
+pgo = ["pydantic==2.14.4", "msgspec==0.23.0"]
+
 [tool.maturin]
 manifest-path = "native/Cargo.toml"
 module-name = "vali._native"
 features = ["pyo3/extension-module"]
+pgo-command = "bash pgo.sh"
+pgo-dependency-group = "pgo"

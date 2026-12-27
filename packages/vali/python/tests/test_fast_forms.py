@@ -6,8 +6,11 @@ import copy
 import datetime as dt
 import gc
 import json
+import signal
 import sys
 import threading
+import tracemalloc
+import uuid
 from collections.abc import Callable, Iterator
 from decimal import Decimal
 from functools import partial
@@ -65,6 +68,15 @@ type Hooked {
 }
 type Many {
   items Hooked[]
+}
+type Ids {
+  ids Uuid[] @hook("see")
+  name String @alias("the name") @hook("see")
+}
+type Owner {
+  ids Uuid[]
+  @@hook("see")
+  @@hook("see")
 }
 type Prices {
   map Map<Decimal>
@@ -446,3 +458,71 @@ def test_the_exception_of_a_signal_handler(forms: Any, seen: Seen, form: str, na
     fast(on)
     interrupts(call, 20_000)
 
+
+@pytest.mark.parametrize("name", ["Ids", "Owner"])
+def test_a_signal_while_the_value_of_a_hook_is_read(forms: Any, seen: Seen, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """An issue with a path reads the value again. A UUID runs code of Python there, so a signal handler can run."""
+    text = uuid.UUID.__str__
+    armed = False
+
+    def interrupted(value: uuid.UUID) -> str:
+        nonlocal armed
+        if armed:
+            armed = False
+            signal.raise_signal(signal.SIGINT)
+        return text(value)
+
+    def stop(*_: object) -> None:
+        raise TimeoutError("stop")
+
+    def run(value: object, context: object) -> list[Issue]:
+        nonlocal armed
+        armed = True
+        return [Issue(("ids", 0) if name == "Owner" else (0,), "own", {}, "mine")]
+
+    seen.run = run
+    monkeypatch.setattr(uuid.UUID, "__str__", interrupted)
+    before = signal.signal(signal.SIGINT, stop)
+    try:
+        with pytest.raises(TimeoutError, match="stop"):
+            getattr(forms, name).parse({"ids": [uuid.UUID(int=i) for i in range(3)], "the name": "a"})
+    finally:
+        armed = False
+        signal.signal(signal.SIGINT, before)
+    assert len(seen.values) == 1
+
+
+def test_a_long_dump(forms: Any) -> None:
+    """More than one part of 65,536 bytes goes to the result."""
+    whole = [["é" * 9, i, {"k": i / 4}] for i in range(30_000)]
+    values = [
+        forms.Raw.parse({"data": whole}),
+        forms.Raw.parse({"data": {f"key {i}": item for i, item in enumerate(whole)}}),
+        forms.Raw.parse({"data": ["a" * 300_000, "b", "c" * 70_000]}),
+        forms.Rows.parse({"rows": {f"row {i}": [i / 8] * (i % 7) for i in range(9_000)}}),
+        forms.Times.parse({"inner": [{"at": "2026-01-02T03:04:05Z"}] * 9_000}),
+    ]
+    for value in values:
+        same(value.dump_json, direct=True)
+        assert json.loads(value.dump_json()) == json.loads(json.dumps(value.dump(), default=lambda at: at.isoformat().replace("+00:00", "Z")))
+    for count in range(65_520, 65_545):
+        same(forms.Raw.parse({"data": ["a" * count, "b"]}).dump_json, direct=True)
+    broken = values[0]
+    broken.data.append(object())
+    same(broken.dump_json, direct=False)
+
+
+def test_a_long_dump_keeps_no_memory(forms: Any) -> None:
+    value = forms.Raw.parse({"data": ["a" * 1_000] * 5_000})
+    tracemalloc.start()
+    try:
+        value.dump_json()
+        before = tracemalloc.get_traced_memory()[0]
+        for _ in range(20):
+            value.dump_json()
+        value.data.append(object())
+        for _ in range(20):
+            result(value.dump_json)
+        assert tracemalloc.get_traced_memory()[0] - before < 1_000_000
+    finally:
+        tracemalloc.stop()

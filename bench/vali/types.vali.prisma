@@ -78,6 +78,17 @@ type Account {
   code String @check(code != "none")
 }
 
+type Period {
+  start Int
+  end   Int
+  @@hook("ordered")
+}
+
+type Basket {
+  name String
+  tags String[] @hook("few")
+}
+
 type Users = User[]
 
 type Events = Event[]
@@ -97,3 +108,7 @@ type Scores = Score[]
 type Labels = Label[]
 
 type Accounts = Account[]
+
+type Periods = Period[]
+
+type Baskets = Basket[]

@@ -3,7 +3,7 @@
 use std::fmt::Display;
 use std::io::Write;
 
-use crate::shared::plain;
+use crate::shared::{is_special, special};
 use crate::{scalar, Code, Field, FieldType, Issue, PathPart, Scalar, Schema, Tree, TypeId, TypeKind, Value, MAX_DEPTH};
 
 type Written = Result<(), Issue>;
@@ -242,13 +242,52 @@ pub fn put_float(out: &mut Vec<u8>, n: f64) {
     put(out, format_args!("{sign}{first}{point}{rest}e{exponent:+03}"));
 }
 
+/// Copy the bytes before the first quote, backslash or control character, and give their count.
+/// The search and the copy are one step, because most texts are short.
+#[inline(always)]
+fn copy_plain(out: &mut Vec<u8>, text: &[u8]) -> usize {
+    let (length, start) = (text.len(), out.len());
+    // The quote after the text has room too.
+    out.reserve(length + 1);
+    let (from, to) = (text.as_ptr(), out.spare_capacity_mut().as_mut_ptr().cast::<u8>());
+    let mut at = 0;
+    if length >= 8 {
+        loop {
+            // SAFETY: `at + 8 <= length`, so the 8 bytes are in the text and in the reserved room.
+            let word = unsafe {
+                let word = from.add(at).cast::<[u8; 8]>().read();
+                to.add(at).cast::<[u8; 8]>().write(word);
+                word
+            };
+            if let Some(place) = special(word) {
+                at += place;
+                break;
+            }
+            if at + 8 == length {
+                at = length;
+                break;
+            }
+            // The last 8 bytes can have some bytes of the word before them.
+            at = (at + 8).min(length - 8);
+        }
+    } else {
+        while at < length && !is_special(text[at]) {
+            // SAFETY: `at < length`, and `length` bytes are reserved.
+            unsafe { to.add(at).write(text[at]) };
+            at += 1;
+        }
+    }
+    // SAFETY: the loops wrote each byte before `at`, and `at <= length`.
+    unsafe { out.set_len(start + at) };
+    at
+}
+
 /// A text with its quotes.
 pub fn put_text(out: &mut Vec<u8>, text: &str) {
     out.push(b'"');
     let mut rest = text;
     loop {
-        let place = plain(rest.as_bytes()).0;
-        out.extend_from_slice(&rest.as_bytes()[..place]);
+        let place = copy_plain(out, rest.as_bytes());
         if place == rest.len() {
             break;
         }

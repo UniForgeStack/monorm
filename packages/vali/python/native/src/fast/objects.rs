@@ -14,6 +14,7 @@ use vali::host::Budget;
 use vali::shared::{from_text, from_whole, put_float, put_int, put_scalar, put_text, typed};
 use vali::{Scalar, Tree, Value, MAX_DEPTH};
 
+use super::bytes::{written, Parts};
 use super::class::instance;
 use super::{kept, scalars, Call, Kind, Plan, Shape, Slot, Text, Union};
 use crate::same::is_same;
@@ -33,9 +34,7 @@ pub(super) fn dump<'py>(host: &Schema, shape: &Shape, value: &Bound<'py, PyAny>)
 }
 
 pub(super) fn dump_json<'py>(host: &Schema, shape: &Shape, value: &Bound<'py, PyAny>) -> Option<Bound<'py, PyBytes>> {
-    let mut out = Vec::with_capacity(1024);
-    Walk::<true>::new(host, None).write(shape, value, MAX_DEPTH, &mut out)?;
-    Some(PyBytes::new(value.py(), &out))
+    written(value.py(), |out, parts| Walk::<true>::new(host, None).write(shape, value, MAX_DEPTH, out, parts))
 }
 
 /// With `DUMP`, the input has instances and the check is only of the types.
@@ -319,7 +318,7 @@ impl<'a, 'py, const DUMP: bool> Walk<'a, 'py, DUMP> {
         (items.len() == count).then_some(())
     }
 
-    fn write(&self, shape: &Shape, value: &Bound<'py, PyAny>, levels: usize, out: &mut Vec<u8>) -> Option<()> {
+    fn write(&self, shape: &Shape, value: &Bound<'py, PyAny>, levels: usize, out: &mut Vec<u8>, parts: &RefCell<Parts<'py>>) -> Option<()> {
         if value.is_none() {
             out.extend_from_slice(b"null");
             return shape.nullable.then_some(());
@@ -332,26 +331,28 @@ impl<'a, 'py, const DUMP: bool> Walk<'a, 'py, DUMP> {
             Kind::Float => put_float(out, float(value)?),
             Kind::Boolean => put_boolean(out, value.cast_exact::<PyBool>().ok()?.is_true()),
             Kind::String => put_text(out, text(value)?),
-            Kind::Json => return self.write_json(value, levels, out),
+            Kind::Json => return self.write_json(value, levels, out, parts),
             Kind::Scalar(scalar) => {
                 return scalars::write(self.host, *scalar, value, out).or_else(|| put_scalar(out, *scalar, &self::scalar(self.host, *scalar, value)?, levels).ok());
             }
             Kind::Texts(texts) => out.extend_from_slice(&member(texts, value)?.json),
-            Kind::Object(plan) => return self.write_object(&self.host.plans.objects[*plan], value, levels, out),
-            Kind::Union(union) => return self.write_object(&self.host.plans.objects[self.member(union, value)?], value, levels, out),
+            Kind::Object(plan) => return self.write_object(&self.host.plans.objects[*plan], value, levels, out, parts),
+            Kind::Union(union) => return self.write_object(&self.host.plans.objects[self.member(union, value)?], value, levels, out, parts),
             Kind::List(item) => {
                 out.push(b'[');
                 self.each_item(value, levels, |i, value, levels| {
+                    parts.borrow_mut().flush_if_full(value.py(), out)?;
                     put_comma(out, i);
-                    self.write(item, value, levels, out)
+                    self.write(item, value, levels, out, parts)
                 })?;
                 out.push(b']');
             }
             Kind::Map(item) => {
                 out.push(b'{');
                 self.each_key(value.cast_exact().ok()?, levels, |i, key, value, levels| {
+                    parts.borrow_mut().flush_if_full(value.py(), out)?;
                     put_key(out, i, text(key)?);
-                    self.write(item, value, levels, out)
+                    self.write(item, value, levels, out, parts)
                 })?;
                 out.push(b'}');
             }
@@ -359,7 +360,7 @@ impl<'a, 'py, const DUMP: bool> Walk<'a, 'py, DUMP> {
         Some(())
     }
 
-    fn write_object(&self, plan: &Plan, value: &Bound<'py, PyAny>, levels: usize, out: &mut Vec<u8>) -> Option<()> {
+    fn write_object(&self, plan: &Plan, value: &Bound<'py, PyAny>, levels: usize, out: &mut Vec<u8>, parts: &RefCell<Parts<'py>>) -> Option<()> {
         let levels = levels.checked_sub(1)?;
         if !plan.known.covers(&value.get_type()) {
             return None;
@@ -375,20 +376,20 @@ impl<'a, 'py, const DUMP: bool> Walk<'a, 'py, DUMP> {
             put_comma(out, count);
             count += 1;
             out.extend_from_slice(&slot.key);
-            self.write(&slot.shape, &item, levels, out)?;
+            self.write(&slot.shape, &item, levels, out, parts)?;
         }
         if let Some(extra) = plan.extra_of(value)? {
             self.each_extra(plan, &extra, levels, |key, item| {
                 put_key(out, count, text(key)?);
                 count += 1;
-                self.write_json(item, levels, out)
+                self.write_json(item, levels, out, parts)
             })?;
         }
         out.push(b'}');
         Some(())
     }
 
-    fn write_json(&self, value: &Bound<'py, PyAny>, levels: usize, out: &mut Vec<u8>) -> Option<()> {
+    fn write_json(&self, value: &Bound<'py, PyAny>, levels: usize, out: &mut Vec<u8>, parts: &RefCell<Parts<'py>>) -> Option<()> {
         if value.is_none() {
             out.extend_from_slice(b"null");
         } else if let Ok(b) = value.cast_exact::<PyBool>() {
@@ -404,15 +405,17 @@ impl<'a, 'py, const DUMP: bool> Walk<'a, 'py, DUMP> {
         } else if let Ok(keys) = value.cast_exact::<PyDict>() {
             out.push(b'{');
             self.each_key(keys, levels, |i, key, item, levels| {
+                parts.borrow_mut().flush_if_full(item.py(), out)?;
                 put_key(out, i, text(key)?);
-                self.write_json(item, levels, out)
+                self.write_json(item, levels, out, parts)
             })?;
             out.push(b'}');
         } else {
             out.push(b'[');
             self.each_item(value, levels, |i, item, levels| {
+                parts.borrow_mut().flush_if_full(item.py(), out)?;
                 put_comma(out, i);
-                self.write_json(item, levels, out)
+                self.write_json(item, levels, out, parts)
             })?;
             out.push(b']');
         }

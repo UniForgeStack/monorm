@@ -202,6 +202,28 @@ class MNote(msgspec.Struct):
     at: datetime.datetime = msgspec.field(default_factory=now)
 
 
+class PPeriod(Strict):
+    start: int
+    end: int
+
+    @model_validator(mode="after")
+    def ordered(self) -> Self:
+        if self.start >= self.end:
+            raise ValueError("start < end")
+        return self
+
+
+def few(tags: list[str]) -> list[str]:
+    if len(tags) > 9:
+        raise ValueError("too many tags")
+    return tags
+
+
+class PBasket(Strict):
+    name: str
+    tags: Annotated[list[str], AfterValidator(few)]
+
+
 class MScore(msgspec.Struct):
     name: str
     points: dict[str, int]
@@ -214,6 +236,24 @@ class MAccount(msgspec.Struct):
     def __post_init__(self) -> None:
         if self.name == "admin" or self.code == "none":
             raise ValueError("a reserved name")
+
+
+class MPeriod(msgspec.Struct):
+    start: int
+    end: int
+
+    def __post_init__(self) -> None:
+        if self.start >= self.end:
+            raise ValueError("start < end")
+
+
+class MBasket(msgspec.Struct):
+    name: str
+    tags: list[str]
+
+    def __post_init__(self) -> None:
+        if len(self.tags) > 9:
+            raise ValueError("too many tags")
 
 
 class Case(NamedTuple):
@@ -255,6 +295,8 @@ CASES = (
     Case("map", "Score", "Scores", lambda i: {"name": f"Score {i}", "points": {f"round {n}": i + n for n in range(5)}}),
     Case("extra keys", "Label", "Labels", lambda i: {"id": i, "color": "red", "sizes": [1, 2, 3], "note": None}),
     Case("hook", "Account", "Accounts", lambda i: {"name": f"Account {i}", "code": f"A{i}"}),
+    Case("type hook", "Period", "Periods", lambda i: {"start": i, "end": i + 1}),
+    Case("list hook", "Basket", "Baskets", lambda i: {"name": f"Basket {i}", "tags": ["red", "green", f"tag {i}"]}),
 )
 
 

@@ -1,16 +1,37 @@
-//! From the objects that the fast path made to the [`Value`]s that the checks and the hooks read.
+//! From the objects that the fast path made to what the checks and the hooks read: [`Value`]s and copies.
 
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyList};
 
 use vali::host::Budget;
 use vali::{HookCall, PathPart, Value};
 
+use super::class::instance;
 use super::objects::{each_made, float, pair, scalar, text, whole};
-use super::{kept, Call, Kind, Plan, Shape};
+use super::{kept, taken, Call, Kind, Plan, Shape};
 use crate::{input, Schema};
 
-type Arguments = Vec<Option<Py<PyAny>>>;
+/// What a hook of the fast path gets.
+pub(crate) struct Argument {
+    /// The hook can change it: it is a copy, or a scalar.
+    pub object: Py<PyAny>,
+    /// The part of the result with the same value.
+    source: Py<PyAny>,
+}
+
+impl Argument {
+    /// The value comes from the result, because the hook can change its own copy.
+    /// Only a hook that finds the result with `gc` can change it: then the place can be different, or there is no value.
+    pub fn value(&self, host: &Schema, py: Python, call: &HookCall) -> PyResult<Option<Value>> {
+        let Some(plan) = host.plans.objects.iter().find(|plan| plan.id == call.id) else { return Ok(None) };
+        let source = self.source.bind(py);
+        let value = match host.schema.hooks(call.id)[call.hook].field {
+            Some(i) => full(host, &plan.slots[i].shape, source),
+            None => object(host, plan, source),
+        };
+        taken(py, value)
+    }
+}
 
 /// Does an instance with all its slots pass the checks of its type?
 pub(super) fn passes(host: &Schema, call: &Call, plan: &Plan, uses: &[usize], instance: &Bound<PyAny>) -> Option<bool> {
@@ -23,8 +44,8 @@ pub(super) fn passes(host: &Schema, call: &Call, plan: &Plan, uses: &[usize], in
     Some(host.schema.passes_checks(plan.id, &values, call.now.at()))
 }
 
-/// The calls of the hooks in a value, in the order of the full check, and the argument of each call with a scalar.
-pub(super) fn calls(host: &Schema, call: &Call, shape: &Shape, made: &Bound<PyAny>) -> Option<(Vec<HookCall>, Arguments)> {
+/// The calls of the hooks in a value, in the order of the full check, and the argument of each call.
+pub(super) fn calls(host: &Schema, call: &Call, shape: &Shape, made: &Bound<PyAny>) -> Option<(Vec<HookCall>, Vec<Argument>)> {
     let mut calls = Calls { host, call, path: vec![], out: vec![], arguments: vec![], budget: Budget::default() };
     calls.within(shape, made)?;
     Some((calls.out, calls.arguments))
@@ -35,7 +56,7 @@ struct Calls<'a> {
     call: &'a Call<'a>,
     path: Vec<PathPart>,
     out: Vec<HookCall>,
-    arguments: Arguments,
+    arguments: Vec<Argument>,
     /// The copies of nested values can be many more than the values.
     budget: Budget,
 }
@@ -88,25 +109,86 @@ impl Calls<'_> {
             if item.is_none() || is_default || slot.is_unset(host, &item) {
                 continue;
             }
-            // A scalar cannot change, so the hook gets the object of the result.
-            let is_scalar = slot.shape.kind.is_scalar();
-            let value = if is_scalar { Value::Null } else { full(host, &slot.shape, &item)? };
+            let object = self.copy(&slot.shape, &item)?;
             let mut path = Vec::with_capacity(place + 1);
             path.extend_from_slice(&self.path);
             path.push(PathPart::Key(host.schema.fields(plan.id)[i].wire_name().to_owned()));
-            self.push(HookCall::new(path, place, plan.id, hook, value), is_scalar.then(|| item.unbind()))?;
+            self.push(HookCall::new(path, place, plan.id, hook, Value::Null), object, item);
         }
         for (hook, _) in hooks.iter().enumerate().filter(|(_, h)| h.field.is_none()) {
-            self.push(HookCall::new(self.path.clone(), place, plan.id, hook, object(host, plan, instance)?), None)?;
+            let object = self.copy_object(plan, instance)?;
+            self.push(HookCall::new(self.path.clone(), place, plan.id, hook, Value::Null), object, instance.clone());
         }
         Some(())
     }
 
-    fn push(&mut self, call: HookCall, argument: Option<Py<PyAny>>) -> Option<()> {
-        self.budget.take(call.size()).ok()?;
+    fn push(&mut self, call: HookCall, object: Bound<PyAny>, source: Bound<PyAny>) {
         self.out.push(call);
-        self.arguments.push(argument);
-        Some(())
+        self.arguments.push(Argument { object: object.unbind(), source: source.unbind() });
+    }
+
+    /// A copy that shares only what cannot change. The rules are not for it: the value is correct.
+    /// The budget counts one for each scalar, object, list and map, also inside a `Json`.
+    fn copy<'py>(&self, shape: &Shape, item: &Bound<'py, PyAny>) -> Option<Bound<'py, PyAny>> {
+        if !item.is_none() {
+            match &shape.kind {
+                Kind::Json => return self.copy_json(item),
+                Kind::Object(plan) => return self.copy_object(&self.host.plans.objects[*plan], item),
+                Kind::Union(union) => return self.copy_object(&self.host.plans.objects[union.of(self.host, item)?], item),
+                Kind::List(of) => return self.copy_list(item, |item| self.copy(of, item)),
+                Kind::Map(of) => return self.copy_map(item, |item| self.copy(of, item)),
+                _ => {}
+            }
+        }
+        self.budget.take(1).ok()?;
+        Some(item.clone())
+    }
+
+    fn copy_object<'py>(&self, plan: &Plan, from: &Bound<'py, PyAny>) -> Option<Bound<'py, PyAny>> {
+        self.budget.take(1).ok()?;
+        let made = instance(plan.known.class(from.py()))?;
+        for slot in &plan.slots {
+            let item = slot.of(from)?;
+            made.fill(slot.offset, if slot.is_unset(self.host, &item) { item } else { self.copy(&slot.shape, &item)? });
+        }
+        if let (Some(offset), Some(extra)) = (plan.extra, plan.extra_of(from)?) {
+            made.fill(offset, self.copy_items(&extra, |item| self.copy_json(item))?);
+        }
+        Some(made.into_object())
+    }
+
+    fn copy_list<'py>(&self, from: &Bound<'py, PyAny>, copy: impl Fn(&Bound<'py, PyAny>) -> Option<Bound<'py, PyAny>>) -> Option<Bound<'py, PyAny>> {
+        self.budget.take(1).ok()?;
+        let mut out = Vec::with_capacity(from.cast_exact::<PyList>().ok()?.len());
+        each_made(from, |_, item| {
+            out.push(copy(item)?);
+            Some(())
+        })?;
+        Some(PyList::new(from.py(), out).ok()?.into_any())
+    }
+
+    fn copy_map<'py>(&self, from: &Bound<'py, PyAny>, copy: impl Fn(&Bound<'py, PyAny>) -> Option<Bound<'py, PyAny>>) -> Option<Bound<'py, PyAny>> {
+        self.budget.take(1).ok()?;
+        self.copy_items(from.cast_exact().ok()?, copy)
+    }
+
+    fn copy_items<'py>(&self, from: &Bound<'py, PyDict>, copy: impl Fn(&Bound<'py, PyAny>) -> Option<Bound<'py, PyAny>>) -> Option<Bound<'py, PyAny>> {
+        let (out, mut place) = (PyDict::new(from.py()), 0);
+        while let Some((key, item)) = pair(from, &mut place) {
+            out.set_item(key, copy(&item)?).ok()?;
+        }
+        Some(out.into_any())
+    }
+
+    fn copy_json<'py>(&self, from: &Bound<'py, PyAny>) -> Option<Bound<'py, PyAny>> {
+        if from.is_exact_instance_of::<PyDict>() {
+            return self.copy_map(from, |item| self.copy_json(item));
+        }
+        if from.is_exact_instance_of::<PyList>() {
+            return self.copy_list(from, |item| self.copy_json(item));
+        }
+        self.budget.take(1).ok()?;
+        Some(from.clone())
     }
 
     fn at(&mut self, part: PathPart, inner: impl FnOnce(&mut Self) -> Option<()>) -> Option<()> {
@@ -133,7 +215,7 @@ fn plain(host: &Schema, shape: &Shape, item: &Bound<PyAny>) -> Option<Value> {
     }
 }
 
-/// The value for a hook.
+/// The value that a hook got.
 fn full(host: &Schema, shape: &Shape, item: &Bound<PyAny>) -> Option<Value> {
     if item.is_none() {
         return Some(Value::Null);

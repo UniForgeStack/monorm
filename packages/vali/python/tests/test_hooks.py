@@ -93,6 +93,51 @@ def test_a_change_that_a_hook_makes_is_not_in_the_value(make: Callable[..., Any]
     assert USER["item"] == {"tags": ["a"], "data": {"k": [1]}}
 
 
+def test_a_change_in_an_argument_reaches_no_other_hook(generate: Generate, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+
+    def change(value: Any, context: object) -> list[Issue]:
+        seen.append(repr(value))
+        value.points["b"] = 2
+        value.pets[0].name = "Bob"
+        value.pets[0].kind = "cat"
+        value.extra["more"].append(3)
+        value.pets.clear()
+        return [Issue(("pets", 0, "name"), "taken", {}, "no")] if len(seen) == 4 else []
+
+    monkeypatch.setitem(sys.modules, "some_hooks", ModuleType("some_hooks"))
+    monkeypatch.setattr(sys.modules["some_hooks"], "change", change, raising=False)
+    schema = """
+type Cat {
+  kind "cat"
+  name String
+}
+type Dog {
+  kind "dog"
+  name String @alias("dogName")
+}
+type Pet = Cat | Dog
+type Owner {
+  pets   Pet[]
+  points Map<Int>
+  note   String?
+  size   Int      @optional
+  @@extra(allow)
+  @@hook("change")
+  @@hook("change")
+}
+"""
+    module = generate(schema, hooks="some_hooks")
+    data = {"pets": [{"kind": "dog", "dogName": "Rex"}], "points": {"a": 1}, "note": None, "more": [1, 2]}
+    owner = module.Owner.parse(data)
+    assert seen == [repr(owner)] * 2
+    assert owner.dump() == data
+    # The name of the issue comes from the member that the value had before the change.
+    with pytest.raises(ValidationError) as error:
+        module.Owner.parse(data)
+    assert [issue.path for issue in error.value.issues] == [("pets", 0, "dogName")]
+
+
 def test_the_arguments_of_all_hooks_have_one_limit(generate: Generate, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = 0
 

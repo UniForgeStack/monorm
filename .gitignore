@@ -50,3 +50,6 @@ packages/vali/js/test/generated/
 
 # bench/vali: the Zod run
 bench/vali/js/node_modules/
+
+# packages/vali/python: the lock file that `maturin build --pgo` makes
+packages/vali/python/uv.lock

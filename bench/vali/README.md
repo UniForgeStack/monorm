@@ -9,6 +9,9 @@ bench/vali/run.sh --skip-build    # the measurement only
 bench/vali/build/venv/bin/python bench/vali/bench.py --case dates --seconds 8    # one case
 ```
 
+`(cd packages/vali/python && maturin build --release --pgo)` builds the wheel with a profile of this benchmark ([`pgo.sh`](../../packages/vali/python/pgo.sh)).
+It needs maturin 1.16 or later and the `llvm-tools` component of rustup. CI does not run it, and the committed results do not use it.
+
 ## Method
 
 - `parse_json` and `parse`: all libraries check the same types and rules, and all read in their strict mode.
@@ -35,6 +38,8 @@ bench/vali/build/venv/bin/python bench/vali/bench.py --case dates --seconds 8   
 | now | An absent key with `@default(now())` (Python only) |
 | map | A `Map` with five numbers (Python only) |
 | extra keys | Three keys that `@@extra(allow)` keeps (Pydantic only: msgspec cannot keep them) |
-| hook | A `@hook` and a `@check`; each library calls the same Python function (Python only) |
+| hook | A `@hook` and a `@check`; each library calls a Python function with the same rule (Python only) |
 | 8 threads | The 1,000 users in 8 threads at the same time (Python only) |
+| type hook | A `@@hook` on the type; each library calls a Python function with the same rule (Python only) |
+| list hook | A `@hook` on a list of texts (Python only) |
 | one issue | The last user has a wrong number, and each library refuses the input (Python only) |

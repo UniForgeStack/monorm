@@ -13,7 +13,7 @@ import struct
 import sys
 import sysconfig
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from decimal import Decimal
 from functools import partial
 from types import ModuleType
@@ -77,12 +77,6 @@ needs_fast = pytest.mark.skipif(not IS_ON, reason="this Python has no fast path"
 @pytest.fixture(scope="module", params=["strict", "lax"])
 def types(request: pytest.FixtureRequest, generate: Generate) -> ModuleType:
     return generate(SCHEMA, request.param)
-
-
-@pytest.fixture(autouse=True)
-def switch() -> Iterator[None]:
-    yield
-    fast(True)
 
 
 def result(run: Callable[[], object]) -> object:

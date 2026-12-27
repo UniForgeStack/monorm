@@ -6,6 +6,7 @@
 //! Only a signal handler can run in it, and its error goes to the caller.
 //! The hooks run when the full value is made, and nothing after them starts the full check. So no hook runs two times.
 
+mod bytes;
 mod class;
 mod objects;
 mod read_json;
@@ -27,6 +28,7 @@ use vali::shared::{cut, put_text, Layers};
 use vali::{Extra, Field, FieldDefault, FieldType, Rules, Scalar, TypeId, TypeKind, Value};
 
 use crate::{hooks, output, Fail, Schema};
+pub(crate) use values::Argument;
 use class::{Instance, Known, UuidClass};
 
 static ON: AtomicBool = AtomicBool::new(true);
@@ -383,11 +385,19 @@ fn run<'a, T>(py: Python, host: &'a Schema, id: TypeId, fast: impl FnOnce(&'a Sh
         return Ok(found);
     }
     FALLBACKS.fetch_add(1, Relaxed);
+    taken(py, None)
+}
+
+/// The end of a read whose `None` can have an error of Python from [`kept`].
+fn taken<T>(py: Python, found: Option<T>) -> PyResult<Option<T>> {
+    if found.is_some() {
+        return Ok(found);
+    }
     // An error of a signal handler comes one time only, so the full check would not give it again.
     PyErr::take(py).map_or(Ok(None), Err)
 }
 
-/// Keeps an error of Python for [`run`], which gives it to the caller. No call of Python can follow.
+/// Keeps an error of Python for [`taken`]. Until then each caller gives `None`, with no other call of Python.
 fn kept<T>(py: Python, result: Result<T, impl Into<Fail>>) -> Option<T> {
     match result.map_err(Into::into) {
         Ok(found) => Some(found),
@@ -396,13 +406,6 @@ fn kept<T>(py: Python, result: Result<T, impl Into<Fail>>) -> Option<T> {
             None
         }
         Err(Fail::Issues(_)) => None,
-    }
-}
-
-impl Kind {
-    /// Does it have immutable values? A value of `Json` can be a list or a dict.
-    fn is_scalar(&self) -> bool {
-        !matches!(self, Kind::Json | Kind::Object(_) | Kind::Union(_) | Kind::List(_) | Kind::Map(_))
     }
 }
 
