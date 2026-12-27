@@ -89,6 +89,7 @@
 //! No check reads a description. [`json::schema`] writes it as `description`, and [`codegen`] writes it as a docstring or a comment.
 //! The values of an enum have their descriptions only in the generated code.
 //! [`json::SchemaOptions::openapi`] adds the `discriminator` of OpenAPI next to the `oneOf` of a union.
+//! [`json::SchemaOptions::target`] selects draft 2020-12, the default, or draft-07.
 //!
 //! # Built-in names
 //!

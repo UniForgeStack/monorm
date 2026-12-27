@@ -105,7 +105,8 @@ fn write(out: &mut String, schema: &Schema, text: &str, functions: &[Function], 
                 writeln!(out, "export type {name} = (typeof {name})[keyof typeof {name}];")?;
             }
         }
-        writeln!(out, "export const {}: ${TOOL}.Type<{name}> = $module.type(\"{name}\");", runtime_name(&target.kind, name))?;
+        let types = if has_input(&target.kind) { format!("{name}, {name}Input") } else { name.clone() };
+        writeln!(out, "export const {}: ${TOOL}.Type<{types}> = $module.type(\"{name}\");", runtime_name(&target.kind, name))?;
     }
     out.push_str("\nexport const types = {\n");
     for target in schema.types() {

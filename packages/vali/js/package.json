@@ -34,6 +34,7 @@
     "decimal.js": "^10.4.3"
   },
   "devDependencies": {
+    "@standard-schema/spec": "^1.1.0",
     "@types/node": "^22.0.0",
     "ajv": "^8.20.0",
     "typescript": "^5.9.0"

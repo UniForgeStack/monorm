@@ -12,6 +12,11 @@ It is not published yet.
 ```prisma
 type PetKind = "cat" | "dog"
 
+enum Role {
+  admin
+  member
+}
+
 type Pet = Cat | Dog
 
 type Cat {
@@ -135,11 +140,16 @@ python -m vali generate --check          # write nothing; exit code 1 when a mod
 python -m vali json-schema User          # print the JSON Schema of the input
 python -m vali json-schema User --output-mode   # print the JSON Schema of what `dump_json` gives
 python -m vali json-schema Pet --openapi        # add the `discriminator` of OpenAPI to each union that has one
+python -m vali json-schema User --target draft-07   # write draft-07 in place of draft 2020-12
 ```
 
 `--openapi`, `json_schema(openapi=True)` and `jsonSchema({ openapi: true })` add `{"propertyName": ..., "mapping": {...}}` next to the `oneOf` of a union.
 The default output does not have it, because Ajv in its default strict mode refuses an unknown keyword.
-The values of `mapping` point into `$defs`. A tool that moves `$defs` must also change these values.
+The values of `mapping` point into `$defs`, or into `definitions` in draft-07. A tool that moves the types must also change these values.
+
+The targets are `draft-2020-12`, which is the default, and `draft-07`.
+`--target` and `json_schema(target="draft-07")` of Python take one of them, and so does `~standard` of [TypeScript](#standard-schema).
+Draft-07 has `definitions` in place of `$defs`, and a `$ref` with other keywords beside it is in an `allOf`.
 
 `npx vali` has the same commands and does the same: each of the two command lines writes the Python and the TypeScript module.
 Each command reads `vali.toml` in the current folder, or the file of `--settings <file>`.
@@ -270,6 +280,33 @@ A `Decimal` that `parse`, `parseJson` or `check` gave keeps the zeros at its end
 A number in a `Json` value is the one of `JSON.parse`, so a number with more digits than a `number` has loses them.
 Also, `parseJson` reads `1e999` in a `Json` value as `Infinity`, and `dumpJson` of that value then throws a `ValidationError`.
 JavaScript puts the keys of an object that look like an index, such as `"10"`, first and in the order of the numbers. So a `Json` object can come out of `dumpJson` in another order.
+
+## Standard Schema
+
+Each type object of TypeScript is a [Standard Schema](https://standardschema.dev), so a library that takes one needs no adapter.
+It is a Standard JSON Schema too.
+For an enum, the schema is `<Name>$Type`, not the object of its members.
+
+```ts
+import { Role$Type } from "./shop-types.js";
+
+const result = User["~standard"].validate({ name: "Ada", email: "a@b.c" }, { libraryOptions: { mode: "lax" } });
+if (result.issues) result.issues[0]?.path;
+else result.value.name;
+
+User["~standard"].jsonSchema.input({ target: "draft-07" });
+Role$Type["~standard"].jsonSchema.output({ target: "draft-2020-12" });
+```
+
+- `validate` is `parse`: it reads the keys of the data, and it runs each rule and hook. It is synchronous.
+- `validate` gives `{ value }` or `{ issues }`. An issue has `message`, `path`, `code` and `parameters`. It throws no `ValidationError` for the data, and an exception of a hook goes out as it is.
+- `libraryOptions` of `validate` can have `mode` and `context`. With no option, the mode is the one of the schema.
+- `InferInput` gives `<Name>Input`, and `InferOutput` gives `<Name>`.
+- `jsonSchema.input` and `jsonSchema.output` take the [target](#generate). Another target throws an error.
+- The result of `jsonSchema` has no list of the gaps, because the interface has no place for it. Read `jsonSchema()` for them.
+
+`Type<T, I = T>` has the output type and the input type.
+So `Type<User>` does not take a type object whose input type differs from `User`: write `Type<User, UserInput>`, or `Type<unknown>` for each type.
 
 ## Hooks
 

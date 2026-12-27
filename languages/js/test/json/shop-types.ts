@@ -43,7 +43,7 @@ export const Role$Type: $vali.Type<Role> = $module.type("Role");
 
 export type Pet = Cat | Dog;
 export type PetInput = CatInput | DogInput;
-export const Pet: $vali.Type<Pet> = $module.type("Pet");
+export const Pet: $vali.Type<Pet, PetInput> = $module.type("Pet");
 
 export type Cat = {
   kind: "cat";
@@ -53,7 +53,7 @@ export type CatInput = {
   kind: "cat";
   lives: number;
 };
-export const Cat: $vali.Type<Cat> = $module.type("Cat");
+export const Cat: $vali.Type<Cat, CatInput> = $module.type("Cat");
 
 export type Dog = {
   kind: "dog";
@@ -71,7 +71,7 @@ export type DogInput = {
   cost?: $vali.Decimal;
   chip?: bigint;
 };
-export const Dog: $vali.Type<Dog> = $module.type("Dog");
+export const Dog: $vali.Type<Dog, DogInput> = $module.type("Dog");
 
 export const types = {
   Role: Role$Type,

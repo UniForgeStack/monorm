@@ -68,7 +68,7 @@ export const Status: $vali.Type<Status> = $module.type("Status");
 
 export type Pet = Cat | Dog;
 export type PetInput = CatInput | DogInput;
-export const Pet: $vali.Type<Pet> = $module.type("Pet");
+export const Pet: $vali.Type<Pet, PetInput> = $module.type("Pet");
 
 export type Cat = {
   kind: "cat";
@@ -78,7 +78,7 @@ export type CatInput = {
   kind: "cat";
   lives?: number;
 };
-export const Cat: $vali.Type<Cat> = $module.type("Cat");
+export const Cat: $vali.Type<Cat, CatInput> = $module.type("Cat");
 
 export type Dog = {
   kind: "dog";
@@ -90,7 +90,7 @@ export type DogInput = {
   class: string | null;
   tags: string[];
 };
-export const Dog: $vali.Type<Dog> = $module.type("Dog");
+export const Dog: $vali.Type<Dog, DogInput> = $module.type("Dog");
 
 export type Order = {
   id: string;
@@ -126,11 +126,11 @@ export type OrderInput = {
   ratio?: number;
   sent?: boolean;
 };
-export const Order: $vali.Type<Order> = $module.type("Order");
+export const Order: $vali.Type<Order, OrderInput> = $module.type("Order");
 
 export type Empty = { [key: string]: never };
 export type EmptyInput = { [key: string]: never };
-export const Empty: $vali.Type<Empty> = $module.type("Empty");
+export const Empty: $vali.Type<Empty, EmptyInput> = $module.type("Empty");
 
 export const types = {
   Role: Role$Type,

@@ -24,7 +24,7 @@ same<ReturnType<typeof DecimalBox.parse>["v"], Decimal>(true);
 same<ReturnType<typeof DurationBox.parse>["v"], Duration>(true);
 same<ReturnType<typeof JsonBox.parse>["v"], JsonValue>(true);
 Role$Type satisfies Type<Role>;
-types.Pet satisfies Type<Pet>;
+types.Pet satisfies Type<Pet, PetInput>;
 const all: Record<string, Type<unknown>> = types;
 [{}, {}].map(User.parse) satisfies User[];
 ["{}"].map(User.parseJson) satisfies User[];

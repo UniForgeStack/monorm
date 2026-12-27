@@ -134,3 +134,14 @@ fn json_schema_adds_the_openapi_discriminator_on_request() {
     assert!(!folder.run(&["json-schema", "Pet"]).stdout.contains("discriminator"));
     assert!(folder.run(&["json-schema", "Pet", "--openapi"]).stdout.contains("\"discriminator\":{\"propertyName\":\"kind\","));
 }
+
+#[test]
+fn json_schema_writes_the_draft_of_the_target() {
+    let folder = Folder::new("target", "type A {\n  n Int\n}\n");
+    let with = |target| folder.run(&["json-schema", "A", "--target", target]);
+    assert!(with("draft-07").stdout.contains(r##""allOf":[{"$ref":"#/definitions/A"}]"##));
+    assert!(with("draft-2020-12").stdout.contains(r##""$ref":"#/$defs/A""##));
+    let wrong = with("openapi-3.0");
+    assert_eq!(wrong.code, 2);
+    assert!(wrong.stderr.contains("unknown target `openapi-3.0`; the targets are `draft-2020-12` and `draft-07`"), "{}", wrong.stderr);
+}

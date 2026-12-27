@@ -1,0 +1,27 @@
+enum Role {
+  admin
+  guest
+}
+
+type Size = "small" | "large"
+
+type Cat {
+  kind "cat"
+  /// The lives that are left.
+  lives Int @default(9)
+}
+
+type Dog {
+  kind "dog"
+}
+
+type Pet = Cat | Dog
+
+type User {
+  name  String @alias("full_name") @hook("thrown")
+  /// The age.
+  age   Int
+  role  Role?
+  /// The pet.
+  pet   Pet?
+}

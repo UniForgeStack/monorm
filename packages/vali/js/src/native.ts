@@ -30,7 +30,7 @@ export interface NativeSchema {
   parseJson(host: Host, target: number, data: string | Uint8Array, mode: Mode | undefined, shapeOnly: boolean, context: unknown): unknown;
   dump(host: Host, target: number, value: unknown): unknown;
   dumpJson(host: Host, target: number, value: unknown): string;
-  jsonSchema(host: Host, target: number, output: boolean, openapi: boolean): unknown;
+  jsonSchema(host: Host, target: number, output: boolean, openapi: boolean, draft: string): unknown;
 }
 
 export interface Native {

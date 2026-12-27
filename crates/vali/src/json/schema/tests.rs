@@ -262,7 +262,20 @@ fn a_description_is_on_the_type_and_on_the_property() {
 #[test]
 fn the_openapi_discriminator_is_only_there_on_request() {
     assert!(!printed(DESCRIBED, "Order", Direction::Input.into()).contains("discriminator"));
-    let out = printed(&DESCRIBED.replace("kind \"card\"", "kind \"card\" @alias(\"Kind\")").replace("kind \"cash\"", "kind \"cash\" @alias(\"Kind\")"), "Payment", SchemaOptions { direction: Direction::Input, openapi: true });
+    let out = printed(&DESCRIBED.replace("kind \"card\"", "kind \"card\" @alias(\"Kind\")").replace("kind \"cash\"", "kind \"cash\" @alias(\"Kind\")"), "Payment", SchemaOptions { direction: Direction::Input, openapi: true, target: Target::default() });
     let expected = r##""discriminator":{"propertyName":"Kind","mapping":{"card":"#/$defs/Card","cash":"#/$defs/Cash"}}"##;
     assert!(out.contains(expected), "{out}");
+}
+
+#[test]
+fn draft_07_has_definitions_and_an_all_of_around_a_ref_with_other_keywords() {
+    let source = "type B {\n  n Int\n}\n\ntype A {\n  /// One.\n  one B\n  two B\n}\n";
+    let draft = |name| {
+        let options = SchemaOptions { direction: Direction::Input, openapi: false, target: Target::Draft07 };
+        printed(source, name, options)
+    };
+    let found = draft("A");
+    assert!(found.starts_with(r##"{"$schema":"http://json-schema.org/draft-07/schema#","allOf":[{"$ref":"#/definitions/A"}],"definitions":{"##), "{found}");
+    assert!(found.contains(r##""one":{"allOf":[{"$ref":"#/definitions/B"}],"description":"One."},"two":{"$ref":"#/definitions/B"}"##), "{found}");
+    assert!(!found.contains("$defs"));
 }

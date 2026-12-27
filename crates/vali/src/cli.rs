@@ -18,7 +18,7 @@ pub struct Output {
 /// The arguments have no program name. `program` is how the user starts it, for the help.
 pub fn run(program: &str, arguments: &[String]) -> Output {
     let usage = format!(
-        "usage: {program} generate [--check] [--settings <file>]\n       {program} json-schema <Type> [--output-mode] [--openapi] [--settings <file>]\n"
+        "usage: {program} generate [--check] [--settings <file>]\n       {program} json-schema <Type> [--output-mode] [--openapi] [--target <draft>] [--settings <file>]\n"
     );
     let failed = |code, text: String| Output { code, stderr: text, ..Output::default() };
     if arguments.iter().any(|a| a == "--help" || a == "-h") {
@@ -42,7 +42,7 @@ struct Command {
 }
 
 fn read_arguments(arguments: &[String]) -> Result<Command, String> {
-    let (mut words, mut settings, mut check, mut output_mode, mut openapi) = (vec![], None, false, false, false);
+    let (mut words, mut settings, mut check, mut output_mode, mut openapi, mut target) = (vec![], None, false, false, false, None);
     let mut rest = arguments.iter();
     while let Some(argument) = rest.next() {
         match argument.as_str() {
@@ -50,17 +50,19 @@ fn read_arguments(arguments: &[String]) -> Result<Command, String> {
             "--check" => check = true,
             "--output-mode" => output_mode = true,
             "--openapi" => openapi = true,
+            "--target" => target = Some(rest.next().ok_or("`--target` takes the name of a draft")?.parse::<json::Target>()?),
             other if other.starts_with('-') => return Err(format!("unknown option `{other}`")),
             other => words.push(other),
         }
     }
     let task = match words.as_slice() {
-        ["generate"] if !output_mode && !openapi => Task::Generate { check },
+        ["generate"] if !output_mode && !openapi && target.is_none() => Task::Generate { check },
         ["json-schema", name] if !check => {
             let direction = if output_mode { json::Direction::Output } else { json::Direction::Input };
-            Task::JsonSchema { name: name.to_string(), options: json::SchemaOptions { direction, openapi } }
+            Task::JsonSchema { name: name.to_string(), options: json::SchemaOptions { direction, openapi, target: target.unwrap_or_default() } }
         }
         ["generate"] if openapi => return Err("`--openapi` is an option of `json-schema`".into()),
+        ["generate"] if target.is_some() => return Err("`--target` is an option of `json-schema`".into()),
         ["generate"] => return Err("`--output-mode` is an option of `json-schema`".into()),
         ["json-schema", _] => return Err("`--check` is an option of `generate`".into()),
         ["json-schema"] => return Err("`json-schema` takes the name of a type".into()),

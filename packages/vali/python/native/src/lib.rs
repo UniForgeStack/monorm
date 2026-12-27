@@ -11,7 +11,7 @@ use pyo3::gc::{PyTraverseError, PyVisit};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList, PyString, PyTuple, PyType};
 
-use vali::json::{self, Direction, SchemaOptions};
+use vali::json::{self, Direction, SchemaOptions, Target};
 use vali::{cli, codegen, Extra, Imports, Mode, Options, TypeId, TypeKind, Value, TOOL};
 
 type Fail = vali::host::Fail<PyErr>;
@@ -192,10 +192,11 @@ impl Type {
 
     /// The schema, and a list of `(type_name, field, rule, reason)`.
     #[allow(clippy::type_complexity)]
-    fn json_schema<'py>(&self, py: Python<'py>, output: bool, openapi: bool) -> PyResult<(Bound<'py, PyAny>, Vec<(String, Option<String>, &'static str, String)>)> {
+    fn json_schema<'py>(&self, py: Python<'py>, output: bool, openapi: bool, target: &str) -> PyResult<(Bound<'py, PyAny>, Vec<(String, Option<String>, &'static str, String)>)> {
         let host = self.schema.get();
         let direction = if output { Direction::Output } else { Direction::Input };
-        let found = json::schema(&host.schema, self.id, SchemaOptions { direction, openapi });
+        let target: Target = target.parse().map_err(pyo3::exceptions::PyValueError::new_err)?;
+        let found = json::schema(&host.schema, self.id, SchemaOptions { direction, openapi, target });
         let schema = output::tree(host, py, &found.schema).map_err(|fail| host.raised(py, fail))?;
         Ok((schema, found.gaps.into_iter().map(|gap| (gap.type_name, gap.field, gap.rule, gap.reason)).collect()))
     }

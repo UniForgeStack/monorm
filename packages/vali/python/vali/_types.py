@@ -49,12 +49,13 @@ class Type(Generic[T]):
         """`dump` as JSON text."""
         return self._native.dump_json(value)
 
-    def json_schema(self, output: bool = False, openapi: bool = False) -> tuple[dict[str, Any], list[Gap]]:
+    def json_schema(self, output: bool = False, openapi: bool = False, target: str = "draft-2020-12") -> tuple[dict[str, Any], list[Gap]]:
         """The JSON Schema of the input, or of what `dump_json` gives, and the rules that it does not have.
 
         `openapi` adds the OpenAPI `discriminator` of a union.
+        `target` is `draft-2020-12` or `draft-07`; another one is a `ValueError`.
         """
-        schema, gaps = self._native.json_schema(output, openapi)
+        schema, gaps = self._native.json_schema(output, openapi, target)
         return schema, [Gap(*gap) for gap in gaps]
 
 
@@ -86,9 +87,9 @@ class Object:
         return result
 
     @classmethod
-    def json_schema(cls, output: bool = False, openapi: bool = False) -> tuple[dict[str, Any], list[Gap]]:
+    def json_schema(cls, output: bool = False, openapi: bool = False, target: str = "draft-2020-12") -> tuple[dict[str, Any], list[Gap]]:
         """The JSON Schema of the input, or of what `dump_json` gives, and the rules that it does not have."""
-        return cls.__type__.json_schema(output, openapi)
+        return cls.__type__.json_schema(output, openapi, target)
 
     def dump(self) -> dict[str, Any]:
         """A dict by the keys of the data. It checks the types, but not the rules."""

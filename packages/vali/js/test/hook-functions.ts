@@ -25,3 +25,8 @@ export const low = hook("low");
 export const whole = hook("whole");
 export const last = hook("last");
 export const own = hook("own");
+
+/** Throws what the context holds. */
+export const thrown = (_value: unknown, context: unknown): undefined => {
+  if (context) throw (context as { error: unknown }).error;
+};

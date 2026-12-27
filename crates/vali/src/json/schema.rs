@@ -1,4 +1,4 @@
-//! The JSON Schema of a type, draft 2020-12, and the list of what it does not say.
+//! The JSON Schema of a type, draft 2020-12 or draft-07, and the list of what it does not say.
 
 mod pattern;
 
@@ -14,17 +14,49 @@ pub enum Direction {
     Output,
 }
 
+/// The draft of JSON Schema.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Target {
+    #[default]
+    Draft202012,
+    Draft07,
+}
+
+impl std::str::FromStr for Target {
+    type Err = String;
+
+    /// The names are the targets of Standard JSON Schema.
+    fn from_str(name: &str) -> Result<Self, String> {
+        match name {
+            "draft-2020-12" => Ok(Target::Draft202012),
+            "draft-07" => Ok(Target::Draft07),
+            _ => Err(format!("unknown target `{name}`; the targets are `draft-2020-12` and `draft-07`")),
+        }
+    }
+}
+
+impl Target {
+    /// The URI of the draft, and the keyword that holds the types.
+    fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Target::Draft202012 => ("https://json-schema.org/draft/2020-12/schema", "$defs"),
+            Target::Draft07 => ("http://json-schema.org/draft-07/schema#", "definitions"),
+        }
+    }
+}
+
 /// What [`schema`] writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SchemaOptions {
     pub direction: Direction,
     /// Add the OpenAPI `discriminator` of a union. Ajv in its strict mode refuses this keyword.
     pub openapi: bool,
+    pub target: Target,
 }
 
 impl From<Direction> for SchemaOptions {
     fn from(direction: Direction) -> Self {
-        SchemaOptions { direction, openapi: false }
+        SchemaOptions { direction, openapi: false, target: Target::default() }
     }
 }
 
@@ -50,6 +82,8 @@ pub struct Gap {
 }
 
 /// The JSON Schema of the type `id`: a `$ref` to it, and each type that it reaches in `$defs`, in the order of the source.
+/// [`Target::Draft07`] has `definitions` in place of `$defs`.
+/// It reads no keyword next to a `$ref`, so a `$ref` with other keywords is in an `allOf`.
 ///
 /// Some facts are the same for each type, and are not in the gaps:
 /// - `integer` also accepts `1.0`, which the strict mode refuses
@@ -59,9 +93,10 @@ pub struct Gap {
 /// - the check has limits on the depth of a value, on the digits of a `Decimal` and on the size of a `Float` and of a `Duration`
 /// - [`Options::mode`](crate::Options::mode) and [`Options::shape_only`](crate::Options::shape_only) belong to one check, and the schema does not know them
 pub fn schema(schema: &Schema, id: TypeId, options: impl Into<SchemaOptions>) -> JsonSchema {
-    let SchemaOptions { direction, openapi } = options.into();
+    let SchemaOptions { direction, openapi, target: draft } = options.into();
+    let (uri, keyword) = draft.words();
     let modes = reached(schema, id);
-    let mut builder = Builder { schema, direction, openapi, owner: "", gaps: vec![] };
+    let mut builder = Builder { schema, direction, openapi, draft, owner: "", gaps: vec![] };
     let mut definitions = vec![];
     for (target, modes) in schema.types().iter().zip(modes) {
         if modes.is_empty() {
@@ -73,12 +108,11 @@ pub fn schema(schema: &Schema, id: TypeId, options: impl Into<SchemaOptions>) ->
         }
         definitions.push((target.name.clone(), builder.declared(target)));
     }
-    let root = object([
-        ("$schema", text("https://json-schema.org/draft/2020-12/schema")),
-        ("$ref", reference(schema.get(id))),
-        ("$defs", Tree::Object(definitions)),
-    ]);
-    JsonSchema { schema: root, gaps: builder.gaps }
+    let mut root = keywords([("$schema", text(uri)), ("$ref", reference(draft, schema.get(id))), (keyword, Tree::Object(definitions))]);
+    if draft == Target::Draft07 {
+        wrap_ref(&mut root);
+    }
+    JsonSchema { schema: Tree::Object(root), gaps: builder.gaps }
 }
 
 /// The modes in which a value of the type `id` can reach each type; none for a type that it does not reach.
@@ -118,6 +152,7 @@ struct Builder<'a> {
     schema: &'a Schema,
     direction: Direction,
     openapi: bool,
+    draft: Target,
     /// The name of the type in work.
     owner: &'a str,
     gaps: Vec<Gap>,
@@ -139,15 +174,15 @@ impl Builder<'_> {
             TypeKind::Object(fields) => self.object(target, fields),
             TypeKind::Enum(accepted) | TypeKind::Literals(accepted) => keywords([("type", text("string")), ("enum", Tree::List(accepted.iter().map(|value| text(value)).collect()))]),
             TypeKind::Union { members, discriminator } => {
-                let schema = self.schema;
+                let (schema, draft) = (self.schema, self.draft);
                 let members: Vec<_> = members.iter().map(|id| schema.get(*id)).collect();
-                let mut out = keywords([("oneOf", Tree::List(members.iter().map(|member| object([("$ref", reference(member))])).collect()))]);
+                let mut out = keywords([("oneOf", Tree::List(members.iter().map(|member| object([("$ref", reference(draft, member))])).collect()))]);
                 // The check does not select a member by a default.
                 if let Some(d) = discriminator.as_ref().filter(|d| members.iter().any(|member| self.can_lack(member, &d.field))) {
                     out.push(("required".into(), Tree::List(vec![text(&d.key)])));
                 }
                 if let Some(d) = discriminator.as_ref().filter(|_| self.openapi) {
-                    let mapping = d.literals.iter().zip(&members).map(|(literal, member)| (literal.clone(), reference(member))).collect();
+                    let mapping = d.literals.iter().zip(&members).map(|(literal, member)| (literal.clone(), reference(draft, member))).collect();
                     out.push(("discriminator".into(), object([("propertyName", text(&d.key)), ("mapping", Tree::Object(mapping))])));
                 }
                 out
@@ -207,6 +242,9 @@ impl Builder<'_> {
             Some(FieldDefault::Now | FieldDefault::Today) if self.direction == Direction::Input => self.gap(Some(field), "@default", "the default is the time of the check".into()),
             _ => {}
         }
+        if self.draft == Target::Draft07 {
+            wrap_ref(&mut out);
+        }
         out
     }
 
@@ -214,7 +252,7 @@ impl Builder<'_> {
     fn item(&mut self, field: &Field) -> Keywords {
         let scalar = match &field.ty {
             FieldType::Literal(literal) => return keywords([("const", text(literal))]),
-            FieldType::Type(id) => return keywords([("$ref", reference(self.schema.get(*id)))]),
+            FieldType::Type(id) => return keywords([("$ref", reference(self.draft, self.schema.get(*id)))]),
             FieldType::Scalar(scalar) => *scalar,
         };
         let format = |name| keywords([("type", text("string")), ("format", text(name))]);
@@ -292,6 +330,17 @@ fn describe(out: &mut Keywords, description: &Option<String>) {
     out.extend(description.as_ref().map(|d| ("description".into(), text(d))));
 }
 
+/// Move a `$ref` that has other keywords beside it into an `allOf`.
+fn wrap_ref(out: &mut Keywords) {
+    if out.len() < 2 {
+        return;
+    }
+    if let Some(at) = out.iter().position(|(name, _)| name == "$ref") {
+        let reference = out.remove(at);
+        out.insert(at, ("allOf".into(), Tree::List(vec![Tree::Object(vec![reference])])));
+    }
+}
+
 /// The same keywords for a value that can also be `null`.
 fn nullable(mut item: Keywords) -> Keywords {
     match item.first_mut() {
@@ -321,10 +370,10 @@ fn number_of(value: &Value) -> Option<Number> {
     }
 }
 
-fn reference(target: &TypeDecl) -> Tree {
+fn reference(draft: Target, target: &TypeDecl) -> Tree {
     // A `$ref` is a URI, which has no letters out of ASCII.
     let name: String = target.name.bytes().map(|b| if b.is_ascii_alphanumeric() || b == b'_' { char::from(b).into() } else { format!("%{b:02X}") }).collect();
-    Tree::Text(format!("#/$defs/{name}"))
+    Tree::Text(format!("#/{}/{name}", draft.words().1))
 }
 
 fn text(text: &str) -> Tree {

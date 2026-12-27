@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from conftest import command, write
+from conftest import Generate, command, write
 
 SOURCE = Path(__file__).parents[4] / "crates/vali/src/codegen"
 
@@ -203,12 +203,22 @@ def test_generate_and_check(tmp_path: Path) -> None:
     assert path.read_text() == text
 
 
+def test_json_schema_of_an_unknown_target(generate: Generate) -> None:
+    user = generate("type User {\n  name String\n}\n").User
+    assert "definitions" in user.json_schema(target="draft-07")[0]
+    with pytest.raises(ValueError, match="`draft-2020-12` and `draft-07`"):
+        user.json_schema(target="draft-04")
+
+
 def test_json_schema_command(tmp_path: Path) -> None:
     write(tmp_path, ALL)
     ran = command(tmp_path, "json-schema", "User")
     assert ran.returncode == 0 and ran.stdout.startswith("{") and ran.stdout.endswith("}\n")
     assert command(tmp_path, "json-schema", "User", "--output-mode").stdout != ran.stdout
     assert command(tmp_path, "json-schema", "Nobody").returncode != 0
+    assert '"definitions"' in command(tmp_path, "json-schema", "User", "--target", "draft-07").stdout
+    refused = command(tmp_path, "json-schema", "User", "--target", "draft-04")
+    assert refused.returncode != 0 and "`draft-2020-12` and `draft-07`" in refused.stderr
 
 
 def test_an_error_of_the_schema_has_its_place(tmp_path: Path) -> None:

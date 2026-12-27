@@ -11,7 +11,7 @@ use napi_derive::napi;
 
 use input::Names;
 use js::{Js, V};
-use vali::json::{self, Direction, SchemaOptions};
+use vali::json::{self, Direction, SchemaOptions, Target};
 use vali::{cli, codegen, host, Extra, Imports, Mode, Options, Tree, TypeId, Value};
 
 /// The host error is an exception of the code of a value, or a failed call of Node-API.
@@ -122,11 +122,12 @@ impl Schema {
 
     /// `{ schema, gaps }`
     #[napi(catch_unwind)]
-    pub fn json_schema(&self, env: Env, host: Raw, target: u32, output: bool, openapi: bool) -> napi::Result<Raw> {
+    pub fn json_schema(&self, env: Env, host: Raw, target: u32, output: bool, openapi: bool, target_name: String) -> napi::Result<Raw> {
         let (js, id) = (Js(env.raw()), self.id(target)?);
+        let draft: Target = target_name.parse().map_err(napi::Error::from_reason)?;
         self.host(js, host.0)?.finish(js, |host| {
             let direction = if output { Direction::Output } else { Direction::Input };
-            let found = json::schema(&self.schema, id, SchemaOptions { direction, openapi });
+            let found = json::schema(&self.schema, id, SchemaOptions { direction, openapi, target: draft });
             Ok(output::json_schema(host, js, &found)?)
         })
     }

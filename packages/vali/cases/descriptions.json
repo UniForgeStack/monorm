@@ -44,6 +44,189 @@
     {"name": "output", "type": "User", "output": true, "schema": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/User", "$defs": {"User": {"type": "object", "properties": {"name": {"type": "string", "description": "The name.\nTwo lines."}, "role": {"anyOf": [{"$ref": "#/$defs/Role"}, {"type": "null"}], "description": "The role."}, "tags": {"type": "array", "items": {"type": "string"}, "description": "The tags."}, "animal": {"$ref": "#/$defs/Pet"}}, "required": ["name", "role", "animal"], "description": "A person."}, "Role": {"type": "string", "enum": ["admin"], "description": "What a user can do."}, "Cat": {"type": "object", "properties": {"species": {"const": "cat"}}, "required": ["species"]}, "Dog": {"type": "object", "properties": {"species": {"const": "dog"}}, "required": ["species"]}, "Pet": {"oneOf": [{"$ref": "#/$defs/Cat"}, {"$ref": "#/$defs/Dog"}], "description": "A pet of a user."}}}},
     {"name": "openapi", "type": "Pet", "openapi": true, "schema": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/Pet", "$defs": {"Cat": {"type": "object", "properties": {"species": {"const": "cat"}}, "required": ["species"]}, "Dog": {"type": "object", "properties": {"species": {"const": "dog"}}, "required": ["species"]}, "Pet": {"oneOf": [{"$ref": "#/$defs/Cat"}, {"$ref": "#/$defs/Dog"}], "discriminator": {"propertyName": "species", "mapping": {"cat": "#/$defs/Cat", "dog": "#/$defs/Dog"}}, "description": "A pet of a user."}}}},
     {"name": "an operator keeps the descriptions of the fields, not of its target", "type": "Named", "schema": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/Named", "$defs": {"Named": {"type": "object", "properties": {"name": {"type": "string", "description": "The name.\nTwo lines."}}, "required": ["name"], "description": "Only the name."}}}},
-    {"name": "a spread keeps the descriptions of the fields, not of its target", "type": "Spread", "schema": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/Spread", "$defs": {"Spread": {"type": "object", "properties": {"name": {"type": "string", "description": "The name.\nTwo lines."}}, "required": ["name"]}}}}
+    {"name": "a spread keeps the descriptions of the fields, not of its target", "type": "Spread", "schema": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/Spread", "$defs": {"Spread": {"type": "object", "properties": {"name": {"type": "string", "description": "The name.\nTwo lines."}}, "required": ["name"]}}}},
+    {
+      "name": "draft-07 input",
+      "type": "User",
+      "target": "draft-07",
+      "schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "allOf": [
+          {
+            "$ref": "#/definitions/User"
+          }
+        ],
+        "definitions": {
+          "User": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The name.\nTwo lines."
+              },
+              "role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/Role"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The role."
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The tags."
+              },
+              "animal": {
+                "$ref": "#/definitions/Pet"
+              }
+            },
+            "required": [
+              "name",
+              "role",
+              "animal"
+            ],
+            "description": "A person."
+          },
+          "Role": {
+            "type": "string",
+            "enum": [
+              "admin"
+            ],
+            "description": "What a user can do."
+          },
+          "Cat": {
+            "type": "object",
+            "properties": {
+              "species": {
+                "const": "cat"
+              }
+            },
+            "required": [
+              "species"
+            ]
+          },
+          "Dog": {
+            "type": "object",
+            "properties": {
+              "species": {
+                "const": "dog"
+              }
+            },
+            "required": [
+              "species"
+            ]
+          },
+          "Pet": {
+            "oneOf": [
+              {
+                "$ref": "#/definitions/Cat"
+              },
+              {
+                "$ref": "#/definitions/Dog"
+              }
+            ],
+            "description": "A pet of a user."
+          }
+        }
+      }
+    },
+    {
+      "name": "draft-07 output",
+      "type": "User",
+      "target": "draft-07",
+      "output": true,
+      "schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "allOf": [
+          {
+            "$ref": "#/definitions/User"
+          }
+        ],
+        "definitions": {
+          "User": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The name.\nTwo lines."
+              },
+              "role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/Role"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The role."
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The tags."
+              },
+              "animal": {
+                "$ref": "#/definitions/Pet"
+              }
+            },
+            "required": [
+              "name",
+              "role",
+              "animal"
+            ],
+            "description": "A person."
+          },
+          "Role": {
+            "type": "string",
+            "enum": [
+              "admin"
+            ],
+            "description": "What a user can do."
+          },
+          "Cat": {
+            "type": "object",
+            "properties": {
+              "species": {
+                "const": "cat"
+              }
+            },
+            "required": [
+              "species"
+            ]
+          },
+          "Dog": {
+            "type": "object",
+            "properties": {
+              "species": {
+                "const": "dog"
+              }
+            },
+            "required": [
+              "species"
+            ]
+          },
+          "Pet": {
+            "oneOf": [
+              {
+                "$ref": "#/definitions/Cat"
+              },
+              {
+                "$ref": "#/definitions/Dog"
+              }
+            ],
+            "description": "A pet of a user."
+          }
+        }
+      }
+    }
   ]
 }

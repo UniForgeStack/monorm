@@ -29,6 +29,8 @@ interface SchemaCase {
   type: string;
   output?: boolean;
   openapi?: boolean;
+  /** A case with a target uses `~standard`. */
+  target?: string;
   schema: unknown;
 }
 
@@ -56,8 +58,9 @@ for (const file of readdirSync(folder)) {
         assert.deepEqual(context.ran, ran, name);
       }
     }
-    for (const { name, type, output, openapi, schema } of jsonSchemas) {
-      assert.deepEqual(types[type]!.jsonSchema({ output, openapi }).schema, schema, name);
+    for (const { name, type, output, openapi, target, schema } of jsonSchemas) {
+      const found = target ? types[type]!["~standard"].jsonSchema[output ? "output" : "input"]({ target }) : types[type]!.jsonSchema({ output, openapi }).schema;
+      assert.deepEqual(found, schema, name);
     }
   });
 }
