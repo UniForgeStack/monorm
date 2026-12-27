@@ -32,5 +32,9 @@ bench/vali/build/venv/bin/python bench/vali/bench.py --case dates --seconds 8   
 | unknown key | A user with one more key, which the libraries ignore |
 | long texts | A text of about 2,000 characters with escapes |
 | type check | A rule for two fields together |
+| now | An absent key with `@default(now())` (Python only) |
+| map | A `Map` with five numbers (Python only) |
+| extra keys | Three keys that `@@extra(allow)` keeps (Pydantic only: msgspec cannot keep them) |
+| hook | A `@hook` and a `@check`; each library calls the same Python function (Python only) |
 | 8 threads | The 1,000 users in 8 threads at the same time (Python only) |
 | one issue | The last user has a wrong number, and each library refuses the input (Python only) |

@@ -3,6 +3,8 @@ mode = "strict"
 
 [python]
 output = "build/vali_types.py"
+hooks = "hooks"
 
 [typescript]
 output = "js/build/vali-types.ts"
+hooks = "../hooks.ts"

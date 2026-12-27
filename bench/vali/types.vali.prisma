@@ -58,6 +58,26 @@ type Span {
   @@check(start < end)
 }
 
+type Note {
+  text String
+  at   DateTime @default(now())
+}
+
+type Score {
+  name   String
+  points Map<Int>
+}
+
+type Label {
+  id Int
+  @@extra(allow)
+}
+
+type Account {
+  name String @hook("free")
+  code String @check(code != "none")
+}
+
 type Users = User[]
 
 type Events = Event[]
@@ -69,3 +89,11 @@ type SettingsList = Settings[]
 type Articles = Article[]
 
 type Spans = Span[]
+
+type Notes = Note[]
+
+type Scores = Score[]
+
+type Labels = Label[]
+
+type Accounts = Account[]

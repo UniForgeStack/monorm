@@ -23,7 +23,7 @@ from typing import Annotated, Any, Literal, NamedTuple, Self
 
 import msgspec
 import pydantic
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 sys.path.insert(0, str(Path(__file__).parent / "build"))
 import vali
@@ -105,6 +105,39 @@ class PSpan(Strict):
         return self
 
 
+def now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def other_than(text: str) -> Callable[[str], str]:
+    def check(value: str) -> str:
+        if value == text:
+            raise ValueError(f"not {text}")
+        return value
+
+    return check
+
+
+class PNote(Strict):
+    text: str
+    at: datetime.datetime = Field(default_factory=now)
+
+
+class PScore(Strict):
+    name: str
+    points: dict[str, int]
+
+
+class PLabel(Strict):
+    model_config = ConfigDict(strict=True, extra="allow")
+    id: int
+
+
+class PAccount(Strict):
+    name: Annotated[str, AfterValidator(other_than("admin"))]
+    code: Annotated[str, AfterValidator(other_than("none"))]
+
+
 class MAddress(msgspec.Struct):
     street: Annotated[str, msgspec.Meta(min_length=1, max_length=100)]
     city: str
@@ -164,11 +197,31 @@ class MSpan(msgspec.Struct):
             raise ValueError("start < end")
 
 
+class MNote(msgspec.Struct):
+    text: str
+    at: datetime.datetime = msgspec.field(default_factory=now)
+
+
+class MScore(msgspec.Struct):
+    name: str
+    points: dict[str, int]
+
+
+class MAccount(msgspec.Struct):
+    name: str
+    code: str
+
+    def __post_init__(self) -> None:
+        if self.name == "admin" or self.code == "none":
+            raise ValueError("a reserved name")
+
+
 class Case(NamedTuple):
     name: str
     item: str
     items: str
     row: Callable[[int], dict[str, Any]]
+    moving: str = ""  # a key with another value in each call
 
 
 def user(i: int) -> dict[str, Any]:
@@ -198,6 +251,10 @@ CASES = (
     Case("unknown key", "User", "Users", lambda i: user(i) | {"extra": {"a": [1, 2, 3], "b": "text"}}),
     Case("long texts", "Article", "Articles", article),
     Case("type check", "Span", "Spans", lambda i: {"start": i, "end": i + 1}),
+    Case("now", "Note", "Notes", lambda i: {"text": f"Note {i}"}, moving="at"),
+    Case("map", "Score", "Scores", lambda i: {"name": f"Score {i}", "points": {f"round {n}": i + n for n in range(5)}}),
+    Case("extra keys", "Label", "Labels", lambda i: {"id": i, "color": "red", "sizes": [1, 2, 3], "note": None}),
+    Case("hook", "Account", "Accounts", lambda i: {"name": f"Account {i}", "code": f"A{i}"}),
 )
 
 
@@ -211,7 +268,7 @@ class Subject(NamedTuple):
 def subjects(item: str, name: str, data: Any, raw: bytes) -> dict[str, dict[str, Subject]]:
     many = name != item
     v = getattr(vali_types, f"{name}Type" if many else name)
-    p_item, m_item = globals()[f"P{item}"], globals()[f"M{item}"]
+    p_item, m_item = globals()[f"P{item}"], globals().get(f"M{item}", dict[str, Any])
     p: TypeAdapter[Any] = TypeAdapter(list[p_item] if many else p_item)
     m = list[m_item] if many else m_item
     decoder, encoder = msgspec.json.Decoder(m), msgspec.json.Encoder()
@@ -229,13 +286,20 @@ def subjects(item: str, name: str, data: Any, raw: bytes) -> dict[str, dict[str,
     # A list has no `dump` of its own in the generated module.
     plain = {"vali": (v_dump, v_dump, json.loads, same), "pydantic": (p.dump_python, p.dump_python, json.loads, same), "msgspec": (m_dump, m_dump, json.loads, same)}
     calls = {"vali": v_calls, "pydantic": p_calls, "msgspec": m_calls}
-    return {op: {library: Subject(calls[library][i], plain[library][i]) for library in LIBRARIES} for i, op in enumerate(OPERATIONS)}
+    # msgspec cannot keep an unknown key.
+    libraries = LIBRARIES if f"M{item}" in globals() else LIBRARIES[:2]
+    return {op: {library: Subject(calls[library][i], plain[library][i]) for library in libraries} for i, op in enumerate(OPERATIONS)}
 
 
 def compare(where: str, found: dict[str, Any]) -> None:
-    for library in LIBRARIES[1:]:
+    for library in found:
         if found[library] != found["vali"]:
             raise SystemExit(f"{where}: the result of {library} differs\n{str(found['vali'])[:300]}\n{str(found[library])[:300]}")
+
+
+def without(key: str, made: Any) -> Any:
+    rows = made if isinstance(made, list) else [made]
+    return [{name: value for name, value in row.items() if name != key} for row in rows] if key else made
 
 
 def is_fast(call: Callable[[], Any]) -> bool:
@@ -299,7 +363,7 @@ def plan(only: str | None) -> list[tuple[str, str, str, dict[str, Callable[[], A
             raw = json.dumps(data, default=lambda value: value.isoformat() if isinstance(value, datetime.date) else str(value)).encode()
             for op, by_library in subjects(case.item, name, data, raw).items():
                 calls = {library: subject.call for library, subject in by_library.items()}
-                compare(f"{case.name}, {size}, {op}", {library: subject.plain(subject.call()) for library, subject in by_library.items()})
+                compare(f"{case.name}, {size}, {op}", {library: without(case.moving, subject.plain(subject.call())) for library, subject in by_library.items()})
                 found.append((case.name, size, op, calls, is_fast(calls["vali"])))
                 if case.name == "users" and size != "1":
                     found.append((f"{THREADS} threads", size, op, {library: threaded(call, pool) for library, call in calls.items()}, is_fast(calls["vali"])))
@@ -335,7 +399,9 @@ def main() -> None:
         best = measure(calls, options.seconds / len(entries))
         rows.append({"case": case, "items": size, "operation": op, "fast": fast, "microseconds": best})
         ours = best["vali"]
-        print(f"| {case} | {size} | `{op}` | {ours:.2f} | {best['pydantic']:.2f} | {best['msgspec']:.2f} | {ours / best['pydantic']:.2f} | {ours / best['msgspec']:.2f} | {'yes' if fast else 'no'} |", flush=True)
+        theirs = [best.get(library) for library in LIBRARIES[1:]]
+        cells = [*(f"{time:.2f}" if time else "" for time in theirs), *(f"{ours / time:.2f}" if time else "" for time in theirs)]
+        print(f"| {case} | {size} | `{op}` | {ours:.2f} | {' | '.join(cells)} | {'yes' if fast else 'no'} |", flush=True)
     if options.out:
         versions = {"python": platform.python_version(), "pydantic": pydantic.VERSION, "msgspec": msgspec.__version__}
         options.out.write_text(json.dumps({"versions": versions, "machine": platform.platform(), "load": os.getloadavg(), "rows": rows}, indent=1) + "\n")
