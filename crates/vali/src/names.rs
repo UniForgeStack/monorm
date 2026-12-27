@@ -1,4 +1,4 @@
-//! The names of the built-in types and the type operators: which of them a file has with no label, and what each name of a file means.
+//! The names of the built-in types, `Map` and the type operators: which of them a file has with no label, and what each name of a file means.
 
 use std::collections::HashMap;
 
@@ -13,14 +13,17 @@ const DATABASE_SCALAR: &str = "Unsupported";
 /// The label of a built-in name: `std.Date`.
 const LABEL: &str = "std";
 
+/// `Map<V>`, the one built-in type that takes a type.
+const MAP: &str = "Map";
+
 /// Each built-in name that a file can have with no label. The other scalars are part of the language.
 fn defaults() -> impl Iterator<Item = &'static str> {
     let scalars = Scalar::ALL.into_iter().filter(|scalar| !scalar.is_part_of_the_language()).map(Scalar::name);
-    scalars.chain(Kind::ALL.into_iter().map(Kind::name))
+    scalars.chain(Kind::ALL.into_iter().map(Kind::name)).chain([MAP])
 }
 
 fn built_in(name: &str) -> Option<Meaning> {
-    Scalar::from_name(name).map(Meaning::Scalar).or_else(|| Kind::from_name(name).map(Meaning::Operator))
+    Scalar::from_name(name).map(Meaning::Scalar).or_else(|| Kind::from_name(name).map(Meaning::Operator)).or_else(|| (name == MAP).then_some(Meaning::Map))
 }
 
 /// The built-in names that a file has with no label. The default is all of them.
@@ -67,6 +70,8 @@ impl Imports {
 pub(crate) enum Meaning {
     Scalar(Scalar),
     Operator(Kind),
+    /// `Map`, which needs the type of its values.
+    Map,
     Object(TypeId),
     Enum(TypeId),
     Union(TypeId),
@@ -79,6 +84,7 @@ impl Meaning {
         match self {
             Meaning::Scalar(_) => "a scalar",
             Meaning::Operator(_) => "a type operator",
+            Meaning::Map => "a map",
             Meaning::Object(_) => "an object type",
             Meaning::Enum(_) => "an enum",
             Meaning::Union(_) => "a union",
@@ -141,11 +147,19 @@ impl<'a> Names<'a> {
         if let Some(Meaning::Operator(kind)) = found {
             return Ok(kind);
         }
-        let more = match Kind::from_name(name) {
-            Some(_) => excluded(name),
-            None => format!("; the operators are {}", list(Kind::ALL.into_iter().map(Kind::name))),
+        if let Some(Meaning::Map) = found {
+            return err(pos, format!("{owner}: `{name}<...>` is a map; a type operator takes an object type"));
+        }
+        let more = match built_in(name) {
+            Some(Meaning::Operator(_) | Meaning::Map) => excluded(name),
+            _ => format!("; the operators are {}", list(Kind::ALL.into_iter().map(Kind::name))),
         };
         err(pos, format!("{owner}: unknown type operator `{name}`{more}"))
+    }
+
+    /// The name before a `<` is the built-in `Map`.
+    pub fn is_map(&self, name: &str) -> bool {
+        name.strip_prefix(LABEL).and_then(|rest| rest.strip_prefix('.')) == Some(MAP) || matches!(self.imported(name), Some(Meaning::Map))
     }
 
     fn imported(&self, name: &str) -> Option<Meaning> {
@@ -168,7 +182,7 @@ fn labelled(owner: &str, pos: Pos, written: &str) -> Result<Meaning> {
     }
     match built_in(name) {
         Some(meaning) => Ok(meaning),
-        None => err(pos, format!("{owner}: unknown built-in name `{written}`; the names are {}", list(Scalar::ALL.into_iter().map(Scalar::name).chain(Kind::ALL.into_iter().map(Kind::name))))),
+        None => err(pos, format!("{owner}: unknown built-in name `{written}`; the names are {}", list(Scalar::ALL.into_iter().map(Scalar::name).chain(Kind::ALL.into_iter().map(Kind::name)).chain([MAP])))),
     }
 }
 

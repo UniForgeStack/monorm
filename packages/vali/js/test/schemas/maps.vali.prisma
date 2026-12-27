@@ -1,0 +1,22 @@
+type Prices = Map<Decimal>
+
+type Counts = Map<Int?> @length(max: 100000)
+
+type Days = Map<Date[]>[]
+
+type Dog {
+  name String @alias("dogName")
+}
+
+type Dogs = Map<Dog>
+
+/// The name is the one of a type of TypeScript.
+type Record {
+  dogs Map<Dog>
+  big  Map<BigInt>   @default({})
+  deep Map<Map<Int>> @optional
+}
+
+type Tree {
+  nodes Map<Tree>
+}

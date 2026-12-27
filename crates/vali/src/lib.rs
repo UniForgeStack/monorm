@@ -30,6 +30,7 @@
 //! For each field the check reads the key, the default, the type and then the rules.
 //! `null` skips the rules, but not a check. A key that the type does not have is dropped, or it is an issue with `@@extra(forbid)`. The name of a field with an `@alias` is always an issue, so that no value is lost.
 //! A list counts first, at each level of a list of lists: with too many items for a `@length` it has only the issues of its count, and its items are not checked.
+//! A map counts its entries in the same way before it checks its values. The path of an issue has the key.
 //! A key that one object of a JSON text has two times is an error of the text, in both modes.
 //! [`Options::shape_only`] checks no rule, and drops an extra key also with `@@extra(forbid)`.
 //!
@@ -49,7 +50,7 @@
 //! | `Duration` | a number of seconds, with at most 6 digits after the point |
 //! | `Uuid` | 32 digits with no hyphens |
 //! | `Bytes` | the URL alphabet; no padding, but not a part of it |
-//! | `String`, `Json`, an enum, a literal, a list, an object | nothing more |
+//! | `String`, `Json`, an enum, a literal, a list, a map, an object | nothing more |
 //!
 //! Lax mode removes the white space at both ends of a string before it reads one of the scalars, but not for a `String` or a `Json`.
 //! An empty string is not `null`.
@@ -64,16 +65,19 @@
 //! | `...Base` | copies the fields of an object type with their attributes, each `@@check` and each `@@hook`, but not `@@extra` and `@@mode`. The copied fields come first. An own field takes the place of a copied one with its name, and the copied `@@check`s then read the own field. A copied check cannot read a field that its own type does not have |
 //! | `@optional` | the key can be absent, and then the value does not have the field. A check reads it as `null`. The key takes a `null` only with `?` |
 //! | `@alias("key")` | the key in the input and in the path of an issue; the value and the expressions use the name of the field, which is an issue as a key |
-//! | `@trim`, `@lower` | change a `String`, or each innermost item of a list, before the rules: first `@trim`, then `@lower` |
+//! | `@trim`, `@lower` | change a `String`, or each innermost item of a list or a map, before the rules: first `@trim`, then `@lower` |
 //! | `@@extra(forbid)` | an issue for each key that is not a field, after the issues of the fields. They have the order of the input. `@@extra(ignore)` has an issue only for the name of a field with an `@alias`. A type with neither takes the one of its schema, [`Schema::with_extra`], which is `ignore` when nothing sets it |
 //!
 //! # Named types and lists
 //!
-//! `type Sku = String @length(max: 8)` and `type Tags = String[]` give a name to a built-in type, an enum, a type of literals, another named type or a list of any type ([`TypeKind::Named`]).
+//! `type Sku = String @length(max: 8)` and `type Tags = String[]` give a name to a built-in type, an enum, a type of literals, another named type, a list of any type or a map ([`TypeKind::Named`]).
 //! `type One = Extra` with an object type is a union with one member.
 //!
 //! The marks after the name of a type read from left to right: `Int?[]` is a list with null items, `Int[]?` is a list that can be null, `Int[][]` is a list of lists.
 //! A `type` line cannot end in `?`: the field says if it takes `null`.
+//!
+//! `Map<V>` is an object with free keys and values of the type `V` ([`FieldType::Map`]). `V` is each type that a field can have, with its marks: `Map<Int?>`, `Map<Decimal[]>`, `Map<Map<Int>>`.
+//! A map stands on a field and in a `type` line, and it takes the marks `[]` and `?`. A key is a text with no rule, and the entries keep their order.
 //!
 //! A named type has `@length`, `@range`, `@pattern`, `@trim` and `@lower`, on the same types as a field, and no other attribute.
 //! A field adds its rules to them. Each `@trim` and `@lower` runs first, then each other rule, and in both steps the innermost name is first and the field is last. Each rule that fails gives its own issue.
@@ -108,7 +112,7 @@
 //! # Built-in names
 //!
 //! `Int`, `BigInt`, `Float`, `Boolean` and `String` are part of the language: each file has them, and no type can have their name.
-//! Each other scalar and each type operator is a default import: a file has the name, and a type with this name is an error.
+//! Each other scalar, `Map` and each type operator is a default import: a file has the name, and a type with this name is an error.
 //! [`Imports`] says which of them a file has: `std.exclude` and `std.import` of the settings give it, a generated module holds it, and [`parse_with`] takes it.
 //! `std.Date` and `std.Partial<User>` always mean the built-in ones. An excluded name is free for a type, which has nothing of the built-in one.
 //! An error text and an [`Issue`] have the name of a built-in type with no `std.`.
@@ -117,10 +121,10 @@
 //!
 //! | Rule | Type of the field |
 //! |---|---|
-//! | `@length(min, max)` | a list (the items of the outer list), `String` (Unicode scalar values), `Bytes` (bytes) |
-//! | `@range(min, max)` | `Int`, `BigInt`, `Float`, `Decimal`, or each innermost item of a list of them; both ends are included |
-//! | `@pattern("...")` | `String`, or each innermost item of a list; the syntax of the `regex` crate, found anywhere in the text |
-//! | `@default(value)` | a literal, an enum value, `[]`, or `now()` for a `DateTime` and a `Date`; it fills an absent key only. A `Json` field and a field with an object type take none |
+//! | `@length(min, max)` | a list (the items of the outer list), a map (its entries), `String` (Unicode scalar values), `Bytes` (bytes) |
+//! | `@range(min, max)` | `Int`, `BigInt`, `Float`, `Decimal`, or each innermost item of a list or a map of them; both ends are included |
+//! | `@pattern("...")` | `String`, or each innermost item of a list or a map; the syntax of the `regex` crate, found anywhere in the text |
+//! | `@default(value)` | a literal, an enum value, `[]` for a list, `{}` for a map, or `now()` for a `DateTime` and a `Date`; it fills an absent key only. A `Json` field and a field with an object type take none |
 //!
 //! `@length` and `@range` take one side by name: `@length(max: 40)`.
 //!
@@ -134,7 +138,7 @@
 //! |---|---|
 //! | operand | a field of the same type, a literal, `null` or a call |
 //! | `\|`, `&`, `~` | or, and, not, with three values; the right side does not run when the left side decides |
-//! | `==`, `!=`, `<`, `<=`, `>`, `>=` | two values of one type, or two numbers by their exact values; text by code point. `== null` and `!= null` take each field, and a list, an object, `Json` and `Bytes` take nothing else. A `Boolean`, an enum and a type of literals have no order |
+//! | `==`, `!=`, `<`, `<=`, `>`, `>=` | two values of one type, or two numbers by their exact values; text by code point. `== null` and `!= null` take each field, and a list, a map, an object, `Json` and `Bytes` take nothing else. A `Boolean`, an enum and a type of literals have no order |
 //! | `+`, `-`, `*`, `/` | numbers: whole with no limit, `Decimal` (a quotient has up to 100 digits), and `Float` when one side is a `Float`. Whole / whole cuts to a whole number. A division by zero, or a `Float` that is not finite, makes the check fail |
 //! | `lower(x)`, `upper(x)`, `char_length(x)`, `abs(x)`, `coalesce(x, ...)`, `now()` | `now()` is one instant for the whole checked value, and `@default(now())` gives the same one |
 //! | `x.in_([...])`, `x.not_in([...])`, `x.between(low, high)` | as in SQL; both ends are included |
@@ -152,13 +156,13 @@
 //!
 //! The hooks of an object run after its rules and its checks.
 //! The hooks of the objects in it are first, then each `@hook` in the order of the fields, then each `@@hook`. A hook does not run when its value has an issue, and a `@hook` does not run for `null` or for an absent key, also when the field has a default.
-//! A list field gives the whole list. This crate calls no function: the host does that, with [`Schema::check_with_hooks`].
+//! A list field gives the whole list, and a map field the whole map. This crate calls no function: the host does that, with [`Schema::check_with_hooks`].
 //!
 //! # Limits
 //!
 //! | Limit | Result |
 //! |---|---|
-//! | [`MAX_DEPTH`], 128 levels of objects and lists | the one issue `depth` |
+//! | [`MAX_DEPTH`], 128 levels of objects, maps and lists | the one issue `depth` |
 //! | [`MAX_VALUES`], 10,000,000 values in an object of a host | the one issue `size`; JSON text has no such limit, because its length is the limit |
 //! | [`MAX_VALUES`] in the values of all the hook calls of one check, where a value in two calls counts two times | the one issue `size`, and no hook runs; this is also for JSON text |
 //! | [`MAX_ISSUES`], 1,000 issues | the check and the hooks stop, and the result has these issues |
@@ -219,7 +223,8 @@ pub enum Value {
     /// It holds no [`Tree::Scalar`].
     Json(Arc<Tree>),
     List(Arc<Vec<Value>>),
-    /// By the name of the field, in the order of the type. A field with `@optional` whose key is absent is not there.
+    /// An object by the name of the field, in the order of the type; a field with `@optional` whose key is absent is not there.
+    /// Or a map by the key, in the order of the input.
     Object(Arc<Vec<(String, Value)>>),
 }
 
@@ -328,10 +333,10 @@ impl Schema {
         ty
     }
 
-    /// The type in all the lists, behind the names.
+    /// The type in all the lists and maps, behind the names.
     pub fn innermost<'a>(&'a self, ty: &'a FieldType) -> &'a FieldType {
         let mut at = self.target(ty);
-        while let FieldType::List(items) = at {
+        while let Some(items) = at.items() {
             at = self.target(&items.ty);
         }
         at
@@ -344,6 +349,7 @@ impl Schema {
             FieldType::Literal(text) => schema_syntax::quoted(text),
             FieldType::Type(id) => self.get(*id).name.clone(),
             FieldType::List(items) => format!("{}{}[]", self.written(&items.ty), if items.nullable { "?" } else { "" }),
+            FieldType::Map(items) => format!("Map<{}{}>", self.written(&items.ty), if items.nullable { "?" } else { "" }),
         }
     }
 }
@@ -394,7 +400,7 @@ pub enum TypeKind {
     },
     /// `type Status = "active" | "blocked"`.
     Literals(Vec<String>),
-    /// `type Sku = String @length(max: 8)` or `type Tags = String[]`: a name for a type that is not one object type.
+    /// `type Sku = String @length(max: 8)` `type Tags = String[]` or `type Prices = Map<Decimal>`: a name for a type that is not one object type.
     Named { ty: FieldType, rules: Rules },
 }
 
@@ -438,23 +444,30 @@ pub enum FieldType {
     Literal(String),
     Type(TypeId),
     List(Box<Items>),
+    /// `Map<V>`: an object with free keys.
+    Map(Box<Items>),
 }
 
-/// The items of a list.
+/// The items of a list, or the values of a map.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Items {
     pub ty: FieldType,
-    /// `Int?[]`: an item can be `null`.
+    /// `Int?[]` and `Map<Int?>`: an item can be `null`.
     pub nullable: bool,
 }
 
 impl FieldType {
-    /// The type in all the lists. It can be the name of a list again: [`Schema::innermost`] goes through the names too.
-    pub(crate) fn in_lists(&self) -> &FieldType {
+    /// The items of a list or the values of a map.
+    pub fn items(&self) -> Option<&Items> {
         match self {
-            FieldType::List(items) => items.ty.in_lists(),
-            other => other,
+            FieldType::List(items) | FieldType::Map(items) => Some(items),
+            _ => None,
         }
+    }
+
+    /// The type in all the lists and maps. It can be the name of a list again: [`Schema::innermost`] goes through the names too.
+    pub(crate) fn in_lists(&self) -> &FieldType {
+        self.items().map_or(self, |items| items.ty.in_lists())
     }
 }
 

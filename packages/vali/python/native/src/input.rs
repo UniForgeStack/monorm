@@ -56,9 +56,10 @@ impl Reader<'_> {
 
     fn dict(&self, expected: Option<&FieldType>, keys: &Bound<PyDict>, levels: usize) -> Result<Tree, Fail> {
         self.budget.take(keys.len())?;
-        let expected = match expected {
-            Some(FieldType::Type(id)) => Some(*id),
-            _ => None,
+        let (expected, values) = match expected {
+            Some(FieldType::Type(id)) => (Some(*id), None),
+            Some(FieldType::Map(values)) => (None, Some(&values.ty)),
+            _ => (None, None),
         };
         let schema = &self.host.schema;
         let kind = match expected.and_then(|id| schema.discriminator(id)) {
@@ -78,7 +79,7 @@ impl Reader<'_> {
                 Some(tree) => tree,
                 None => {
                     let field = fields.iter().find(|field| field.wire_name() == key);
-                    self.any(field.map(|field| &field.ty), &item, levels)?
+                    self.any(field.map(|field| &field.ty).or(values), &item, levels)?
                 }
             };
             out.push((key.to_owned(), tree));

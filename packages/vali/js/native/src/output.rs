@@ -89,14 +89,18 @@ impl Writer<'_> {
             let Some((_, value)) = keys.next_if(|(key, _)| *key == field.name) else {
                 continue;
             };
-            let made = self.typed(&field.ty, value)?;
-            if field.wire_name() == "__proto__" {
-                self.js.define(out, *name, made)?;
-            } else {
-                self.js.set(out, *name, made)?;
-            }
+            self.put(out, field.wire_name(), *name, self.typed(&field.ty, value)?)?;
         }
         Ok(out)
+    }
+
+    fn put(&self, out: V, key: &str, name: V, value: V) -> napi::Result<()> {
+        // An assignment to this key changes the prototype.
+        if key == "__proto__" {
+            self.js.define(out, name, value)
+        } else {
+            self.js.set(out, name, value)
+        }
     }
 
     fn names_of(&self, id: TypeId) -> napi::Result<Rc<[V]>> {
@@ -115,6 +119,13 @@ impl Writer<'_> {
             (FieldType::List(items), Value::List(values)) => {
                 let values = values.iter().map(|value| self.typed(&items.ty, value)).collect::<Result<Vec<_>, _>>()?;
                 Ok(self.js.list(values.into_iter().map(Ok))?)
+            }
+            (FieldType::Map(items), Value::Object(entries)) => {
+                let out = self.js.object()?;
+                for (key, value) in entries.iter() {
+                    self.put(out, key, self.js.str(key)?, self.typed(&items.ty, value)?)?;
+                }
+                Ok(out)
             }
             (FieldType::Type(id), value) => self.declared(*id, value),
             (_, value) => Ok(scalar(self.host, self.js, value)?),

@@ -21,6 +21,7 @@ pub(crate) enum Argument<'a> {
     Literal(&'a str),
     Value(&'a Value),
     EmptyList,
+    EmptyMap,
     Now,
     Today,
 }
@@ -30,6 +31,7 @@ pub(crate) fn argument(field: &Field) -> Argument<'_> {
         (Some(FieldDefault::Now), _) => Argument::Now,
         (Some(FieldDefault::Today), _) => Argument::Today,
         (Some(FieldDefault::Value(Value::List(_))), _) => Argument::EmptyList,
+        (Some(FieldDefault::Value(Value::Object(_))), _) => Argument::EmptyMap,
         (Some(FieldDefault::Value(value)), _) => Argument::Value(value),
         (None, _) if field.optional => Argument::Absent,
         (None, FieldType::Literal(text)) if !field.nullable => Argument::Literal(text),

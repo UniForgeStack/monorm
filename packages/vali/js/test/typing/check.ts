@@ -6,6 +6,7 @@ import { ValidationError } from "vali";
 import { Cat, Pet, type PetInput, Role, Role$Type, type Status, types, User, type UserInput, type UserPatch } from "../generated/objects.js";
 import * as names from "../generated/cases/names.js";
 import { Dogs, type DogsInput, type Kennel, type KennelInput, type Shop, type ShopInput, Tags, type Dog, type DogInput } from "../generated/lists.js";
+import { type Counts, type Dogs as DogMap, type DogsInput as DogMapInput, Prices, type Record as Shelf, type RecordInput as ShelfInput } from "../generated/maps.js";
 import { DecimalBox, DurationBox, JsonBox } from "../generated/scalars.js";
 
 type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -72,6 +73,15 @@ same<KennelInput, (DogInput | null)[][]>(true);
 same<Shop["days"], (Date | null)[][]>(true);
 same<Shop["big"], bigint[] | null>(true);
 same<ShopInput["kennel"], KennelInput | undefined>(true);
+// A map is a `Record`, also next to a type with this name.
+Prices satisfies Type<Record<string, Decimal>, Record<string, unknown>>;
+same<Counts, Record<string, number | null>>(true);
+same<DogMap, Record<string, Dog>>(true);
+same<DogMapInput, Record<string, DogInput>>(true);
+same<Shelf["big"], Record<string, bigint>>(true);
+same<ShelfInput["dogs"], Record<string, DogInput>>(true);
+// @ts-expect-error a value is a `Decimal`
+Prices.dump({ a: "1" });
 // @ts-expect-error an item is a text
 Tags.dump([1]);
 // @ts-expect-error `parseJson` takes a text
@@ -107,4 +117,6 @@ same<(typeof both)["stdUuid"], string>(true);
 same<(typeof both)["stdJson"], JsonValue>(true);
 same<(typeof both)["stdDecimal"], Decimal>(true);
 same<(typeof both)["stdBytes"], Uint8Array>(true);
+same<(typeof both)["myMap"], names.Map>(true);
+same<(typeof both)["stdMap"], Record<string, names.Map>>(true);
 same<names.RulesInput["day"], Date>(true);

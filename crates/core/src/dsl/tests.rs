@@ -720,7 +720,7 @@ fn schema_imports_share_root_settings_and_preserve_ownership() {
     std::fs::write(&child, "model Invoice {\n id Strin @id\n}\n").unwrap();
     assert!(compile_file_with(&root, &lite).unwrap_err().contains("billing/schema.prisma:2:"));
     std::fs::write(&child, "\ntype Patch = Pick<User, id>\n").unwrap();
-    assert!(compile_file_with(&root, &lite).unwrap_err().contains("billing/schema.prisma:2:14: type Patch: a schema has no type operators"));
+    assert!(compile_file_with(&root, &lite).unwrap_err().contains("billing/schema.prisma:2:14: type Patch: a schema has no types such as `Pick<...>`"));
     std::fs::write(&child, "import \"../schema.prisma\"\n").unwrap();
     assert!(compile_file_with(&root, &lite).unwrap_err().contains("cyclic schema import"));
     std::fs::write(&child, "model User {\n id Int @id\n}\n").unwrap();
@@ -1095,7 +1095,7 @@ fn a_type_operator_is_refused_at_its_position() {
     // The parts of the operator do not matter, so a wrong form gets the same answer.
     for operator in ["Partial<Omit<A, id>>", "Partial<A b>", "Partial<", "Partial<\n A, id>"] {
         let error = compile_project(&format!("model A {{\n id Int @id\n}}\ntype Patch = {operator}"), None).map(|_| ()).unwrap_err();
-        assert!(error.ends_with("4:14: type Patch: a schema has no type operators such as `Partial`; write the fields in `type Patch { ... }`"), "{error}");
+        assert!(error.ends_with("4:14: type Patch: a schema has no types such as `Partial<...>`; write the fields in `type Patch { ... }`"), "{error}");
     }
 }
 
@@ -1132,7 +1132,7 @@ fn a_string_literal_type_suggests_an_enum() {
 }
 
 #[test]
-fn a_named_type_and_a_list_of_lists_are_refused() {
+fn a_named_type_a_list_of_lists_and_a_map_are_refused() {
     let head = "model A {\n id Int @id\n}\n";
     for (source, message) in [
         ("type T = String[]", "4:16: type T: expected `|` or the end of the line, found `[]`"),
@@ -1142,6 +1142,9 @@ fn a_named_type_and_a_list_of_lists_are_refused() {
         ("type T {\n a Int[][]\n}", "5:9: type T: one field or attribute per line"),
         ("type T {\n a Int??\n}", "5:8: type T: one field or attribute per line"),
         ("model B {\n id Int @id\n a Int[][]\n}", "6:9: model B: one field or attribute per line"),
+        ("type T = Map<Int>", "4:10: type T: a schema has no types such as `Map<...>`; write the fields in `type T { ... }`"),
+        ("type T {\n a Map<Int>\n}", "5:4: T.a: a schema has no types such as `Map<...>`; write the name of a type"),
+        ("model B {\n id Int @id\n a std.Map<Int?>[]\n}", "6:4: B.a: a schema has no types such as `std.Map<...>`; write the name of a type"),
         ("type T = String @length(max: 2)", "4:17: type T: @length: a union of models takes no attributes"),
         ("type T = String", "4:10: type T: String is not a model; a union of types, enums or scalars is not supported yet"),
     ] {

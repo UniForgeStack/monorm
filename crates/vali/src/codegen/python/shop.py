@@ -57,7 +57,7 @@ class Dog(_runtime.Object):
 
 
 class Order(_runtime.Object):
-    __slots__ = ("id", "role", "status", "pets", "notes", "note", "data", "price", "created", "day", "opens", "wait", "photo", "ratio", "sent", "sku", "codes", "rows", "grid", "marks")
+    __slots__ = ("id", "role", "status", "pets", "notes", "note", "data", "price", "created", "day", "opens", "wait", "photo", "ratio", "sent", "sku", "codes", "rows", "grid", "marks", "shelf", "labels", "counts")
 
     id: _uuid.UUID
     role: Role
@@ -79,6 +79,9 @@ class Order(_runtime.Object):
     rows: Rows | None
     grid: Grid | _runtime.Unset
     marks: list[Status | None]
+    shelf: Shelf | None
+    labels: list[dict[str, list[str]]]
+    counts: dict[str, int | None] | None
 
     def __init__(
         self,
@@ -103,6 +106,9 @@ class Order(_runtime.Object):
         rows: Rows | None,
         grid: Grid | _runtime.Unset = _runtime.UNSET,
         marks: list[Status | None],
+        shelf: Shelf | None,
+        labels: list[dict[str, list[str]]],
+        counts: dict[str, int | None] | None | _runtime.Unset = _runtime.UNSET,
     ) -> None:
         self.id = id
         self.role = role
@@ -124,6 +130,9 @@ class Order(_runtime.Object):
         self.rows = rows
         self.grid = grid
         self.marks = marks
+        self.shelf = shelf
+        self.labels = labels
+        self.counts = {} if counts is _runtime.UNSET else counts
 
 
 class Empty(_runtime.Object):
@@ -141,11 +150,13 @@ Sku: _typing.TypeAlias = str
 
 Grid: _typing.TypeAlias = list[list[float | None]]
 
+Shelf: _typing.TypeAlias = dict[str, Pet | None]
+
 _module = _runtime.Module(
     format=1,
     mode="strict",
     extra="ignore",
-    imports=["DateTime", "Date", "Time", "Duration", "Uuid", "Json", "Decimal", "Bytes", "Partial", "Omit", "Pick"],
+    imports=["DateTime", "Date", "Time", "Duration", "Uuid", "Json", "Decimal", "Bytes", "Partial", "Omit", "Pick", "Map"],
     classes=[Role, Cat, Dog, Order, Empty],
     schema="""\
 // A "quoted" word, a \\ and \"\"\"three quotes\"\"\".
@@ -167,6 +178,8 @@ type Row = Pet?[]
 type Sku = String @trim @pattern("^[A-Z]{3}$")
 
 type Grid = Float?[][]
+
+type Shelf = Map<Pet?> @length(max: 9)
 
 type Cat {
   kind  "cat"
@@ -200,6 +213,9 @@ type Order {
   rows    Rows?
   grid    Grid     @optional
   marks   Status?[]
+  shelf   Shelf?
+  labels  Map<String[]>[]
+  counts  Map<Int?>? @length(max: 5) @default({})
 }
 
 type Empty {
@@ -213,6 +229,7 @@ RowsType: _typing.Final[_runtime.Type[Rows]] = _module.type("Rows")
 RowType: _typing.Final[_runtime.Type[Row]] = _module.type("Row")
 SkuType: _typing.Final[_runtime.Type[Sku]] = _module.type("Sku")
 GridType: _typing.Final[_runtime.Type[Grid]] = _module.type("Grid")
+ShelfType: _typing.Final[_runtime.Type[Shelf]] = _module.type("Shelf")
 
 __types__: _typing.Final[dict[str, _runtime.Type[_typing.Any]]] = {
     "Role": RoleType,
@@ -222,6 +239,7 @@ __types__: _typing.Final[dict[str, _runtime.Type[_typing.Any]]] = {
     "Row": RowType,
     "Sku": SkuType,
     "Grid": GridType,
+    "Shelf": ShelfType,
     "Cat": Cat.__type__,
     "Dog": Dog.__type__,
     "Order": Order.__type__,

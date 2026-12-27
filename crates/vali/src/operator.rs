@@ -5,6 +5,7 @@ use std::iter::successors;
 use schema_syntax::{err, Item, Operator, OperatorDecl, OperatorTarget, Pos, Result};
 
 use crate::names::Names;
+use crate::resolve::refuse_attribute;
 use crate::spread::{self, Part, Shape};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,7 +35,7 @@ impl Kind {
 fn chain(o: &OperatorDecl) -> Vec<&Operator> {
     successors(Some(&o.operator), |operator| match &operator.target {
         OperatorTarget::Operator(inner) => Some(&**inner),
-        OperatorTarget::Name(..) => None,
+        OperatorTarget::Name(..) | OperatorTarget::Literal(..) => None,
     }).collect()
 }
 
@@ -45,11 +46,12 @@ pub(crate) fn target(o: &OperatorDecl) -> (Pos, &str) {
         match &at.target {
             OperatorTarget::Name(pos, name) => return (*pos, name),
             OperatorTarget::Operator(inner) => at = inner,
+            OperatorTarget::Literal(..) => unreachable!("`check_form` refuses a literal"),
         }
     }
 }
 
-/// Refuse an unknown operator and a wrong count of fields.
+/// Refuse an unknown operator, a wrong count of fields, and what only a `Map<...>` takes.
 pub(crate) fn check_form(o: &OperatorDecl, names: &Names) -> Result<()> {
     for operator in chain(o) {
         let (owner, name) = (&o.name, operator.name.as_str());
@@ -59,8 +61,17 @@ pub(crate) fn check_form(o: &OperatorDecl, names: &Names) -> Result<()> {
             None if kind != Kind::Partial => return err(operator.pos, format!("type {owner}: `{name}` takes a type and one or more fields: `{name}<User, id>`")),
             _ => {}
         }
+        if let OperatorTarget::Literal(pos, _) = &operator.target {
+            return err(*pos, format!("type {owner}: a type operator takes an object type, not a string literal"));
+        }
     }
-    Ok(())
+    if let Some((pos, _)) = chain(o).into_iter().flat_map(|operator| &operator.marks).chain(&o.marks).next() {
+        return err(*pos, format!("type {}: a type operator takes and gives an object type; write `[]` and `?` where you use `{0}`", o.name));
+    }
+    match o.attrs.first() {
+        Some(a) => refuse_attribute(&format!("type {}", o.name), a),
+        None => Ok(()),
+    }
 }
 
 /// The shape of the result, from the shape of the target.

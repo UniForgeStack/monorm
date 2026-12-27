@@ -129,6 +129,13 @@ impl Schema {
                     };
                     (self.at(ty), item)
                 }
+                (At::Map(ty), PathPart::Key(key)) => {
+                    let item = match value {
+                        Some(Value::Object(entries)) => entries.iter().find(|(name, _)| name == key).map(|(_, value)| value),
+                        _ => None,
+                    };
+                    (self.at(ty), item)
+                }
                 _ => (At::Unknown, None),
             };
             out.push(part);
@@ -140,6 +147,7 @@ impl Schema {
         match self.target(ty) {
             FieldType::Type(id) => At::Type(*id),
             FieldType::List(items) => At::List(&items.ty),
+            FieldType::Map(items) => At::Map(&items.ty),
             FieldType::Scalar(_) | FieldType::Literal(_) => At::Unknown,
         }
     }
@@ -150,6 +158,8 @@ enum At<'a> {
     Type(TypeId),
     /// The type of its items.
     List(&'a FieldType),
+    /// The type of its values.
+    Map(&'a FieldType),
     Unknown,
 }
 

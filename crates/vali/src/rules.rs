@@ -10,10 +10,15 @@ use crate::expr::order;
 use crate::resolve::refuse_attribute;
 use crate::{scalar, Code, Field, FieldType, Issue, Scalar, Schema, TypeKind, Value};
 
+/// One and more of what a `@length` counts.
+type Unit = (&'static str, &'static str);
+pub(crate) const ITEM: Unit = ("item", "items");
+pub(crate) const ENTRY: Unit = ("entry", "entries");
+
 /// The rules of one field.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rules {
-    /// Items of a list, characters of a `String` or bytes of a `Bytes`.
+    /// Items of a list, entries of a map, characters of a `String` or bytes of a `Bytes`.
     pub length: Option<Bounds<u32>>,
     /// Values of the scalar of the field.
     pub range: Option<Bounds<Value>>,
@@ -76,16 +81,16 @@ impl Rules {
     /// The issues of a value that is not a list.
     fn of_value(&self, value: &Value) -> Vec<Issue> {
         let length = self.length.as_ref().and_then(|bounds| match value {
-            Value::String(text) => length_issue(bounds, text.chars().count(), "character"),
-            Value::Bytes(bytes) => length_issue(bounds, bytes.len(), "byte"),
+            Value::String(text) => length_issue(bounds, text.chars().count(), ("character", "characters")),
+            Value::Bytes(bytes) => length_issue(bounds, bytes.len(), ("byte", "bytes")),
             _ => None,
         });
         length.into_iter().chain(self.of_item(value)).collect()
     }
 
-    /// The issue of a list with `count` items.
-    fn of_count(&self, count: usize) -> Option<Issue> {
-        length_issue(self.length.as_ref()?, count, "item")
+    /// The issue of a list or a map with `count` items.
+    fn of_count(&self, count: usize, unit: Unit) -> Option<Issue> {
+        length_issue(self.length.as_ref()?, count, unit)
     }
 
     fn is_above(&self, count: usize) -> bool {
@@ -173,9 +178,9 @@ impl<'a> Layers<'a> {
         self.in_order().flat_map(|layer| if layer.has_length { layer.rules.of_value(value) } else { layer.rules.of_item(value) }).collect()
     }
 
-    /// The issues of a list with `count` items.
-    pub fn of_count(&self, count: usize) -> Vec<Issue> {
-        self.in_order().filter(|layer| layer.has_length).filter_map(|layer| layer.rules.of_count(count)).collect()
+    /// The issues of a list or a map with `count` items.
+    pub fn of_count(&self, count: usize, unit: Unit) -> Vec<Issue> {
+        self.in_order().filter(|layer| layer.has_length).filter_map(|layer| layer.rules.of_count(count, unit)).collect()
     }
 
     pub fn is_above(&self, count: usize) -> bool {
@@ -183,12 +188,12 @@ impl<'a> Layers<'a> {
     }
 }
 
-fn length_issue(bounds: &Bounds<u32>, count: usize, unit: &str) -> Option<Issue> {
+fn length_issue(bounds: &Bounds<u32>, count: usize, unit: Unit) -> Option<Issue> {
     let least = bounds.min.unwrap_or(0);
     if count >= least as usize && bounds.max.is_none_or(|max| count <= max as usize) {
         return None;
     }
-    let units = |n: u32| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+    let units = |n: u32| format!("{n} {}", if n == 1 { unit.0 } else { unit.1 });
     let limit = match (bounds.min, bounds.max) {
         (Some(min), Some(max)) => format!("from {min} to {}", units(max)),
         (_, None) => format!("{} or more", units(least)),
@@ -273,7 +278,8 @@ pub(crate) fn read(schema: &Schema, owner: &str, field: &mut Field, attrs: &[Att
         }
     }
     let issues = match &default {
-        FieldDefault::Value(Value::List(items)) => layers.of_count(items.len()),
+        FieldDefault::Value(Value::List(items)) => layers.of_count(items.len(), ITEM),
+        FieldDefault::Value(Value::Object(keys)) => layers.of_count(keys.len(), ENTRY),
         FieldDefault::Value(value) => layers.of_value(value),
         FieldDefault::Now | FieldDefault::Today => vec![],
     };
@@ -308,8 +314,8 @@ fn alias(owner: &str, a: &Attr) -> Result<String> {
 }
 
 fn length(schema: &Schema, owner: &str, ty: &FieldType, a: &Attr) -> Result<Bounds<u32>> {
-    if !matches!(schema.target(ty), FieldType::List(_) | FieldType::Scalar(Scalar::String | Scalar::Bytes)) {
-        return err(a.pos, format!("{owner}: `@length` is only for a `String`, a `Bytes` or a list"));
+    if !matches!(schema.target(ty), FieldType::List(_) | FieldType::Map(_) | FieldType::Scalar(Scalar::String | Scalar::Bytes)) {
+        return err(a.pos, format!("{owner}: `@length` is only for a `String`, a `Bytes`, a list or a map"));
     }
     let read = |literal: &Literal| match literal {
         Literal::Num(text) => text.parse().ok(),
@@ -385,6 +391,7 @@ fn default(schema: &Schema, owner: &str, field: &Field, a: &Attr) -> Result<(Pos
     };
     let (found, form) = match schema.target(&field.ty) {
         FieldType::List(_) => (matches!(literal, Literal::List(items) if items.is_empty()).then(|| Value::List(vec![].into())), "`[]`".into()),
+        FieldType::Map(_) => (matches!(literal, Literal::Object(keys) if keys.is_empty()).then(|| Value::Object(vec![].into())), "`{}`".into()),
         FieldType::Scalar(Scalar::Json) => return err(a.pos, format!("{owner}: a `Json` field takes no default")),
         FieldType::Scalar(scalar) => {
             if let Some(default) = clock_default(*scalar, literal) {

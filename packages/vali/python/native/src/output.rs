@@ -96,6 +96,13 @@ impl<'py> Writer<'_, 'py> {
                 let values = values.iter().enumerate().map(|(index, value)| self.typed(&items.ty, None, value).map_err(|fail| fail.at(|| PathPart::Index(index))));
                 Ok(PyList::new(self.py, values.collect::<Result<Vec<_>, _>>()?)?.into_any())
             }
+            (FieldType::Map(items), Value::Object(entries)) => {
+                let out = PyDict::new(self.py);
+                for (key, value) in entries.iter() {
+                    out.set_item(key, self.typed(&items.ty, None, value).map_err(|fail| fail.at(|| PathPart::Key(key.clone())))?)?;
+                }
+                Ok(out.into_any())
+            }
             (FieldType::Type(id), value) => self.declared(*id, class, value),
             (_, value) => self.scalar(value),
         }

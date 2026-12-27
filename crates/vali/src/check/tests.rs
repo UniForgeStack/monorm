@@ -395,7 +395,7 @@ fn a_schema_is_shared_between_threads() {
 #[test]
 fn a_wrong_rule_is_a_build_error() {
     for (declaration, message) in [
-        ("Int @length(1, 2)", "9:8: A.x: `@length` is only for a `String`, a `Bytes` or a list"),
+        ("Int @length(1, 2)", "9:8: A.x: `@length` is only for a `String`, a `Bytes`, a list or a map"),
         ("String @range(1, 2)", "9:11: A.x: `@range` is only for an `Int`, a `BigInt`, a `Float`, a `Decimal` or a list of them"),
         ("B @range(1, 2)", "9:6: A.x: `@range` is only for an `Int`, a `BigInt`, a `Float`, a `Decimal` or a list of them"),
         ("Int @pattern(\"a\")", "9:8: A.x: `@pattern` is only for a `String` or a list of them"),
@@ -872,4 +872,74 @@ fn the_limit_of_the_depth_counts_each_level_of_a_named_type() {
     let types = format!("type Deep = Int{marks}");
     run(&types, "Deep", &deep(MAX_DEPTH), Options::default()).unwrap();
     assert!(json::read(deep(MAX_DEPTH + 1).as_bytes()).is_err());
+}
+
+#[test]
+fn a_map_has_free_keys_in_the_order_of_the_input() {
+    let types = "type A {\n x Map<Int?>\n}\ntype B = Map<Map<Decimal[]>?>";
+    assert_eq!(good(types, "A", r#"{"x": {"b": 1, "10": null, "": 3, "__proto__": 4, "a": 5}}"#), r#"{x: {b: 1, 10: null, : 3, __proto__: 4, a: 5}}"#);
+    assert_eq!(good(types, "B", r#"{"p": {"q": [1, "2.50"]}, "r": null, "s": {}}"#), "{p: {q: [1m, 2.50m]}, r: null, s: {}}");
+    assert_eq!(bad(types, "B", r#"{"p": {"q": [true, null]}, "r": 1, "s": {"t": null}}"#), [
+        r#"p.q.0 type {expected: "Decimal"} must be a decimal number, or a string with one"#,
+        "p.q.1 null_not_allowed {} must not be null",
+        r#"r type {expected: "Object"} must be an object"#,
+        "s.t null_not_allowed {} must not be null",
+    ]);
+    assert_eq!(bad(types, "A", r#"{"x": []}"#), [r#"x type {expected: "Object"} must be an object"#]);
+    assert_eq!(bad(types, "A", r#"{"x": null}"#), ["x null_not_allowed {} must not be null"]);
+    assert_eq!(bad(types, "A", "{}"), ["x required {} is required"]);
+}
+
+#[test]
+fn the_count_of_a_map_comes_before_its_values() {
+    let types = "type A {\n x Map<Int> @length(2, 3) @range(min: 1)\n}";
+    let above = |count| [format!("x length {{min: 2, max: 3, actual: {count}}} must have from 2 to 3 entries, and has {count}")];
+    let below = "x length {min: 2, max: 3, actual: 1} must have from 2 to 3 entries, and has 1".to_string();
+    let entries = |count: usize| format!(r#"{{"x": {{{}}}}}"#, (0..count).map(|i| format!("\"k{i}\": \"a\"")).collect::<Vec<_>>().join(","));
+    for count in [5, 5000] {
+        assert_eq!(bad(types, "A", &entries(count)), above(count));
+    }
+    assert_eq!(bad(types, "A", r#"{"x": {"k": 0}}"#), [below, "x.k range {min: 1} must be 1 or more".into()]);
+    let shape = Options { shape_only: true, ..Default::default() };
+    assert_eq!(run(types, "A", r#"{"x": {"k": 0}}"#, shape).map(|v| show(&v)), Ok("{x: {k: 0}}".into()));
+    assert_eq!(run(types, "A", &entries(4), shape).unwrap_err().len(), 4);
+    assert_eq!(bad("type A = Map<String> @length(max: 1)", "A", r#"{"a": "", "b": ""}"#), ["length {max: 1, actual: 2} must have 1 entry or fewer, and has 2"].map(|text| format!(" {text}")));
+}
+
+#[test]
+fn the_rules_of_a_map_apply_to_the_innermost_values() {
+    let types = "type Name = String @trim\ntype A {\n x Map<Map<Name[]>> @length(max: 1) @pattern(\"^a\") @lower\n}";
+    assert_eq!(good(types, "A", r#"{"x": {"K": {"L": [" AB "], "M": []}}}"#), r#"{x: {K: {L: ["ab"], M: []}}}"#);
+    assert_eq!(bad(types, "A", r#"{"x": {"K": {"L": ["ab", "b"]}}}"#), ["x.K.L.1 pattern {pattern: \"^a\"} must match the pattern `^a`"]);
+    // The rules of a named map run before the ones of the field.
+    let named = "type Prices = Map<Int> @length(max: 2) @range(max: 9)\ntype A {\n x Prices @length(max: 1) @range(max: 5)\n}";
+    assert_eq!(bad(named, "A", r#"{"x": {"a": 7}}"#), ["x.a range {max: 5} must be 5 or less"]);
+    assert_eq!(bad(named, "A", r#"{"x": {"a": 1, "b": 1}}"#).len(), 1);
+}
+
+#[test]
+fn a_map_of_a_host_can_hold_the_values_of_its_type() {
+    let tree = |value: Value| Tree::Object(vec![("k".into(), Tree::Scalar(value))]);
+    let schema = parse("type A = Map<BigInt>").unwrap();
+    let id = schema.id("A").unwrap();
+    assert_eq!(schema.check(id, tree(Value::BigInt(1)), Options::default()).map(|v| show(&v)), Ok("{k: 1}".into()));
+    assert_eq!(show_issues(&schema.check(id, tree(Value::Boolean(true)), Options::default()).unwrap_err()).len(), 1);
+}
+
+#[test]
+fn a_map_has_the_limits_of_the_depth_and_of_the_size() {
+    let types = "type Tree {\n a Map<Tree>\n}\ntype A {\n x Map<Int> @default({})\n}";
+    let schema = parse(types).unwrap();
+    // Each object has a map, so the levels are a pair.
+    let nested = |pairs: usize| {
+        let object = |value: Tree| Tree::Object(vec![("a".into(), value)]);
+        let input = (1..pairs).fold(object(Tree::Object(vec![])), |tree, _| object(object(tree)));
+        schema.check(schema.id("Tree").unwrap(), input, Options::default())
+    };
+    assert!(nested(MAX_DEPTH / 2).is_ok());
+    assert_eq!(nested(MAX_DEPTH / 2 + 1).unwrap_err()[0].code, Code::Depth);
+    assert_eq!(good(types, "A", "{}"), "{x: {}}");
+    let entries: Vec<_> = (0..100_000).map(|i| format!("\"k{i}\": {i}")).collect();
+    let value = run(types, "A", &format!("{{\"x\": {{{}}}}}", entries.join(",")), Options::default()).unwrap();
+    assert!(matches!(value, Value::Object(keys) if matches!(&keys[0].1, Value::Object(entries) if entries.len() == 100_000 && entries[99_999].1 == Value::Int(99_999))));
 }

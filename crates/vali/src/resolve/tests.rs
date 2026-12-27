@@ -254,12 +254,12 @@ fn a_named_type_has_the_rules_of_its_target() {
     let object = "is only for a field and for a named type of a value that is not an object";
     let field = "is only for a field of an object type";
     check_after_targets(&[
-        ("type T = Int @length(1, 2)", "1:14: type T: `@length` is only for a `String`, a `Bytes` or a list"),
+        ("type T = Int @length(1, 2)", "1:14: type T: `@length` is only for a `String`, a `Bytes`, a list or a map"),
         ("type T = Int @pattern(\"a\")", "1:14: type T: `@pattern` is only for a `String` or a list of them"),
         ("type T = String @range(1, 2)", "1:17: type T: `@range` is only for an `Int`, a `BigInt`, a `Float`, a `Decimal` or a list of them"),
         ("type T = Json @trim", "1:15: type T: `@trim` is only for a `String` or a list of them"),
         ("type T = Role @lower", "1:15: type T: `@lower` is only for a `String` or a list of them"),
-        ("type T = Lit @length(1, 2)", "1:14: type T: `@length` is only for a `String`, a `Bytes` or a list"),
+        ("type T = Lit @length(1, 2)", "1:14: type T: `@length` is only for a `String`, a `Bytes`, a list or a map"),
         ("type T = String @trim @trim", "1:23: type T: `@trim` is written twice"),
         ("type T = Cat @length(max: 3)", &format!("1:14: type T: `@length` {object}")),
         ("type T = \"a\" @trim", &format!("1:14: type T: `@trim` {object}")),
@@ -301,4 +301,51 @@ fn a_check_reads_a_named_type_as_its_target() {
         ("type T = Int\ntype A {\n x T\n y String\n @@check(x == y)\n}", "5:12: type A: type mismatch: cannot compare Int with String"),
         ("type T = Int[]\ntype A {\n x T\n @@check(x == 1)\n}", "4:12: type A: Int[] only goes with `== null` and `!= null`"),
     ]);
+}
+
+#[test]
+fn a_map_stands_on_a_field_and_in_a_type_line() {
+    let forms = ["Map<Cat>", "Map<Map<Int>>", "Map<Int?>", "Map<Decimal[]>", "Map<Role>", "Map<Lit>", "Map<Int?>?[]", "std.Map<std.Int>", "Map<Map<Int?[]>?>[]"];
+    for form in forms {
+        let schema = parse(&format!("{TARGETS}type T = {form}\ntype A {{\n x {form}\n y {form}?\n z T\n}}")).unwrap_or_else(|e| panic!("{form}: {} {}", e.pos, e.msg));
+        let plain = form.replace("std.", "");
+        let TypeKind::Named { ty, .. } = &schema.find("T").unwrap().kind else { panic!("{form}") };
+        assert_eq!(schema.written(ty), plain);
+        let found: Vec<_> = fields(&schema, "A").iter().map(|f| (schema.written(&f.ty), f.nullable)).collect();
+        assert_eq!(found, [(plain.clone(), false), (plain, true), ("T".into(), false)]);
+    }
+    parse(&format!("{TARGETS}type T = Map<String> @length(max: 3) @trim\ntype A {{\n x Map<String> @length(max: 3) @trim\n y Map<\"a\">\n}}")).unwrap();
+}
+
+#[test]
+fn a_wrong_map_is_an_error_at_its_position() {
+    check_after_targets(&[
+        ("type A {\n x Map\n}", "2:4: A.x: `Map` needs the type of its values: `Map<String>`"),
+        ("type T = Map[]", "1:10: type T: `Map` needs the type of its values: `Map<String>`"),
+        ("type T = Map<Map>", "1:14: type T: `Map` needs the type of its values: `Map<String>`"),
+        ("type T = Map<Map<Dog>>", "1:18: type T: unknown type `Dog`"),
+        ("type A {\n x Map<Dog>\n}", "2:8: A.x: unknown type `Dog`"),
+        ("type T = Map<String, Int>", "1:22: type T: `Map` takes only the type of its values: `Map<String>`"),
+        ("type A {\n x Cat<Int>\n}", "2:4: A.x: `Cat` takes no type between `<` and `>`"),
+        ("type A {\n x Partial<Cat>\n}", "2:4: A.x: `Partial` is a type operator; it stands only in a `type` line: `type Name = Partial<...>`"),
+        ("type T = Map<Partial<Cat>>", "1:14: type T: `Partial` is a type operator; it stands only in a `type` line: `type Name = Partial<...>`"),
+        ("type T = Partial<Map<Int>>", "1:18: type T: `Map<...>` is a map; a type operator takes an object type"),
+        ("type M = Map<Int>\ntype T = Partial<M>", "2:18: type T: `M` is a named type that is not an object type; a type operator takes an object type"),
+        ("type M = Map<Int>\ntype T = M | Cat", "2:10: type T: `M` is a named type that is not an object type; a member of a union is an object type or a string literal"),
+        ("type M = Map<Int>\ntype T {\n ...M\n}", "3:2: type T: `M` is a named type that is not an object type; a spread copies an object type"),
+        ("type T = Map<Int>?", "1:18: type T: a `type` line cannot end in `?`; write `?` after the name of the type at the field"),
+        ("type T = Map<T>", "1:1: type T: the named types have no end: T -> T; only an object type can hold itself"),
+        ("type T = Map<Int> @pattern(\"a\")", "1:19: type T: `@pattern` is only for a `String` or a list of them"),
+        ("type A {\n x Map<Int> @default({\"a\": 1})\n}", "2:22: A.x: the default must be `{}`"),
+        ("type A {\n x Map<Int> @default([])\n}", "2:22: A.x: the default must be `{}`"),
+        ("type A {\n x Int[] @default({})\n}", "2:19: A.x: the default must be `[]`"),
+        ("type A {\n x Map<Int> @check(x == 1)\n}", "2:22: A.x: Map<Int> only goes with `== null` and `!= null`"),
+    ]);
+}
+
+#[test]
+fn a_type_of_the_user_can_be_the_name_map() {
+    let schema = crate::parse_with("type Map {\n a Int\n}\ntype A {\n x Map\n y std.Map<Map>\n}", crate::Imports::without(["Map"]).unwrap()).unwrap();
+    let found: Vec<_> = fields(&schema, "A").iter().map(|f| schema.written(&f.ty)).collect();
+    assert_eq!(found, ["Map", "Map<Map>"]);
 }

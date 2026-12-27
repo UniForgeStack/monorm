@@ -251,7 +251,7 @@ fn levels() {
     parse(&with(&list)).unwrap_err();
     let operator = |levels: usize| format!("type A {{\n  x Int\n}}\ntype B = {}A{}", "Partial<".repeat(levels), ">".repeat(levels));
     parse(&operator(MAX_NESTING)).unwrap();
-    assert_eq!(parse(&operator(MAX_NESTING + 1)).unwrap_err().msg, "the type operator has more than 200 nested levels");
+    assert_eq!(parse(&operator(MAX_NESTING + 1)).unwrap_err().msg, "the type has more than 200 nested levels");
 }
 
 #[test]

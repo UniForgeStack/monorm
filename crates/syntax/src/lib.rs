@@ -9,7 +9,7 @@
 //!            | "type" IDENT "{" member* "}"         (a nested type; members as in a model)
 //!            | "type" IDENT "=" member_type ("|" member_type)* attr*   (a named union, on one line)
 //!            | "type" IDENT "=" NAME ("[]" | "?")* attr*   (a named list, on one line; a host with [`LiteralHint::Union`])
-//!            | "type" IDENT "=" operator            (a type made from another type, on one line)
+//!            | "type" IDENT "=" operator ("[]" | "?")* attr*   (a type made from another type, on one line; a host with [`LiteralHint::Union`])
 //!            | "enum" IDENT "{" (IDENT attr* | "@@" NAME args?)* "}"
 //!            | "datasource" IDENT "{" prop* "}"
 //!            | "app" "settings" "{" prop* "}"        (the app block: label, prefix, managed, migrations)
@@ -22,9 +22,10 @@
 //!            | "..." NAME                         (a spread of `Name` or `label.Name`, on one line)
 //! type      := NAME args? "[]"? "?"?              (`Name` or `label.Name`)
 //!            | NAME args? ("[]" | "?")*           (read left to right, no `??`; only with `LiteralHint::Union`)
+//!            | operator ("[]" | "?")*             (only with `LiteralHint::Union`)
 //!            | STRING "?"?                        (a string literal: the only value of the field)
 //! member_type := NAME | STRING                    (`Name` or `label.Name`, or a string literal)
-//! operator  := NAME "<" (NAME | operator) ("," IDENT)* ">"   (`Name<Target, field>`; the reader of the tree knows the names)
+//! operator  := NAME "<" (NAME | STRING | operator) ("[]" | "?")* ("," IDENT)* ">"   (`Name<Target, field>`; the reader of the tree knows the names)
 //! attr      := "@" NAME args?
 //! NAME      := IDENT ("." IDENT)*                 (`map`, `db.VarChar`)
 //! args      := "(" (arg ("," arg)*)? ","? ")"
@@ -41,7 +42,7 @@
 //!
 //! The operators bind, tightest first: methods, unary `-`, `* /`, `+ -`, comparisons, `~`, `&`, `|`.
 //! Comparisons do not chain. An expression stays on one line. `parse_expression` parses one.
-//! Expressions and type operators have at most [`MAX_NESTING`] nested levels; each operator of a chain
+//! Expressions and types have at most [`MAX_NESTING`] nested levels; each operator of a chain
 //! `a + b + c` is a level.
 //!
 //! Strings are `"..."` with `\"`, `\\`, `\n`, `\t` escapes, or `"""..."""` taken
@@ -369,6 +370,8 @@ pub struct TypeRef {
     pub name: String,
     /// The value of a string literal type (`kind "cat"`), which has no name.
     pub literal: Option<String>,
+    /// `Name<...>`: the form with the target; `name` is its name too. `None` in a schema that refuses it.
+    pub operator: Option<Operator>,
     pub args: Args,
     /// It has a `[]`.
     pub list: bool,
@@ -491,16 +494,22 @@ pub struct OperatorDecl {
     pub pos: Pos,
     pub name: String,
     pub operator: Operator,
+    /// The marks after the `>`, from left to right.
+    pub marks: Vec<(Pos, Mark)>,
+    /// The attributes at the end of the line.
+    pub attrs: Vec<Attr>,
     /// The text of the `///` lines above the type.
     pub doc: Option<String>,
 }
 
-/// `Name<Target, field, ...>`.
+/// `Name<Target, field, ...>`. The reader of the tree knows which names take marks and fields.
 #[derive(Clone, Debug)]
 pub struct Operator {
     pub pos: Pos,
     pub name: String,
     pub target: OperatorTarget,
+    /// The marks after the target, from left to right.
+    pub marks: Vec<(Pos, Mark)>,
     pub fields: Vec<(Pos, String)>,
 }
 
@@ -508,7 +517,29 @@ pub struct Operator {
 pub enum OperatorTarget {
     /// `Name` or `label.Name`.
     Name(Pos, String),
+    Literal(Pos, String),
     Operator(Box<Operator>),
+}
+
+/// Refuse a type with more parts in each other than [`MAX_NESTING`]: each `Name<...>` and each mark is a level.
+fn refuse_too_many_levels(operator: &Operator, marks: &[(Pos, Mark)]) -> Result<()> {
+    let mut levels = marks.len();
+    let mut at = operator;
+    loop {
+        levels += 1 + at.marks.len();
+        match &at.target {
+            OperatorTarget::Operator(inner) => at = inner,
+            _ => return limit(levels, operator.pos, "the type"),
+        }
+    }
+}
+
+fn not_a_member(owner: &str, form: &str) -> String {
+    format!("{owner}: `{form}` is not a member of a union")
+}
+
+fn literal_list(owner: &str, literal: &UnionMember) -> String {
+    format!("{owner}: a list of a string literal needs a named type; add a line `type Name = {literal}` and write `Name` here")
 }
 
 /// The name that an error suggests for the union of `model.field`: `TagTarget` for `Tag.target`.
@@ -866,15 +897,23 @@ impl<'a> Parser<'a> {
             }
             match member {
                 UnionMember::Name(operator) if members.is_empty() && self.is("<") && self.pos.line == pos.line => {
-                    // Before the parts of the operator: a wrong part does not matter in a schema that refuses the form.
-                    if self.literal_hint == LiteralHint::Enum {
-                        return err(mpos, format!("{owner}: a schema has no type operators such as `{operator}`; write the fields in `{owner} {{ ... }}`"));
-                    }
+                    self.refuse_operator(&owner, mpos, &operator, &format!("write the fields in `{owner} {{ ... }}`"))?;
                     let operator = self.operator(&owner, mpos, operator)?;
-                    if self.pos.line == pos.line && self.tok != Tok::Eof {
-                        return err(self.pos, format!("{owner}: expected the end of the line after the type operator, found {}", describe(&self.tok)));
+                    let form = format!("{}<...>", operator.name);
+                    marks = self.marks(&owner)?;
+                    refuse_too_many_levels(&operator, &marks)?;
+                    if self.is("|") {
+                        return err(mpos, not_a_member(&owner, &form));
                     }
-                    return Ok(Item::Operator(OperatorDecl { pos, name, operator, doc: None }));
+                    self.refuse_null_line(&owner, &marks)?;
+                    let attrs = self.line_attrs(pos)?;
+                    if self.is("@") || self.prev_end.line != pos.line {
+                        return err(self.pos, format!("{owner}: `{form}` must be on one line"));
+                    }
+                    if self.pos.line == pos.line && self.tok != Tok::Eof {
+                        return err(self.pos, format!("{owner}: expected the end of the line after `{form}`, found {}", describe(&self.tok)));
+                    }
+                    return Ok(Item::Operator(OperatorDecl { pos, name, operator, marks, attrs, doc: None }));
                 }
                 member => members.push((mpos, member)),
             }
@@ -886,10 +925,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        let mut attrs = vec![];
-        while self.is("@") && self.pos.line == pos.line {
-            attrs.push(self.attr("@")?);
-        }
+        let attrs = self.line_attrs(pos)?;
         if self.is("@") || self.prev_end.line != pos.line {
             return err(self.pos, one_line());
         }
@@ -905,30 +941,56 @@ impl<'a> Parser<'a> {
         if self.is("|") {
             return err(*first, format!("{owner}: a member of a union has no `[]` and no `?`"));
         }
-        if let Some((last, Mark::Null)) = marks.last() {
-            return err(*last, format!("{owner}: a `type` line cannot end in `?`; write `?` after the name of the type at the field"));
-        }
+        self.refuse_null_line(owner, marks)?;
         match member {
-            UnionMember::Literal(_) => err(*first, format!("{owner}: a list of a string literal needs a named type; add a line `type Name = {member}` and write `Name` here")),
+            UnionMember::Literal(_) => err(*first, literal_list(owner, member)),
             UnionMember::Name(_) => Ok(()),
         }
     }
 
+    fn refuse_null_line(&self, owner: &str, marks: &[(Pos, Mark)]) -> Result<()> {
+        match marks.last() {
+            Some((last, Mark::Null)) => err(*last, format!("{owner}: a `type` line cannot end in `?`; write `?` after the name of the type at the field")),
+            _ => Ok(()),
+        }
+    }
+
+    /// The attributes on the line of `start`.
+    fn line_attrs(&mut self, start: Pos) -> Result<Vec<Attr>> {
+        let mut attrs = vec![];
+        while self.is("@") && self.pos.line == start.line {
+            attrs.push(self.attr("@")?);
+        }
+        Ok(attrs)
+    }
+
+    /// Before the parts of `Name<...>`: a wrong part does not matter in a schema that refuses the form.
+    fn refuse_operator(&self, owner: &str, pos: Pos, name: &str, instead: &str) -> Result<()> {
+        if self.literal_hint == LiteralHint::Enum {
+            return err(pos, format!("{owner}: a schema has no types such as `{name}<...>`; {instead}"));
+        }
+        Ok(())
+    }
+
     /// The part of a type operator after its name: `<Target, field>`.
     fn operator(&mut self, owner: &str, pos: Pos, name: String) -> Result<Operator> {
-        self.enter(pos, "the type operator")?;
+        self.enter(pos, "the type")?;
         self.advance()?;
-        self.operator_line(owner, pos)?;
-        let (target_pos, target) = self.type_name(owner, "the name of a type or a type operator")?;
-        self.operator_line(owner, pos)?;
-        let target = if self.is("<") {
-            OperatorTarget::Operator(Box::new(self.operator(owner, target_pos, target)?))
-        } else {
-            OperatorTarget::Name(target_pos, target)
+        self.operator_line(&name, owner, pos)?;
+        let (target_pos, target) = self.member_type(owner, "the name of a type")?;
+        self.operator_line(&name, owner, pos)?;
+        let (target, literal) = match target {
+            UnionMember::Name(target) if self.is("<") => (OperatorTarget::Operator(Box::new(self.operator(owner, target_pos, target)?)), None),
+            UnionMember::Name(target) => (OperatorTarget::Name(target_pos, target), None),
+            UnionMember::Literal(text) => (OperatorTarget::Literal(target_pos, text.clone()), Some(UnionMember::Literal(text))),
         };
+        let marks = self.marks(owner)?;
+        if let (Some(literal), Some((mark, _))) = (literal, marks.iter().find(|(_, mark)| *mark == Mark::List)) {
+            return err(*mark, literal_list(owner, &literal));
+        }
         let mut fields = vec![];
         loop {
-            self.operator_line(owner, pos)?;
+            self.operator_line(&name, owner, pos)?;
             if self.eat(">")? {
                 break;
             }
@@ -936,16 +998,16 @@ impl<'a> Parser<'a> {
                 return err(self.pos, format!("{owner}: expected `,` or `>`, found {}", describe(&self.tok)));
             }
             self.advance()?;
-            self.operator_line(owner, pos)?;
+            self.operator_line(&name, owner, pos)?;
             fields.push(self.ident("a field name")?);
         }
         self.depth -= 1;
-        Ok(Operator { pos, name, target, fields })
+        Ok(Operator { pos, name, target, marks, fields })
     }
 
-    fn operator_line(&self, owner: &str, start: Pos) -> Result<()> {
+    fn operator_line(&self, name: &str, owner: &str, start: Pos) -> Result<()> {
         if self.pos.line != start.line && self.tok != Tok::Eof {
-            return err(self.pos, format!("{owner}: a type operator must be on one line"));
+            return err(self.pos, format!("{owner}: `{name}<...>` must be on one line"));
         }
         Ok(())
     }
@@ -1043,8 +1105,22 @@ impl<'a> Parser<'a> {
                 let (mpos, mname) = self.ident("a field name, `@@`, `...` or `}`")?;
                 let (tpos, tname) = self.member_type(&format!("{kind} {name}"), "a type")?;
                 let literal = matches!(tname, UnionMember::Literal(_));
-                let targs = if !literal && self.is("(") { self.args()? } else { Args { pos: tpos, ..Default::default() } };
-                let marks = self.marks(&format!("{name}.{mname}"))?;
+                let owner = format!("{name}.{mname}");
+                let operator = match &tname {
+                    UnionMember::Name(form) if self.is("<") && self.pos.line == start.line => {
+                        self.refuse_operator(&owner, tpos, form, "write the name of a type")?;
+                        Some(self.operator(&owner, tpos, form.clone())?)
+                    }
+                    _ => None,
+                };
+                let targs = if !literal && operator.is_none() && self.is("(") { self.args()? } else { Args { pos: tpos, ..Default::default() } };
+                let marks = self.marks(&owner)?;
+                if let Some(operator) = &operator {
+                    refuse_too_many_levels(operator, &marks)?;
+                    if self.is("|") {
+                        return err(tpos, not_a_member(&owner, &format!("{}<...>", operator.name)));
+                    }
+                }
                 let (list, optional) = (is_list(&marks), is_optional(&marks));
                 if self.is("|") {
                     return err(tpos, self.inline_union((kind, &name), &mname, tname, list, optional)?);
@@ -1061,7 +1137,7 @@ impl<'a> Parser<'a> {
                     UnionMember::Name(name) => (name, None),
                     UnionMember::Literal(text) => (String::new(), Some(text)),
                 };
-                let ty = TypeRef { pos: tpos, name: tname, literal, args: targs, list, optional, marks };
+                let ty = TypeRef { pos: tpos, name: tname, literal, operator, args: targs, list, optional, marks };
                 let mut attrs = vec![];
                 while self.is("@") && self.pos.line == start.line {
                     attrs.push(self.attr("@")?);
@@ -1794,22 +1870,57 @@ mod tests {
     #[test]
     fn a_type_operator_reports_what_is_wrong() {
         for (source, at, msg) in [
-            ("type A = Omit<\n  B, c>", "2:3", "type A: a type operator must be on one line"),
-            ("type A = Omit<B,\n  c>", "2:3", "type A: a type operator must be on one line"),
-            ("type A = Omit<B, c\n>", "2:1", "type A: a type operator must be on one line"),
+            ("type A = Omit<\n  B, c>", "2:3", "type A: `Omit<...>` must be on one line"),
+            ("type A = Omit<B,\n  c>", "2:3", "type A: `Omit<...>` must be on one line"),
+            ("type A = Omit<B, c\n>", "2:1", "type A: `Omit<...>` must be on one line"),
             ("type A = Omit<B c>", "1:17", "type A: expected `,` or `>`, found `c`"),
             ("type A = Omit<B, c", "1:19", "type A: expected `,` or `>`, found end of file"),
             ("type A = Omit<B, >", "1:18", "expected a field name, found `>`"),
-            ("type A = Omit<\"b\", c>", "1:15", "expected the name of a type or a type operator, found a string"),
-            ("type A = Partial<B> | C", "1:21", "type A: expected the end of the line after the type operator, found `|`"),
-            ("type A = Partial<B> @x", "1:21", "type A: expected the end of the line after the type operator, found `@`"),
+            ("type A = Omit<, c>", "1:15", "expected the name of a type, found `,`"),
+            ("type A = Map<\"b\"[]>", "1:17", "type A: a list of a string literal needs a named type; add a line `type Name = \"b\"` and write `Name` here"),
+            ("type A = Map<B>?", "1:16", "type A: a `type` line cannot end in `?`; write `?` after the name of the type at the field"),
+            ("type A = Map<B>[] c", "1:19", "type A: expected the end of the line after `Map<...>`, found `c`"),
+            ("type A = Map<B>\n  @x", "2:3", "type A: `Map<...>` must be on one line"),
+            ("type A = Partial<B> | C", "1:10", "type A: `Partial<...>` is not a member of a union"),
             ("type A = C | Partial<B>", "1:21", "type A: expected `|` or the end of the line, found `<`"),
         ] {
             let e = parse(source).unwrap_err();
             assert_eq!((format!("{}:{}", e.pos.line, e.pos.col).as_str(), e.msg.as_str()), (at, msg), "{source}");
         }
-        let e = parse("type A {\n  b Partial<B>\n}").unwrap_err();
-        assert_eq!((e.pos.line, e.pos.col, e.msg.as_str()), (2, 12, "type A: one field or attribute per line"));
+        for (field, at, msg) in [
+            ("b Map<B", "3:1", "A.b: `Map<...>` must be on one line"),
+            ("b Map<B>(1)", "2:11", "type A: one field or attribute per line"),
+            ("b Map<B> | C", "2:5", "A.b: `Map<...>` is not a member of a union"),
+        ] {
+            let e = parse(&format!("type A {{\n  {field}\n}}")).unwrap_err();
+            assert_eq!((format!("{}:{}", e.pos.line, e.pos.col).as_str(), e.msg.as_str()), (at, msg), "{field}");
+        }
+        for (source, msg) in [
+            ("type A = Map<B>", "1:10: type A: a schema has no types such as `Map<...>`; write the fields in `type A { ... }`"),
+            ("type A {\n  b Map<, >\n}", "2:5: A.b: a schema has no types such as `Map<...>`; write the name of a type"),
+        ] {
+            let e = parse_with(source, 1, LiteralHint::Enum).unwrap_err();
+            assert_eq!(format!("{}:{}: {}", e.pos.line, e.pos.col, e.msg), msg);
+        }
+    }
+
+    #[test]
+    fn a_form_with_a_target_stands_on_a_field_and_takes_marks() {
+        let items = parse("type A {\n  b Map<Map<Int?>[]>[]? @length(max: 2)\n  c std.Map<\"x\">\n}\ntype B = Map<Int>[] @length(max: 2)").unwrap();
+        let Item::Type(a) = &items[0] else { panic!("{items:?}") };
+        let marks = |marks: &[(Pos, Mark)]| marks.iter().map(|(_, mark)| *mark).collect::<Vec<_>>();
+        let ty = &a.members[0].ty;
+        assert_eq!((ty.name.as_str(), marks(&ty.marks), a.members[0].attrs.len()), ("Map", vec![Mark::List, Mark::Null], 1));
+        let outer = ty.operator.as_ref().unwrap();
+        assert_eq!(marks(&outer.marks), [Mark::List]);
+        let OperatorTarget::Operator(inner) = &outer.target else { panic!("{outer:?}") };
+        assert_eq!((inner.pos.col, marks(&inner.marks)), (9, vec![Mark::Null]));
+        assert!(matches!(&a.members[1].ty.operator.as_ref().unwrap().target, OperatorTarget::Literal(_, text) if text == "x"));
+        let Item::Operator(b) = &items[1] else { panic!("{items:?}") };
+        assert_eq!((marks(&b.marks), b.attrs.len()), (vec![Mark::List], 1));
+        let deep = |marks: usize| parse(&format!("type A = Map<Map<Int{}>>", "[]".repeat(marks)));
+        assert!(deep(MAX_NESTING - 2).is_ok());
+        assert_eq!(deep(MAX_NESTING - 1).unwrap_err().pos.col, 10);
     }
 
     /// `levels` nested copies of `open` and `close` around `inner`.
@@ -1862,7 +1973,7 @@ mod tests {
     fn operator_levels() {
         assert!(parse(&format!("type A = {}", nested("Partial<", "B", ">", MAX_NESTING))).is_ok());
         let e = parse(&format!("type A = {}", nested("Partial<", "B", ">", 100_000))).unwrap_err();
-        assert_eq!((e.pos.col as usize, e.msg.as_str()), (10 + MAX_NESTING * 8, format!("the type operator has more than {MAX_NESTING} nested levels").as_str()));
+        assert_eq!((e.pos.col as usize, e.msg.as_str()), (10 + MAX_NESTING * 8, format!("the type has more than {MAX_NESTING} nested levels").as_str()));
     }
 
     /// The doc of each declaration, field and value, in source order.

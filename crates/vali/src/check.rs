@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use chrono::{DateTime, Utc};
 
-use crate::rules::Layers;
+use crate::rules::{Layers, ENTRY, ITEM};
 use crate::{scalar, Code, Extra, Field, FieldType, HookCall, Issue, Items, Mode, PathPart, Schema, Tree, TypeDecl, TypeId, TypeKind, Value};
 
 /// The most levels of objects and lists in a checked value. The checked value itself is level 1.
@@ -253,8 +253,8 @@ impl<'a> Walker<'a, '_> {
     fn field(&mut self, field: &'a Field, input: Option<Tree>) -> Checked {
         let input = match (input, &field.default) {
             (Some(input), _) => input,
-            // Each part of the path is one level, and a default list is one more.
-            (None, Some(_)) if self.path.len() >= MAX_DEPTH && matches!(self.schema.target(&field.ty), FieldType::List(_)) => {
+            // Each part of the path is one level, and a default list or map is one more.
+            (None, Some(_)) if self.path.len() >= MAX_DEPTH && self.schema.target(&field.ty).items().is_some() => {
                 self.issues.push(Issue::depth());
                 return Err(Fault::Here);
             }
@@ -276,8 +276,8 @@ impl<'a> Walker<'a, '_> {
 
     /// A value that is not `null`. `ty` is behind its names, and `layers` has their rules.
     fn typed(&mut self, ty: &'a FieldType, layers: &Layers<'a>, input: Tree) -> Checked {
-        if let FieldType::List(items) = ty {
-            return self.list(items, layers, input);
+        if let Some(items) = ty.items() {
+            return self.many(ty, items, layers, input);
         }
         let mut value = self.single(ty, input)?;
         if !self.options.shape_only {
@@ -287,17 +287,27 @@ impl<'a> Walker<'a, '_> {
         Ok(value)
     }
 
-    fn list(&mut self, items: &'a Items, layers: &Layers<'a>, input: Tree) -> Checked {
-        let Tree::List(inputs) = input else { return self.wrong(Issue::list()) };
+    /// A list or a map. `ty` is one of them, and `items` is what it holds.
+    fn many(&mut self, ty: &'a FieldType, items: &'a Items, layers: &Layers<'a>, input: Tree) -> Checked {
+        let (keys, inputs): (Option<Vec<String>>, Vec<Tree>) = match (ty, input) {
+            (FieldType::List(_), Tree::List(inputs)) => (None, inputs),
+            (FieldType::Map(_), Tree::Object(entries)) => {
+                let (keys, inputs) = entries.into_iter().unzip();
+                (Some(keys), inputs)
+            }
+            (FieldType::Map(_), _) => return self.wrong(Issue::object()),
+            _ => return self.wrong(Issue::list()),
+        };
         let count = inputs.len();
         self.built += 1;
         if !self.options.shape_only {
-            layers.of_count(count).into_iter().for_each(|issue| self.report(issue));
+            layers.of_count(count, if keys.is_some() { ENTRY } else { ITEM }).into_iter().for_each(|issue| self.report(issue));
             // The input gives the count, so it must not give the work too.
             if layers.is_above(count) {
                 return Err(Fault::Here);
             }
         }
+        let step = |i: usize| keys.as_ref().map_or(Step::Index(i), |keys| Step::Key(keys[i].clone().into()));
         let (ty, layers) = layers.items(self.schema, &items.ty);
         let mut out = Vec::with_capacity(count);
         let mut fault = None;
@@ -305,22 +315,22 @@ impl<'a> Walker<'a, '_> {
             if self.is_full() {
                 return Err(Fault::Here);
             }
-            let item = self.at(Step::Index(i), |c| match ty {
+            let item = self.at(step(i), |c| match ty.items() {
                 _ if input.is_null() && items.nullable => {
                     c.built += 1;
                     Ok(Value::Null)
                 }
                 _ if input.is_null() => c.wrong(Issue::null_not_allowed()),
-                FieldType::List(items) => c.list(items, &layers, input),
-                _ => c.single(ty, input),
+                Some(items) => c.many(ty, items, &layers, input),
+                None => c.single(ty, input),
             });
             match item {
                 Ok(value) => out.push(value),
                 Err(found) => fault = fault.max(Some(found)),
             }
         }
-        // The items of an inner list have their rules already.
-        let is_innermost = !matches!(ty, FieldType::List(_));
+        // The items of an inner list or map have their rules already.
+        let is_innermost = ty.items().is_none();
         if is_innermost && !self.options.shape_only && fault != Some(Fault::Here) {
             out = out.into_iter().map(|item| layers.clean(item)).collect();
             for (i, value) in out.iter().enumerate() {
@@ -328,13 +338,21 @@ impl<'a> Walker<'a, '_> {
                     return Err(Fault::Here);
                 }
                 let issues = layers.of_value(value);
-                self.at(Step::Index(i), |c| issues.into_iter().for_each(|issue| c.report(issue)));
+                if !issues.is_empty() {
+                    self.at(step(i), |c| issues.into_iter().for_each(|issue| c.report(issue)));
+                }
             }
         }
-        fault.map_or(Ok(Value::List(out.into())), Err)
+        if let Some(fault) = fault {
+            return Err(fault);
+        }
+        Ok(match keys {
+            Some(keys) => Value::Object(keys.into_iter().zip(out).collect::<Vec<_>>().into()),
+            None => Value::List(out.into()),
+        })
     }
 
-    /// A value that is not a list, before its rules.
+    /// A value that is not a list or a map, before its rules.
     fn single(&mut self, ty: &'a FieldType, input: Tree) -> Checked {
         match ty {
             FieldType::Scalar(scalar) => match scalar::read(*scalar, input, self.mode) {
@@ -346,7 +364,7 @@ impl<'a> Walker<'a, '_> {
             },
             FieldType::Literal(text) => self.one_of(std::slice::from_ref(text), input),
             FieldType::Type(id) => self.declared(*id, input),
-            FieldType::List(_) => unreachable!("`typed` and `list` read a list"),
+            FieldType::List(_) | FieldType::Map(_) => unreachable!("`typed` and `many` read them"),
         }
     }
 }
@@ -356,6 +374,7 @@ fn size(value: &Value) -> usize {
     match value {
         Value::Json(tree) => tree.size(),
         Value::List(items) => 1 + items.iter().map(size).sum::<usize>(),
+        Value::Object(keys) => 1 + keys.iter().map(|(_, item)| size(item)).sum::<usize>(),
         _ => 1,
     }
 }

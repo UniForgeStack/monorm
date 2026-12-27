@@ -155,6 +155,11 @@ const DURATION: &str = concat!(
 
 type Keywords = Vec<(String, Tree)>;
 
+/// The keywords for the items and for the count of a list.
+const LIST: (&str, [&str; 2]) = ("items", ["minItems", "maxItems"]);
+/// The keywords for the values and for the count of a map.
+const MAP: (&str, [&str; 2]) = ("additionalProperties", ["minProperties", "maxProperties"]);
+
 struct Builder<'a> {
     schema: &'a Schema,
     direction: Direction,
@@ -184,9 +189,9 @@ impl<'a> Place<'a> {
         self.rules.length.as_ref().filter(|_| self.has_length)
     }
 
-    fn put_count(self, out: &mut Keywords) {
+    fn put_count(self, out: &mut Keywords, names: [&str; 2]) {
         if let Some(bounds) = self.length() {
-            put_ends(out, ["minItems", "maxItems"], bounds, |n| u64::from(*n).into());
+            put_ends(out, names, bounds, |n| u64::from(*n).into());
         }
     }
 }
@@ -284,10 +289,11 @@ impl Builder<'_> {
                 out.extend(self.rules(place, *scalar, false, true));
                 out
             }
-            FieldType::List(items) => {
+            FieldType::List(items) | FieldType::Map(items) => {
+                let (name, (of, count)) = if matches!(ty, FieldType::Map(_)) { ("object", MAP) } else { ("array", LIST) };
                 let item = self.typed(place.item(), &items.ty, items.nullable);
-                let mut out = keywords([("type", text("array")), ("items", Tree::Object(item))]);
-                place.put_count(&mut out);
+                let mut out = keywords([("type", text(name)), (of, Tree::Object(item))]);
+                place.put_count(&mut out, count);
                 out
             }
             FieldType::Type(id) => {
@@ -307,15 +313,17 @@ impl Builder<'_> {
 
     /// The keywords of the rules at `place`, which stand next to the `$ref` of the named type `ty`.
     fn added(&mut self, place: Place, ty: &FieldType, is_changed: bool) -> Keywords {
-        match self.schema.target(ty) {
+        let ty = self.schema.target(ty);
+        match ty {
             FieldType::Scalar(scalar) => self.rules(place, *scalar, is_changed, false),
-            FieldType::List(items) => {
+            FieldType::List(items) | FieldType::Map(items) => {
+                let (of, count) = if matches!(ty, FieldType::Map(_)) { MAP } else { LIST };
                 let mut out = vec![];
                 let item = self.added(place.item(), &items.ty, is_changed);
                 if !item.is_empty() {
-                    out.push(("items".into(), Tree::Object(item)));
+                    out.push((of.into(), Tree::Object(item)));
                 }
-                place.put_count(&mut out);
+                place.put_count(&mut out, count);
                 out
             }
             FieldType::Literal(_) | FieldType::Type(_) => vec![],
@@ -326,7 +334,7 @@ impl Builder<'_> {
     fn changes_text<'t>(&'t self, mut ty: &'t FieldType) -> bool {
         loop {
             ty = match ty {
-                FieldType::List(items) => &items.ty,
+                FieldType::List(items) | FieldType::Map(items) => &items.ty,
                 FieldType::Type(id) => match &self.schema.get(*id).kind {
                     TypeKind::Named { rules, .. } if rules.trim || rules.lower => return true,
                     TypeKind::Named { ty, .. } => ty,

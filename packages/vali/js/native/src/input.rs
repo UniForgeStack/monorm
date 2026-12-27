@@ -112,6 +112,13 @@ impl<'a> Reader<'a> {
             }
         }
         let (fields, by) = match expected {
+            Some(FieldType::Map(values)) => {
+                let entries = found.into_iter().map(|(key, item)| {
+                    let item = self.any(Some(&values.ty), item, levels).map_err(|e| under(e, || PathPart::Key(key.clone())))?;
+                    Ok((key, item))
+                });
+                return entries.collect::<Result<_, Fail>>().map(Tree::Object);
+            }
             Some(FieldType::Type(id)) => self.shape(*id, &found)?,
             _ => (None, None),
         };

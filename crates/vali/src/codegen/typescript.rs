@@ -202,6 +202,7 @@ fn annotation_of(schema: &Schema, ty: &FieldType, input: bool) -> String {
         },
         FieldType::List(items) if items.nullable => format!("({} | null)[]", annotation_of(schema, &items.ty, input)),
         FieldType::List(items) => format!("{}[]", annotation_of(schema, &items.ty, input)),
+        FieldType::Map(values) => format!("globalThis.Record<string, {}{}>", annotation_of(schema, &values.ty, input), if values.nullable { " | null" } else { "" }),
     }
 }
 

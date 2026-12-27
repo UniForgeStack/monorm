@@ -82,7 +82,7 @@ fn std_gives_the_imports() {
     assert_eq!(read("std-true", "[std]\nimport = true"), Ok(Imports::default()));
     assert_eq!(read("std-false", "[std]\nimport = false"), Ok(Imports::none()));
     assert_eq!(read("std-empty", "[std]\nexclude = []"), Ok(Imports::default()));
-    let names = "the names are `DateTime`, `Date`, `Time`, `Duration`, `Uuid`, `Json`, `Decimal`, `Bytes`, `Partial`, `Omit`, `Pick`";
+    let names = "the names are `DateTime`, `Date`, `Time`, `Duration`, `Uuid`, `Json`, `Decimal`, `Bytes`, `Partial`, `Omit`, `Pick`, `Map`";
     for (std, message) in [
         ("std = 1", "`std` must be a table".to_string()),
         ("[std]\nexcluded = []", "unknown key `std.excluded`; the keys are `std.exclude`, `std.import`".into()),
@@ -90,7 +90,7 @@ fn std_gives_the_imports() {
         ("[std]\nexclude = \"Date\"", "`std.exclude` must be a list of names".into()),
         ("[std]\nexclude = [\"Date\", 1]", "`std.exclude` must be a list of names".into()),
         ("[std]\nimport = \"no\"", "`std.import` must be true or false".into()),
-        ("[std]\nexclude = [\"Date\", \"Map\"]", format!("`std.exclude`: `Map` is not a built-in name; {names}")),
+        ("[std]\nexclude = [\"Date\", \"Set\"]", format!("`std.exclude`: `Set` is not a built-in name; {names}")),
         ("[std]\nexclude = [\"Int\"]", format!("`std.exclude`: `Int` is part of the language and cannot be excluded; {names}")),
     ] {
         assert_eq!(read("std-wrong", std), Err(message), "{std}");

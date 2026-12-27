@@ -7,7 +7,7 @@ const $module = $vali.load({
   format: 1,
   mode: "strict",
   extra: "ignore",
-  imports: ["DateTime", "Date", "Time", "Duration", "Uuid", "Json", "Decimal", "Bytes", "Partial", "Omit", "Pick"],
+  imports: ["DateTime", "Date", "Time", "Duration", "Uuid", "Json", "Decimal", "Bytes", "Partial", "Omit", "Pick", "Map"],
   schema: [
     "// A \"quoted\" word, a \\ and \"\"\"three quotes\"\"\".",
     "enum Role {",
@@ -28,6 +28,8 @@ const $module = $vali.load({
     "type Sku = String @trim @pattern(\"^[A-Z]{3}$\")",
     "",
     "type Grid = Float?[][]",
+    "",
+    "type Shelf = Map<Pet?> @length(max: 9)",
     "",
     "type Cat {",
     "  kind  \"cat\"",
@@ -61,6 +63,9 @@ const $module = $vali.load({
     "  rows    Rows?",
     "  grid    Grid     @optional",
     "  marks   Status?[]",
+    "  shelf   Shelf?",
+    "  labels  Map<String[]>[]",
+    "  counts  Map<Int?>? @length(max: 5) @default({})",
     "}",
     "",
     "type Empty {",
@@ -98,6 +103,10 @@ export const Sku: $vali.Type<Sku> = $module.type("Sku");
 
 export type Grid = (number | null)[][];
 export const Grid: $vali.Type<Grid> = $module.type("Grid");
+
+export type Shelf = globalThis.Record<string, Pet | null>;
+export type ShelfInput = globalThis.Record<string, PetInput | null>;
+export const Shelf: $vali.Type<Shelf, ShelfInput> = $module.type("Shelf");
 
 export type Cat = {
   kind: "cat";
@@ -142,6 +151,9 @@ export type Order = {
   rows: Rows | null;
   grid?: Grid;
   marks: (Status | null)[];
+  shelf: Shelf | null;
+  labels: globalThis.Record<string, string[]>[];
+  counts: globalThis.Record<string, number | null> | null;
 };
 export type OrderInput = {
   id: string;
@@ -164,6 +176,9 @@ export type OrderInput = {
   rows: RowsInput | null;
   grid?: Grid;
   marks: (Status | null)[];
+  shelf: ShelfInput | null;
+  labels: globalThis.Record<string, string[]>[];
+  counts?: globalThis.Record<string, number | null> | null;
 };
 export const Order: $vali.Type<Order, OrderInput> = $module.type("Order");
 
@@ -179,6 +194,7 @@ export const types = {
   Row: Row,
   Sku: Sku,
   Grid: Grid,
+  Shelf: Shelf,
   Cat: Cat,
   Dog: Dog,
   Order: Order,

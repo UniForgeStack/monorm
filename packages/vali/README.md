@@ -68,7 +68,7 @@ type Item {
 }
 ```
 
-A `type` line gives a name to a built-in type, an enum, a type of string literals, another named type, or a list of any type.
+A `type` line gives a name to a built-in type, an enum, a type of string literals, another named type, a list of any type, or a [map](#maps).
 A line such as `type One = Extra`, where `Extra` is an object type, is a union with one member.
 
 The marks `[]` and `?` stand after the name of a type, and you read them from left to right.
@@ -86,12 +86,34 @@ A `type` line cannot end in `?`: the field says if it takes `null`.
 - A field adds its rules to the ones of its named type, and it cannot remove one. First `@trim` and `@lower` run, then the other rules. In each of these two steps the named type is first, then the field. Each rule that fails gives its own issue.
 - A default must obey the rules of the field and of its named type.
 - In a check, a named type is the type that it names: `sku == other_text` compares two strings.
-- A named type of a scalar or a list cannot be a member of a union, or the target of a spread or a type operator.
+- A named type of a scalar, a list or a map cannot be a member of a union, or the target of a spread or a type operator.
 - A named type cannot hold itself, unless an object type is between: `type Tree = Node[]` with a field `children Tree` in `Node` is correct.
 
 Each named type has the functions of an object type: `TagsType.parse(["a"])` in Python and `Tags.parse(["a"])` in TypeScript.
 The path of an issue in a list starts with the index.
 In the JSON Schema a named type is one entry of `$defs`, and a field has a `$ref` to it.
+
+### Maps
+
+```prisma
+type Prices = Map<Decimal>
+
+type Product {
+  prices Prices
+  labels Map<String> @length(max: 50) @default({})
+  stock  Map<Map<Int?>>[]?
+}
+```
+
+`Map<V>` is an object with free keys and values of the type `V`. `V` is each type that a field can have, with its marks `[]` and `?`.
+A map stands on a field and in a `type` line.
+
+- A key is a text, and it has no rule. A `null` value needs `Map<V?>`.
+- `@length` counts the entries, and each other rule is for the innermost values, as for a list. For the length of each text in a map, give the text type a name with its own `@length`.
+- The only default is `{}`. A check compares a map with `null` only.
+- The path of an issue has the key: `prices.lamp`.
+- The entries keep their order. JavaScript itself puts the keys that look like an index, such as `"10"`, first and in the order of the numbers.
+- In the JSON Schema a map has `additionalProperties` with the schema of `V`, and `@length` gives `minProperties` and `maxProperties`.
 
 ### Descriptions
 
@@ -147,7 +169,7 @@ Each path starts at the folder of the settings file.
 
 ### Built-in names
 
-The built-in types (`DateTime`, `Date`, `Time`, `Duration`, `Uuid`, `Json`, `Decimal`, `Bytes`) and the type operators are default imports of each schema.
+The built-in types (`DateTime`, `Date`, `Time`, `Duration`, `Uuid`, `Json`, `Decimal`, `Bytes`), `Map` and the type operators are default imports of each schema.
 A type of your own with such a name is an error, as for two types with one name.
 To use the name, exclude the built-in one in the settings:
 
@@ -198,7 +220,7 @@ The module holds the schema, so the program does not read the schema file.
 
 ## What the check does first
 
-- `@length` of a list counts first, at each level of a list of lists. A list with too many items has only the issue `length`, one for each `@length` that fails, and its items are not checked. A list with too few items has the issue `length`, and then its items are checked.
+- `@length` of a list or a map counts first, at each level of a list of lists. A list with too many items has only the issue `length`, one for each `@length` that fails, and its items are not checked. A list with too few items has the issue `length`, and then its items are checked. The same is true for the entries of a map.
 - An object in JSON text that has a key two times is an error `json` in both modes, at the line and the column of the second key. A value that the host already read (`JSON.parse`, `json.loads`, a `jsonb` column) has no such keys left to find.
 - `shape_only` (`shapeOnly`) checks no rule. It also drops a key that `forbid` does not permit, with no issue. The name of a field with an `@alias` stays an issue.
 
@@ -206,10 +228,10 @@ The module holds the schema, so the program does not read the schema file.
 
 A check has fixed limits, so that a hostile value cannot use all the memory or the stack.
 
-- 128 levels of lists and objects. Each list in a list is a level. A deeper value, or a cycle, gives one issue with the code `depth`.
-- 10,000,000 values in the lists and objects that `parse`, `dump` and `dump_json` (`dumpJson`) take. A list that is in two places counts two times, and each item of a sparse array counts. More values give one issue with the code `size`.
+- 128 levels of lists, maps and objects. Each list in a list is a level. A deeper value, or a cycle, gives one issue with the code `depth`.
+- 10,000,000 values in the lists, maps and objects that `parse`, `dump` and `dump_json` (`dumpJson`) take. A list that is in two places counts two times, and each item of a sparse array counts. More values give one issue with the code `size`.
 - 10,000,000 values in all the hook calls of one `parse`. Each call gets its own copy, so a value in an object with a hook that is in another object with a hook counts two times. More values give one issue with the code `size`, and no hook runs.
-- 200 marks `[]` and `?` after the name of one type. More marks are a build error.
+- 200 marks `[]` and `?` and levels of `Map<...>` in one type. More marks are a build error.
 - 200 levels of parentheses and operators in an expression of the schema, and 200 levels of type operators. Each operator of a chain such as `a | b | c` is a level. More levels are a build error.
 - 1,000 issues in one result. The check and the hooks stop there.
 
@@ -250,6 +272,8 @@ Each other type has an object `<Name>Type` with the same functions.
 | `Uuid` | `uuid.UUID` |
 | `Bytes` | `bytes` |
 | `Json` | `dict`, `list`, `str`, `int`, `float`, `bool` or `None` |
+| `T[]` | `list[T]` |
+| `Map<V>` | `dict[str, V]`; a key that is not a `str` is an issue `type` at the path of the map |
 
 A value that the core cannot hold gives an issue with the code `type`.
 Examples are `timedelta.max`, because a `Duration` has 64 bits of microseconds, and `Decimal("1E+1000")`.
@@ -315,6 +339,8 @@ An enum is an object of its members, so its functions are in `<Name>$Type`.
 | `Duration` | `Duration` of `vali`: `micros`, `Duration.parse(text)`, `Duration.fromMicros(micros)`, `toString()`, `toJSON()` |
 | `Bytes` | `Uint8Array` |
 | `Json` | `JsonValue` of `vali` |
+| `T[]` | `T[]` |
+| `Map<V>` | `Record<string, V>`; the key `__proto__` is an own property and changes no prototype |
 
 A `Date` has milliseconds, so a `Date` of a `DateTime` or a `Time` that `parse`, `parseJson` or `check` gave keeps its microseconds in two hidden properties, `date:micros` and `date:micros-ms`.
 `dump` and `dumpJson` write them, and a check compares them. A copy (`new Date(date)`) and a `Date` whose time changed do not have them.

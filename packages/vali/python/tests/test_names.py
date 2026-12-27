@@ -24,7 +24,7 @@ import decimal
 import uuid
 from typing import Any, Literal, assert_type
 
-from types_module import Both, Bytes, Date, Decimal, Duration, Json, Omit, Partial, Pick, Rules, Smaller, Time, Uuid
+from types_module import Both, Bytes, Date, Decimal, Duration, Json, Map, Omit, Partial, Pick, Rules, Smaller, Time, Uuid
 
 
 def use(both: Both, rules: Rules, smaller: Smaller) -> None:
@@ -37,6 +37,7 @@ def use(both: Both, rules: Rules, smaller: Smaller) -> None:
     assert_type(both.myBytes, Date | Pick)
     assert_type(both.myPartial, Partial)
     assert_type(both.myOmit, Omit)
+    assert_type(both.myMap, Map)
     assert_type(both.stdDateTime, datetime.datetime)
     assert_type(both.stdDate, datetime.date)
     assert_type(both.stdTime, datetime.time)
@@ -45,6 +46,7 @@ def use(both: Both, rules: Rules, smaller: Smaller) -> None:
     assert_type(both.stdJson, Any)
     assert_type(both.stdDecimal, decimal.Decimal)
     assert_type(both.stdBytes, bytes)
+    assert_type(both.stdMap, dict[str, Map])
     assert_type(rules.days, list[Date])
     Rules(day=datetime.date(2026, 1, 1), days=[Date(year=1)])
     Rules(day=Date(year=1))  # type: ignore[arg-type]
@@ -69,6 +71,7 @@ def test_the_json_schema_has_both_meanings(generate: Generate) -> None:
         assert fields[f"my{name}"] == {"$ref": f"#/$defs/{name}"}
         assert name in schema["$defs"]
         assert "$ref" not in fields.get(f"std{name}", {})
+    assert fields["stdMap"] == {"type": "object", "additionalProperties": {"$ref": "#/$defs/Map"}}
     assert fields["stdDate"]["format"] == "date"
 
 

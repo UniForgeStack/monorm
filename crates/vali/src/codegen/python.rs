@@ -225,6 +225,7 @@ fn write_class(out: &mut String, schema: &Schema, target: &TypeDecl) -> std::fmt
         };
         let parameter = match argument(field) {
             Argument::EmptyList => fresh("[]")?,
+            Argument::EmptyMap => fresh("{}")?,
             Argument::Now => fresh("_datetime.datetime.now(_datetime.timezone.utc)")?,
             Argument::Today => fresh("_datetime.datetime.now(_datetime.timezone.utc).date()")?,
             argument => {
@@ -273,9 +274,10 @@ fn annotation_of(schema: &Schema, fields: &[Field], ty: &FieldType) -> String {
             Scalar::Decimal => "_decimal.Decimal".into(),
             Scalar::Json => "_typing.Any".into(),
         },
-        FieldType::List(items) => {
+        FieldType::List(items) | FieldType::Map(items) => {
             let null = if items.nullable { " | None" } else { "" };
-            format!("{}[{}{null}]", builtin("list"), annotation_of(schema, fields, &items.ty))
+            let of = if matches!(ty, FieldType::Map(_)) { format!("{}[{}, ", builtin("dict"), builtin("str")) } else { builtin("list") + "[" };
+            format!("{of}{}{null}]", annotation_of(schema, fields, &items.ty))
         }
     }
 }

@@ -101,6 +101,21 @@ impl Writer<'_> {
                 self.out.push(']');
                 Ok(())
             }
+            FieldType::Map(items) => {
+                let Value::Object(entries) = value else { return Err(Issue::object()) };
+                let levels = below(levels)?;
+                self.out.push('{');
+                for (i, (key, item)) in entries.iter().enumerate() {
+                    if i > 0 {
+                        self.out.push(',');
+                    }
+                    put_text(&mut self.out, key);
+                    self.out.push(':');
+                    under(|| PathPart::Key(key.clone()), self.value(&items.ty, items.nullable, item, levels))?;
+                }
+                self.out.push('}');
+                Ok(())
+            }
             FieldType::Scalar(scalar) => self.scalar(*scalar, value, levels),
             FieldType::Literal(text) => self.one_of(std::slice::from_ref(text), value),
             FieldType::Type(id) => self.declared(*id, value, levels),

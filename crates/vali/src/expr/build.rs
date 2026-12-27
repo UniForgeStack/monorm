@@ -171,7 +171,7 @@ impl<'a> Builder<'a> {
     fn field_type(&self, field: &'a Field) -> Ty<'a> {
         let ty = self.schema.target(&field.ty);
         let known = match ty {
-            FieldType::Scalar(Scalar::Json | Scalar::Bytes) | FieldType::List(_) => None,
+            FieldType::Scalar(Scalar::Json | Scalar::Bytes) | FieldType::List(_) | FieldType::Map(_) => None,
             FieldType::Scalar(scalar) => Some(Ty::Scalar(*scalar)),
             FieldType::Literal(text) => Some(Ty::Choice { name: quoted(text).into(), values: std::slice::from_ref(text), is_enum: false }),
             FieldType::Type(id) => {

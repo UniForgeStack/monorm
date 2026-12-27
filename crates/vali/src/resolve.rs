@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use chrono::DateTime;
-use schema_syntax::{err, quoted, Attr, EnumDecl, Error, Item, Mark, Member, ModelDecl, OperatorDecl, Pos, Result, UnionDecl, UnionMember, Value};
+use schema_syntax::{err, quoted, Attr, EnumDecl, Error, Item, Mark, Member, ModelDecl, Operator, OperatorDecl, OperatorTarget, Pos, Result, UnionDecl, UnionMember, Value};
 
 use crate::expr::{self, Check};
 use crate::names::{Imports, Meaning, Names};
@@ -27,8 +27,9 @@ pub fn parse_with(source: &str, imports: Imports) -> Result<Schema> {
     let mut schema = Schema { types, mode: Mode::default(), extra: Extra::default(), imports: imports.clone() };
     refuse_endless_names(&schema)?;
     for (i, item) in items.iter().enumerate() {
-        let (Item::Union(u), TypeKind::Named { ty, .. }) = (item, &schema.types[i].kind) else { continue };
-        let read = rules::read_named(&schema, &format!("type {}", u.name), ty, &u.attrs)?;
+        let TypeKind::Named { ty, .. } = &schema.types[i].kind else { continue };
+        let (Item::Union(UnionDecl { name, attrs, .. }) | Item::Operator(OperatorDecl { name, attrs, .. })) = item else { continue };
+        let read = rules::read_named(&schema, &format!("type {name}"), ty, attrs)?;
         if let TypeKind::Named { rules, .. } = &mut schema.types[i].kind {
             *rules = read;
         }
@@ -86,7 +87,7 @@ fn declared<'a>(items: &'a [Item], imports: &'a Imports) -> Result<Names<'a>> {
             Item::Type(t) => (t.pos, &t.name, Meaning::Object(id)),
             Item::Enum(e) => (e.pos, &e.name, Meaning::Enum(id)),
             Item::Union(u) => (u.pos, &u.name, Meaning::Union(id)),
-            Item::Operator(o) => (o.pos, &o.name, Meaning::Object(id)),
+            Item::Operator(o) => (o.pos, &o.name, if names.is_map(&o.operator.name) { Meaning::Named(id) } else { Meaning::Object(id) }),
             Item::Model(m) => return refuse_item(m.pos, if m.is_view { "view" } else { "model" }),
             Item::Datasource { pos } => return refuse_item(*pos, "datasource"),
             Item::AppSettings { pos, .. } => return refuse_item(*pos, "app settings"),
@@ -123,7 +124,7 @@ fn is_named(items: &[Item], names: &Names, start: usize) -> bool {
             return true;
         }
         match names.get("", *pos, name) {
-            Ok(Meaning::Scalar(_) | Meaning::Enum(_)) => return true,
+            Ok(Meaning::Scalar(_) | Meaning::Enum(_) | Meaning::Named(_) | Meaning::Map) => return true,
             Ok(Meaning::Union(id)) => at = id.0,
             _ => return false,
         }
@@ -149,6 +150,10 @@ fn resolve(item: &Item, names: &Names) -> Result<TypeDecl> {
             Meaning::Named(_) => named(u, names)?,
             _ => union(u, names)?,
         }),
+        Item::Operator(o) if names.is_map(&o.operator.name) => {
+            let ty = map(&format!("type {}", o.name), &o.operator, names)?;
+            (o.pos, &o.name, &o.doc, TypeKind::Named { ty: marked(ty, &o.marks).0, rules: Rules::default() })
+        }
         // `parse` copies the options of the target.
         Item::Operator(o) => (o.pos, &o.name, &o.doc, TypeKind::Object(vec![])),
         _ => unreachable!("`declared` refuses each other item"),
@@ -180,6 +185,9 @@ fn field_type(owner: &str, m: &Member, names: &Names) -> Result<(FieldType, bool
     if let Some(text) = &m.ty.literal {
         return Ok(marked(FieldType::Literal(text.clone()), &m.ty.marks));
     }
+    if let Some(operator) = &m.ty.operator {
+        return Ok(marked(map(owner, operator, names)?, &m.ty.marks));
+    }
     let (pos, name) = (m.ty.pos, m.ty.name.as_str());
     let ty = type_of(owner, pos, name, names)?;
     // The parser gives the position of the type when the source has no `(`.
@@ -194,7 +202,28 @@ fn type_of(owner: &str, pos: Pos, name: &str, names: &Names) -> Result<FieldType
         Meaning::Scalar(scalar) => FieldType::Scalar(scalar),
         Meaning::Object(id) | Meaning::Enum(id) | Meaning::Union(id) | Meaning::Named(id) => FieldType::Type(id),
         Meaning::Operator(_) => return err(pos, format!("{owner}: `{name}` is a type operator; it stands only in a `type` line: `type Name = {name}<...>`")),
+        Meaning::Map => return err(pos, format!("{owner}: `{name}` needs the type of its values: `{name}<String>`")),
     })
+}
+
+/// `Map<V>`, at each level of a map of maps.
+fn map(owner: &str, form: &Operator, names: &Names) -> Result<FieldType> {
+    let name = form.name.as_str();
+    match names.get(owner, form.pos, name)? {
+        Meaning::Map => {}
+        Meaning::Operator(_) => return type_of(owner, form.pos, name, names),
+        _ => return err(form.pos, format!("{owner}: `{name}` takes no type between `<` and `>`")),
+    }
+    if let Some((pos, _)) = form.fields.first() {
+        return err(*pos, format!("{owner}: `{name}` takes only the type of its values: `{name}<String>`"));
+    }
+    let ty = match &form.target {
+        OperatorTarget::Name(pos, name) => type_of(owner, *pos, name, names)?,
+        OperatorTarget::Literal(_, text) => FieldType::Literal(text.clone()),
+        OperatorTarget::Operator(inner) => map(owner, inner, names)?,
+    };
+    let (ty, nullable) = marked(ty, &form.marks);
+    Ok(FieldType::Map(Box::new(Items { ty, nullable })))
 }
 
 /// The type with its marks `[]` and `?`, from left to right, and if the whole takes `null`.

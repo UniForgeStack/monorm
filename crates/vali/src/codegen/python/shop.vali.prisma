@@ -18,6 +18,8 @@ type Sku = String @trim @pattern("^[A-Z]{3}$")
 
 type Grid = Float?[][]
 
+type Shelf = Map<Pet?> @length(max: 9)
+
 type Cat {
   kind  "cat"
   lives Int @default(9)
@@ -50,6 +52,9 @@ type Order {
   rows    Rows?
   grid    Grid     @optional
   marks   Status?[]
+  shelf   Shelf?
+  labels  Map<String[]>[]
+  counts  Map<Int?>? @length(max: 5) @default({})
 }
 
 type Empty {

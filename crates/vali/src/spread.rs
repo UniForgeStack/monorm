@@ -75,6 +75,7 @@ pub(crate) fn shapes(items: &[Item], names: &Names) -> Result<Vec<Shape>> {
     for (i, item) in items.iter().enumerate() {
         match item {
             Item::Type(_) => {}
+            Item::Operator(o) if names.is_map(&o.operator.name) => continue,
             Item::Operator(o) => operator::check_form(o, names)?,
             _ => continue,
         }

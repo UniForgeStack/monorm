@@ -57,11 +57,11 @@ fn the_label_always_means_the_built_in_one() {
 
 #[test]
 fn a_wrong_name_is_an_error_at_its_position() {
-    let all = "the names are `BigInt`, `Int`, `Float`, `Boolean`, `String`, `DateTime`, `Date`, `Time`, `Duration`, `Uuid`, `Json`, `Decimal`, `Bytes`, `Partial`, `Omit`, `Pick`";
+    let all = "the names are `BigInt`, `Int`, `Float`, `Boolean`, `String`, `DateTime`, `Date`, `Time`, `Duration`, `Uuid`, `Json`, `Decimal`, `Bytes`, `Partial`, `Omit`, `Pick`, `Map`";
     let apps = "a vali file has no apps, only `std.` for the built-in names";
     let b = "type B {\n x Int\n}\n";
     for (source, message) in [
-        ("type A {\n x std.Map\n}", format!("2:4: A.x: unknown built-in name `std.Map`; {all}")),
+        ("type A {\n x std.Set\n}", format!("2:4: A.x: unknown built-in name `std.Set`; {all}")),
         ("type A {\n x std.Unsupported\n}", format!("2:4: A.x: unknown built-in name `std.Unsupported`; {all}")),
         ("type A {\n x blog.Post\n}", format!("2:4: A.x: unknown label `blog` of `blog.Post`; {apps}")),
         ("type A {\n ...blog.Post\n}", format!("2:2: type A: unknown label `blog` of `blog.Post`; {apps}")),
