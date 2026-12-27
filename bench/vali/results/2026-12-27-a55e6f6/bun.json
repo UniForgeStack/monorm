@@ -1,0 +1,445 @@
+{
+ "versions": {
+  "runtime": "Bun 1.4.2",
+  "zod": "4.6.7"
+ },
+ "load": [
+  2.818359375,
+  4.65234375,
+  6.2802734375
+ ],
+ "rows": [
+  {
+   "case": "users",
+   "items": "1",
+   "operation": "parseJson",
+   "microseconds": {
+    "vali": 7.168511111108778,
+    "zod": 1.112745098038538
+   }
+  },
+  {
+   "case": "users",
+   "items": "1",
+   "operation": "parse",
+   "microseconds": {
+    "vali": 10.795562500000244,
+    "zod": 0.6177007299271301
+   }
+  },
+  {
+   "case": "users",
+   "items": "1",
+   "operation": "dumpJson",
+   "microseconds": {
+    "vali": 6.818181818175617,
+    "zod": 0.736942396313403
+   }
+  },
+  {
+   "case": "users",
+   "items": "1",
+   "operation": "dump",
+   "microseconds": {
+    "vali": 8.651367346931007,
+    "zod": 0.30098972602707064
+   }
+  },
+  {
+   "case": "users",
+   "items": "1,000",
+   "operation": "parseJson",
+   "microseconds": {
+    "vali": 4682.917000000089,
+    "zod": 1058.0839999997806
+   }
+  },
+  {
+   "case": "users",
+   "items": "1,000",
+   "operation": "parse",
+   "microseconds": {
+    "vali": 19075.917000000118,
+    "zod": 1586.2910000005286
+   }
+  },
+  {
+   "case": "users",
+   "items": "1,000",
+   "operation": "dumpJson",
+   "microseconds": {
+    "vali": 14833.749999999782,
+    "zod": 1103.7089999999807
+   }
+  },
+  {
+   "case": "users",
+   "items": "1,000",
+   "operation": "dump",
+   "microseconds": {
+    "vali": 17684.916999999587,
+    "zod": 890.9999999996217
+   }
+  },
+  {
+   "case": "union",
+   "items": "1",
+   "operation": "parseJson",
+   "microseconds": {
+    "vali": 2.7878148148206323,
+    "zod": 0.3671780986761273
+   }
+  },
+  {
+   "case": "union",
+   "items": "1",
+   "operation": "parse",
+   "microseconds": {
+    "vali": 3.795630952384142,
+    "zod": 0.2069803625377708
+   }
+  },
+  {
+   "case": "union",
+   "items": "1",
+   "operation": "dumpJson",
+   "microseconds": {
+    "vali": 3.1405212765945336,
+    "zod": 0.2438621096051571
+   }
+  },
+  {
+   "case": "union",
+   "items": "1",
+   "operation": "dump",
+   "microseconds": {
+    "vali": 4.965560000006613,
+    "zod": 0.1598732394365353
+   }
+  },
+  {
+   "case": "union",
+   "items": "1,000",
+   "operation": "parseJson",
+   "microseconds": {
+    "vali": 2021.4579999992566,
+    "zod": 467.33299999868905
+   }
+  },
+  {
+   "case": "union",
+   "items": "1,000",
+   "operation": "parse",
+   "microseconds": {
+    "vali": 5866.583000000901,
+    "zod": 462.79150000009395
+   }
+  },
+  {
+   "case": "union",
+   "items": "1,000",
+   "operation": "dumpJson",
+   "microseconds": {
+    "vali": 3244.458000001032,
+    "zod": 473.45799999857263
+   }
+  },
+  {
+   "case": "union",
+   "items": "1,000",
+   "operation": "dump",
+   "microseconds": {
+    "vali": 6855.374999999185,
+    "zod": 493.7499999996362
+   }
+  },
+  {
+   "case": "defaults",
+   "items": "1",
+   "operation": "parseJson",
+   "microseconds": {
+    "vali": 5.7718749999973324,
+    "zod": 0.37351779359454135
+   }
+  },
+  {
+   "case": "defaults",
+   "items": "1",
+   "operation": "parse",
+   "microseconds": {
+    "vali": 7.704699029135139,
+    "zod": 0.3444432989691887
+   }
+  },
+  {
+   "case": "defaults",
+   "items": "1",
+   "operation": "dumpJson",
+   "microseconds": {
+    "vali": 4.543749999993452,
+    "zod": 0.3985331928346534
+   }
+  },
+  {
+   "case": "defaults",
+   "items": "1",
+   "operation": "dump",
+   "microseconds": {
+    "vali": 12.375600000008749,
+    "zod": 0.555669398907243
+   }
+  },
+  {
+   "case": "defaults",
+   "items": "1,000",
+   "operation": "parseJson",
+   "microseconds": {
+    "vali": 3656.2919999996666,
+    "zod": 596.5624999998909
+   }
+  },
+  {
+   "case": "defaults",
+   "items": "1,000",
+   "operation": "parse",
+   "microseconds": {
+    "vali": 4261.250000001382,
+    "zod": 316.55533333287167
+   }
+  },
+  {
+   "case": "defaults",
+   "items": "1,000",
+   "operation": "dumpJson",
+   "microseconds": {
+    "vali": 2429.1250000005675,
+    "zod": 284.2080000009446
+   }
+  },
+  {
+   "case": "defaults",
+   "items": "1,000",
+   "operation": "dump",
+   "microseconds": {
+    "vali": 7590.541000001394,
+    "zod": 447.97900000048685
+   }
+  },
+  {
+   "case": "unknown key",
+   "items": "1",
+   "operation": "parseJson",
+   "microseconds": {
+    "vali": 7.62292500003241,
+    "zod": 1.3578244274763618
+   }
+  },
+  {
+   "case": "unknown key",
+   "items": "1",
+   "operation": "parse",
+   "microseconds": {
+    "vali": 20.22041935478844,
+    "zod": 1.1012263056088953
+   }
+  },
+  {
+   "case": "unknown key",
+   "items": "1",
+   "operation": "dumpJson",
+   "microseconds": {
+    "vali": 17.453688888943162,
+    "zod": 1.5248073217739855
+   }
+  },
+  {
+   "case": "unknown key",
+   "items": "1",
+   "operation": "dump",
+   "microseconds": {
+    "vali": 11.71718181814702,
+    "zod": 0.4022797131151716
+   }
+  },
+  {
+   "case": "unknown key",
+   "items": "1,000",
+   "operation": "parseJson",
+   "microseconds": {
+    "vali": 16773.624999997992,
+    "zod": 3205.3330000017013
+   }
+  },
+  {
+   "case": "unknown key",
+   "items": "1,000",
+   "operation": "parse",
+   "microseconds": {
+    "vali": 22157.915999996476,
+    "zod": 1699.958000001061
+   }
+  },
+  {
+   "case": "unknown key",
+   "items": "1,000",
+   "operation": "dumpJson",
+   "microseconds": {
+    "vali": 16667.457999999897,
+    "zod": 1614.1670000033628
+   }
+  },
+  {
+   "case": "unknown key",
+   "items": "1,000",
+   "operation": "dump",
+   "microseconds": {
+    "vali": 19000.584000001254,
+    "zod": 916.916999998648
+   }
+  },
+  {
+   "case": "long texts",
+   "items": "1",
+   "operation": "parseJson",
+   "microseconds": {
+    "vali": 20.605263157880184,
+    "zod": 6.882642201813357
+   }
+  },
+  {
+   "case": "long texts",
+   "items": "1",
+   "operation": "parse",
+   "microseconds": {
+    "vali": 6.139448979615272,
+    "zod": 0.08121019108302163
+   }
+  },
+  {
+   "case": "long texts",
+   "items": "1",
+   "operation": "dumpJson",
+   "microseconds": {
+    "vali": 11.507142857174456,
+    "zod": 4.143935064915583
+   }
+  },
+  {
+   "case": "long texts",
+   "items": "1",
+   "operation": "dump",
+   "microseconds": {
+    "vali": 9.051404255281321,
+    "zod": 0.09277872825786976
+   }
+  },
+  {
+   "case": "long texts",
+   "items": "1,000",
+   "operation": "parseJson",
+   "microseconds": {
+    "vali": 10772.875000002387,
+    "zod": 3804.1249999987485
+   }
+  },
+  {
+   "case": "long texts",
+   "items": "1,000",
+   "operation": "parse",
+   "microseconds": {
+    "vali": 5529.750000001513,
+    "zod": 57.55566666690962
+   }
+  },
+  {
+   "case": "long texts",
+   "items": "1,000",
+   "operation": "dumpJson",
+   "microseconds": {
+    "vali": 7172.957999999198,
+    "zod": 2511.9589999994787
+   }
+  },
+  {
+   "case": "long texts",
+   "items": "1,000",
+   "operation": "dump",
+   "microseconds": {
+    "vali": 5543.958000002021,
+    "zod": 49.0708999997878
+   }
+  },
+  {
+   "case": "type check",
+   "items": "1",
+   "operation": "parseJson",
+   "microseconds": {
+    "vali": 1.682406349203712,
+    "zod": 0.26614797416459146
+   }
+  },
+  {
+   "case": "type check",
+   "items": "1",
+   "operation": "parse",
+   "microseconds": {
+    "vali": 2.2002314814735766,
+    "zod": 0.19398171727030677
+   }
+  },
+  {
+   "case": "type check",
+   "items": "1",
+   "operation": "dumpJson",
+   "microseconds": {
+    "vali": 1.882126843652916,
+    "zod": 0.269651260505041
+   }
+  },
+  {
+   "case": "type check",
+   "items": "1",
+   "operation": "dump",
+   "microseconds": {
+    "vali": 2.068440414503865,
+    "zod": 0.21690234256162808
+   }
+  },
+  {
+   "case": "type check",
+   "items": "1,000",
+   "operation": "parseJson",
+   "microseconds": {
+    "vali": 799.6249999996508,
+    "zod": 245.02799999997174
+   }
+  },
+  {
+   "case": "type check",
+   "items": "1,000",
+   "operation": "parse",
+   "microseconds": {
+    "vali": 1177.7910000018892,
+    "zod": 175.8196666657265
+   }
+  },
+  {
+   "case": "type check",
+   "items": "1,000",
+   "operation": "dumpJson",
+   "microseconds": {
+    "vali": 1081.291999998939,
+    "zod": 244.52799999926356
+   }
+  },
+  {
+   "case": "type check",
+   "items": "1,000",
+   "operation": "dump",
+   "microseconds": {
+    "vali": 1152.0419999978913,
+    "zod": 203.0973333324558
+   }
+  }
+ ]
+}

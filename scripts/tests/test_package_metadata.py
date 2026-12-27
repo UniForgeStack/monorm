@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 # Private on purpose: never published. Everything else under version control is published.
-PRIVATE = {"monorm-admin-smoke", "monorm-admin-ui", "monorm-blog-example", "monorm-quickstart-example", "bench-compare-js", "monorm-internal-bench-js", "vali"}
+PRIVATE = {"monorm-admin-smoke", "monorm-admin-ui", "monorm-blog-example", "monorm-quickstart-example", "bench-compare-js", "monorm-internal-bench-js", "bench-vali", "vali"}
 FIXTURES = ("scripts/tests/",)
 
 

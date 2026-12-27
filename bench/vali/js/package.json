@@ -1,0 +1,9 @@
+{
+  "name": "bench-vali",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "vali": "file:../../../packages/vali/js",
+    "zod": "4.6.7"
+  }
+}

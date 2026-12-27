@@ -20,6 +20,7 @@ Mark each number you report as measured (and say if the machine was loaded), est
 | [`compare/`](compare) | Our ORM against Django and SQLAlchemy (sync and async), Prisma 7, Drizzle and `pg` on one schema: 20 cases, equality check, release builds, `run.sh` and `report.py` | `monorm-all` row uses the `all` extension artifact |
 | [`internal/`](internal) | Where one monorm call spends its time: unprepared, `prepare()` and direct-IR calls in Python and TypeScript (Node) on six cases, with engine-only (Rust) and driver-only rows; PostgreSQL and SQLite; `run.sh` and `report.py` | Not applicable (core) |
 | [`imdbench/`](imdbench) | The IMDBench scenarios: MonOrm (Python and Node) against Django, SQLAlchemy, TypeORM, Prisma and the raw drivers; a patch for the IMDBench repo, the run procedure and the results | Not applicable (released packages) |
+| [`vali/`](vali) | The validator: `parse_json`, `parse`, `dump_json` and `dump` against Pydantic and msgspec (Python 3.14) and Zod (Node and Bun); equality check, release builds, `run.sh` | Not applicable (no MonOrm) |
 
 ## Disposable database
 

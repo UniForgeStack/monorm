@@ -1,0 +1,71 @@
+type Address {
+  street String @length(1, 100)
+  city   String
+  zip    String @pattern("^[0-9]{5}$")
+}
+
+type User {
+  id      Int      @range(min: 1)
+  name    String   @length(1, 50)
+  email   String   @pattern("^[^@]+@[^@]+$")
+  score   Float
+  active  Boolean
+  note    String?
+  tags    String[]
+  address Address
+}
+
+type Event {
+  id    Uuid
+  at    DateTime
+  day   Date
+  price Decimal
+}
+
+type Cat {
+  kind  "cat"
+  lives Int @range(0, 9)
+}
+
+type Dog {
+  kind "dog"
+  name String @length(1, 40)
+}
+
+type Pet = Cat | Dog
+
+type Owner {
+  name String
+  pet  Pet
+}
+
+type Settings {
+  name  String
+  theme String  @default("light")
+  size  Int     @default(10)
+  ratio Float   @default(1.5)
+  beta  Boolean @default(false)
+}
+
+type Article {
+  title String
+  body  String
+}
+
+type Span {
+  start Int
+  end   Int
+  @@check(start < end)
+}
+
+type Users = User[]
+
+type Events = Event[]
+
+type Owners = Owner[]
+
+type SettingsList = Settings[]
+
+type Articles = Article[]
+
+type Spans = Span[]

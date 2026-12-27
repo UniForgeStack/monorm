@@ -1,0 +1,8 @@
+schema = "types.vali.prisma"
+mode = "strict"
+
+[python]
+output = "build/vali_types.py"
+
+[typescript]
+output = "js/build/vali-types.ts"

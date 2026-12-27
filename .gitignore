@@ -47,3 +47,6 @@ bench/internal/js/node_modules/
 packages/vali/js/dist/
 packages/vali/js/prebuilt/
 packages/vali/js/test/generated/
+
+# bench/vali: the Zod run
+bench/vali/js/node_modules/
