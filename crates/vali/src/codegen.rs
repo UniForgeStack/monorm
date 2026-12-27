@@ -6,7 +6,7 @@
 pub mod python;
 pub mod typescript;
 
-use crate::{Error, Field, FieldDefault, FieldType, Pos, Result, Schema, TypeDecl, TypeKind, Value};
+use crate::{Error, Extra, Field, FieldDefault, FieldType, Pos, Result, Schema, TypeDecl, TypeKind, Value};
 
 /// The form of the generated file. It gets a new number when an older file does not work with the package any more.
 pub const FORMAT: u32 = 1;
@@ -51,10 +51,13 @@ pub(crate) struct Names {
     pub second: fn(&Schema, &TypeDecl) -> Option<String>,
     /// A field hides a type with the same name.
     pub fields_hide_types: bool,
+    /// The member of the generated class with the keys that `@@extra(allow)` keeps.
+    pub extra: Option<&'static str>,
 }
 
 /// Refuse a schema with a name that breaks the generated file.
 pub(crate) fn check_names(schema: &Schema, names: &Names) -> Result<()> {
+    let is_type = |name: &str| schema.find(name).filter(|_| names.fields_hide_types).map(|_| "is also the name of a type");
     let wrong = |pos: Pos, text: String| Err(Error { pos, msg: text });
     for target in schema.types() {
         let name = &target.name;
@@ -64,10 +67,13 @@ pub(crate) fn check_names(schema: &Schema, names: &Names) -> Result<()> {
         if let Some(other) = schema.types().iter().find(|other| (names.second)(schema, other).as_ref() == Some(name)) {
             return wrong(target.pos, format!("type `{name}`: the {} of the type `{}` has this name; give one of them another name", names.second_is, other.name));
         }
+        let keeps_extra = schema.extra_of(target) == Extra::Allow;
+        if let Some((extra, reason)) = names.extra.filter(|_| keeps_extra).and_then(|extra| Some((extra, is_type(extra)?))) {
+            return wrong(target.pos, format!("type `{name}`: the attribute `{extra}` with the keys that `@@extra(allow)` keeps {reason}; give the type `{extra}` another name"));
+        }
         for field in target.fields() {
-            let reason = (names.any)(&field.name).or_else(|| (names.fields)(&field.name)).map(String::from);
-            let reason = reason.or_else(|| schema.find(&field.name).filter(|_| names.fields_hide_types).map(|_| "is also the name of a type".into()));
-            if let Some(reason) = reason {
+            let is_extra = names.extra.filter(|name| keeps_extra && *name == field.name).map(|_| "is the attribute with the keys that `@@extra(allow)` keeps");
+            if let Some(reason) = (names.any)(&field.name).or_else(|| (names.fields)(&field.name)).or(is_extra).or_else(|| is_type(&field.name)) {
                 let key = field.wire_name();
                 return wrong(field.pos, format!("{name}.{0}: the name `{0}` {reason}; give the field another name and add `@alias(\"{key}\")`", field.name));
             }

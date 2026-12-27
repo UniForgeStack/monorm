@@ -15,6 +15,25 @@ class Role(_enum.StrEnum):
     guest = "guest"
 
 
+class Meta(_runtime.Object):
+    __slots__ = ("note", "counts", "extra")
+
+    note: str | None
+    counts: dict[str, Meta | None] | _runtime.Unset
+    extra: dict[str, _typing.Any]
+
+    def __init__(
+        self,
+        *,
+        note: str | None,
+        counts: dict[str, Meta | None] | _runtime.Unset = _runtime.UNSET,
+        extra: dict[str, _typing.Any] | _runtime.Unset = _runtime.UNSET,
+    ) -> None:
+        self.note = note
+        self.counts = counts
+        self.extra = {} if extra is _runtime.UNSET else extra
+
+
 class Cat(_runtime.Object):
     __slots__ = ("kind", "lives")
 
@@ -67,12 +86,14 @@ Tags: _typing.TypeAlias = list[str]
 
 Kennels: _typing.TypeAlias = list[list[Pet | None]]
 
+Prices: _typing.TypeAlias = dict[str, _decimal.Decimal]
+
 _module = _runtime.Module(
     format=1,
     mode="strict",
     extra="ignore",
-    imports=["DateTime", "Date", "Time", "Duration", "Uuid", "Json", "Decimal", "Bytes", "Partial", "Omit", "Pick"],
-    classes=[Role, Cat, Dog],
+    imports=["DateTime", "Date", "Time", "Duration", "Uuid", "Json", "Decimal", "Bytes", "Partial", "Omit", "Pick", "Map"],
+    classes=[Role, Meta, Cat, Dog],
     schema="""\
 enum Role {
   admin
@@ -86,6 +107,14 @@ type Sku = String @trim @pattern("^[A-Z]{3}-[0-9]+$")
 type Tags = String[] @length(max: 3)
 
 type Kennels = Pet?[][]
+
+type Prices = Map<Decimal>
+
+type Meta {
+  note   String?     @alias("noteText")
+  counts Map<Meta?>  @optional
+  @@extra(allow)
+}
 
 type Cat {
   kind  "cat"
@@ -108,6 +137,7 @@ PetType: _typing.Final[_runtime.Type[Pet]] = _module.type("Pet")
 SkuType: _typing.Final[_runtime.Type[Sku]] = _module.type("Sku")
 TagsType: _typing.Final[_runtime.Type[Tags]] = _module.type("Tags")
 KennelsType: _typing.Final[_runtime.Type[Kennels]] = _module.type("Kennels")
+PricesType: _typing.Final[_runtime.Type[Prices]] = _module.type("Prices")
 
 __types__: _typing.Final[dict[str, _runtime.Type[_typing.Any]]] = {
     "Role": RoleType,
@@ -115,6 +145,8 @@ __types__: _typing.Final[dict[str, _runtime.Type[_typing.Any]]] = {
     "Sku": SkuType,
     "Tags": TagsType,
     "Kennels": KennelsType,
+    "Prices": PricesType,
+    "Meta": Meta.__type__,
     "Cat": Cat.__type__,
     "Dog": Dog.__type__,
 }

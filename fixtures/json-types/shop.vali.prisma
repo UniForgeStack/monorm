@@ -11,6 +11,14 @@ type Tags = String[] @length(max: 3)
 
 type Kennels = Pet?[][]
 
+type Prices = Map<Decimal>
+
+type Meta {
+  note   String?     @alias("noteText")
+  counts Map<Meta?>  @optional
+  @@extra(allow)
+}
+
 type Cat {
   kind  "cat"
   lives Int @range(min: 1)

@@ -7,7 +7,7 @@ const $module = $vali.load({
   format: 1,
   mode: "strict",
   extra: "ignore",
-  imports: ["DateTime", "Date", "Time", "Duration", "Uuid", "Json", "Decimal", "Bytes", "Partial", "Omit", "Pick"],
+  imports: ["DateTime", "Date", "Time", "Duration", "Uuid", "Json", "Decimal", "Bytes", "Partial", "Omit", "Pick", "Map"],
   schema: [
     "enum Role {",
     "  admin",
@@ -21,6 +21,14 @@ const $module = $vali.load({
     "type Tags = String[] @length(max: 3)",
     "",
     "type Kennels = Pet?[][]",
+    "",
+    "type Prices = Map<Decimal>",
+    "",
+    "type Meta {",
+    "  note   String?     @alias(\"noteText\")",
+    "  counts Map<Meta?>  @optional",
+    "  @@extra(allow)",
+    "}",
     "",
     "type Cat {",
     "  kind  \"cat\"",
@@ -61,6 +69,19 @@ export type Kennels = (Pet | null)[][];
 export type KennelsInput = (PetInput | null)[][];
 export const Kennels: $vali.Type<Kennels, KennelsInput> = $module.type("Kennels");
 
+export type Prices = globalThis.Record<string, $vali.Decimal>;
+export const Prices: $vali.Type<Prices> = $module.type("Prices");
+
+export type Meta = {
+  note: string | null;
+  counts?: globalThis.Record<string, Meta | null>;
+} & { [key: string]: unknown };
+export type MetaInput = {
+  noteText: string | null;
+  counts?: globalThis.Record<string, MetaInput | null>;
+} & { [key: string]: unknown };
+export const Meta: $vali.Type<Meta, MetaInput> = $module.type("Meta");
+
 export type Cat = {
   kind: "cat";
   lives: number;
@@ -95,6 +116,8 @@ export const types = {
   Sku: Sku,
   Tags: Tags,
   Kennels: Kennels,
+  Prices: Prices,
+  Meta: Meta,
   Cat: Cat,
   Dog: Dog,
 } as const;

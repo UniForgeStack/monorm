@@ -1,6 +1,7 @@
 //! From a checked value to the objects of Python.
 
 use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDate, PyDateTime, PyDelta, PyDict, PyFloat, PyInt, PyList, PyString, PyTime, PyTuple, PyType, PyTzInfo};
 use pyo3::IntoPyObjectExt;
@@ -82,8 +83,16 @@ impl<'py> Writer<'_, 'py> {
                 out.set_item(name, made)?;
             }
         }
+        // The keys that `@@extra(allow)` keeps.
+        let extra = if self.plain { out.clone() } else { PyDict::new(self.py) };
+        for (key, value) in keys {
+            extra.set_item(key, self.scalar(value)?)?;
+        }
         if self.plain {
             return Ok(out.into_any());
+        }
+        if self.host.schema.keeps_extra(id) {
+            out.set_item(intern!(self.py, "extra"), extra)?;
         }
         Ok(class.unwrap_or(object.class.bind(self.py)).call((), Some(&out))?)
     }

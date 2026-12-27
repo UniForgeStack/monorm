@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use super::{argument, check_names, functions, imports, string, Argument, Function, Names, FORMAT};
 use crate::hooks::is_identifier;
-use crate::{Field, FieldType, Result, Scalar, Schema, TypeDecl, TypeKind, TOOL};
+use crate::{Extra, Field, FieldType, Result, Scalar, Schema, TypeDecl, TypeKind, TOOL};
 
 const RESERVED: [&str; 50] = [
     "arguments", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "eval", "export",
@@ -39,6 +39,7 @@ const NAMES: Names = Names {
     second_is: "input type",
     second: |schema, target| has_input(schema, target).then(|| format!("{}Input", target.name)),
     fields_hide_types: false,
+    extra: None,
 };
 
 /// An object has another form in the input than in the output. A type with no object in it has one form.
@@ -81,9 +82,9 @@ fn write(out: &mut String, schema: &Schema, text: &str, functions: &[Function], 
         match &target.kind {
             TypeKind::Object(_) => {
                 write_comment(out, "", &target.description)?;
-                write_object(out, schema, name, target.fields(), false)?;
+                write_object(out, schema, name, target, false)?;
                 write_comment(out, "", &target.description)?;
-                write_object(out, schema, &format!("{name}Input"), target.fields(), true)?;
+                write_object(out, schema, &format!("{name}Input"), target, true)?;
             }
             TypeKind::Union { members, .. } => {
                 for suffix in ["", "Input"] {
@@ -146,7 +147,12 @@ fn runtime_name(kind: &TypeKind, name: &str) -> String {
     if matches!(kind, TypeKind::Enum(_)) { format!("{name}$Type") } else { name.into() }
 }
 
-fn write_object(out: &mut String, schema: &Schema, name: &str, fields: &[Field], input: bool) -> std::fmt::Result {
+fn write_object(out: &mut String, schema: &Schema, name: &str, target: &TypeDecl, input: bool) -> std::fmt::Result {
+    let fields = target.fields();
+    let keeps_extra = schema.extra_of(target) == Extra::Allow;
+    if fields.is_empty() && keeps_extra {
+        return writeln!(out, "export type {name} = {{ [key: string]: unknown }};");
+    }
     if fields.is_empty() {
         // `{}` is the type of each value but `null` and `undefined`.
         return writeln!(out, "export type {name} = {{ [key: string]: never }};");
@@ -162,7 +168,7 @@ fn write_object(out: &mut String, schema: &Schema, name: &str, fields: &[Field],
         write_comment(out, "  ", &field.description)?;
         writeln!(out, "  {key}{}: {};", if can_be_absent { "?" } else { "" }, annotation(schema, field, input))?;
     }
-    writeln!(out, "}};")
+    writeln!(out, "}}{};", if keeps_extra { " & { [key: string]: unknown }" } else { "" })
 }
 
 fn write_comment(out: &mut String, indent: &str, description: &Option<String>) -> std::fmt::Result {

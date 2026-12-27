@@ -199,3 +199,18 @@ fn an_alias_and_a_name_of_a_removed_field_are_free() {
     let source = "type B {\n x Int @alias(\"y\")\n z Int\n}\ntype P = Omit<B, x>\ntype A {\n ...P\n y Int\n}";
     assert_eq!(fields(source, "A"), "z y");
 }
+
+#[test]
+fn a_removed_field_is_an_extra_key_that_allow_keeps() {
+    let source = "type B {\n x Int\n y Int @alias(\"why\")\n @@extra(allow)\n}\ntype A = Omit<B, y>\ntype C {\n ...B\n}";
+    let kept = |name: &str| {
+        let schema = schema(source);
+        let id = schema.id(name).unwrap();
+        let value = schema.check(id, json::read(br#"{"why": 2, "y": 3, "x": 1, "z": 4}"#).unwrap(), Options::default()).map_err(|issues| issues.len());
+        value.map(|value| String::from_utf8(json::write(&schema, id, &value).unwrap()).unwrap())
+    };
+    assert_eq!(kept("A"), Ok(r#"{"x":1,"why":2,"y":3,"z":4}"#.into()));
+    assert_eq!(kept("B"), Err(1));
+    // A spread does not copy it, and the name of the field `y` is an issue.
+    assert_eq!(schema(source).find("C").unwrap().extra, None);
+}

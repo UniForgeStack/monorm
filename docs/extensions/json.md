@@ -41,7 +41,7 @@ model Owner {
 
 `@json.type("<package>.<Type>")` has one required positional argument and no other argument.
 The package is a name that you choose for one generated module. The last part is the name of the type in that module.
-It can also name a list or a scalar: with `type Tags = String[]` in the schema of the validator, `@json.type("shop.Tags")` stores a JSON list.
+It can also name a list, a map or a scalar: with `type Tags = String[]` in the schema of the validator, `@json.type("shop.Tags")` stores a JSON list.
 Each identifier starts with a letter or `_` and has only letters, digits and `_`.
 A view (`@@proxy.of`) of the model gets the same field and the same adapter.
 `@check` and the other attributes of a `Json` field stay available.
@@ -105,6 +105,7 @@ The column stores the JSON of the validator, with the alias names.
 **Read.** A read checks the shape only.
 A row that breaks a rule still loads, for example an old row after you made a rule stricter. The next write of that value is refused.
 A row with a key that `@@extra(forbid)` does not permit also loads. The value does not have the key, so the next write drops it.
+With `@@extra(allow)` the value has each unknown key, in Python in the attribute `extra`, and a write stores it again.
 A stored JSON with a wrong shape, or a union member that the type does not have, raises a `JsonError`.
 Python raises it at the first read of the attribute, so the load of the row still works. TypeScript raises it when the row loads.
 SQL `NULL` gives `None` or `null` with no check.

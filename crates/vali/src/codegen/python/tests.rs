@@ -39,6 +39,8 @@ fn a_name_that_breaks_the_module_is_an_error() {
         ("type A {\n  __x Int\n}", "2:3 A.__x: the name `__x` starts with two underscores, which Python keeps for itself; give the field another name and add `@alias(\"__x\")`"),
         ("type A {\n  größe Int\n}", "2:3 A.größe: the name `größe` has a letter that is not ASCII; give the field another name and add `@alias(\"größe\")`"),
         ("type A {\n  B B\n}\ntype B {\n}", "2:3 A.B: the name `B` is also the name of a type; give the field another name and add `@alias(\"B\")`"),
+        ("type A {\n  extra Int\n  @@extra(allow)\n}", "2:3 A.extra: the name `extra` is the attribute with the keys that `@@extra(allow)` keeps; give the field another name and add `@alias(\"extra\")`"),
+        ("type extra {\n}\ntype A {\n  @@extra(allow)\n}", "3:1 type `A`: the attribute `extra` with the keys that `@@extra(allow)` keeps is also the name of a type; give the type `extra` another name"),
         ("type A {\n  _uuid Int\n}", "2:3 A._uuid: the name `_uuid` is used by the generated module; give the field another name and add `@alias(\"_uuid\")`"),
         ("type None {\n}", "1:1 type `None`: the name is a keyword of Python; give the type another name"),
         ("type str {\n}", "1:1 type `str`: the name is a type of Python; give the type another name"),
@@ -111,5 +113,19 @@ fn a_description_is_a_docstring() {
         "Any: _typing.TypeAlias = User\n\"\"\"Either.\"\"\"\n",
     ] {
         assert!(out.contains(part), "{part}\n{out}");
+    }
+}
+
+#[test]
+fn a_type_that_keeps_its_extra_keys_has_an_attribute_for_them() {
+    let made = module("type A {\n  dict Int\n  @@extra(allow)\n}\ntype B {\n  @@extra(allow)\n}\ntype C {\n  extra Int\n}");
+    for line in [
+        "    __slots__ = (\"dict\", \"extra\")\n",
+        "    extra: _builtins.dict[str, _typing.Any]\n",
+        "        extra: _builtins.dict[str, _typing.Any] | _runtime.Unset = _runtime.UNSET,\n",
+        "        self.extra = {} if extra is _runtime.UNSET else extra\n",
+        "    __slots__ = (\"extra\",)\n\n    extra: dict[str, _typing.Any]\n",
+    ] {
+        assert!(made.contains(line), "{line}\n{made}");
     }
 }

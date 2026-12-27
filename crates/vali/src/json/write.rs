@@ -7,7 +7,8 @@ use crate::{scalar, Code, Field, FieldType, Issue, PathPart, Scalar, Schema, Tre
 type Written = Result<(), Issue>;
 
 /// The JSON text of a value of the type `id`: the fields in the order of the type, by their keys in the input.
-/// The text does not have an absent field with `@optional`, or a key that the type does not have.
+/// The text does not have an absent field with `@optional`.
+/// The keys that `@@extra(allow)` keeps are after the fields, and a key that another type does not have is not in the text.
 /// The error is the first part that does not have its type. The rules and the checks do not run.
 ///
 /// `Int`, `BigInt`, `Float` and `Boolean` have the form of JSON. Each other scalar is a string that the strict mode reads:
@@ -43,7 +44,7 @@ impl Writer<'_> {
     fn declared(&mut self, id: TypeId, value: &Value, levels: usize) -> Written {
         let schema = self.schema;
         match &schema.get(id).kind {
-            TypeKind::Object(fields) => self.object(fields, value, levels),
+            TypeKind::Object(fields) => self.object(fields, schema.keeps_extra(id), value, levels),
             TypeKind::Enum(accepted) | TypeKind::Literals(accepted) => self.one_of(accepted, value),
             TypeKind::Union { .. } if !matches!(value, Value::Object(_)) => Err(Issue::object()),
             TypeKind::Union { .. } => self.declared(schema.member_of(id, value)?, value, levels),
@@ -59,7 +60,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn object(&mut self, fields: &[Field], value: &Value, levels: usize) -> Written {
+    fn object(&mut self, fields: &[Field], keeps_extra: bool, value: &Value, levels: usize) -> Written {
         let Value::Object(entries) = value else { return Err(Issue::object()) };
         let levels = below(levels)?;
         let mut separator = '{';
@@ -76,6 +77,15 @@ impl Writer<'_> {
                 }
             };
             under(|| PathPart::Key(field.wire_name().into()), written)?;
+        }
+        for (key, item) in entries.iter().filter(|(key, _)| keeps_extra && fields.iter().all(|field| field.name != *key)) {
+            self.out.push(separator);
+            separator = ',';
+            put_text(&mut self.out, key);
+            self.out.push(':');
+            let is_taken = fields.iter().any(|field| field.wire_name() == key);
+            let written = if is_taken { Err(Issue::extra()) } else { self.value(&FieldType::Scalar(Scalar::Json), true, item, levels) };
+            under(|| PathPart::Key(key.clone()), written)?;
         }
         self.out.push_str(if separator == '{' { "{}" } else { "}" });
         Ok(())

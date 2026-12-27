@@ -5,7 +5,7 @@ use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeDelta, Utc};
 use napi::sys;
 
 use vali::host::{foreign, Budget};
-use vali::{Code, Discriminator, Field, FieldType, Issue, Number, PathPart, Scalar, Tree, TypeId, Value, MAX_DEPTH};
+use vali::{Discriminator, Field, FieldType, Issue, Number, PathPart, Scalar, Tree, TypeId, Value, MAX_DEPTH};
 
 use crate::js::{Js, V};
 use crate::{Fail, Host};
@@ -15,7 +15,7 @@ use crate::{Fail, Host};
 pub(crate) enum Names {
     /// The keys of the JSON, with `@alias`.
     Wire,
-    /// The names of the fields. A key that is not a field is not there.
+    /// The names of the fields. A key that is not a field is only there with `@@extra(allow)`.
     Field,
 }
 
@@ -91,7 +91,7 @@ impl<'a> Reader<'a> {
             Some(FieldType::List(items)) => Some(&items.ty),
             _ => None,
         };
-        (0..len).map(|index| self.any(expected, self.js.item(value, index)?, levels).map_err(|e| under(e, || PathPart::Index(index as usize)))).collect::<Result<_, _>>().map(Tree::List)
+        (0..len).map(|index| self.any(expected, self.js.item(value, index)?, levels).map_err(|e| e.at_extra(|| PathPart::Index(index as usize)))).collect::<Result<_, _>>().map(Tree::List)
     }
 
     fn object(&self, expected: Option<&'a FieldType>, value: V, levels: usize) -> Result<Tree, Fail> {
@@ -111,10 +111,10 @@ impl<'a> Reader<'a> {
                 Err(_) => return Ok(foreign()),
             }
         }
-        let (fields, by) = match expected {
+        let (member, by) = match expected {
             Some(FieldType::Map(values)) => {
                 let entries = found.into_iter().map(|(key, item)| {
-                    let item = self.any(Some(&values.ty), item, levels).map_err(|e| under(e, || PathPart::Key(key.clone())))?;
+                    let item = self.any(Some(&values.ty), item, levels).map_err(|e| e.at_extra(|| PathPart::Key(key.clone())))?;
                     Ok((key, item))
                 });
                 return entries.collect::<Result<_, Fail>>().map(Tree::Object);
@@ -122,6 +122,9 @@ impl<'a> Reader<'a> {
             Some(FieldType::Type(id)) => self.shape(*id, &found)?,
             _ => (None, None),
         };
+        let schema = &self.host.schema;
+        let fields = member.map(|id| schema.fields(id));
+        let keeps_extra = self.all_keys || member.is_some_and(|id| schema.keeps_extra(id));
         let mut out = Vec::with_capacity(found.len());
         for (key, item) in found {
             let field = fields.and_then(|fields| fields.iter().find(|field| self.name(field) == key));
@@ -129,15 +132,15 @@ impl<'a> Reader<'a> {
             match field {
                 _ if self.names == Names::Wire => out.push((key, self.any(ty, item, levels)?)),
                 Some(field) => {
-                    let item = self.any(ty, item, levels).map_err(|e| under(e, || PathPart::Key(field.wire_name().to_owned())))?;
+                    let item = self.any(ty, item, levels).map_err(|e| e.at_extra(|| PathPart::Key(field.wire_name().to_owned())))?;
                     out.push((field.wire_name().to_owned(), item));
                 }
                 // No member of the union has this value, and the issue is at the key of the JSON.
                 None => match by {
                     Some(by) if fields.is_none() && by.field == key => out.push((by.key.clone(), self.any(None, item, levels)?)),
                     // The tree has the names of the JSON, so this key would be taken as the field.
-                    _ if self.all_keys && is_wire_name(fields, by, &key) => return Err(Fail::Issues(vec![Issue::extra()]).at(|| PathPart::Key(key))),
-                    _ if self.all_keys => {
+                    _ if keeps_extra && is_wire_name(fields, by, &key) => return Err(Fail::Issues(vec![Issue::extra()]).at(|| PathPart::Key(key))),
+                    _ if keeps_extra => {
                         let item = self.any(None, item, levels)?;
                         out.push((key, item));
                     }
@@ -157,9 +160,8 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The fields of the object type that the keys select, and what selects it.
-    #[allow(clippy::type_complexity)]
-    fn shape(&self, id: TypeId, keys: &[(String, V)]) -> Result<(Option<&'a [Field]>, Option<&'a Discriminator>), Fail> {
+    /// The object type that the keys select, and what selects it.
+    fn shape(&self, id: TypeId, keys: &[(String, V)]) -> Result<(Option<TypeId>, Option<&'a Discriminator>), Fail> {
         let schema = &self.host.schema;
         let by = schema.discriminator(id);
         let kind = match by {
@@ -172,8 +174,7 @@ impl<'a> Reader<'a> {
             }
             None => None,
         };
-        let member = schema.member(id, |_| kind.as_deref()).ok();
-        Ok((member.map(|id| schema.fields(id)), by))
+        Ok((schema.member(id, |_| kind.as_deref()).ok(), by))
     }
 
     /// The scalar in an instance of a class; `None` for another class, or when `scalar` cannot hold it.
@@ -210,14 +211,6 @@ impl<'a> Reader<'a> {
         }
         let tag = js.get(value, js.str("toStringTag")?)?;
         Ok(js.type_of(tag)? == sys::ValueType::napi_string && js.string(tag)?.is_ok_and(|tag| tag == "[object Decimal]"))
-    }
-}
-
-/// The place of an extra key gets the part in front. A limit is on the whole value, and has no place.
-fn under(fail: Fail, part: impl FnOnce() -> PathPart) -> Fail {
-    match &fail {
-        Fail::Issues(issues) if issues.iter().all(|issue| issue.code == Code::Extra) => fail.at(part),
-        _ => fail,
     }
 }
 

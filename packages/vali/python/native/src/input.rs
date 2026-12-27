@@ -3,11 +3,12 @@
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
 use pyo3::exceptions::PyAttributeError;
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDate, PyDateAccess, PyDateTime, PyDelta, PyDeltaAccess, PyDict, PyFloat, PyInt, PyList, PyString, PyTime, PyTimeAccess, PyTuple};
 
 use vali::host::{foreign, Budget};
-use vali::{FieldType, Issue, Number, Tree, TypeId, TypeKind, Value, MAX_DEPTH};
+use vali::{FieldType, Issue, Number, PathPart, Tree, TypeId, TypeKind, Value, MAX_DEPTH};
 
 use crate::{Fail, Schema};
 
@@ -51,7 +52,7 @@ impl Reader<'_> {
             Some(FieldType::List(items)) => Some(&items.ty),
             _ => None,
         };
-        items.map(|item| self.any(expected, &item, levels)).collect::<Result<_, _>>().map(Tree::List)
+        items.enumerate().map(|(i, item)| self.any(expected, &item, levels).map_err(|e| e.at_extra(|| PathPart::Index(i)))).collect::<Result<_, _>>().map(Tree::List)
     }
 
     fn dict(&self, expected: Option<&FieldType>, keys: &Bound<PyDict>, levels: usize) -> Result<Tree, Fail> {
@@ -79,7 +80,7 @@ impl Reader<'_> {
                 Some(tree) => tree,
                 None => {
                     let field = fields.iter().find(|field| field.wire_name() == key);
-                    self.any(field.map(|field| &field.ty).or(values), &item, levels)?
+                    self.any(field.map(|field| &field.ty).or(values), &item, levels).map_err(|e| e.at_extra(|| PathPart::Key(key.to_owned())))?
                 }
             };
             out.push((key.to_owned(), tree));
@@ -104,29 +105,43 @@ impl Reader<'_> {
     }
 
     /// `expected` is `id`, or a union with the member `id`.
-    fn instance(&self, expected: TypeId, id: TypeId, value: &Bound<PyAny>, levels: usize) -> Result<Tree, Fail> {
+    fn instance<'py>(&self, expected: TypeId, id: TypeId, value: &Bound<'py, PyAny>, levels: usize) -> Result<Tree, Fail> {
         let (py, host) = (value.py(), self.host);
         let fields = host.schema.fields(id);
         self.budget.take(fields.len())?;
         let selects = host.schema.discriminator(expected).map(|by| by.field.as_str());
         let object = &host.objects[&id];
+        let read = |name: &Bound<'py, PyString>| match value.getattr(name) {
+            Ok(item) => Ok(Some(item)),
+            // The attribute of the generated class has no value. Any other attribute raised the error itself.
+            Err(e) if e.is_instance_of::<PyAttributeError>(py) && value.get_type().getattr(name)?.is(&object.class.bind(py).getattr(name)?) => Ok(None),
+            Err(e) => Err(e),
+        };
         let mut out = Vec::with_capacity(fields.len());
         for (field, name) in fields.iter().zip(&object.names) {
-            let item = match value.getattr(name) {
-                Ok(item) => item,
-                // The attribute of the generated class has no value. Any other attribute raised the error itself.
-                Err(e) if e.is_instance_of::<PyAttributeError>(py) && value.get_type().getattr(name)?.is(&object.class.bind(py).getattr(name)?) => continue,
-                Err(e) => return Err(e.into()),
-            };
+            let Some(item) = read(name.bind(py))? else { continue };
             if field.optional && item.is(host.unset.bind(py)) {
                 continue;
             }
-            let mut tree = self.any(Some(&field.ty), &item, levels)?;
+            let mut tree = self.any(Some(&field.ty), &item, levels).map_err(|e| e.at_extra(|| PathPart::Key(field.wire_name().to_owned())))?;
             // The discriminator of another member must not select that member for this class.
             if selects == Some(field.name.as_str()) && !matches!((&tree, &field.ty), (Tree::Text(text), FieldType::Literal(literal)) if text == literal) {
                 tree = foreign();
             }
             out.push((field.wire_name().to_owned(), tree));
+        }
+        let extra = if host.schema.keeps_extra(id) { read(intern!(py, "extra"))? } else { None };
+        if let Some(extra) = extra {
+            let Ok(keys) = extra.cast::<PyDict>() else { return Ok(foreign()) };
+            // Its keys are at the level of the fields.
+            let Tree::Object(entries) = self.dict(None, keys, levels)? else { return Ok(foreign()) };
+            for (key, tree) in entries {
+                // The tree has the keys of the JSON, so this one would be taken as the field.
+                if fields.iter().any(|field| field.wire_name() == key) {
+                    return Err(Fail::from(Issue::extra()).at(|| PathPart::Key(key)));
+                }
+                out.push((key, tree));
+            }
         }
         Ok(Tree::Object(out))
     }

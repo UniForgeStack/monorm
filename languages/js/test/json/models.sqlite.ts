@@ -45,7 +45,9 @@ const SCHEMA: SchemaIR = {
     {"name":"id","column":"id","type":"int","primary_key":true},
     {"name":"tags","column":"tags","type":"json"},
     {"name":"sku","column":"sku","type":"json","nullable":true},
-    {"name":"kennels","column":"kennels","type":"json","nullable":true}
+    {"name":"kennels","column":"kennels","type":"json","nullable":true},
+    {"name":"prices","column":"prices","type":"json","nullable":true},
+    {"name":"meta","column":"meta","type":"json","nullable":true}
    ]
   }
  ],
@@ -112,6 +114,26 @@ const SCHEMA: SchemaIR = {
     "positional":["shop.Kennels"],
     "location":{"file":"schema.prisma","line":22,"column":17},
     "lowered":true
+   },
+   {
+    "attribute":"json.type",
+    "model":"JsonBag",
+    "field":"prices",
+    "field_type":"Json?",
+    "arguments":{},
+    "positional":["shop.Prices"],
+    "location":{"file":"schema.prisma","line":23,"column":17},
+    "lowered":true
+   },
+   {
+    "attribute":"json.type",
+    "model":"JsonBag",
+    "field":"meta",
+    "field_type":"Json?",
+    "arguments":{},
+    "positional":["shop.Meta"],
+    "location":{"file":"schema.prisma","line":24,"column":17},
+    "lowered":true
    }
   ],
   "packages":{
@@ -136,7 +158,7 @@ const SCHEMA: SchemaIR = {
    "models":[
     {"name":"JsonOwner","table":"json_owner","mapped":true,"fields":[{"name":"id","column":"id","type":"int","primary_key":true},{"name":"pet","column":"pet","type":"json","nullable":true},{"name":"role","column":"role","type":"json","nullable":true},{"name":"plain","column":"plain","type":"json","nullable":true},{"name":"tagId","column":"tagId","type":"int","nullable":true}],"relations":[{"name":"tag","kind":"one","target":"JsonTag","from":"tagId","to":"id","foreign_key":true}]},
     {"name":"JsonTag","table":"json_tag","mapped":true,"fields":[{"name":"id","column":"id","type":"int","primary_key":true},{"name":"pet","column":"pet","type":"json"}],"relations":[{"name":"owners","kind":"many","target":"JsonOwner","from":"id","to":"tagId"}]},
-    {"name":"JsonBag","table":"json_bag","mapped":true,"fields":[{"name":"id","column":"id","type":"int","primary_key":true},{"name":"tags","column":"tags","type":"json"},{"name":"sku","column":"sku","type":"json","nullable":true},{"name":"kennels","column":"kennels","type":"json","nullable":true}]}
+    {"name":"JsonBag","table":"json_bag","mapped":true,"fields":[{"name":"id","column":"id","type":"int","primary_key":true},{"name":"tags","column":"tags","type":"json"},{"name":"sku","column":"sku","type":"json","nullable":true},{"name":"kennels","column":"kennels","type":"json","nullable":true},{"name":"prices","column":"prices","type":"json","nullable":true},{"name":"meta","column":"meta","type":"json","nullable":true}]}
    ]
   },
   "field_storage":[],
@@ -177,6 +199,18 @@ const SCHEMA: SchemaIR = {
     "field":"kennels",
     "adapter":"json.type.v1",
     "options":{"type":"shop.Kennels"}
+   },
+   {
+    "model":"JsonBag",
+    "field":"prices",
+    "adapter":"json.type.v1",
+    "options":{"type":"shop.Prices"}
+   },
+   {
+    "model":"JsonBag",
+    "field":"meta",
+    "adapter":"json.type.v1",
+    "options":{"type":"shop.Meta"}
    }
   ]
  }
@@ -186,7 +220,7 @@ const models = define(SCHEMA, { requiredCapabilities: ["reference-loading"] });
 
 import * as _pm0 from "./shop-types.js";
 import { install as _fa0 } from "monorm/extensions/json/model";
-const _FA0 = [_fa0(models["JsonOwner"]!, new Map([["pet", { options: {"type":"shop.Pet", module: _pm0, symbol: "Pet"}, nullable: true }], ["role", { options: {"type":"shop.Role", module: _pm0, symbol: "Role"}, nullable: true }]])), _fa0(models["JsonTag"]!, new Map([["pet", { options: {"type":"shop.Pet", module: _pm0, symbol: "Pet"}, nullable: false }]])), _fa0(models["JsonBag"]!, new Map([["tags", { options: {"type":"shop.Tags", module: _pm0, symbol: "Tags"}, nullable: false }], ["sku", { options: {"type":"shop.Sku", module: _pm0, symbol: "Sku"}, nullable: true }], ["kennels", { options: {"type":"shop.Kennels", module: _pm0, symbol: "Kennels"}, nullable: true }]]))];
+const _FA0 = [_fa0(models["JsonOwner"]!, new Map([["pet", { options: {"type":"shop.Pet", module: _pm0, symbol: "Pet"}, nullable: true }], ["role", { options: {"type":"shop.Role", module: _pm0, symbol: "Role"}, nullable: true }]])), _fa0(models["JsonTag"]!, new Map([["pet", { options: {"type":"shop.Pet", module: _pm0, symbol: "Pet"}, nullable: false }]])), _fa0(models["JsonBag"]!, new Map([["tags", { options: {"type":"shop.Tags", module: _pm0, symbol: "Tags"}, nullable: false }], ["sku", { options: {"type":"shop.Sku", module: _pm0, symbol: "Sku"}, nullable: true }], ["kennels", { options: {"type":"shop.Kennels", module: _pm0, symbol: "Kennels"}, nullable: true }], ["prices", { options: {"type":"shop.Prices", module: _pm0, symbol: "Prices"}, nullable: true }], ["meta", { options: {"type":"shop.Meta", module: _pm0, symbol: "Meta"}, nullable: true }]]))];
 
 // -- JsonOwner -------------------------------------------------------------------------
 
@@ -323,6 +357,8 @@ export interface JsonBagData {
   readonly tags: _pm0.Tags;
   readonly sku: _pm0.Sku | null;
   readonly kennels: _pm0.Kennels | null;
+  readonly prices: _pm0.Prices | null;
+  readonly meta: _pm0.Meta | null;
 }
 
 /** A JsonBag row. To-one relations are typed on rows of queries that load them. */
@@ -334,6 +370,8 @@ export type JsonBagInsert = {
   tags: _pm0.Tags;
   sku?: _pm0.Sku | null;
   kennels?: _pm0.Kennels | null;
+  prices?: _pm0.Prices | null;
+  meta?: _pm0.Meta | null;
 };
 
 export interface JsonBagUpdate {
@@ -341,6 +379,8 @@ export interface JsonBagUpdate {
   tags?: _pm0.Tags | Expression<Compat<_pm0.Tags>, "JsonBag" | "~JsonBag", {}>;
   sku?: _pm0.Sku | null | Expression<Compat<_pm0.Sku | null>, "JsonBag" | "~JsonBag", {}>;
   kennels?: _pm0.Kennels | null | Expression<Compat<_pm0.Kennels | null>, "JsonBag" | "~JsonBag", {}>;
+  prices?: _pm0.Prices | null | Expression<Compat<_pm0.Prices | null>, "JsonBag" | "~JsonBag", {}>;
+  meta?: _pm0.Meta | null | Expression<Compat<_pm0.Meta | null>, "JsonBag" | "~JsonBag", {}>;
 }
 
 export interface JsonBagUpdateRow {
@@ -348,6 +388,8 @@ export interface JsonBagUpdateRow {
   tags?: _pm0.Tags;
   sku?: _pm0.Sku | null;
   kennels?: _pm0.Kennels | null;
+  prices?: _pm0.Prices | null;
+  meta?: _pm0.Meta | null;
 }
 
 export interface JsonBagSpec {
@@ -365,6 +407,8 @@ export interface JsonBagFields<S extends string, H extends readonly Hop[], O ext
   readonly tags: Column<O extends true ? _pm0.Tags | null : _pm0.Tags, S, "tags", H> & { readonly "~json": true };
   readonly sku: Column<O extends true ? _pm0.Sku | null | null : _pm0.Sku | null, S, "sku", H> & { readonly "~json": true };
   readonly kennels: Column<O extends true ? _pm0.Kennels | null | null : _pm0.Kennels | null, S, "kennels", H> & { readonly "~json": true };
+  readonly prices: Column<O extends true ? _pm0.Prices | null | null : _pm0.Prices | null, S, "prices", H> & { readonly "~json": true };
+  readonly meta: Column<O extends true ? _pm0.Meta | null | null : _pm0.Meta | null, S, "meta", H> & { readonly "~json": true };
 }
 
 export interface JsonBagPath<S extends string, H extends readonly Hop[], O extends boolean>

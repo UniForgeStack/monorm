@@ -20,5 +20,7 @@ model JsonBag {
   tags    Json  @json.type("shop.Tags")
   sku     Json? @json.type("shop.Sku")
   kennels Json? @json.type("shop.Kennels")
+  prices  Json? @json.type("shop.Prices")
+  meta    Json? @json.type("shop.Meta")
   @@map("json_bag")
 }

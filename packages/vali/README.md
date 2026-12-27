@@ -50,6 +50,7 @@ type UserName = Pick<User, name>
 A type operator makes a new object type from another one.
 `Partial<T>` makes each field optional and removes its default, `Omit<T, a, b>` removes fields, and `Pick<T, a, b>` keeps only these fields.
 The result keeps the rules, the checks, the hooks, `@@extra` and `@@mode` of `T`.
+With [`@@extra(allow)`](#extra-keys) the result keeps the value of a removed field, so `Omit` does not hide it.
 A check of `T` that names a removed field is a build error.
 
 ### Named types and lists
@@ -115,6 +116,38 @@ A map stands on a field and in a `type` line.
 - The entries keep their order. JavaScript itself puts the keys that look like an index, such as `"10"`, first and in the order of the numbers.
 - In the JSON Schema a map has `additionalProperties` with the schema of `V`, and `@length` gives `minProperties` and `maxProperties`.
 
+### Extra keys
+
+`@@extra` says what a type does with a key that it does not have.
+
+| Option | Meaning |
+|---|---|
+| `@@extra(ignore)` | drops the key; this is the default of the [settings](#the-settings) |
+| `@@extra(forbid)` | gives an issue `extra` |
+| `@@extra(allow)` | keeps the key with its JSON value |
+
+```prisma
+type Event {
+  id   Int
+  kind String @alias("type")
+  @@extra(allow)
+}
+
+type PublicEvent = Omit<Event, kind>
+```
+
+- No rule applies to an extra key, and its value can be `null`. The [limits](#limits) count it.
+- The extra keys come after the fields, in their order. `dump` writes them there too.
+- An extra key with the name or the key of a field is an issue `extra`, so that no value is lost.
+- In Python an object has them in the attribute `extra`, a `dict[str, Any]`, and the constructor takes `extra=`. An `extra` that is not a `dict` with `str` keys is an issue `type` at the object. A field of such a type cannot have the name `extra`: give it another name and `@alias("extra")`.
+- In TypeScript they are keys of the object, and its type has `& { [key: string]: unknown }`.
+- A type operator keeps the option, and a spread does not copy it.
+- JSON Schema has `additionalProperties: true`.
+
+**`Omit` with `allow` does not hide a field.**
+A removed field is an extra key, so `PublicEvent` above keeps the value of `type` and `dump` writes it.
+To hide a field, use a type with `@@extra(ignore)`.
+
 ### Descriptions
 
 ```prisma
@@ -166,6 +199,7 @@ Each path starts at the folder of the settings file.
 
 `extra` is `ignore` (the default) or `forbid`: what a type with no `@@extra` does with a key that it does not have.
 `ignore` drops the key, and `forbid` gives an issue `extra`.
+[`allow`](#extra-keys) is only for a type.
 
 ### Built-in names
 
@@ -222,7 +256,7 @@ The module holds the schema, so the program does not read the schema file.
 
 - `@length` of a list or a map counts first, at each level of a list of lists. A list with too many items has only the issue `length`, one for each `@length` that fails, and its items are not checked. A list with too few items has the issue `length`, and then its items are checked. The same is true for the entries of a map.
 - An object in JSON text that has a key two times is an error `json` in both modes, at the line and the column of the second key. A value that the host already read (`JSON.parse`, `json.loads`, a `jsonb` column) has no such keys left to find.
-- `shape_only` (`shapeOnly`) checks no rule. It also drops a key that `forbid` does not permit, with no issue. The name of a field with an `@alias` stays an issue.
+- `shape_only` (`shapeOnly`) checks no rule. It also drops a key that `forbid` does not permit, with no issue, and keeps one that `allow` keeps. The name of a field with an `@alias` stays an issue.
 
 ## Limits
 
@@ -347,7 +381,7 @@ A `Date` has milliseconds, so a `Date` of a `DateTime` or a `Time` that `parse`,
 A `Decimal` that `parse`, `parseJson` or `check` gave keeps the zeros at its end: `"1.50"` goes out as `"1.50"`, as in Python. `decimal.js` itself drops them, so `new Decimal("1.50")` and the result of a calculation go out without them.
 A number in a `Json` value is the one of `JSON.parse`, so a number with more digits than a `number` has loses them.
 Also, `parseJson` reads `1e999` in a `Json` value as `Infinity`, and `dumpJson` of that value then throws a `ValidationError`.
-JavaScript puts the keys of an object that look like an index, such as `"10"`, first and in the order of the numbers. So a `Json` object can come out of `dumpJson` in another order.
+JavaScript puts the keys of an object that look like an index, such as `"10"`, first and in the order of the numbers. So a `Json` object, a map and the keys of `@@extra(allow)` can come out of `dumpJson` in another order.
 
 ## Standard Schema
 

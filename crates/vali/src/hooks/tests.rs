@@ -223,3 +223,22 @@ fn a_hook_runs_in_each_level_of_a_named_list() {
     let (ran, _) = run_with(types, "Grid", r#"[[], [{"n": 2}]]"#, Options::default(), &[]);
     assert_eq!(ran, "n@1.0.n");
 }
+
+#[test]
+fn a_hook_gets_the_kept_keys_and_can_name_one() {
+    let types = "type A {\n x Int @alias(\"ex\")\n @@extra(allow)\n @@hook(\"f\")\n}";
+    let schema = parse(types).unwrap();
+    let mut hooked = schema.check_with_hooks::<()>(schema.id("A").unwrap(), json::read(br#"{"ex": 1, "y": [2]}"#).unwrap(), Options::default());
+    let call = hooked.next_call().unwrap();
+    assert!(matches!(&call.value, Value::Object(keys) if keys.iter().map(|(key, _)| key.as_str()).eq(["x", "y"])));
+    let place = |at: &str| run_with(types, "A", r#"{"ex": 1, "y": [2]}"#, Options::default(), &[("f", at)]).1;
+    assert_eq!((place("x"), place("y.0")), (vec!["f ex".to_string()], vec!["f y.0".to_string()]));
+}
+
+#[test]
+fn the_kept_keys_count_in_the_size_of_the_hook_values() {
+    let hooks = |count| (0..count).map(|n| format!(" @@hook(\"h{n}\")\n")).collect::<String>();
+    let json = format!(r#"{{"y":[{}]}}"#, vec!["1"; 200_000].join(","));
+    let issues = |count| run_with(&format!("type A {{\n @@extra(allow)\n{}}}", hooks(count)), "A", &json, Options::default(), &[]).1.len();
+    assert_eq!((issues(49), issues(50)), (0, 1));
+}

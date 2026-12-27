@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use chrono::{DateTime, Utc};
 
 use crate::rules::{Layers, ENTRY, ITEM};
-use crate::{scalar, Code, Extra, Field, FieldType, HookCall, Issue, Items, Mode, PathPart, Schema, Tree, TypeDecl, TypeId, TypeKind, Value};
+use crate::{scalar, Code, Extra, Field, FieldType, HookCall, Issue, Items, Mode, PathPart, Scalar, Schema, Tree, TypeDecl, TypeId, TypeKind, Value};
 
 /// The most levels of objects and lists in a checked value. The checked value itself is level 1.
 /// The limit covers a key that the type does not have, and the content of a `Json` field.
@@ -180,12 +180,16 @@ impl<'a> Walker<'a, '_> {
         let (issues_before, built_before) = (self.issues.len(), self.built);
         self.built += 1;
         let mut inputs: Vec<Option<Tree>> = fields.iter().map(|_| None).collect();
+        let on_extra = self.schema.extra_of(target);
+        // `None` for a key that is an issue.
         let mut extra = vec![];
         for (key, item) in keys {
             match fields.iter().position(|field| field.wire_name() == key) {
                 Some(i) => inputs[i] = Some(item),
-                // A dropped key with the name of an aliased field is a lost value.
-                None if (!self.options.shape_only && self.schema.extra_of(target) == Extra::Forbid) || fields.iter().any(|field| field.name == key) => extra.push(key),
+                // A key with the name of an aliased field has no place in the value, so its item would be lost.
+                None if fields.iter().any(|field| field.name == key) => extra.push((key, None)),
+                None if on_extra == Extra::Allow => extra.push((key, Some(item))),
+                None if on_extra == Extra::Forbid && !self.options.shape_only => extra.push((key, None)),
                 None => {}
             }
         }
@@ -209,11 +213,20 @@ impl<'a> Walker<'a, '_> {
             sizes[i] = given.then_some(self.built - built);
             values.push(value.ok().filter(|_| self.issues.len() == before));
         }
-        for key in extra {
+        let mut kept = vec![];
+        for (key, item) in extra {
             if self.is_full() {
                 return Err(Fault::Here);
             }
-            self.at(Step::Key(key.into()), |c| c.report(Issue::extra()));
+            let value = self.at(Step::Key(key.clone().into()), |c| match item {
+                Some(Tree::Null) => {
+                    c.built += 1;
+                    Ok(Value::Null)
+                }
+                Some(item) => c.single(&FieldType::Scalar(Scalar::Json), item),
+                None => c.wrong(Issue::extra()),
+            });
+            kept.push(value.ok().map(|value| (key, value)));
         }
         // The fields whose `@check` failed.
         let mut failed = vec![];
@@ -240,7 +253,7 @@ impl<'a> Walker<'a, '_> {
             }
         }
         let present = fields.iter().zip(values).zip(absent).filter(|(_, absent)| !absent);
-        let out: Option<Vec<_>> = present.map(|((field, value), _)| Some((field.name.clone(), value?))).collect();
+        let out: Option<Vec<_>> = present.map(|((field, value), _)| Some((field.name.clone(), value?))).chain(kept).collect();
         let value = out.map(|keys| Value::Object(keys.into())).ok_or(Fault::Below)?;
         if self.issues.len() == issues_before {
             for (hook, _) in hooks.iter().enumerate().filter(|(_, h)| h.field.is_none()) {

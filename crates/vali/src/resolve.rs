@@ -322,8 +322,8 @@ fn object_options(t: &ModelDecl) -> Result<(Option<Extra>, Option<Mode>)> {
         };
         let (is_repeated, is_known, form) = match b.name.as_str() {
             "extra" => {
-                let found = Extra::from_name(written);
-                (std::mem::replace(&mut extra, found).is_some(), found.is_some(), "`@@extra(forbid)` or `@@extra(ignore)`")
+                let found = if written == Extra::Allow.name() { Some(Extra::Allow) } else { Extra::from_name(written) };
+                (std::mem::replace(&mut extra, found).is_some(), found.is_some(), "`@@extra(forbid)`, `@@extra(ignore)` or `@@extra(allow)`")
             }
             "mode" => {
                 let found = Mode::from_name(written);

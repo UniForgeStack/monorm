@@ -22,7 +22,7 @@ GENERATED = Path(__file__).parent / "json_gen"
 FIXTURE = Path(__file__).parents[3] / "fixtures" / "json-types"
 sys.path.insert(0, str(GENERATED))  # the generated types import as `shop_types`
 
-from shop_types import Cat, Dog, Role  # noqa: E402
+from shop_types import Cat, Dog, Meta, Role  # noqa: E402
 
 URL = os.environ.get("ORM_TEST_DATABASE_URL", "postgres://postgres:postgres@localhost/orm_test")
 
@@ -48,6 +48,8 @@ model JsonBag {
   tags    Json  @json.type("shop.Tags")
   sku     Json? @json.type("shop.Sku")
   kennels Json? @json.type("shop.Kennels")
+  prices  Json? @json.type("shop.Prices")
+  meta    Json? @json.type("shop.Meta")
   @@map("json_bag")
 }"""
 SETTINGS = '[json.python]\n"shop" = "shop_types"\n'
@@ -371,6 +373,42 @@ async def test_a_named_type_of_a_list_or_a_scalar_is_the_top_of_the_json(owner):
     assert [issue.path for issue in caught.value.issues] == [(1,)]
 
 
+async def test_a_map_and_the_extra_keys_stay_after_a_write_and_a_read(owner):
+    _, _, db = owner
+    Bag = db.registry.get("main.JsonBag")
+    qs = Bag.objects.using(db)
+    wire = {"noteText": "n", "counts": {"": {"noteText": None, "x": 1}, "a": None}, "z": [1, {"y": None}], "constructor": "c"}
+    meta = Meta(note="n", counts={"": Meta(note=None, extra={"x": 1}), "a": None}, extra={"z": [1, {"y": None}], "constructor": "c"})
+
+    async def stored(id: int):
+        row = (await db.fetch(f"SELECT CAST(prices AS TEXT) AS p, CAST(meta AS TEXT) AS m FROM json_bag WHERE id = {id}"))[0]
+        return json.loads(row["p"]), json.loads(row["m"])
+
+    await qs.insert_many([{"id": 1, "tags": [], "prices": {"b": Decimal("1.50"), "": "2"}, "meta": meta}, {"id": 2, "tags": [], "prices": {}, "meta": wire}])
+    first, second = await qs.order_by(Bag.id)
+    assert (first.prices, second.prices) == ({"b": Decimal("1.50"), "": Decimal(2)}, {})
+    assert first.meta == second.meta == meta
+    assert await stored(1) == ({"b": "1.50", "": "2"}, wire)
+
+    # A program that does not know the type wrote one more key.
+    more = {**wire, "new": {"deep": [True]}}
+    await db.execute(f"UPDATE json_bag SET meta = '{json.dumps(more)}' WHERE id = 1")
+    row = await qs.get(Bag.id == 1)
+    assert row.meta.extra["new"] == {"deep": [True]}
+    row.meta.note = "changed"
+    await qs.filter(Bag.id == 1).update(prices={**row.prices, "c": 3}, meta=row.meta)
+    assert await stored(1) == ({"b": "1.50", "": "2", "c": "3"}, {**more, "noteText": "changed"})
+
+    for column, bad, issues in (
+        ("prices", {"a": 1, "b": "x"}, [(("b",), "type")]),
+        ("meta", {"noteText": "n", "note": "m"}, [(("note",), "extra")]),
+        ("meta", {"noteText": "n", "counts": {"a": {}}}, [(("counts", "a", "noteText"), "required")]),
+    ):
+        with pytest.raises(JsonError, match=rf"JsonBag\.{column}: the value is not a valid shop\.") as caught:
+            await qs.filter(Bag.id == 1).update(**{column: bad})
+        assert [(issue.path, issue.code) for issue in caught.value.issues] == issues
+
+
 def everything(error: BaseException) -> str:
     """Every text that a log can take from an error, with its chain."""
     parts, seen = ["".join(traceback.format_exception(error))], set()
@@ -464,6 +502,7 @@ def test_the_generated_stub_types_the_field_as_the_generated_type(tmp_path):
     assert "pet: f.Json[_pm0.Pet | None]" in stub and "role: f.Json[_pm0.Role | None]" in stub
     assert "pet: f.Json[_pm0.Pet]" in stub
     assert "tags: f.Json[_pm0.Tags]" in stub and "sku: f.Json[_pm0.Sku | None]" in stub
+    assert "prices: f.Json[_pm0.Prices | None]" in stub and "meta: f.Json[_pm0.Meta | None]" in stub
 
 
 def test_the_generated_types_are_current():

@@ -94,3 +94,11 @@ fn a_description_is_a_comment() {
         assert!(out.contains(part), "{part}\n{out}");
     }
 }
+
+#[test]
+fn a_type_that_keeps_its_extra_keys_has_an_index_signature() {
+    let made = module("type A {\n  x Int @default(1)\n  @@extra(allow)\n}\ntype B {\n  @@extra(allow)\n}");
+    for text in ["type A = {\n  x: number;\n} & { [key: string]: unknown };\n", "type AInput = {\n  x?: number;\n} & { [key: string]: unknown };\n", "type B = { [key: string]: unknown };\n", "type BInput = { [key: string]: unknown };\n"] {
+        assert!(made.contains(text), "{text}\n{made}");
+    }
+}

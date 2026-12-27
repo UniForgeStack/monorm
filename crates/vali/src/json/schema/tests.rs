@@ -198,6 +198,11 @@ fn the_extra_of_the_schema_closes_each_object_that_does_not_write_it() {
     assert_eq!((closed(Extra::Ignore), closed(Extra::Forbid)), (0, 1));
 }
 
+#[test]
+fn a_type_that_keeps_its_extra_keys_is_open() {
+    assert_eq!(definition("type A {\n x Int\n @@extra(allow)\n}", Direction::Output).0.matches("\"additionalProperties\":true").count(), 1);
+}
+
 const DESCRIBED: &str = r#"
 /// A person.
 type User {

@@ -367,6 +367,44 @@ test(`a named type of a list or a scalar is the top of the json (${provider})`, 
   });
 });
 
+test(`a map and the extra keys stay after a write and a read (${provider})`, async (t) => {
+  await withOwner(t, async (_, db) => {
+    const qs = JsonBag.objects.using(db);
+    const wire = { noteText: "n", counts: { "": { noteText: null, x: 1 }, a: null }, z: [1, { y: null }], constructor: "c" };
+    const meta: shop.Meta = { note: "n", counts: { "": { note: null, x: 1 }, a: null }, z: [1, { y: null }], constructor: "c" };
+    const stored = async (id: number): Promise<unknown> => {
+      const [row] = await db.fetch(`SELECT CAST(prices AS TEXT) AS p, CAST(meta AS TEXT) AS m FROM json_bag WHERE id = ${id}`);
+      return [JSON.parse(row.p), JSON.parse(row.m)];
+    };
+
+    await qs.insertMany([
+      { id: 1, tags: [], prices: { b: new Decimal("1.5"), "": new Decimal(2) }, meta },
+      { id: 2, tags: [], prices: {}, meta: wire as unknown as shop.Meta },
+    ]);
+    const [first, second] = await qs.orderBy(JsonBag.id).all();
+    assert.deepEqual(Object.entries(first!.prices!).map(([key, value]) => [key, String(value)]).sort(), [["", "2"], ["b", "1.5"]]);
+    assert.deepEqual([second!.prices, first!.meta, second!.meta], [{}, meta, meta]);
+    assert.deepEqual(await stored(1), [{ b: "1.5", "": "2" }, wire]);
+
+    // A program that does not know the type wrote one more key.
+    const more = { ...wire, new: { deep: [true] } };
+    await db.execute(`UPDATE json_bag SET meta = '${JSON.stringify(more)}' WHERE id = 1`);
+    const row = (await qs.get(JsonBag.id.eq(1)))!;
+    assert.deepEqual(row.meta!["new"], { deep: [true] });
+    await qs.filter(JsonBag.id.eq(1)).update({ prices: { ...row.prices, c: new Decimal(3) }, meta: { ...row.meta!, note: "changed" } });
+    assert.deepEqual(await stored(1), [{ b: "1.5", "": "2", c: "3" }, { ...more, noteText: "changed" }]);
+
+    for (const [column, bad, issues] of [
+      ["prices", { a: 1, b: "x" }, [[["b"], "type"]]],
+      ["meta", { noteText: "n", note: "m" }, [[["note"], "extra"]]],
+      ["meta", { noteText: "n", counts: { a: {} } }, [[["counts", "a", "noteText"], "required"]]],
+    ] as const) {
+      const error = await refused(() => qs.filter(JsonBag.id.eq(1)).update({ [column]: bad } as never), new RegExp(`JsonBag\\.${column}: the value is not a valid shop\\.`));
+      assert.deepEqual(error.issues.map(({ path, code }) => [path, code]), issues);
+    }
+  });
+});
+
 /** Every text that a log can take from an error, with its chain and its hidden properties. */
 const everything = (error: Error): string => `${inspect(error, { showHidden: true, depth: 10 })}\n${error.stack}\n${JSON.stringify(error)}`;
 

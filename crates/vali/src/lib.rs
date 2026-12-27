@@ -28,11 +28,11 @@
 //! A host can give a scalar that already has its type, as [`Tree::Scalar`]. It passes in both modes for a field of the same type and is an error for each other field.
 //!
 //! For each field the check reads the key, the default, the type and then the rules.
-//! `null` skips the rules, but not a check. A key that the type does not have is dropped, or it is an issue with `@@extra(forbid)`. The name of a field with an `@alias` is always an issue, so that no value is lost.
+//! `null` skips the rules, but not a check. A key that the type does not have is dropped, it is an issue with `@@extra(forbid)`, or the value keeps it with `@@extra(allow)`. The name of a field with an `@alias` is always an issue, so that no value is lost.
 //! A list counts first, at each level of a list of lists: with too many items for a `@length` it has only the issues of its count, and its items are not checked.
 //! A map counts its entries in the same way before it checks its values. The path of an issue has the key.
 //! A key that one object of a JSON text has two times is an error of the text, in both modes.
-//! [`Options::shape_only`] checks no rule, and drops an extra key also with `@@extra(forbid)`.
+//! [`Options::shape_only`] checks no rule, and drops an extra key also with `@@extra(forbid)`. `@@extra(allow)` keeps it.
 //!
 //! # Lax mode
 //!
@@ -67,6 +67,7 @@
 //! | `@alias("key")` | the key in the input and in the path of an issue; the value and the expressions use the name of the field, which is an issue as a key |
 //! | `@trim`, `@lower` | change a `String`, or each innermost item of a list or a map, before the rules: first `@trim`, then `@lower` |
 //! | `@@extra(forbid)` | an issue for each key that is not a field, after the issues of the fields. They have the order of the input. `@@extra(ignore)` has an issue only for the name of a field with an `@alias`. A type with neither takes the one of its schema, [`Schema::with_extra`], which is `ignore` when nothing sets it |
+//! | `@@extra(allow)` | the value keeps each key that is not a field, after the fields and in the order of the input. Its content is a JSON value with no rule, also `null`, and [`MAX_DEPTH`] and [`MAX_VALUES`] count it. The name of a field with an `@alias` stays an issue. It is only for a type, and not a value of [`Schema::with_extra`] in the settings |
 //!
 //! # Named types and lists
 //!
@@ -89,6 +90,7 @@
 //!
 //! `type UserPatch = Partial<Omit<User, id>>` makes a new object type from another one. The target is an object type, after its spreads, or an operator.
 //! The result has the fields of the target in their order with their attributes, each `@@check`, each `@@hook`, `@@extra` and `@@mode`.
+//! With `@@extra(allow)` a field that `Omit` or `Pick` removes is a key that is not a field, so the value keeps it.
 //!
 //! | Operator | Meaning |
 //! |---|---|
@@ -224,6 +226,7 @@ pub enum Value {
     Json(Arc<Tree>),
     List(Arc<Vec<Value>>),
     /// An object by the name of the field, in the order of the type; a field with `@optional` whose key is absent is not there.
+    /// The extra keys of a type with `@@extra(allow)` come after the fields.
     /// Or a map by the key, in the order of the input.
     Object(Arc<Vec<(String, Value)>>),
 }
@@ -273,9 +276,12 @@ pub enum Extra {
     Ignore,
     /// Report it.
     Forbid,
+    /// Keep it with its JSON value. Only `@@extra(allow)` of a type gives it, and no setting does.
+    Allow,
 }
 
 impl Extra {
+    /// The value of a setting.
     pub fn from_name(name: &str) -> Option<Self> {
         [Extra::Ignore, Extra::Forbid].into_iter().find(|extra| extra.name() == name)
     }
@@ -284,6 +290,7 @@ impl Extra {
         match self {
             Extra::Ignore => "ignore",
             Extra::Forbid => "forbid",
+            Extra::Allow => "allow",
         }
     }
 }

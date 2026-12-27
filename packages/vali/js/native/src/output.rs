@@ -91,6 +91,10 @@ impl Writer<'_> {
             };
             self.put(out, field.wire_name(), *name, self.typed(&field.ty, value)?)?;
         }
+        // The keys that `@@extra(allow)` keeps.
+        for (key, value) in keys {
+            self.put(out, key, self.js.str(key)?, scalar(self.host, self.js, value)?)?;
+        }
         Ok(out)
     }
 

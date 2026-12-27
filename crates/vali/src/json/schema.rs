@@ -247,8 +247,9 @@ impl Builder<'_> {
         if !required.is_empty() {
             out.push(("required".into(), Tree::List(required)));
         }
-        if self.schema.extra_of(target) == Extra::Forbid {
-            out.push(("additionalProperties".into(), Tree::Boolean(false)));
+        match self.schema.extra_of(target) {
+            Extra::Ignore => {}
+            extra => out.push(("additionalProperties".into(), Tree::Boolean(extra == Extra::Allow))),
         }
         for check in &target.checks {
             let (field, rule) = match check.field {

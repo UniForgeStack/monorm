@@ -4,6 +4,7 @@ import type { Decimal, Duration, Issue, JsonValue, Type } from "vali";
 import { ValidationError } from "vali";
 
 import { Cat, Pet, type PetInput, Role, Role$Type, type Status, types, User, type UserInput, type UserPatch } from "../generated/objects.js";
+import { Cat as OpenCat, type Empty, Pet as OpenPet, type User as OpenUser, type UserInput as OpenUserInput } from "../generated/extra.js";
 import * as names from "../generated/cases/names.js";
 import { Dogs, type DogsInput, type Kennel, type KennelInput, type Shop, type ShopInput, Tags, type Dog, type DogInput } from "../generated/lists.js";
 import { type Counts, type Dogs as DogMap, type DogsInput as DogMapInput, Prices, type Record as Shelf, type RecordInput as ShelfInput } from "../generated/maps.js";
@@ -120,3 +121,23 @@ same<(typeof both)["stdBytes"], Uint8Array>(true);
 same<(typeof both)["myMap"], names.Map>(true);
 same<(typeof both)["stdMap"], Record<string, names.Map>>(true);
 same<names.RulesInput["day"], Date>(true);
+
+// `@@extra(allow)` permits each key, and a union still narrows.
+const open: OpenPet = OpenPet.parse({});
+if (open.kind === "cat") {
+  same<typeof open, OpenCat>(true);
+  open.lives satisfies number;
+  // @ts-expect-error a key that is not a field has no known type
+  open.name satisfies string;
+} else {
+  open.name satisfies string;
+}
+same<OpenUser["name"], string>(true);
+same<OpenUser["anything"], unknown>(true);
+same<Empty, { [key: string]: unknown }>(true);
+const more: OpenUserInput = { fullName: "Ada", x: 1, y: [new Date()] };
+OpenCat.dump({ kind: "cat", lives: 9, x: 1 });
+// @ts-expect-error a field keeps its type
+const wrongName: OpenUser = { name: 1, x: 1 };
+// @ts-expect-error a field is still required
+const noName: OpenUser = { x: 1 };

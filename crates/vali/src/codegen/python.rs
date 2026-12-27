@@ -5,7 +5,7 @@ use std::fmt::Write;
 use chrono::{Datelike, Timelike};
 
 use super::{argument, check_names, escaped, functions, imports, string, Argument, Function, Names, FORMAT};
-use crate::{scalar, Error, Field, FieldType, Result, Scalar, Schema, TypeDecl, TypeKind, Value, TOOL};
+use crate::{scalar, Error, Extra, Field, FieldType, Result, Scalar, Schema, TypeDecl, TypeKind, Value, TOOL};
 
 pub(crate) const KEYWORDS: [&str; 35] = [
     "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally",
@@ -52,6 +52,7 @@ const NAMES: Names = Names {
     second_is: "generated object",
     second: |_, target| (!matches!(target.kind, TypeKind::Object(_))).then(|| runtime_name(&target.name)),
     fields_hide_types: true,
+    extra: Some("extra"),
 };
 
 /// The object at run time for a type that is not a class.
@@ -201,11 +202,13 @@ fn write_class(out: &mut String, schema: &Schema, target: &TypeDecl) -> std::fmt
         write_docstring(out, "    ", &target.description)?;
         out.push('\n');
     }
-    let slots: String = fields.iter().map(|field| format!("\"{}\", ", field.name)).collect();
+    let keeps_extra = schema.extra_of(target) == Extra::Allow;
+    let names = fields.iter().map(|field| field.name.as_str()).chain(keeps_extra.then_some("extra"));
+    let slots: String = names.clone().map(|name| format!("\"{name}\", ")).collect();
     // A tuple with one item keeps its comma.
-    let slots = if fields.len() == 1 { slots.trim_end() } else { slots.trim_end_matches(", ") };
+    let slots = if names.count() == 1 { slots.trim_end() } else { slots.trim_end_matches(", ") };
     writeln!(out, "    __slots__ = ({slots})")?;
-    if fields.is_empty() {
+    if fields.is_empty() && !keeps_extra {
         out.push('\n');
         return Ok(());
     }
@@ -214,6 +217,10 @@ fn write_class(out: &mut String, schema: &Schema, target: &TypeDecl) -> std::fmt
     for (field, ty) in fields.iter().zip(&types) {
         writeln!(out, "    {}: {ty}", field.name)?;
         write_docstring(out, "    ", &field.description)?;
+    }
+    let extra = format!("{}[{}, _typing.Any]", builtin(fields, "dict"), builtin(fields, "str"));
+    if keeps_extra {
+        writeln!(out, "    extra: {extra}")?;
     }
     out.push_str("\n    def __init__(\n        self,\n        *,\n");
     let mut lines = String::new();
@@ -240,6 +247,10 @@ fn write_class(out: &mut String, schema: &Schema, target: &TypeDecl) -> std::fmt
         };
         writeln!(out, "        {name}: {parameter},")?;
     }
+    if keeps_extra {
+        writeln!(out, "        extra: {extra} | _runtime.Unset = _runtime.UNSET,")?;
+        writeln!(lines, "        self.extra = {{}} if extra is _runtime.UNSET else extra")?;
+    }
     write!(out, "    ) -> None:\n{lines}\n")
 }
 
@@ -254,9 +265,14 @@ fn annotation(schema: &Schema, fields: &[Field], field: &Field) -> String {
     out
 }
 
+/// A type of Python in a class with `fields`, which can hide it.
+fn builtin(fields: &[Field], name: &str) -> String {
+    if fields.iter().any(|field| field.name == name) { format!("_builtins.{name}") } else { name.into() }
+}
+
 /// `fields` are those of the class around the annotation.
 fn annotation_of(schema: &Schema, fields: &[Field], ty: &FieldType) -> String {
-    let builtin = |name: &str| if fields.iter().any(|field| field.name == name) { format!("_builtins.{name}") } else { name.into() };
+    let builtin = |name| builtin(fields, name);
     match ty {
         FieldType::Literal(text) => format!("_typing.Literal[{}]", string(text)),
         FieldType::Type(id) => schema.get(*id).name.clone(),

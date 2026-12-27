@@ -1,0 +1,35 @@
+type User {
+  name String   @alias("fullName")
+  at   DateTime @optional
+  @@extra(allow)
+}
+
+type Cat {
+  kind  "cat"
+  lives Int
+  @@extra(allow)
+}
+
+type Dog {
+  kind "dog"
+  name String @alias("dogName")
+  @@extra(allow)
+}
+
+type Pet = Cat | Dog
+
+type Anonymous = Omit<User, name>
+
+type Empty {
+  @@extra(allow)
+}
+
+type Team {
+  users  User[]
+  byName Map<User> @default({})
+  pet    Pet?      @optional
+}
+
+type Meta {
+  extra Json @alias("extra")
+}

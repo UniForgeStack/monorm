@@ -274,3 +274,19 @@ fn a_named_type_has_the_form_of_its_target() {
     assert_eq!(field("Date?[]", nulls()).unwrap(), "[null]");
     assert_eq!(field("Date[]", nulls()).unwrap_err().path, vec![crate::PathPart::Key("x".into()), crate::PathPart::Index(0)]);
 }
+
+#[test]
+fn the_kept_keys_are_after_the_fields() {
+    let schema = parse("type A {\n a Int @alias(\"b\") @optional\n c Int\n @@extra(allow)\n}").unwrap();
+    let id = schema.id("A").unwrap();
+    let json = r#"{"z":[1.50,{"y":null}],"":null,"c":1,"10":"x","__proto__":{}}"#;
+    let written = text(write(&schema, id, &read_strict(&schema, "A", json.as_bytes())));
+    assert_eq!(written, r#"{"c":1,"z":[1.50,{"y":null}],"":null,"10":"x","__proto__":{}}"#);
+    // A host can build a value that no check gives.
+    let with = |key: &str, item| write(&schema, id, &Value::Object(vec![("c".into(), Value::Int(1)), (key.into(), item)].into())).unwrap_err();
+    assert_eq!(with("b", Value::Null), Issue { path: vec![PathPart::Key("b".into())], ..Issue::extra() });
+    assert_eq!(with("z", Value::Int(1)), Issue { path: vec![PathPart::Key("z".into())], ..Issue::scalar(Scalar::Json) });
+    let nested = |levels| Value::Json((0..levels).fold(crate::Tree::Null, |inner, _| crate::Tree::List(vec![inner])).into());
+    assert_eq!(with("z", nested(MAX_DEPTH)), Issue::depth());
+    assert!(write(&schema, id, &Value::Object(vec![("c".into(), Value::Int(1)), ("z".into(), nested(MAX_DEPTH - 1))].into())).is_ok());
+}

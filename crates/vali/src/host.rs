@@ -38,6 +38,14 @@ impl<E> Fail<E> {
         }
         self
     }
+
+    /// [`Fail::at`] for an extra key that the walk of a host object finds. A limit is on the whole value, and has no place.
+    pub fn at_extra(self, part: impl FnOnce() -> PathPart) -> Self {
+        match &self {
+            Fail::Issues(issues) if issues.iter().all(|issue| issue.code == Code::Extra) => self.at(part),
+            _ => self,
+        }
+    }
 }
 
 impl<E: std::error::Error> From<E> for Fail<E> {
@@ -86,6 +94,11 @@ impl Schema {
     /// The fields of an object type, and none for another type.
     pub fn fields(&self, id: TypeId) -> &[Field] {
         self.get(id).fields()
+    }
+
+    /// Whether the object type `id` has `@@extra(allow)`.
+    pub fn keeps_extra(&self, id: TypeId) -> bool {
+        self.extra_of(self.get(id)) == Extra::Allow
     }
 
     /// What selects the member of a union, and nothing for another type.

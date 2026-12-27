@@ -533,8 +533,8 @@ fn a_wrong_shape_attribute_is_a_build_error() {
         ("String @default(\"A\") @lower", "9:20: A.x: `@trim` or `@lower` would change the default; write \"a\""),
         ("Int @extra(forbid)", "9:8: A.x: write `@@extra` on its own line in an object type"),
         ("Int @mode(lax)", "9:8: A.x: write `@@mode` on its own line in an object type"),
-        ("Int\n @@extra(drop)", "10:2: type A: write `@@extra(forbid)` or `@@extra(ignore)`"),
-        ("Int\n @@extra", "10:2: type A: write `@@extra(forbid)` or `@@extra(ignore)`"),
+        ("Int\n @@extra(drop)", "10:2: type A: write `@@extra(forbid)`, `@@extra(ignore)` or `@@extra(allow)`"),
+        ("Int\n @@extra", "10:2: type A: write `@@extra(forbid)`, `@@extra(ignore)` or `@@extra(allow)`"),
         ("Int\n @@extra(forbid)\n @@extra(ignore)", "11:2: type A: `@@extra` is written twice"),
         ("Int\n @@mode(\"lax\")", "10:2: type A: write `@@mode(lax)` or `@@mode(strict)`"),
         ("Int\n @@mode(lax, strict)", "10:2: type A: write `@@mode(lax)` or `@@mode(strict)`"),
@@ -942,4 +942,32 @@ fn a_map_has_the_limits_of_the_depth_and_of_the_size() {
     let entries: Vec<_> = (0..100_000).map(|i| format!("\"k{i}\": {i}")).collect();
     let value = run(types, "A", &format!("{{\"x\": {{{}}}}}", entries.join(",")), Options::default()).unwrap();
     assert!(matches!(value, Value::Object(keys) if matches!(&keys[0].1, Value::Object(entries) if entries.len() == 100_000 && entries[99_999].1 == Value::Int(99_999))));
+}
+
+const OPEN: &str = "type A {\n a Int? @alias(\"b\") @optional\n c String[] @optional\n @@extra(allow)\n @@check(a != 9)\n}";
+
+#[test]
+fn a_type_can_keep_its_extra_keys() {
+    let json = r#"{"z": [1, {"y": null}], "c": ["x"], "": 1.50, "n": null, "10": 1, "__proto__": "p"}"#;
+    assert_eq!(good(OPEN, "A", json), r#"{c: ["x"], z: Json [1,{"y":null}], : Json 1.5, n: null, 10: Json 1, __proto__: Json "p"}"#);
+    assert_eq!(good("type A {\n @@extra(allow)\n}", "A", r#"{"x": 1}"#), "{x: Json 1}");
+    let shape = Options { shape_only: true, ..Default::default() };
+    assert_eq!(run(OPEN, "A", r#"{"b": 9, "x": 1}"#, shape).map(|v| show(&v)), Ok("{a: 9, x: Json 1}".into()));
+}
+
+#[test]
+fn a_kept_key_cannot_have_the_name_of_a_field() {
+    for (json, options) in [(r#"{"a": 1}"#, Options::default()), (r#"{"a": 1, "b": 2}"#, Options::default()), (r#"{"a": 1}"#, Options { shape_only: true, ..Default::default() })] {
+        assert_eq!(show_issues(&run(OPEN, "A", json, options).unwrap_err()), ["a extra {} is not a key of the type"]);
+    }
+    // After the fields and before a check.
+    assert_eq!(bad(OPEN, "A", r#"{"a": 1, "c": 1, "b": 9}"#).iter().map(|issue| &issue[..2]).collect::<Vec<_>>(), ["c ", "a ", " c"]);
+}
+
+#[test]
+fn a_kept_key_has_a_json_value() {
+    let schema = parse(OPEN).unwrap();
+    let input = |item| Tree::Object(vec![("x".into(), Tree::List(vec![item]))]);
+    let issues = schema.check(schema.id("A").unwrap(), input(Tree::Scalar(Value::Bytes(vec![1]))), Options::default()).unwrap_err();
+    assert_eq!(issues.iter().map(|issue| (issue.code, issue.path.len())).collect::<Vec<_>>(), [(Code::Type, 1)]);
 }
