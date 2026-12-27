@@ -172,7 +172,11 @@ impl Number {
 
     /// The shortest text that gives `n` back; `None` for an infinity and `NaN`.
     pub fn from_f64(n: f64) -> Option<Self> {
-        n.is_finite().then(|| Number(format!("{n:?}")))
+        n.is_finite().then(|| {
+            let mut out = vec![];
+            crate::json::put_float(&mut out, n);
+            Number(String::from_utf8(out).expect("a number is ASCII"))
+        })
     }
 
     pub fn as_str(&self) -> &str {
@@ -199,7 +203,7 @@ impl From<u64> for Number {
 }
 
 /// The length of the number at the start of the text, or the place that does not fit.
-fn scan(text: &[u8]) -> Result<usize, usize> {
+pub fn scan(text: &[u8]) -> Result<usize, usize> {
     let digits = |from: usize| match text[from..].iter().take_while(|b| b.is_ascii_digit()).count() {
         0 => Err(from),
         count => Ok(from + count),

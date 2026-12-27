@@ -1,8 +1,10 @@
 //! Turns the objects of Python into the values of the validator, and back. The validator has all the rules.
 
+mod fast;
 mod hooks;
 mod input;
 mod output;
+mod same;
 
 use std::collections::HashMap;
 
@@ -13,6 +15,8 @@ use pyo3::types::{PyBytes, PyList, PyString, PyTuple, PyType};
 
 use vali::json::{self, Direction, SchemaOptions, Target};
 use vali::{cli, codegen, Extra, Imports, Mode, Options, TypeId, TypeKind, Value, TOOL};
+
+use same::Same;
 
 type Fail = vali::host::Fail<PyErr>;
 
@@ -29,6 +33,7 @@ struct Schema {
     schema: vali::Schema,
     objects: HashMap<TypeId, Class>,
     enums: HashMap<TypeId, Py<PyType>>,
+    plans: fast::Plans,
     unset: Py<PyAny>,
     decimal: Py<PyType>,
     uuid: Py<PyType>,
@@ -88,7 +93,9 @@ impl Schema {
             }
         }
         let class = |module: &str, name: &str| PyResult::Ok(py.import(module)?.getattr(name)?.cast_into::<PyType>()?.unbind());
-        Ok(Schema { schema, objects, enums, unset, decimal: class("decimal", "Decimal")?, uuid: class("uuid", "UUID")?, make_error: error.unbind(), call_hook })
+        let mut host = Schema { schema, objects, enums, plans: fast::Plans::default(), unset, decimal: class("decimal", "Decimal")?, uuid: class("uuid", "UUID")?, make_error: error.unbind(), call_hook };
+        host.plans = fast::Plans::new(py, &host)?;
+        Ok(host)
     }
 
     #[pyo3(name = "type")]
@@ -104,6 +111,7 @@ impl Schema {
         for class in self.enums.values().chain([&self.decimal, &self.uuid]) {
             visit.call(class)?;
         }
+        self.plans.traverse(&visit)?;
         visit.call(&self.unset)?;
         visit.call(&self.make_error)?;
         visit.call(&self.call_hook)
@@ -122,11 +130,12 @@ impl Type {
         !shape_only && self.schema.get().schema.has_hooks(self.id)
     }
 
-    /// The checked value of an object of Python that has the types of its fields.
-    fn typed(&self, value: &Bound<PyAny>) -> Result<Value, Fail> {
+    /// The checked value of an object of Python that has the types of its fields, and the objects of it that a result can hold.
+    fn typed<'py>(&self, value: &Bound<'py, PyAny>) -> Result<(Value, Option<Same<'py>>), Fail> {
         let host = self.schema.get();
-        let tree = input::tree(host, self.id, value)?;
-        host.schema.check(self.id, tree, Options { shape_only: true, mode: Some(Mode::Strict) }).map_err(Fail::Issues)
+        let (tree, same) = input::tree(host, self.id, value)?;
+        let value = host.schema.check(self.id, tree, Options { shape_only: true, mode: Some(Mode::Strict) }).map_err(Fail::Issues)?;
+        Ok((value, same))
     }
 }
 
@@ -136,14 +145,19 @@ impl Type {
     fn parse<'py>(&self, value: &Bound<'py, PyAny>, class: Option<&Bound<'py, PyType>>, mode: Option<&str>, shape_only: bool, context: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let (py, host) = (value.py(), self.schema.get());
         let options = Options { shape_only, mode: mode.map(read_mode).transpose()? };
+        if !shape_only {
+            if let Some(found) = fast::parse(host, self.id, class, value)? {
+                return Ok(found);
+            }
+        }
         let run = || {
-            let tree = input::tree(host, self.id, value)?;
+            let (tree, same) = input::tree(host, self.id, value)?;
             let value = if self.runs_hooks(shape_only) {
                 hooks::run(host, host.schema.check_with_hooks(self.id, tree, options), context)?
             } else {
                 host.schema.check(self.id, tree, options).map_err(Fail::Issues)?
             };
-            output::object(host, py, self.id, class, &value)
+            output::object(host, py, self.id, class, &value, same.as_ref())
         };
         run().map_err(|fail| host.raised(py, fail))
     }
@@ -167,6 +181,11 @@ impl Type {
         } else {
             return Err(PyTypeError::new_err("the JSON text must be `str` or `bytes`"));
         };
+        if !shape_only {
+            if let Some(found) = fast::parse_json(py, host, self.id, class, bytes)? {
+                return Ok(found);
+            }
+        }
         let run = || {
             let value = if self.runs_hooks(shape_only) {
                 let hooked = py.detach(|| json::read(bytes).map(|tree| host.schema.check_with_hooks(self.id, tree, options)))?;
@@ -174,19 +193,25 @@ impl Type {
             } else {
                 py.detach(|| host.schema.check(self.id, json::read(bytes).map_err(|issue| vec![issue])?, options)).map_err(Fail::Issues)?
             };
-            output::object(host, py, self.id, class, &value)
+            output::object(host, py, self.id, class, &value, None)
         };
         run().map_err(|fail| host.raised(py, fail))
     }
 
     fn dump<'py>(&self, value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let (py, host) = (value.py(), self.schema.get());
-        self.typed(value).and_then(|value| output::plain(host, py, self.id, &value)).map_err(|fail| host.raised(py, fail))
+        if let Some(found) = fast::dump(host, self.id, value)? {
+            return Ok(found);
+        }
+        self.typed(value).and_then(|(value, same)| output::plain(host, py, self.id, &value, same.as_ref())).map_err(|fail| host.raised(py, fail))
     }
 
     fn dump_json<'py>(&self, value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBytes>> {
         let (py, host) = (value.py(), self.schema.get());
-        let text = self.typed(value).and_then(|value| Ok(py.detach(|| json::write(&host.schema, self.id, &value))?));
+        if let Some(found) = fast::dump_json(host, self.id, value)? {
+            return Ok(found);
+        }
+        let text = self.typed(value).and_then(|(value, _)| Ok(py.detach(|| json::write(&host.schema, self.id, &value))?));
         text.map(|text| PyBytes::new(py, &text)).map_err(|fail| host.raised(py, fail))
     }
 
@@ -224,5 +249,6 @@ fn _native(module: &Bound<PyModule>) -> PyResult<()> {
     module.add("TOOL", TOOL)?;
     module.add_class::<Schema>()?;
     module.add_class::<Type>()?;
+    module.add_function(wrap_pyfunction!(fast::fast, module)?)?;
     module.add_function(wrap_pyfunction!(run, module)?)
 }

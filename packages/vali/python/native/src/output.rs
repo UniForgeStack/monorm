@@ -9,23 +9,30 @@ use pyo3::IntoPyObjectExt;
 use vali::host::decimal_text;
 use vali::{Code, Field, FieldType, Issue, PathPart, Tree, TypeId, TypeKind, Value};
 
+use crate::same::Same;
 use crate::{Fail, Schema};
 
 type Made<'py> = Result<Bound<'py, PyAny>, Fail>;
 
 /// With an instance for each object type. `class` is the class of the outer one, in place of the generated class.
-pub(crate) fn object<'py>(host: &Schema, py: Python<'py>, id: TypeId, class: Option<&Bound<'py, PyType>>, value: &Value) -> Made<'py> {
-    Writer { host, py, plain: false }.typed(&FieldType::Type(id), class, value)
+/// `same` has the objects that take the place of a new one.
+pub(crate) fn object<'py>(host: &Schema, py: Python<'py>, id: TypeId, class: Option<&Bound<'py, PyType>>, value: &Value, same: Option<&Same<'py>>) -> Made<'py> {
+    Writer { host, py, plain: false }.typed(&FieldType::Type(id), class, value, same)
 }
 
 /// The value of one field, as `object` has it.
 pub(crate) fn field<'py>(host: &Schema, py: Python<'py>, field: &Field, value: &Value) -> Made<'py> {
-    Writer { host, py, plain: false }.typed(&field.ty, None, value)
+    Writer { host, py, plain: false }.typed(&field.ty, None, value, None)
 }
 
-/// With a dict for each object type, and a `str` for an enum.
-pub(crate) fn plain<'py>(host: &Schema, py: Python<'py>, id: TypeId, value: &Value) -> Made<'py> {
-    Writer { host, py, plain: true }.typed(&FieldType::Type(id), None, value)
+/// With a dict for each object type, and a `str` for an enum. `same` is as in `object`.
+pub(crate) fn plain<'py>(host: &Schema, py: Python<'py>, id: TypeId, value: &Value, same: Option<&Same<'py>>) -> Made<'py> {
+    Writer { host, py, plain: true }.typed(&FieldType::Type(id), None, value, same)
+}
+
+/// A value whose form does not depend on the types of the schema.
+pub(crate) fn scalar<'py>(host: &Schema, py: Python<'py>, value: &Value) -> Made<'py> {
+    Writer { host, py, plain: false }.scalar(value)
 }
 
 pub(crate) fn tree<'py>(host: &Schema, py: Python<'py>, value: &Tree) -> Made<'py> {
@@ -57,16 +64,16 @@ struct Writer<'a, 'py> {
 }
 
 impl<'py> Writer<'_, 'py> {
-    fn declared(&self, id: TypeId, class: Option<&Bound<'py, PyType>>, value: &Value) -> Made<'py> {
+    fn declared(&self, id: TypeId, class: Option<&Bound<'py, PyType>>, value: &Value, same: Option<&Same<'py>>) -> Made<'py> {
         let id = self.host.schema.member_of(id, value)?;
         match (&self.host.schema.get(id).kind, value) {
-            (TypeKind::Object(_), Value::Object(keys)) => self.object(id, class, keys),
+            (TypeKind::Object(_), Value::Object(keys)) => self.object(id, class, keys, same),
             (TypeKind::Enum(_), Value::String(text)) if !self.plain => Ok(self.host.enums[&id].bind(self.py).call1((text,))?),
             (_, value) => self.scalar(value),
         }
     }
 
-    fn object(&self, id: TypeId, class: Option<&Bound<'py, PyType>>, keys: &[(String, Value)]) -> Made<'py> {
+    fn object(&self, id: TypeId, class: Option<&Bound<'py, PyType>>, keys: &[(String, Value)], same: Option<&Same<'py>>) -> Made<'py> {
         let fields = self.host.schema.fields(id);
         let object = &self.host.objects[&id];
         let out = PyDict::new(self.py);
@@ -76,7 +83,7 @@ impl<'py> Writer<'_, 'py> {
             let Some((_, value)) = keys.next_if(|(key, _)| *key == field.name) else {
                 continue;
             };
-            let made = self.typed(&field.ty, None, value).map_err(|fail| fail.at(|| PathPart::Key(field.wire_name().to_owned())))?;
+            let made = self.typed(&field.ty, None, value, same.and_then(|same| same.key(field.wire_name()))).map_err(|fail| fail.at(|| PathPart::Key(field.wire_name().to_owned())))?;
             if self.plain && field.alias.is_some() {
                 out.set_item(field.wire_name(), made)?;
             } else {
@@ -98,21 +105,25 @@ impl<'py> Writer<'_, 'py> {
     }
 
     /// `class` is for an object type at this place.
-    fn typed(&self, ty: &FieldType, class: Option<&Bound<'py, PyType>>, value: &Value) -> Made<'py> {
+    fn typed(&self, ty: &FieldType, class: Option<&Bound<'py, PyType>>, value: &Value, same: Option<&Same<'py>>) -> Made<'py> {
+        // The check gives such a scalar as it is, or an issue.
+        if let Some(Same::One(object)) = same {
+            return Ok(object.clone());
+        }
         match (self.host.schema.target(ty), value) {
             (_, Value::Null) => Ok(self.py.None().into_bound(self.py)),
             (FieldType::List(items), Value::List(values)) => {
-                let values = values.iter().enumerate().map(|(index, value)| self.typed(&items.ty, None, value).map_err(|fail| fail.at(|| PathPart::Index(index))));
+                let values = values.iter().enumerate().map(|(index, value)| self.typed(&items.ty, None, value, same.and_then(|same| same.item(index))).map_err(|fail| fail.at(|| PathPart::Index(index))));
                 Ok(PyList::new(self.py, values.collect::<Result<Vec<_>, _>>()?)?.into_any())
             }
             (FieldType::Map(items), Value::Object(entries)) => {
                 let out = PyDict::new(self.py);
                 for (key, value) in entries.iter() {
-                    out.set_item(key, self.typed(&items.ty, None, value).map_err(|fail| fail.at(|| PathPart::Key(key.clone())))?)?;
+                    out.set_item(key, self.typed(&items.ty, None, value, same.and_then(|same| same.key(key))).map_err(|fail| fail.at(|| PathPart::Key(key.clone())))?)?;
                 }
                 Ok(out.into_any())
             }
-            (FieldType::Type(id), value) => self.declared(*id, class, value),
+            (FieldType::Type(id), value) => self.declared(*id, class, value, same),
             (_, value) => self.scalar(value),
         }
     }

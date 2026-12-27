@@ -31,7 +31,7 @@ pub(crate) fn read(scalar: Scalar, input: Tree, mode: Mode) -> Option<Value> {
 }
 
 /// A value of a host, in the limits that the text form of the scalar has; `None` when it has another type or no such text.
-fn typed(scalar: Scalar, value: Value) -> Option<Value> {
+pub fn typed(scalar: Scalar, value: Value) -> Option<Value> {
     Some(match (scalar, value) {
         (Scalar::DateTime, Value::DateTime(at)) => Value::DateTime(cut(in_years(at)?)),
         (Scalar::Date, Value::Date(date)) if (1..=9999).contains(&date.year()) => Value::Date(date),
@@ -52,30 +52,61 @@ fn typed(scalar: Scalar, value: Value) -> Option<Value> {
 
 /// The text that `from_text` reads to the same value; `None` for a value of another type, and for a scalar with no text form.
 pub(crate) fn to_text(scalar: Scalar, value: &Value) -> Option<String> {
-    Some(match typed(scalar, value.clone())? {
-        Value::Decimal(n) if n.is_zero() && n.fractional_digit_count() <= 0 => "0".into(),
-        Value::Decimal(n) => n.to_plain_string(),
-        Value::DateTime(at) => format!("{}T{}Z", date_text(at.date_naive()), time_text(at.time())),
-        Value::Date(date) => date_text(date),
-        Value::Time(time) => time_text(time),
-        Value::Uuid(text) => text,
-        Value::Duration(micros) => duration_text(micros),
-        Value::Bytes(bytes) => STANDARD.encode(bytes),
+    let mut out = String::with_capacity(32);
+    match typed(scalar, value.clone())? {
+        Value::Decimal(n) if n.is_zero() && n.fractional_digit_count() <= 0 => out.push('0'),
+        Value::Decimal(n) => return Some(n.to_plain_string()),
+        Value::DateTime(at) => {
+            put_date(&mut out, at.date_naive());
+            out.push('T');
+            put_time(&mut out, at.time());
+            out.push('Z');
+        }
+        Value::Date(date) => put_date(&mut out, date),
+        Value::Time(time) => put_time(&mut out, time),
+        Value::Uuid(text) => return Some(text),
+        Value::Duration(micros) => return Some(duration_text(micros)),
+        Value::Bytes(bytes) => return Some(STANDARD.encode(bytes)),
         _ => return None,
-    })
+    }
+    Some(out)
 }
 
-fn date_text(date: NaiveDate) -> String {
-    date.format("%Y-%m-%d").to_string()
+/// The year is 1 to 9999.
+fn put_date(out: &mut String, date: NaiveDate) {
+    put_digits::<4>(out, date.year().unsigned_abs());
+    out.push('-');
+    put_digits::<2>(out, date.month());
+    out.push('-');
+    put_digits::<2>(out, date.day());
 }
 
-fn time_text(time: NaiveTime) -> String {
-    format!("{}{}", time.format("%H:%M:%S"), fraction_text(time.nanosecond() / 1_000))
+fn put_time(out: &mut String, time: NaiveTime) {
+    put_digits::<2>(out, time.hour());
+    out.push(':');
+    put_digits::<2>(out, time.minute());
+    out.push(':');
+    put_digits::<2>(out, time.second());
+    put_fraction(out, time.nanosecond() / 1_000);
 }
 
 /// The digits of a part of a second, with the point.
-fn fraction_text(micros: u32) -> String {
-    if micros == 0 { String::new() } else { format!(".{micros:06}") }
+fn put_fraction(out: &mut String, micros: u32) {
+    if micros > 0 {
+        out.push('.');
+        put_digits::<6>(out, micros);
+    }
+}
+
+/// The last `N` digits, with zeros before a short number.
+fn put_digits<const N: usize>(out: &mut String, n: u32) {
+    let mut digits = ['0'; N];
+    let mut rest = n;
+    for digit in digits.iter_mut().rev() {
+        *digit = char::from(b'0' + (rest % 10) as u8);
+        rest /= 10;
+    }
+    out.extend(digits);
 }
 
 /// ISO 8601 with hours, minutes and seconds. The grammar has no hours with seconds and no minutes, so such a value gets `0M`.
@@ -90,19 +121,43 @@ fn duration_text(micros: i64) -> String {
         out += &format!("{minutes}M");
     }
     if seconds > 0 || size == 0 {
-        out += &format!("{}{}S", seconds / SECOND, fraction_text((seconds % SECOND) as u32));
+        out += &(seconds / SECOND).to_string();
+        put_fraction(&mut out, (seconds % SECOND) as u32);
+        out.push('S');
     }
     out
 }
 
-fn from_number(scalar: Scalar, n: &str) -> Option<Value> {
+/// The value of the text of a JSON number, in the strict mode.
+pub fn from_number(scalar: Scalar, n: &str) -> Option<Value> {
     Some(match scalar {
-        Scalar::Int => Value::Int(n.parse().ok()?),
+        Scalar::Int => Value::Int(int(n)?),
         Scalar::BigInt => Value::BigInt(n.parse().ok()?),
-        Scalar::Float => Value::Float(n.parse().ok().filter(|n: &f64| n.is_finite())?),
+        Scalar::Float => Value::Float(float(n)?),
         Scalar::Decimal => Value::Decimal(limited_decimal(n)?),
         _ => return None,
     })
+}
+
+/// The value of an integer of a host that has no type for each size, in the strict mode.
+pub fn from_whole(scalar: Scalar, n: i64) -> Option<Value> {
+    Some(match scalar {
+        Scalar::Int => Value::Int(i32::try_from(n).ok()?),
+        Scalar::BigInt => Value::BigInt(n),
+        Scalar::Float => Value::Float(n as f64),
+        Scalar::Decimal => Value::Decimal(n.into()),
+        _ => return None,
+    })
+}
+
+/// The `Int` of the text of a JSON number.
+pub fn int(n: &str) -> Option<i32> {
+    n.parse().ok()
+}
+
+/// The `Float` of the text of a JSON number.
+pub fn float(n: &str) -> Option<f64> {
+    n.parse().ok().filter(|n: &f64| n.is_finite())
 }
 
 fn lax_text(scalar: Scalar, text: &str) -> Option<Value> {
@@ -163,7 +218,7 @@ fn lax_instant(text: &str) -> Option<DateTime<Utc>> {
 }
 
 /// A scalar with a special text form; `None` for each other scalar.
-pub(crate) fn from_text(scalar: Scalar, text: &str) -> Option<Value> {
+pub fn from_text(scalar: Scalar, text: &str) -> Option<Value> {
     Some(match scalar {
         Scalar::Decimal => Value::Decimal(if is_too_long(text) { None } else { decimal(text) }?),
         Scalar::DateTime => Value::DateTime(cut(instant(text)?)),
@@ -187,12 +242,19 @@ fn is_too_long(number: &str) -> bool {
 
 /// Plain digits: a short text with an exponent can stand for a number that fills the memory.
 pub(crate) fn decimal(text: &str) -> Option<BigDecimal> {
+    if has_plain_digits(text) { text.parse().ok() } else { None }
+}
+
+fn has_plain_digits(text: &str) -> bool {
     let digits = text.strip_prefix('-').unwrap_or(text);
     let (whole, fraction) = digits.split_once('.').unwrap_or((digits, "0"));
-    if !all_digits(whole) || !all_digits(fraction) {
-        return None;
-    }
-    text.parse().ok()
+    all_digits(whole) && all_digits(fraction)
+}
+
+/// True when the strict mode reads the text as a `Decimal` with exactly these digits, so a host can give the text to its decimal class.
+/// A zero with a sign is not one: a `Decimal` has no such value.
+pub fn is_decimal_text(text: &str) -> bool {
+    has_plain_digits(text) && !is_too_long(text) && !(text.starts_with('-') && text.bytes().all(|b| matches!(b, b'-' | b'.' | b'0')))
 }
 
 /// Limits the digits of an input, because a short text with a large exponent is a very long number.
@@ -273,8 +335,39 @@ fn micros(digits: &str) -> Option<u32> {
 }
 
 fn uuid(text: &str) -> Option<String> {
-    let good = text.len() == 36 && text.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() });
-    good.then(|| text.to_ascii_lowercase())
+    uuid_number(text).map(|_| text.to_ascii_lowercase())
+}
+
+/// The 128 bits of a `Uuid` in the strict mode.
+pub fn uuid_number(text: &str) -> Option<u128> {
+    if text.len() != 36 {
+        return None;
+    }
+    let mut found = 0;
+    for (i, b) in text.bytes().enumerate() {
+        if is_dash(i) {
+            if b != b'-' {
+                return None;
+            }
+        } else {
+            found = found << 4 | u128::from(char::from(b).to_digit(16)?);
+        }
+    }
+    Some(found)
+}
+
+pub fn uuid_text(n: u128) -> [u8; 36] {
+    let mut rest = n;
+    let mut out = [b'-'; 36];
+    for i in (0..36).rev().filter(|i| !is_dash(*i)) {
+        out[i] = b"0123456789abcdef"[(rest & 15) as usize];
+        rest >>= 4;
+    }
+    out
+}
+
+fn is_dash(place: usize) -> bool {
+    matches!(place, 8 | 13 | 18 | 23)
 }
 
 /// Microseconds from `[-][D ]HH:MM:SS[.ffffff]` or from the ISO 8601 form with hours, minutes and seconds (`PT1H30M`).
@@ -335,7 +428,31 @@ fn iso_duration(mut rest: &str) -> Option<u128> {
 
 #[cfg(test)]
 mod tests {
-    use super::duration;
+    use super::*;
+
+    #[test]
+    fn the_text_and_the_number_of_a_uuid_agree() {
+        let text = "0198f1f0-0000-7abc-8def-0123456789ab";
+        assert_eq!(uuid_number(text), Some(0x0198_f1f0_0000_7abc_8def_0123_4567_89ab));
+        assert_eq!(uuid_number(&text.to_uppercase()), uuid_number(text));
+        assert_eq!(uuid_text(uuid_number(text).unwrap()), text.as_bytes());
+        for bad in [&text[1..], &text.replace('-', "0"), &text.replacen('0', "g", 1), &text.replacen('0', "-", 1), &text.replacen("01", "é", 1)] {
+            assert_eq!(uuid_number(bad), None, "{bad}");
+        }
+    }
+
+    /// The digits of such a text are the digits of the value.
+    #[test]
+    fn a_decimal_text_stands_for_itself() {
+        let (long, longer) = ("9".repeat(MAX_DIGITS), "9".repeat(MAX_DIGITS + 1));
+        for text in ["0", "0.00", "1.50", "-1.50", "-0.01", "100", long.as_str()] {
+            assert!(is_decimal_text(text), "{text}");
+            assert_eq!(to_text(Scalar::Decimal, &from_text(Scalar::Decimal, text).unwrap()).unwrap(), text);
+        }
+        for text in ["", "-", "-0", "-0.00", "1.", ".5", "+1", "1e3", "1E+2", "NaN", "Infinity", " 1", "1_0", "\u{661}", longer.as_str()] {
+            assert!(!is_decimal_text(text), "{text}");
+        }
+    }
 
     #[test]
     fn a_duration_has_two_text_forms() {

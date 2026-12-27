@@ -14,7 +14,7 @@ const VALUES: [string, unknown, string][] = [
   ["Int", -5, "-5"],
   ["BigInt", 2n ** 63n - 1n, "9223372036854775807"],
   ["Float", 1.5, "1.5"],
-  ["Float", 1e300, "1e300"],
+  ["Float", 1e300, "1e+300"],
   ["Decimal", new Decimal("-12345678901234567890.123456789"), '"-12345678901234567890.123456789"'],
   ["Boolean", true, "true"],
   ["String", 'né\n"\u{1f600}\ufffd', '"né\\n\\"\u{1f600}\ufffd"'],

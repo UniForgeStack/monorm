@@ -11,7 +11,7 @@ fn a_number_has_the_form_of_json() {
         assert_eq!(Number::new(text), None, "{text}");
     }
     let floats = [1.0, -0.0, 0.1, 1e300, 5e-324, f64::MAX].map(|n| Number::from_f64(n).unwrap());
-    assert_eq!(floats.each_ref().map(Number::as_str), ["1.0", "-0.0", "0.1", "1e300", "5e-324", "1.7976931348623157e308"]);
+    assert_eq!(floats.each_ref().map(Number::as_str), ["1.0", "-0.0", "0.1", "1e+300", "5e-324", "1.7976931348623157e+308"]);
     assert!(floats.iter().all(|n| Number::new(n.as_str()).as_ref() == Some(n)));
     assert_eq!([f64::NAN, f64::INFINITY].map(Number::from_f64), [None, None]);
     assert_eq!((Number::from(i64::MIN).as_str(), Number::from(u64::MAX).as_str()), ("-9223372036854775808", "18446744073709551615"));

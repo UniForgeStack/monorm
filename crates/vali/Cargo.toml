@@ -9,8 +9,10 @@ description = "Reads a file of types and checks a value against one of them, wit
 base64 = "0.22"
 bigdecimal = "0.4"
 chrono = "0.4"
+itoa = "1"
 regex = "1"
 regex-syntax = "0.8"
 schema-syntax = { path = "../syntax" }
 serde_json = "1"
+zmij = "1"
 toml = "0.8"

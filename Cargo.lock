@@ -2575,11 +2575,13 @@ dependencies = [
  "base64 0.22.1",
  "bigdecimal",
  "chrono",
+ "itoa",
  "regex",
  "regex-syntax",
  "schema-syntax",
  "serde_json",
  "toml",
+ "zmij",
 ]
 
 [[package]]

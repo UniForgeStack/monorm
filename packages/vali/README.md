@@ -293,6 +293,9 @@ Each other type has an object `<Name>Type` with the same functions.
 - The constructor does not check its arguments, and an attribute can change. `dump` and `dump_json` check the types, but not the rules. `parse` of an instance runs all rules.
 - The keys of a dict are the names of the data, so with `@alias` they are not the names of the fields. The name of such a field is an issue `extra`, so that no value is lost. Use `dump` before a second `parse` of a dict that has the names of the fields.
 - An exception that the code of a value raises, such as one of a property, goes out of `parse` as it is.
+- The result of `parse` and `dump` can hold the same scalar objects as the input, because Python cannot change them: `str`, `int`, `float`, `bytes`, `UUID`, `datetime`, `date`, `time`, `timedelta` and `Decimal`. The lists, dicts and instances are always new.
+- A `datetime` with another time zone than UTC gives a new object in UTC.
+- `parse_json` holds the GIL for the full read, so other threads wait.
 
 | Schema | Python |
 |---|---|
@@ -308,6 +311,8 @@ Each other type has an object `<Name>Type` with the same functions.
 | `Json` | `dict`, `list`, `str`, `int`, `float`, `bool` or `None` |
 | `T[]` | `list[T]` |
 | `Map<V>` | `dict[str, V]`; a key that is not a `str` is an issue `type` at the path of the map |
+
+A `Float` in JSON text has the form of Python's `repr`, also in TypeScript: `1.0`, `1e-07`, `1e+300`.
 
 A value that the core cannot hold gives an issue with the code `type`.
 Examples are `timedelta.max`, because a `Duration` has 64 bits of microseconds, and `Decimal("1E+1000")`.

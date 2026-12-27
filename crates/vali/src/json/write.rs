@@ -1,7 +1,9 @@
 //! A value of a type, or a tree, as JSON text with no white space.
 
-use std::fmt::{Display, Write};
+use std::fmt::Display;
+use std::io::Write;
 
+use crate::shared::plain;
 use crate::{scalar, Code, Field, FieldType, Issue, PathPart, Scalar, Schema, Tree, TypeId, TypeKind, Value, MAX_DEPTH};
 
 type Written = Result<(), Issue>;
@@ -15,28 +17,28 @@ type Written = Result<(), Issue>;
 /// `Decimal` as `12.50`, `DateTime` as `2026-01-31T09:30:00Z`, `Date` as `2026-01-31`, `Time` as `09:30:00`, `Duration` as `PT1H30M`,
 /// `Uuid` in lower case, and `Bytes` as base64 with padding. A second has 6 digits after the point, or none when they are zero.
 pub fn write(schema: &Schema, id: TypeId, value: &Value) -> Result<Vec<u8>, Issue> {
-    let mut writer = Writer { schema, out: String::new() };
+    let mut writer = Writer { schema, out: vec![] };
     writer.declared(id, value, MAX_DEPTH)?;
-    Ok(writer.out.into_bytes())
+    Ok(writer.out)
 }
 
 /// The JSON text of a tree. The error is a [`Tree::Scalar`], which has no text without a type, or more than [`MAX_DEPTH`] levels.
 pub fn write_tree(tree: &Tree) -> Result<Vec<u8>, Issue> {
-    let mut out = String::new();
+    let mut out = vec![];
     put_tree(&mut out, tree, MAX_DEPTH)?;
-    Ok(out.into_bytes())
+    Ok(out)
 }
 
 /// A default, in the form that the writer gives it.
 pub(super) fn field_tree(schema: &Schema, field: &Field, default: &Value) -> Tree {
-    let mut writer = Writer { schema, out: String::new() };
+    let mut writer = Writer { schema, out: vec![] };
     writer.value(&field.ty, field.nullable, default, MAX_DEPTH).expect("the build of the schema checked the default");
-    super::read(writer.out.as_bytes()).expect("the reader takes what the writer gives")
+    super::read(&writer.out).expect("the reader takes what the writer gives")
 }
 
 struct Writer<'a> {
     schema: &'a Schema,
-    out: String,
+    out: Vec<u8>,
 }
 
 impl Writer<'_> {
@@ -63,16 +65,16 @@ impl Writer<'_> {
     fn object(&mut self, fields: &[Field], keeps_extra: bool, value: &Value, levels: usize) -> Written {
         let Value::Object(entries) = value else { return Err(Issue::object()) };
         let levels = below(levels)?;
-        let mut separator = '{';
+        let mut separator = b'{';
         for field in fields {
             let written = match entry(entries, &field.name) {
                 None if field.optional => continue,
                 None => Err(Issue::required()),
                 Some(value) => {
                     self.out.push(separator);
-                    separator = ',';
+                    separator = b',';
                     put_text(&mut self.out, field.wire_name());
-                    self.out.push(':');
+                    self.out.push(b':');
                     self.value(&field.ty, field.nullable, value, levels)
                 }
             };
@@ -80,70 +82,71 @@ impl Writer<'_> {
         }
         for (key, item) in entries.iter().filter(|(key, _)| keeps_extra && fields.iter().all(|field| field.name != *key)) {
             self.out.push(separator);
-            separator = ',';
+            separator = b',';
             put_text(&mut self.out, key);
-            self.out.push(':');
+            self.out.push(b':');
             let is_taken = fields.iter().any(|field| field.wire_name() == key);
             let written = if is_taken { Err(Issue::extra()) } else { self.value(&FieldType::Scalar(Scalar::Json), true, item, levels) };
             under(|| PathPart::Key(key.clone()), written)?;
         }
-        self.out.push_str(if separator == '{' { "{}" } else { "}" });
+        self.out.extend_from_slice(if separator == b'{' { b"{}".as_slice() } else { b"}" });
         Ok(())
     }
 
     fn value(&mut self, ty: &FieldType, nullable: bool, value: &Value, levels: usize) -> Written {
         match ty {
             _ if is_null(value) && nullable => {
-                self.out.push_str("null");
+                self.out.extend_from_slice(b"null");
                 Ok(())
             }
             _ if is_null(value) => Err(Issue::null_not_allowed()),
             FieldType::List(items) => {
                 let Value::List(values) = value else { return Err(Issue::list()) };
                 let levels = below(levels)?;
-                self.out.push('[');
+                self.out.push(b'[');
                 for (i, item) in values.iter().enumerate() {
                     if i > 0 {
-                        self.out.push(',');
+                        self.out.push(b',');
                     }
                     under(|| PathPart::Index(i), self.value(&items.ty, items.nullable, item, levels))?;
                 }
-                self.out.push(']');
+                self.out.push(b']');
                 Ok(())
             }
             FieldType::Map(items) => {
                 let Value::Object(entries) = value else { return Err(Issue::object()) };
                 let levels = below(levels)?;
-                self.out.push('{');
+                self.out.push(b'{');
                 for (i, (key, item)) in entries.iter().enumerate() {
                     if i > 0 {
-                        self.out.push(',');
+                        self.out.push(b',');
                     }
                     put_text(&mut self.out, key);
-                    self.out.push(':');
+                    self.out.push(b':');
                     under(|| PathPart::Key(key.clone()), self.value(&items.ty, items.nullable, item, levels))?;
                 }
-                self.out.push('}');
+                self.out.push(b'}');
                 Ok(())
             }
-            FieldType::Scalar(scalar) => self.scalar(*scalar, value, levels),
+            FieldType::Scalar(scalar) => put_scalar(&mut self.out, *scalar, value, levels),
             FieldType::Literal(text) => self.one_of(std::slice::from_ref(text), value),
             FieldType::Type(id) => self.declared(*id, value, levels),
         }
     }
+}
 
-    fn scalar(&mut self, scalar: Scalar, value: &Value, levels: usize) -> Written {
-        match (scalar, value) {
-            (Scalar::Int, Value::Int(n)) => put(&mut self.out, n),
-            (Scalar::BigInt, Value::BigInt(n)) => put(&mut self.out, n),
-            (Scalar::Boolean, Value::Boolean(b)) => put(&mut self.out, b),
-            (Scalar::Float, Value::Float(n)) if n.is_finite() => put(&mut self.out, format_args!("{n:?}")),
-            (Scalar::String, Value::String(text)) => put_text(&mut self.out, text),
-            (Scalar::Json, Value::Json(tree)) => return put_tree(&mut self.out, tree, levels),
-            _ => put_text(&mut self.out, &scalar::to_text(scalar, value).ok_or_else(|| Issue::scalar(scalar))?),
-        }
-        Ok(())
+/// `levels` is the count of nested levels that a `Json` can have.
+pub fn put_scalar(out: &mut Vec<u8>, scalar: Scalar, value: &Value, levels: usize) -> Result<(), Issue> {
+    match (scalar, value) {
+        (Scalar::Int, Value::Int(n)) => put_int(out, *n),
+        (Scalar::BigInt, Value::BigInt(n)) => put(out, n),
+        (Scalar::Boolean, Value::Boolean(b)) => put(out, b),
+        (Scalar::Float, Value::Float(n)) if n.is_finite() => put_float(out, *n),
+        (Scalar::String, Value::String(text)) => put_text(out, text),
+        (Scalar::Json, Value::Json(tree)) => return put_tree(out, tree, levels),
+        _ => put_text(out, &scalar::to_text(scalar, value).ok_or_else(|| Issue::scalar(scalar))?),
     }
+    Ok(())
 }
 
 /// A check never gives a `Json` that holds a `null`, but a host can build one.
@@ -173,62 +176,93 @@ fn below(levels: usize) -> Result<usize, Issue> {
     levels.checked_sub(1).ok_or_else(Issue::depth)
 }
 
-fn put_tree(out: &mut String, tree: &Tree, levels: usize) -> Written {
+fn put_tree(out: &mut Vec<u8>, tree: &Tree, levels: usize) -> Written {
     match tree {
-        Tree::Null => out.push_str("null"),
+        Tree::Null => out.extend_from_slice(b"null"),
         Tree::Boolean(b) => put(out, b),
-        Tree::Number(n) => out.push_str(n.as_str()),
+        Tree::Number(n) => out.extend_from_slice(n.as_str().as_bytes()),
         Tree::Text(text) => put_text(out, text),
         Tree::List(items) => {
             let levels = below(levels)?;
-            out.push('[');
+            out.push(b'[');
             for (i, item) in items.iter().enumerate() {
                 if i > 0 {
-                    out.push(',');
+                    out.push(b',');
                 }
                 under(|| PathPart::Index(i), put_tree(out, item, levels))?;
             }
-            out.push(']');
+            out.push(b']');
         }
         Tree::Object(keys) => {
             let levels = below(levels)?;
-            out.push('{');
+            out.push(b'{');
             for (i, (key, item)) in keys.iter().enumerate() {
                 if i > 0 {
-                    out.push(',');
+                    out.push(b',');
                 }
                 put_text(out, key);
-                out.push(':');
+                out.push(b':');
                 under(|| PathPart::Key(key.clone()), put_tree(out, item, levels))?;
             }
-            out.push('}');
+            out.push(b'}');
         }
         Tree::Scalar(_) => return Err(Issue::scalar(Scalar::Json)),
     }
     Ok(())
 }
 
-fn put(out: &mut String, value: impl Display) {
-    write!(out, "{value}").expect("a `String` takes each text");
+fn put(out: &mut Vec<u8>, value: impl Display) {
+    write!(out, "{value}").expect("a `Vec` takes each text");
 }
 
-fn put_text(out: &mut String, text: &str) {
-    out.push('"');
+pub fn put_int(out: &mut Vec<u8>, n: i32) {
+    out.extend_from_slice(itoa::Buffer::new().format(n).as_bytes());
+}
+
+/// A finite `Float`: the shortest text that gives `n` back, in the form of `repr` in Python.
+pub fn put_float(out: &mut Vec<u8>, n: f64) {
+    let mut buffer = zmij::Buffer::new();
+    let text = buffer.format_finite(n);
+    if n == 0.0 || (1e-4..1e16).contains(&n.abs()) {
+        out.extend_from_slice(text.as_bytes());
+        return;
+    }
+    let (sign, text) = text.strip_prefix('-').map_or(("", text), |rest| ("-", rest));
+    let (digits, exponent) = match text.split_once('e') {
+        Some((digits, exponent)) => (digits.replace('.', ""), exponent.parse::<i32>().expect("`zmij` writes a number")),
+        // `zmij` has no exponent for `0.00001`.
+        None => {
+            let digits = text.trim_start_matches(['0', '.']);
+            (digits.to_owned(), digits.len() as i32 - text.len() as i32 + 1)
+        }
+    };
+    let digits = digits.trim_end_matches('0');
+    let (first, rest) = digits.split_at(1);
+    let point = if rest.is_empty() { "" } else { "." };
+    put(out, format_args!("{sign}{first}{point}{rest}e{exponent:+03}"));
+}
+
+/// A text with its quotes.
+pub fn put_text(out: &mut Vec<u8>, text: &str) {
+    out.push(b'"');
     let mut rest = text;
-    while let Some(place) = rest.bytes().position(|b| matches!(b, b'"' | b'\\' | 0..=0x1f)) {
-        out.push_str(&rest[..place]);
+    loop {
+        let place = plain(rest.as_bytes()).0;
+        out.extend_from_slice(&rest.as_bytes()[..place]);
+        if place == rest.len() {
+            break;
+        }
         match rest.as_bytes()[place] {
-            b'"' => out.push_str("\\\""),
-            b'\\' => out.push_str("\\\\"),
-            b'\n' => out.push_str("\\n"),
-            b'\r' => out.push_str("\\r"),
-            b'\t' => out.push_str("\\t"),
+            b'"' => out.extend_from_slice(b"\\\""),
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            b'\t' => out.extend_from_slice(b"\\t"),
             control => put(out, format_args!("\\u{control:04x}")),
         }
         rest = &rest[place + 1..];
     }
-    out.push_str(rest);
-    out.push('"');
+    out.push(b'"');
 }
 
 #[cfg(test)]

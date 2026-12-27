@@ -119,7 +119,7 @@ fn the_rules_of_a_field() {
         ("String[] @lower @pattern(\"a\")", Output, r#"{"type":"array","items":{"type":"string","pattern":"a"}}"#, &["A.x @lower"]),
         ("Int @range(min: 3)", Output, r#"{"type":"integer","minimum":3,"maximum":2147483647}"#, &[]),
         ("BigInt? @range(max: 3)", Output, r#"{"type":["integer","null"],"minimum":-9223372036854775808,"maximum":3}"#, &[]),
-        ("Float @range(-1.5, 1e300)", Output, r#"{"type":"number","minimum":-1.5,"maximum":1e300}"#, &[]),
+        ("Float @range(-1.5, 1e300)", Output, r#"{"type":"number","minimum":-1.5,"maximum":1e+300}"#, &[]),
         ("Decimal[] @range(1, 2)", Output, r#"{"type":"array","items":{"type":"string","pattern":"^-?[0-9]+(\\.[0-9]+)?$"}}"#, &["A.x @range"]),
         ("Decimal?", Input, r#"{"type":["string","number","null"],"pattern":"^-?[0-9]+(\\.[0-9]+)?$"}"#, &[]),
         ("Date @default(now())", Input, r#"{"type":"string","format":"date"}"#, &["A.x @default"]),

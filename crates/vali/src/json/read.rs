@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use crate::shared::plain;
 use crate::tree::Number;
 use crate::{Issue, Tree, MAX_DEPTH};
 
@@ -21,6 +22,20 @@ pub fn read(input: &[u8]) -> Result<Tree, Issue> {
         Stop::Syntax(reason) => syntax(&text[..reader.at], reason),
         Stop::Depth => Issue::depth(),
     })
+}
+
+/// The string whose first quote is at `at`, with its escapes read, and the place after it.
+pub fn text_at(text: &str, at: usize) -> Option<(String, usize)> {
+    let mut reader = Reader { text, at };
+    let found = reader.string().ok()?;
+    Some((found, reader.at))
+}
+
+/// The value at `at`, and the place after it. `levels` is the count of nested levels that it can have.
+pub fn tree_at(text: &str, at: usize, levels: usize) -> Option<(Tree, usize)> {
+    let mut reader = Reader { text, at };
+    let found = reader.value(levels).ok()?;
+    Some((found, reader.at))
 }
 
 fn syntax(before: &str, reason: &str) -> Issue {
@@ -151,7 +166,7 @@ impl Reader<'_> {
         let mut out = String::new();
         loop {
             let rest = &self.text[self.at..];
-            let length = rest.bytes().position(|b| matches!(b, b'"' | b'\\' | 0..=0x1f)).unwrap_or(rest.len());
+            let length = plain(rest.as_bytes()).0;
             out.push_str(&rest[..length]);
             self.at += length;
             match self.peek() {

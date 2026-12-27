@@ -1,5 +1,6 @@
 //! The rules and the default of a field: from the attributes to the compiled form, and the check of a value.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use chrono::{DateTime, Utc};
@@ -36,6 +37,19 @@ pub struct Bounds<T> {
     pub max: Option<T>,
 }
 
+impl Bounds<u32> {
+    pub fn holds(&self, count: usize) -> bool {
+        count >= self.min.unwrap_or(0) as usize && self.max.is_none_or(|max| count <= max as usize)
+    }
+}
+
+impl Bounds<Value> {
+    pub fn holds(&self, value: &Value) -> bool {
+        let outside = |end: &Option<Value>, wrong| end.as_ref().is_some_and(|end| order(value, end) == Some(wrong));
+        !outside(&self.min, Ordering::Less) && !outside(&self.max, Ordering::Greater)
+    }
+}
+
 /// A compiled regular expression. Two patterns are equal when their texts are equal.
 #[derive(Clone, Debug)]
 pub struct Pattern(Regex);
@@ -43,6 +57,10 @@ pub struct Pattern(Regex);
 impl Pattern {
     pub fn as_str(&self) -> &str {
         self.0.as_str()
+    }
+
+    pub fn holds(&self, text: &str) -> bool {
+        self.0.is_match(text)
     }
 }
 
@@ -101,8 +119,7 @@ impl Rules {
     fn of_item(&self, value: &Value) -> Vec<Issue> {
         let mut issues = vec![];
         if let Some(bounds) = &self.range {
-            let outside = |end: &Option<Value>, wrong| end.as_ref().is_some_and(|end| order(value, end) == Some(wrong));
-            if outside(&bounds.min, Ordering::Less) || outside(&bounds.max, Ordering::Greater) {
+            if !bounds.holds(value) {
                 let message = match (&bounds.min, &bounds.max) {
                     (Some(min), Some(max)) => format!("must be from {} to {}", shown(min), shown(max)),
                     (Some(min), None) => format!("must be {} or more", shown(min)),
@@ -112,7 +129,7 @@ impl Rules {
             }
         }
         if let (Some(pattern), Value::String(text)) = (&self.pattern, value) {
-            if !pattern.0.is_match(text) {
+            if !pattern.holds(text) {
                 issues.push(Issue::new(Code::Pattern, vec![("pattern", Value::String(pattern.as_str().into()))], format!("must match the pattern `{}`", pattern.as_str())));
             }
         }
@@ -122,11 +139,11 @@ impl Rules {
 
 /// The rules that hold at one place: of the field, then of each named type that leads to the type there.
 #[derive(Clone, Default)]
-pub(crate) struct Layers<'a>(Vec<Layer<'a>>);
+pub struct Layers<'a>(Vec<Layer<'a>>);
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Layer<'a> {
-    rules: &'a Rules,
+    rules: Cow<'a, Rules>,
     /// `length` is for the value at this place, not for a list around it.
     has_length: bool,
 }
@@ -141,7 +158,7 @@ impl<'a> Layers<'a> {
 
     /// The same for the items of a list that has these rules.
     pub fn items(&self, schema: &'a Schema, ty: &'a FieldType) -> (&'a FieldType, Self) {
-        let mut layers = Layers(self.0.iter().map(|layer| Layer { has_length: false, ..*layer }).collect());
+        let mut layers = Layers(self.0.iter().map(|layer| Layer { has_length: false, ..layer.clone() }).collect());
         (layers.follow(schema, ty), layers)
     }
 
@@ -156,8 +173,40 @@ impl<'a> Layers<'a> {
 
     fn push(&mut self, rules: &'a Rules) {
         if *rules != Rules::default() {
-            self.0.push(Layer { rules, has_length: true });
+            self.0.push(Layer { rules: Cow::Borrowed(rules), has_length: true });
         }
+    }
+
+    /// The same layers with no borrow of the schema.
+    pub fn into_owned(self) -> Layers<'static> {
+        Layers(self.0.into_iter().map(|layer| Layer { rules: Cow::Owned(layer.rules.into_owned()), ..layer }).collect())
+    }
+
+    /// No rule is for this value. The length of an outer list is not for its items.
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(|layer| !layer.has_length && *layer.rules == Rules { length: layer.rules.length.clone(), ..Rules::default() })
+    }
+
+    /// There is a `@trim` or a `@lower`.
+    pub fn cleans(&self) -> bool {
+        self.0.iter().any(|layer| layer.rules.trim || layer.rules.lower)
+    }
+
+    /// True when [`Layers::of_count`] has no issue.
+    pub fn holds_count(&self, count: usize) -> bool {
+        self.0.iter().filter(|layer| layer.has_length).all(|layer| layer.rules.length.as_ref().is_none_or(|bounds| bounds.holds(count)))
+    }
+
+    /// True when [`Layers::of_value`] has no issue for this text. `count` gives its count of characters.
+    pub fn holds_text(&self, text: &str, count: impl Fn() -> usize) -> bool {
+        self.0.iter().all(|layer| {
+            (!layer.has_length || layer.rules.length.as_ref().is_none_or(|bounds| bounds.holds(count()))) && layer.rules.pattern.as_ref().is_none_or(|pattern| pattern.holds(text))
+        })
+    }
+
+    /// True when [`Layers::of_value`] has no issue for this number.
+    pub fn holds_number(&self, number: &Value) -> bool {
+        self.0.iter().all(|layer| layer.rules.range.as_ref().is_none_or(|bounds| bounds.holds(number)))
     }
 
     /// From the innermost name to the field: this is the order in which the rules run.
@@ -189,10 +238,10 @@ impl<'a> Layers<'a> {
 }
 
 fn length_issue(bounds: &Bounds<u32>, count: usize, unit: Unit) -> Option<Issue> {
-    let least = bounds.min.unwrap_or(0);
-    if count >= least as usize && bounds.max.is_none_or(|max| count <= max as usize) {
+    if bounds.holds(count) {
         return None;
     }
+    let least = bounds.min.unwrap_or(0);
     let units = |n: u32| format!("{n} {}", if n == 1 { unit.0 } else { unit.1 });
     let limit = match (bounds.min, bounds.max) {
         (Some(min), Some(max)) => format!("from {min} to {}", units(max)),

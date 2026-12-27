@@ -1,5 +1,7 @@
 //! From an object of Python to a [`Tree`]. What the validator cannot hold becomes [`foreign`], so that it is an issue at its path.
 
+use std::collections::HashMap;
+
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
 use pyo3::exceptions::PyAttributeError;
@@ -10,9 +12,13 @@ use pyo3::types::{PyBool, PyBytes, PyDate, PyDateAccess, PyDateTime, PyDelta, Py
 use vali::host::{foreign, Budget};
 use vali::{FieldType, Issue, Number, PathPart, Tree, TypeId, TypeKind, Value, MAX_DEPTH};
 
+use crate::same::Same;
 use crate::{Fail, Schema};
 
-pub(crate) fn tree(host: &Schema, id: TypeId, value: &Bound<PyAny>) -> Result<Tree, Fail> {
+/// With the objects of the input that the result can hold.
+type Read<'py> = Result<(Tree, Option<Same<'py>>), Fail>;
+
+pub(crate) fn tree<'py>(host: &Schema, id: TypeId, value: &Bound<'py, PyAny>) -> Read<'py> {
     Reader { host, budget: Budget::default() }.any(Some(&FieldType::Type(id)), value, MAX_DEPTH)
 }
 
@@ -23,9 +29,10 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     /// `expected` is the type at this place, for an instance of a class. `levels` is how many levels are left.
-    fn any(&self, expected: Option<&FieldType>, value: &Bound<PyAny>, levels: usize) -> Result<Tree, Fail> {
+    fn any<'py>(&self, expected: Option<&FieldType>, value: &Bound<'py, PyAny>, levels: usize) -> Read<'py> {
         if let Some(tree) = scalar(self.host, value)? {
-            return Ok(tree);
+            let same = Same::of(self.host, &tree, value)?;
+            return Ok((tree, same));
         }
         let expected = expected.map(|ty| self.host.schema.target(ty));
         let next = || levels.checked_sub(1).ok_or_else(Issue::depth);
@@ -43,19 +50,25 @@ impl Reader<'_> {
                 return self.instance(*union, id, value, next()?);
             }
         }
-        Ok(foreign())
+        Ok((foreign(), None))
     }
 
-    fn list<'py>(&self, expected: Option<&FieldType>, len: usize, items: impl Iterator<Item = Bound<'py, PyAny>>, levels: usize) -> Result<Tree, Fail> {
+    fn list<'py>(&self, expected: Option<&FieldType>, len: usize, items: impl Iterator<Item = Bound<'py, PyAny>>, levels: usize) -> Read<'py> {
         self.budget.take(len)?;
         let expected = match expected {
             Some(FieldType::List(items)) => Some(&items.ty),
             _ => None,
         };
-        items.enumerate().map(|(i, item)| self.any(expected, &item, levels).map_err(|e| e.at_extra(|| PathPart::Index(i)))).collect::<Result<_, _>>().map(Tree::List)
+        let (mut out, mut kept) = (Vec::with_capacity(len), HashMap::new());
+        for (i, item) in items.enumerate() {
+            let (tree, same) = self.any(expected, &item, levels).map_err(|e| e.at_extra(|| PathPart::Index(i)))?;
+            out.push(tree);
+            kept.extend(same.map(|same| (i, same)));
+        }
+        Ok((Tree::List(out), Same::items(kept)))
     }
 
-    fn dict(&self, expected: Option<&FieldType>, keys: &Bound<PyDict>, levels: usize) -> Result<Tree, Fail> {
+    fn dict<'py>(&self, expected: Option<&FieldType>, keys: &Bound<'py, PyDict>, levels: usize) -> Read<'py> {
         self.budget.take(keys.len())?;
         let (expected, values) = match expected {
             Some(FieldType::Type(id)) => (Some(*id), None),
@@ -69,23 +82,27 @@ impl Reader<'_> {
         };
         let object = expected.and_then(|id| schema.member(id, |_| kind.as_ref()?.cast::<PyString>().ok()?.to_str().ok()).ok());
         let fields = object.map_or(&[][..], |id| schema.fields(id));
-        let mut out = Vec::with_capacity(keys.len());
+        let (mut out, mut kept) = (Vec::with_capacity(keys.len()), HashMap::new());
         // A copy, because the code of a value can change the dict.
         for pair in keys.items() {
-            let (key, item) = pair.extract::<(Bound<PyAny>, Bound<PyAny>)>()?;
+            let (key, item) = pair.extract::<(Bound<'py, PyAny>, Bound<'py, PyAny>)>()?;
             let Some(key) = key.cast::<PyString>().ok().and_then(|key| key.to_str().ok()) else {
-                return Ok(foreign());
+                return Ok((foreign(), None));
             };
-            let tree = match scalar(self.host, &item)? {
-                Some(tree) => tree,
+            let (tree, same) = match scalar(self.host, &item)? {
+                Some(tree) => {
+                    let same = Same::of(self.host, &tree, &item)?;
+                    (tree, same)
+                }
                 None => {
                     let field = fields.iter().find(|field| field.wire_name() == key);
                     self.any(field.map(|field| &field.ty).or(values), &item, levels).map_err(|e| e.at_extra(|| PathPart::Key(key.to_owned())))?
                 }
             };
+            kept.extend(same.map(|same| (key.to_owned(), same)));
             out.push((key.to_owned(), tree));
         }
-        Ok(Tree::Object(out))
+        Ok((Tree::Object(out), Same::keys(kept)))
     }
 
     /// The object type of an instance, when it is `id` or a member of it.
@@ -105,7 +122,7 @@ impl Reader<'_> {
     }
 
     /// `expected` is `id`, or a union with the member `id`.
-    fn instance<'py>(&self, expected: TypeId, id: TypeId, value: &Bound<'py, PyAny>, levels: usize) -> Result<Tree, Fail> {
+    fn instance<'py>(&self, expected: TypeId, id: TypeId, value: &Bound<'py, PyAny>, levels: usize) -> Read<'py> {
         let (py, host) = (value.py(), self.host);
         let fields = host.schema.fields(id);
         self.budget.take(fields.len())?;
@@ -117,24 +134,25 @@ impl Reader<'_> {
             Err(e) if e.is_instance_of::<PyAttributeError>(py) && value.get_type().getattr(name)?.is(&object.class.bind(py).getattr(name)?) => Ok(None),
             Err(e) => Err(e),
         };
-        let mut out = Vec::with_capacity(fields.len());
+        let (mut out, mut kept) = (Vec::with_capacity(fields.len()), HashMap::new());
         for (field, name) in fields.iter().zip(&object.names) {
             let Some(item) = read(name.bind(py))? else { continue };
             if field.optional && item.is(host.unset.bind(py)) {
                 continue;
             }
-            let mut tree = self.any(Some(&field.ty), &item, levels).map_err(|e| e.at_extra(|| PathPart::Key(field.wire_name().to_owned())))?;
+            let (mut tree, same) = self.any(Some(&field.ty), &item, levels).map_err(|e| e.at_extra(|| PathPart::Key(field.wire_name().to_owned())))?;
             // The discriminator of another member must not select that member for this class.
             if selects == Some(field.name.as_str()) && !matches!((&tree, &field.ty), (Tree::Text(text), FieldType::Literal(literal)) if text == literal) {
                 tree = foreign();
             }
+            kept.extend(same.map(|same| (field.wire_name().to_owned(), same)));
             out.push((field.wire_name().to_owned(), tree));
         }
         let extra = if host.schema.keeps_extra(id) { read(intern!(py, "extra"))? } else { None };
         if let Some(extra) = extra {
-            let Ok(keys) = extra.cast::<PyDict>() else { return Ok(foreign()) };
+            let Ok(keys) = extra.cast::<PyDict>() else { return Ok((foreign(), None)) };
             // Its keys are at the level of the fields.
-            let Tree::Object(entries) = self.dict(None, keys, levels)? else { return Ok(foreign()) };
+            let (Tree::Object(entries), _) = self.dict(None, keys, levels)? else { return Ok((foreign(), None)) };
             for (key, tree) in entries {
                 // The tree has the keys of the JSON, so this one would be taken as the field.
                 if fields.iter().any(|field| field.wire_name() == key) {
@@ -143,12 +161,12 @@ impl Reader<'_> {
                 out.push((key, tree));
             }
         }
-        Ok(Tree::Object(out))
+        Ok((Tree::Object(out), Same::keys(kept)))
     }
 }
 
 /// `None` for a list, a dict and an object of another class.
-fn scalar(host: &Schema, value: &Bound<PyAny>) -> PyResult<Option<Tree>> {
+pub(crate) fn scalar(host: &Schema, value: &Bound<PyAny>) -> PyResult<Option<Tree>> {
     let py = value.py();
     let typed = |value: Option<Value>| Ok(Some(value.map_or_else(foreign, Tree::Scalar)));
     if let Ok(text) = value.cast::<PyString>() {
@@ -211,9 +229,14 @@ fn time(value: &impl PyTimeAccess) -> Option<NaiveTime> {
     NaiveTime::from_hms_micro_opt(value.get_hour().into(), value.get_minute().into(), value.get_second().into(), value.get_microsecond())
 }
 
-fn micros(value: &Bound<PyDelta>) -> Option<i64> {
+pub(crate) fn micros(value: &Bound<PyDelta>) -> Option<i64> {
     let seconds = i64::from(value.get_days()) * 86_400 + i64::from(value.get_seconds());
     seconds.checked_mul(1_000_000)?.checked_add(value.get_microseconds().into())
+}
+
+/// The instant of a `datetime` in UTC.
+pub(crate) fn utc(value: &Bound<PyDateTime>) -> Option<Value> {
+    Some(Value::DateTime(NaiveDateTime::new(date(value)?, time(value)?).and_utc()))
 }
 
 /// `None` with no offset, because the instant is not known.

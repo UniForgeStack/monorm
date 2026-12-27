@@ -183,6 +183,7 @@ mod resolve;
 mod rules;
 mod scalar;
 pub mod settings;
+pub mod shared;
 mod spread;
 mod tree;
 
@@ -310,7 +311,7 @@ impl Schema {
         &self.imports
     }
 
-    pub(crate) fn extra_of(&self, target: &TypeDecl) -> Extra {
+    pub fn extra_of(&self, target: &TypeDecl) -> Extra {
         target.extra.unwrap_or(self.extra)
     }
 

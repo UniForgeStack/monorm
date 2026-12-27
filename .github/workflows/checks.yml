@@ -266,11 +266,11 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: astral-sh/setup-uv@v6
-      # The oldest and the newest Python that the package supports.
+      # Each Python has its own layout of objects, and the fast path is off in 3.14t.
       - name: Build and test the Python package
         working-directory: packages/vali/python
         run: |
-          for version in 3.11 3.14; do
+          for version in 3.11 3.12 3.13 3.14 3.14t; do
             uv venv --python "$version" "$RUNNER_TEMP/$version"
             . "$RUNNER_TEMP/$version/bin/activate"
             uv pip install maturin pytest pytest-xdist mypy pyright

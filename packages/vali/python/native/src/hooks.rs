@@ -34,7 +34,7 @@ fn issues(host: &Schema, call: &HookCall, context: &Bound<PyAny>) -> Result<Vec<
     let (hook, field) = host.schema.hook(call);
     let argument = match field {
         Some(field) => output::field(host, py, field, &call.value),
-        None => output::object(host, py, call.id, None, &call.value),
+        None => output::object(host, py, call.id, None, &call.value, None),
     };
     let argument = argument.map_err(|fail| call.path().iter().rev().fold(fail, |fail, part| fail.at(|| part.clone())))?;
     let found = host.call_hook.bind(py).call1((&hook.name, argument, context))?;

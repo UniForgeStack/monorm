@@ -48,7 +48,7 @@ fn each_scalar_has_one_form() {
         ("BigInt", Value::BigInt(i64::MAX), "9223372036854775807"),
         ("Float", Value::Float(1.0), "1.0"),
         ("Float", Value::Float(-0.0), "-0.0"),
-        ("Float", Value::Float(1e300), "1e300"),
+        ("Float", Value::Float(1e300), "1e+300"),
         ("Float", Value::Float(5e-324), "5e-324"),
         ("Boolean", Value::Boolean(true), "true"),
         ("Decimal", decimal("-12.50"), "\"-12.50\""),
@@ -289,4 +289,38 @@ fn the_kept_keys_are_after_the_fields() {
     let nested = |levels| Value::Json((0..levels).fold(crate::Tree::Null, |inner, _| crate::Tree::List(vec![inner])).into());
     assert_eq!(with("z", nested(MAX_DEPTH)), Issue::depth());
     assert!(write(&schema, id, &Value::Object(vec![("c".into(), Value::Int(1)), ("z".into(), nested(MAX_DEPTH - 1))].into())).is_ok());
+}
+
+#[test]
+fn a_float_has_the_form_of_python() {
+    let cases = [
+        (0.0, "0.0"), (-0.0, "-0.0"), (100.0, "100.0"), (0.0001, "0.0001"), (0.00001, "1e-05"), (-0.000_012_5, "-1.25e-05"),
+        (1e15, "1000000000000000.0"), (1e16, "1e+16"), (-1.5e300, "-1.5e+300"), (5e-324, "5e-324"),
+    ];
+    for (n, text) in cases {
+        let mut out = vec![];
+        put_float(&mut out, n);
+        assert_eq!(String::from_utf8(out).unwrap(), text);
+    }
+}
+
+#[test]
+fn a_float_has_the_shortest_text() {
+    let mut bits = 1u64;
+    let random = std::iter::repeat_with(|| {
+        bits = bits.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        f64::from_bits(bits ^ (bits >> 29))
+    });
+    let edges = [0.0, 1.0, 1.5, 0.1, 1e-4, 1e-5, 9.999e-5, 1e15, 1e16, 1e17, 9_007_199_254_740_993.0, 123_456.789, f64::MAX, f64::MIN_POSITIVE, 5e-324];
+    let near = edges.into_iter().flat_map(|n: f64| [n, n.next_up(), n.next_down()]);
+    let small = (0..20_000).map(|n| f64::from(n) / 100.0);
+    for n in near.chain(small).chain(random.take(200_000)).filter(|n| n.is_finite()).flat_map(|n| [n, -n, n % 1e6]) {
+        let mut out = vec![];
+        put_float(&mut out, n);
+        let (written, rust) = (String::from_utf8(out).unwrap(), format!("{n:e}"));
+        assert_eq!(written.parse(), Ok(n), "{written}");
+        // Two texts can be equally near to `n`, so only the count of digits is the same.
+        let digits = |text: &str| text.split('e').next().unwrap().replace(['-', '.'], "").trim_matches('0').len();
+        assert_eq!(digits(&written), digits(&rust), "{written} {rust}");
+    }
 }
