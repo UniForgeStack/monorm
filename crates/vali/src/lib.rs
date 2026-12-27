@@ -29,7 +29,7 @@
 //!
 //! For each field the check reads the key, the default, the type and then the rules.
 //! `null` skips the rules, but not a check. A key that the type does not have is dropped, or it is an issue with `@@extra(forbid)`. The name of a field with an `@alias` is always an issue, so that no value is lost.
-//! A list counts first: with too many items for its `@length` it has that one issue, and its items are not checked.
+//! A list counts first, at each level of a list of lists: with too many items for a `@length` it has only the issues of its count, and its items are not checked.
 //! A key that one object of a JSON text has two times is an error of the text, in both modes.
 //! [`Options::shape_only`] checks no rule, and drops an extra key also with `@@extra(forbid)`.
 //!
@@ -64,8 +64,22 @@
 //! | `...Base` | copies the fields of an object type with their attributes, each `@@check` and each `@@hook`, but not `@@extra` and `@@mode`. The copied fields come first. An own field takes the place of a copied one with its name, and the copied `@@check`s then read the own field. A copied check cannot read a field that its own type does not have |
 //! | `@optional` | the key can be absent, and then the value does not have the field. A check reads it as `null`. The key takes a `null` only with `?` |
 //! | `@alias("key")` | the key in the input and in the path of an issue; the value and the expressions use the name of the field, which is an issue as a key |
-//! | `@trim`, `@lower` | change a `String`, or each item of a list, before the rules: first `@trim`, then `@lower` |
+//! | `@trim`, `@lower` | change a `String`, or each innermost item of a list, before the rules: first `@trim`, then `@lower` |
 //! | `@@extra(forbid)` | an issue for each key that is not a field, after the issues of the fields. They have the order of the input. `@@extra(ignore)` has an issue only for the name of a field with an `@alias`. A type with neither takes the one of its schema, [`Schema::with_extra`], which is `ignore` when nothing sets it |
+//!
+//! # Named types and lists
+//!
+//! `type Sku = String @length(max: 8)` and `type Tags = String[]` give a name to a built-in type, an enum, a type of literals, another named type or a list of any type ([`TypeKind::Named`]).
+//! `type One = Extra` with an object type is a union with one member.
+//!
+//! The marks after the name of a type read from left to right: `Int?[]` is a list with null items, `Int[]?` is a list that can be null, `Int[][]` is a list of lists.
+//! A `type` line cannot end in `?`: the field says if it takes `null`.
+//!
+//! A named type has `@length`, `@range`, `@pattern`, `@trim` and `@lower`, on the same types as a field, and no other attribute.
+//! A field adds its rules to them. Each `@trim` and `@lower` runs first, then each other rule, and in both steps the innermost name is first and the field is last. Each rule that fails gives its own issue.
+//! The build checks a default against all these rules.
+//! In an expression a named type is its target. It is not a member of a union, and not the target of a spread or an operator.
+//! A named type that reaches itself with no object type between is a build error.
 //!
 //! # Type operators
 //!
@@ -83,7 +97,7 @@
 //!
 //! # Descriptions
 //!
-//! The `///` lines directly above a type, an enum, a union, an operator line, a field or an enum value are its description ([`TypeDecl::description`], [`Field::description`]).
+//! The `///` lines directly above a type, an enum, a union, a named type, an operator line, a field or an enum value are its description ([`TypeDecl::description`], [`Field::description`]).
 //! An empty line or a `//` line ends the link, and a `///` after code on a line is a plain comment.
 //! A spread and an operator keep the description of each field, but not the one of the target type.
 //! No check reads a description. [`json::schema`] writes it as `description`, and [`codegen`] writes it as a docstring or a comment.
@@ -103,9 +117,9 @@
 //!
 //! | Rule | Type of the field |
 //! |---|---|
-//! | `@length(min, max)` | a list (items), `String` (Unicode scalar values), `Bytes` (bytes) |
-//! | `@range(min, max)` | `Int`, `BigInt`, `Float`, `Decimal`, or each item of a list of them; both ends are included |
-//! | `@pattern("...")` | `String`, or each item of a list; the syntax of the `regex` crate, found anywhere in the text |
+//! | `@length(min, max)` | a list (the items of the outer list), `String` (Unicode scalar values), `Bytes` (bytes) |
+//! | `@range(min, max)` | `Int`, `BigInt`, `Float`, `Decimal`, or each innermost item of a list of them; both ends are included |
+//! | `@pattern("...")` | `String`, or each innermost item of a list; the syntax of the `regex` crate, found anywhere in the text |
 //! | `@default(value)` | a literal, an enum value, `[]`, or `now()` for a `DateTime` and a `Date`; it fills an absent key only. A `Json` field and a field with an object type take none |
 //!
 //! `@length` and `@range` take one side by name: `@length(max: 40)`.
@@ -304,6 +318,34 @@ impl Schema {
     pub fn find(&self, name: &str) -> Option<&TypeDecl> {
         self.types.iter().find(|t| t.name == name)
     }
+
+    /// The type behind the names: a [`TypeKind::Named`] is what it names.
+    pub fn target<'a>(&'a self, mut ty: &'a FieldType) -> &'a FieldType {
+        while let FieldType::Type(id) = ty {
+            let TypeKind::Named { ty: next, .. } = &self.get(*id).kind else { break };
+            ty = next;
+        }
+        ty
+    }
+
+    /// The type in all the lists, behind the names.
+    pub fn innermost<'a>(&'a self, ty: &'a FieldType) -> &'a FieldType {
+        let mut at = self.target(ty);
+        while let FieldType::List(items) = at {
+            at = self.target(&items.ty);
+        }
+        at
+    }
+
+    /// The type as a file writes it.
+    pub(crate) fn written(&self, ty: &FieldType) -> String {
+        match ty {
+            FieldType::Scalar(scalar) => scalar.name().into(),
+            FieldType::Literal(text) => schema_syntax::quoted(text),
+            FieldType::Type(id) => self.get(*id).name.clone(),
+            FieldType::List(items) => format!("{}{}[]", self.written(&items.ty), if items.nullable { "?" } else { "" }),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -352,6 +394,8 @@ pub enum TypeKind {
     },
     /// `type Status = "active" | "blocked"`.
     Literals(Vec<String>),
+    /// `type Sku = String @length(max: 8)` or `type Tags = String[]`: a name for a type that is not one object type.
+    Named { ty: FieldType, rules: Rules },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -372,11 +416,11 @@ pub struct Field {
     /// `@alias`: the key in the input, in place of the name.
     pub alias: Option<String>,
     pub ty: FieldType,
-    pub list: bool,
-    /// `?`: the value can be `null`.
+    /// `?` at the end of the type: the value can be `null`.
     pub nullable: bool,
     /// `@optional`: the key can be absent.
     pub optional: bool,
+    /// The rules of the field only; a named type has its own.
     pub rules: Rules,
     pub default: Option<FieldDefault>,
 }
@@ -393,6 +437,25 @@ pub enum FieldType {
     Scalar(Scalar),
     Literal(String),
     Type(TypeId),
+    List(Box<Items>),
+}
+
+/// The items of a list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Items {
+    pub ty: FieldType,
+    /// `Int?[]`: an item can be `null`.
+    pub nullable: bool,
+}
+
+impl FieldType {
+    /// The type in all the lists. It can be the name of a list again: [`Schema::innermost`] goes through the names too.
+    pub(crate) fn in_lists(&self) -> &FieldType {
+        match self {
+            FieldType::List(items) => items.ty.in_lists(),
+            other => other,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

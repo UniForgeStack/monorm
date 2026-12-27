@@ -29,7 +29,7 @@ pub fn write_tree(tree: &Tree) -> Result<Vec<u8>, Issue> {
 /// A default, in the form that the writer gives it.
 pub(super) fn field_tree(schema: &Schema, field: &Field, default: &Value) -> Tree {
     let mut writer = Writer { schema, out: String::new() };
-    writer.field(field, default, MAX_DEPTH).expect("the build of the schema checked the default");
+    writer.value(&field.ty, field.nullable, default, MAX_DEPTH).expect("the build of the schema checked the default");
     super::read(writer.out.as_bytes()).expect("the reader takes what the writer gives")
 }
 
@@ -47,6 +47,7 @@ impl Writer<'_> {
             TypeKind::Enum(accepted) | TypeKind::Literals(accepted) => self.one_of(accepted, value),
             TypeKind::Union { .. } if !matches!(value, Value::Object(_)) => Err(Issue::object()),
             TypeKind::Union { .. } => self.declared(schema.member_of(id, value)?, value, levels),
+            TypeKind::Named { ty, .. } => self.value(ty, false, value, levels),
         }
     }
 
@@ -71,7 +72,7 @@ impl Writer<'_> {
                     separator = ',';
                     put_text(&mut self.out, field.wire_name());
                     self.out.push(':');
-                    self.field(field, value, levels)
+                    self.value(&field.ty, field.nullable, value, levels)
                 }
             };
             under(|| PathPart::Key(field.wire_name().into()), written)?;
@@ -80,33 +81,26 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn field(&mut self, field: &Field, value: &Value, levels: usize) -> Written {
-        match value {
-            _ if is_null(value) && field.nullable => {
+    fn value(&mut self, ty: &FieldType, nullable: bool, value: &Value, levels: usize) -> Written {
+        match ty {
+            _ if is_null(value) && nullable => {
                 self.out.push_str("null");
                 Ok(())
             }
             _ if is_null(value) => Err(Issue::null_not_allowed()),
-            Value::List(items) if field.list => {
+            FieldType::List(items) => {
+                let Value::List(values) = value else { return Err(Issue::list()) };
                 let levels = below(levels)?;
                 self.out.push('[');
-                for (i, item) in items.iter().enumerate() {
+                for (i, item) in values.iter().enumerate() {
                     if i > 0 {
                         self.out.push(',');
                     }
-                    under(|| PathPart::Index(i), self.item(&field.ty, item, levels))?;
+                    under(|| PathPart::Index(i), self.value(&items.ty, items.nullable, item, levels))?;
                 }
                 self.out.push(']');
                 Ok(())
             }
-            _ if field.list => Err(Issue::list()),
-            _ => self.item(&field.ty, value, levels),
-        }
-    }
-
-    fn item(&mut self, ty: &FieldType, value: &Value, levels: usize) -> Written {
-        match ty {
-            _ if is_null(value) => Err(Issue::null_not_allowed()),
             FieldType::Scalar(scalar) => self.scalar(*scalar, value, levels),
             FieldType::Literal(text) => self.one_of(std::slice::from_ref(text), value),
             FieldType::Type(id) => self.declared(*id, value, levels),

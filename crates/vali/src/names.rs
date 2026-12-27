@@ -70,6 +70,7 @@ pub(crate) enum Meaning {
     Object(TypeId),
     Enum(TypeId),
     Union(TypeId),
+    Named(TypeId),
 }
 
 impl Meaning {
@@ -81,6 +82,7 @@ impl Meaning {
             Meaning::Object(_) => "an object type",
             Meaning::Enum(_) => "an enum",
             Meaning::Union(_) => "a union",
+            Meaning::Named(_) => "a named type that is not an object type",
         }
     }
 }
@@ -110,6 +112,13 @@ impl<'a> Names<'a> {
             return err(pos, format!("{name} is declared twice; the first declaration is at {before}"));
         }
         Ok(())
+    }
+
+    /// Give a declared name another meaning.
+    pub fn set(&mut self, name: &str, meaning: Meaning) {
+        if let Some((_, declared)) = self.declared.get_mut(name) {
+            *declared = meaning;
+        }
     }
 
     /// The meaning of a name in the place of a type.

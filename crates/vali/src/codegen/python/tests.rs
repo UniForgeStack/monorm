@@ -43,6 +43,7 @@ fn a_name_that_breaks_the_module_is_an_error() {
         ("type None {\n}", "1:1 type `None`: the name is a keyword of Python; give the type another name"),
         ("type str {\n}", "1:1 type `str`: the name is a type of Python; give the type another name"),
         ("type Pet = \"a\" | \"b\"\ntype PetType {\n}", "2:1 type `PetType`: the generated object of the type `Pet` has this name; give one of them another name"),
+        ("type Sku = String\ntype SkuType {\n}", "2:1 type `SkuType`: the generated object of the type `Sku` has this name; give one of them another name"),
         ("enum E {\n  class\n}", "2:3 E.class: the name `class` is a keyword of Python; use a type of string literals for this value"),
         ("enum E {\n  mro\n}", "2:3 E.mro: the name `mro` is not allowed in an enum of Python; use a type of string literals for this value"),
         ("enum E {\n  _name_\n}", "2:3 E._name_: the name `_name_` is not allowed in an enum of Python; use a type of string literals for this value"),

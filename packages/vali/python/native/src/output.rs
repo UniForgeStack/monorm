@@ -14,17 +14,17 @@ type Made<'py> = Result<Bound<'py, PyAny>, Fail>;
 
 /// With an instance for each object type. `class` is the class of the outer one, in place of the generated class.
 pub(crate) fn object<'py>(host: &Schema, py: Python<'py>, id: TypeId, class: Option<&Bound<'py, PyType>>, value: &Value) -> Made<'py> {
-    Writer { host, py, plain: false }.declared(id, class, value)
+    Writer { host, py, plain: false }.typed(&FieldType::Type(id), class, value)
 }
 
 /// The value of one field, as `object` has it.
 pub(crate) fn field<'py>(host: &Schema, py: Python<'py>, field: &Field, value: &Value) -> Made<'py> {
-    Writer { host, py, plain: false }.field(field, value)
+    Writer { host, py, plain: false }.typed(&field.ty, None, value)
 }
 
 /// With a dict for each object type, and a `str` for an enum.
 pub(crate) fn plain<'py>(host: &Schema, py: Python<'py>, id: TypeId, value: &Value) -> Made<'py> {
-    Writer { host, py, plain: true }.declared(id, None, value)
+    Writer { host, py, plain: true }.typed(&FieldType::Type(id), None, value)
 }
 
 pub(crate) fn tree<'py>(host: &Schema, py: Python<'py>, value: &Tree) -> Made<'py> {
@@ -75,7 +75,7 @@ impl<'py> Writer<'_, 'py> {
             let Some((_, value)) = keys.next_if(|(key, _)| *key == field.name) else {
                 continue;
             };
-            let made = self.field(field, value).map_err(|fail| fail.at(|| PathPart::Key(field.wire_name().to_owned())))?;
+            let made = self.typed(&field.ty, None, value).map_err(|fail| fail.at(|| PathPart::Key(field.wire_name().to_owned())))?;
             if self.plain && field.alias.is_some() {
                 out.set_item(field.wire_name(), made)?;
             } else {
@@ -88,20 +88,15 @@ impl<'py> Writer<'_, 'py> {
         Ok(class.unwrap_or(object.class.bind(self.py)).call((), Some(&out))?)
     }
 
-    fn field(&self, field: &Field, value: &Value) -> Made<'py> {
-        match value {
-            Value::List(items) if field.list => {
-                let items = items.iter().enumerate().map(|(index, item)| self.item(&field.ty, item).map_err(|fail| fail.at(|| PathPart::Index(index))));
-                Ok(PyList::new(self.py, items.collect::<Result<Vec<_>, _>>()?)?.into_any())
-            }
-            value => self.item(&field.ty, value),
-        }
-    }
-
-    fn item(&self, ty: &FieldType, value: &Value) -> Made<'py> {
-        match (ty, value) {
+    /// `class` is for an object type at this place.
+    fn typed(&self, ty: &FieldType, class: Option<&Bound<'py, PyType>>, value: &Value) -> Made<'py> {
+        match (self.host.schema.target(ty), value) {
             (_, Value::Null) => Ok(self.py.None().into_bound(self.py)),
-            (FieldType::Type(id), value) => self.declared(*id, None, value),
+            (FieldType::List(items), Value::List(values)) => {
+                let values = values.iter().enumerate().map(|(index, value)| self.typed(&items.ty, None, value).map_err(|fail| fail.at(|| PathPart::Index(index))));
+                Ok(PyList::new(self.py, values.collect::<Result<Vec<_>, _>>()?)?.into_any())
+            }
+            (FieldType::Type(id), value) => self.declared(*id, class, value),
             (_, value) => self.scalar(value),
         }
     }

@@ -1,7 +1,6 @@
 //! The rules and the default of a field: from the attributes to the compiled form, and the check of a value.
 
 use std::cmp::Ordering;
-use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use regex::Regex;
@@ -69,22 +68,13 @@ impl FieldDefault {
 }
 
 impl Rules {
-    /// The value after `@trim` and `@lower`.
-    pub(crate) fn clean(&self, value: Value) -> Value {
-        match value {
-            Value::String(text) if self.trim || self.lower => Value::String(self.clean_text(text)),
-            Value::List(items) if self.trim || self.lower => Value::List(Arc::new(Arc::unwrap_or_clone(items).into_iter().map(|item| self.clean(item)).collect())),
-            other => other,
-        }
-    }
-
-    fn clean_text(&self, text: String) -> String {
+    fn clean(&self, text: String) -> String {
         let text = if self.trim { text.trim().to_string() } else { text };
         if self.lower { text.to_lowercase() } else { text }
     }
 
-    /// The issues of a field that is not a list.
-    pub(crate) fn of_value(&self, value: &Value) -> Vec<Issue> {
+    /// The issues of a value that is not a list.
+    fn of_value(&self, value: &Value) -> Vec<Issue> {
         let length = self.length.as_ref().and_then(|bounds| match value {
             Value::String(text) => length_issue(bounds, text.chars().count(), "character"),
             Value::Bytes(bytes) => length_issue(bounds, bytes.len(), "byte"),
@@ -94,16 +84,16 @@ impl Rules {
     }
 
     /// The issue of a list with `count` items.
-    pub(crate) fn of_count(&self, count: usize) -> Option<Issue> {
+    fn of_count(&self, count: usize) -> Option<Issue> {
         length_issue(self.length.as_ref()?, count, "item")
     }
 
-    pub(crate) fn is_above(&self, count: usize) -> bool {
+    fn is_above(&self, count: usize) -> bool {
         self.length.as_ref().and_then(|bounds| bounds.max).is_some_and(|max| count > max as usize)
     }
 
-    /// The issues of one item of a list.
-    pub(crate) fn of_item(&self, value: &Value) -> Vec<Issue> {
+    /// The issues of one item, when `length` is for the list around it.
+    fn of_item(&self, value: &Value) -> Vec<Issue> {
         let mut issues = vec![];
         if let Some(bounds) = &self.range {
             let outside = |end: &Option<Value>, wrong| end.as_ref().is_some_and(|end| order(value, end) == Some(wrong));
@@ -122,6 +112,74 @@ impl Rules {
             }
         }
         issues
+    }
+}
+
+/// The rules that hold at one place: of the field, then of each named type that leads to the type there.
+#[derive(Clone, Default)]
+pub(crate) struct Layers<'a>(Vec<Layer<'a>>);
+
+#[derive(Clone, Copy)]
+struct Layer<'a> {
+    rules: &'a Rules,
+    /// `length` is for the value at this place, not for a list around it.
+    has_length: bool,
+}
+
+impl<'a> Layers<'a> {
+    /// The type behind the names of `ty`, with `rules` and the rules of these names.
+    pub fn new(schema: &'a Schema, rules: &'a Rules, ty: &'a FieldType) -> (&'a FieldType, Self) {
+        let mut layers = Layers::default();
+        layers.push(rules);
+        (layers.follow(schema, ty), layers)
+    }
+
+    /// The same for the items of a list that has these rules.
+    pub fn items(&self, schema: &'a Schema, ty: &'a FieldType) -> (&'a FieldType, Self) {
+        let mut layers = Layers(self.0.iter().map(|layer| Layer { has_length: false, ..*layer }).collect());
+        (layers.follow(schema, ty), layers)
+    }
+
+    fn follow(&mut self, schema: &'a Schema, mut ty: &'a FieldType) -> &'a FieldType {
+        while let FieldType::Type(id) = ty {
+            let TypeKind::Named { ty: next, rules } = &schema.get(*id).kind else { break };
+            self.push(rules);
+            ty = next;
+        }
+        ty
+    }
+
+    fn push(&mut self, rules: &'a Rules) {
+        if *rules != Rules::default() {
+            self.0.push(Layer { rules, has_length: true });
+        }
+    }
+
+    /// From the innermost name to the field: this is the order in which the rules run.
+    fn in_order(&self) -> impl Iterator<Item = &Layer<'a>> {
+        self.0.iter().rev()
+    }
+
+    /// The value after each `@trim` and `@lower`.
+    pub fn clean(&self, value: Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(self.in_order().fold(text, |text, layer| layer.rules.clean(text))),
+            other => other,
+        }
+    }
+
+    /// The issues of a value that is not a list.
+    pub fn of_value(&self, value: &Value) -> Vec<Issue> {
+        self.in_order().flat_map(|layer| if layer.has_length { layer.rules.of_value(value) } else { layer.rules.of_item(value) }).collect()
+    }
+
+    /// The issues of a list with `count` items.
+    pub fn of_count(&self, count: usize) -> Vec<Issue> {
+        self.in_order().filter(|layer| layer.has_length).filter_map(|layer| layer.rules.of_count(count)).collect()
+    }
+
+    pub fn is_above(&self, count: usize) -> bool {
+        self.0.iter().any(|layer| layer.has_length && layer.rules.is_above(count))
     }
 }
 
@@ -155,6 +213,31 @@ fn shown(number: &Value) -> String {
     }
 }
 
+/// Read one of the attributes that a field and a named type have.
+fn rule(schema: &Schema, owner: &str, ty: &FieldType, rules: &mut Rules, a: &Attr) -> Result<()> {
+    match a.name.as_str() {
+        "length" => rules.length = Some(length(schema, owner, ty, a)?),
+        "range" => rules.range = Some(range(schema, owner, ty, a)?),
+        "pattern" => rules.pattern = Some(pattern(schema, owner, ty, a)?),
+        "trim" => rules.trim = text_flag(schema, owner, ty, a)?,
+        "lower" => rules.lower = text_flag(schema, owner, ty, a)?,
+        _ => return refuse_attribute(owner, a),
+    }
+    Ok(())
+}
+
+/// Read the attributes of a named type.
+pub(crate) fn read_named(schema: &Schema, owner: &str, ty: &FieldType, attrs: &[Attr]) -> Result<Rules> {
+    let mut rules = Rules::default();
+    for (i, a) in attrs.iter().enumerate() {
+        rule(schema, owner, ty, &mut rules, a)?;
+        if attrs[..i].iter().any(|b| b.name == a.name) {
+            return err(a.pos, format!("{owner}: `@{}` is written twice", a.name));
+        }
+    }
+    Ok(rules)
+}
+
 /// Read the attributes of a field into it.
 pub(crate) fn read(schema: &Schema, owner: &str, field: &mut Field, attrs: &[Attr]) -> Result<()> {
     let mut rules = Rules::default();
@@ -165,18 +248,13 @@ pub(crate) fn read(schema: &Schema, owner: &str, field: &mut Field, attrs: &[Att
             // `resolve` reads the checks and the hooks when each field of the type has its rules.
             "check" | "hook" => {}
             _ if repeated => return err(a.pos, format!("{owner}: `@{}` is written twice", a.name)),
-            "length" => rules.length = Some(length(owner, field, a)?),
-            "range" => rules.range = Some(range(owner, field, a)?),
-            "pattern" => rules.pattern = Some(pattern(owner, field, a)?),
             "default" => written = Some(default(schema, owner, field, a)?),
-            "trim" => rules.trim = text_flag(owner, field, a)?,
-            "lower" => rules.lower = text_flag(owner, field, a)?,
             "alias" => field.alias = Some(alias(owner, a)?),
             "optional" => {
                 flag(owner, a)?;
                 optional = Some(a.pos);
             }
-            _ => return refuse_attribute(owner, a),
+            _ => rule(schema, owner, &field.ty, &mut rules, a)?,
         }
     }
     field.optional = optional.is_some();
@@ -187,15 +265,16 @@ pub(crate) fn read(schema: &Schema, owner: &str, field: &mut Field, attrs: &[Att
     if let Some(pos) = optional {
         return err(pos, format!("{owner}: `@optional` has no use with `@default`, which already fills an absent key"));
     }
-    if let FieldDefault::Value(Value::String(text)) = &default {
-        let clean = rules.clean_text(text.clone());
-        if clean != *text {
-            return err(pos, format!("{owner}: `@trim` or `@lower` would change the default; write {}", quoted(&clean)));
+    let (_, layers) = Layers::new(schema, &rules, &field.ty);
+    if let FieldDefault::Value(value @ Value::String(text)) = &default {
+        match layers.clean(value.clone()) {
+            Value::String(clean) if clean != *text => return err(pos, format!("{owner}: `@trim` or `@lower` would change the default; write {}", quoted(&clean))),
+            _ => {}
         }
     }
     let issues = match &default {
-        FieldDefault::Value(Value::List(items)) => rules.of_count(items.len()).into_iter().collect(),
-        FieldDefault::Value(value) => rules.of_value(value),
+        FieldDefault::Value(Value::List(items)) => layers.of_count(items.len()),
+        FieldDefault::Value(value) => layers.of_value(value),
         FieldDefault::Now | FieldDefault::Today => vec![],
     };
     match issues.first() {
@@ -214,8 +293,8 @@ fn flag(owner: &str, a: &Attr) -> Result<bool> {
     err(a.pos, format!("{owner}: `@{}` takes no arguments", a.name))
 }
 
-fn text_flag(owner: &str, field: &Field, a: &Attr) -> Result<bool> {
-    if field.ty != FieldType::Scalar(Scalar::String) {
+fn text_flag(schema: &Schema, owner: &str, ty: &FieldType, a: &Attr) -> Result<bool> {
+    if *schema.innermost(ty) != FieldType::Scalar(Scalar::String) {
         return err(a.pos, format!("{owner}: `@{}` is only for a `String` or a list of them", a.name));
     }
     flag(owner, a)
@@ -228,8 +307,8 @@ fn alias(owner: &str, a: &Attr) -> Result<String> {
     }
 }
 
-fn length(owner: &str, field: &Field, a: &Attr) -> Result<Bounds<u32>> {
-    if !field.list && !matches!(field.ty, FieldType::Scalar(Scalar::String | Scalar::Bytes)) {
+fn length(schema: &Schema, owner: &str, ty: &FieldType, a: &Attr) -> Result<Bounds<u32>> {
+    if !matches!(schema.target(ty), FieldType::List(_) | FieldType::Scalar(Scalar::String | Scalar::Bytes)) {
         return err(a.pos, format!("{owner}: `@length` is only for a `String`, a `Bytes` or a list"));
     }
     let read = |literal: &Literal| match literal {
@@ -239,9 +318,9 @@ fn length(owner: &str, field: &Field, a: &Attr) -> Result<Bounds<u32>> {
     bounds(owner, a, "a whole number from 0 to 4294967295", read, u32::partial_cmp)
 }
 
-fn range(owner: &str, field: &Field, a: &Attr) -> Result<Bounds<Value>> {
-    match field.ty {
-        FieldType::Scalar(scalar @ (Scalar::Int | Scalar::BigInt | Scalar::Float | Scalar::Decimal)) => bounds(owner, a, scalar.form(), |literal| scalar_literal(scalar, literal), order),
+fn range(schema: &Schema, owner: &str, ty: &FieldType, a: &Attr) -> Result<Bounds<Value>> {
+    match schema.innermost(ty) {
+        FieldType::Scalar(scalar @ (Scalar::Int | Scalar::BigInt | Scalar::Float | Scalar::Decimal)) => bounds(owner, a, scalar.form(), |literal| scalar_literal(*scalar, literal), order),
         _ => err(a.pos, format!("{owner}: `@range` is only for an `Int`, a `BigInt`, a `Float`, a `Decimal` or a list of them")),
     }
 }
@@ -282,8 +361,8 @@ fn single(args: &Args) -> Option<&(Pos, Literal)> {
     }
 }
 
-fn pattern(owner: &str, field: &Field, a: &Attr) -> Result<Pattern> {
-    if field.ty != FieldType::Scalar(Scalar::String) {
+fn pattern(schema: &Schema, owner: &str, ty: &FieldType, a: &Attr) -> Result<Pattern> {
+    if *schema.innermost(ty) != FieldType::Scalar(Scalar::String) {
         return err(a.pos, format!("{owner}: `@pattern` is only for a `String` or a list of them"));
     }
     let Some((pos, Literal::Str(text))) = single(&a.args) else {
@@ -304,25 +383,23 @@ fn default(schema: &Schema, owner: &str, field: &Field, a: &Attr) -> Result<(Pos
     let Some((pos, literal)) = single(&a.args) else {
         return err(a.pos, format!("{owner}: `@default` takes one value"));
     };
-    let (found, form) = if field.list {
-        (matches!(literal, Literal::List(items) if items.is_empty()).then(|| Value::List(vec![].into())), "`[]`".into())
-    } else {
-        match &field.ty {
-            FieldType::Scalar(Scalar::Json) => return err(a.pos, format!("{owner}: a `Json` field takes no default")),
-            FieldType::Scalar(scalar) => {
-                if let Some(default) = clock_default(*scalar, literal) {
-                    return Ok((*pos, default));
-                }
-                (scalar_literal(*scalar, literal), scalar.form().into())
+    let (found, form) = match schema.target(&field.ty) {
+        FieldType::List(_) => (matches!(literal, Literal::List(items) if items.is_empty()).then(|| Value::List(vec![].into())), "`[]`".into()),
+        FieldType::Scalar(Scalar::Json) => return err(a.pos, format!("{owner}: a `Json` field takes no default")),
+        FieldType::Scalar(scalar) => {
+            if let Some(default) = clock_default(*scalar, literal) {
+                return Ok((*pos, default));
             }
-            FieldType::Literal(text) => (text_literal(std::slice::from_ref(text), literal), quoted(text)),
-            FieldType::Type(id) => {
-                let target = schema.get(*id);
-                match &target.kind {
-                    TypeKind::Enum(values) => (enum_literal(values, literal), format!("a value of the enum `{}`", target.name)),
-                    TypeKind::Literals(texts) => (text_literal(texts, literal), format!("a string of the type `{}`", target.name)),
-                    TypeKind::Object(_) | TypeKind::Union { .. } => return err(a.pos, format!("{owner}: a field with an object type takes no default")),
-                }
+            (scalar_literal(*scalar, literal), scalar.form().into())
+        }
+        FieldType::Literal(text) => (text_literal(std::slice::from_ref(text), literal), quoted(text)),
+        FieldType::Type(id) => {
+            let target = schema.get(*id);
+            match &target.kind {
+                TypeKind::Enum(values) => (enum_literal(values, literal), format!("a value of the enum `{}`", target.name)),
+                TypeKind::Literals(texts) => (text_literal(texts, literal), format!("a string of the type `{}`", target.name)),
+                TypeKind::Object(_) | TypeKind::Union { .. } => return err(a.pos, format!("{owner}: a field with an object type takes no default")),
+                TypeKind::Named { .. } => unreachable!("`target` goes through the names"),
             }
         }
     };

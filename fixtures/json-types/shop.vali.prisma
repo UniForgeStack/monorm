@@ -5,6 +5,12 @@ enum Role {
 
 type Pet = Cat | Dog
 
+type Sku = String @trim @pattern("^[A-Z]{3}-[0-9]+$")
+
+type Tags = String[] @length(max: 3)
+
+type Kennels = Pet?[][]
+
 type Cat {
   kind  "cat"
   lives Int @range(min: 1)

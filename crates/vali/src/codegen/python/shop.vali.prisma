@@ -9,6 +9,15 @@ type Status = "active" | "on \"hold\""
 
 type Pet = Cat | Dog
 
+type Rows = Row[] @length(max: 9)
+
+type Row = Pet?[]
+
+/// A code of a product.
+type Sku = String @trim @pattern("^[A-Z]{3}$")
+
+type Grid = Float?[][]
+
 type Cat {
   kind  "cat"
   lives Int @default(9)
@@ -36,6 +45,11 @@ type Order {
   photo   Bytes?
   ratio   Float    @default(1)
   sent    Boolean  @default(false)
+  sku     Sku      @default("ABC")
+  codes   Sku[]    @length(max: 5) @default([])
+  rows    Rows?
+  grid    Grid     @optional
+  marks   Status?[]
 }
 
 type Empty {

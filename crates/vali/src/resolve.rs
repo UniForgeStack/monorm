@@ -1,14 +1,17 @@
 use std::collections::HashMap;
 
 use chrono::DateTime;
-use schema_syntax::{err, quoted, Attr, EnumDecl, Error, Item, Member, ModelDecl, OperatorDecl, Pos, Result, UnionDecl, UnionMember, Value};
+use schema_syntax::{err, quoted, Attr, EnumDecl, Error, Item, Mark, Member, ModelDecl, OperatorDecl, Pos, Result, UnionDecl, UnionMember, Value};
 
 use crate::expr::{self, Check};
 use crate::names::{Imports, Meaning, Names};
 use crate::spread::{self, Shape};
-use crate::{hooks, operator, rules, Discriminator, Extra, Field, FieldDefault, FieldType, Mode, Rules, Schema, TypeDecl, TypeId, TypeKind, TOOL};
+use crate::{hooks, operator, rules, Discriminator, Extra, Field, FieldDefault, FieldType, Items, Mode, Rules, Schema, TypeDecl, TypeId, TypeKind, TOOL};
 
-const FIELD_ATTRIBUTES: [&str; 10] = ["length", "range", "pattern", "default", "check", "hook", "optional", "alias", "trim", "lower"];
+/// The attributes of a field that a named type cannot have.
+const FIELD_ATTRIBUTES: [&str; 5] = ["default", "check", "hook", "optional", "alias"];
+/// The rules of a field and of a named type.
+const RULES: [&str; 5] = ["length", "range", "pattern", "trim", "lower"];
 
 /// Read the text of one file that has each built-in name.
 pub fn parse(source: &str) -> Result<Schema> {
@@ -22,6 +25,14 @@ pub fn parse_with(source: &str, imports: Imports) -> Result<Schema> {
     let lines: Vec<_> = source.lines().collect();
     let types = items.iter().map(|item| resolve(item, &names)).collect::<Result<_>>()?;
     let mut schema = Schema { types, mode: Mode::default(), extra: Extra::default(), imports: imports.clone() };
+    refuse_endless_names(&schema)?;
+    for (i, item) in items.iter().enumerate() {
+        let (Item::Union(u), TypeKind::Named { ty, .. }) = (item, &schema.types[i].kind) else { continue };
+        let read = rules::read_named(&schema, &format!("type {}", u.name), ty, &u.attrs)?;
+        if let TypeKind::Named { rules, .. } = &mut schema.types[i].kind {
+            *rules = read;
+        }
+    }
     let shapes = spread::shapes(&items, &names)?;
     let mut own = vec![];
     for item in &items {
@@ -53,6 +64,9 @@ pub fn parse_with(source: &str, imports: Imports) -> Result<Schema> {
     }
     for (i, item) in items.iter().enumerate() {
         let Item::Union(u) = item else { continue };
+        if let TypeKind::Named { .. } = schema.types[i].kind {
+            continue;
+        }
         let selected = discriminator(&schema, u, &schema.types[i].kind)?;
         if let TypeKind::Union { discriminator, .. } = &mut schema.types[i].kind {
             *discriminator = selected;
@@ -83,7 +97,37 @@ fn declared<'a>(items: &'a [Item], imports: &'a Imports) -> Result<Names<'a>> {
         };
         names.declare(pos, name, meaning)?;
     }
+    let named: Vec<_> = (0..items.len()).filter(|i| is_named(items, &names, *i)).collect();
+    for i in named {
+        if let Item::Union(u) = &items[i] {
+            names.set(&u.name, Meaning::Named(TypeId(i)));
+        }
+    }
     Ok(names)
+}
+
+/// The `type` line names a type that is not an object type. An unknown name is an error later.
+fn is_named(items: &[Item], names: &Names, start: usize) -> bool {
+    let (mut at, mut seen) = (start, vec![]);
+    loop {
+        // A name that leads to itself has its own error.
+        if seen.contains(&at) {
+            return true;
+        }
+        seen.push(at);
+        let Item::Union(u) = &items[at] else { return false };
+        let [(pos, UnionMember::Name(name))] = u.members.as_slice() else {
+            return at != start && matches!(u.members[0].1, UnionMember::Literal(_));
+        };
+        if !u.marks.is_empty() {
+            return true;
+        }
+        match names.get("", *pos, name) {
+            Ok(Meaning::Scalar(_) | Meaning::Enum(_)) => return true,
+            Ok(Meaning::Union(id)) => at = id.0,
+            _ => return false,
+        }
+    }
 }
 
 /// The type without what needs the other types: the fields of an object type and the discriminator of a union.
@@ -101,7 +145,10 @@ fn resolve(item: &Item, names: &Names) -> Result<TypeDecl> {
             value_descriptions = e.value_docs.clone();
             (e.pos, &e.name, &e.doc, enum_values(e)?)
         }
-        Item::Union(u) => (u.pos, &u.name, &u.doc, union(u, names)?),
+        Item::Union(u) => (u.pos, &u.name, &u.doc, match names.get("", u.pos, &u.name)? {
+            Meaning::Named(_) => named(u, names)?,
+            _ => union(u, names)?,
+        }),
         // `parse` copies the options of the target.
         Item::Operator(o) => (o.pos, &o.name, &o.doc, TypeKind::Object(vec![])),
         _ => unreachable!("`declared` refuses each other item"),
@@ -123,26 +170,72 @@ fn fields(t: &ModelDecl, names: &Names) -> Result<Vec<Field>> {
     t.members.iter().map(|m| {
         let owner = format!("{}.{}", t.name, m.name);
         declare(&mut first, &m.name, m.pos, &owner)?;
-        let ty = field_type(&owner, m, names)?;
-        Ok(Field { pos: m.pos, name: m.name.clone(), description: m.doc.clone(), alias: None, ty, list: m.ty.list, nullable: m.ty.optional, optional: false, rules: Rules::default(), default: None })
+        let (ty, nullable) = field_type(&owner, m, names)?;
+        Ok(Field { pos: m.pos, name: m.name.clone(), description: m.doc.clone(), alias: None, ty, nullable, optional: false, rules: Rules::default(), default: None })
     }).collect()
 }
 
-fn field_type(owner: &str, m: &Member, names: &Names) -> Result<FieldType> {
+/// The type of a field, and if it takes `null`.
+fn field_type(owner: &str, m: &Member, names: &Names) -> Result<(FieldType, bool)> {
     if let Some(text) = &m.ty.literal {
-        return Ok(FieldType::Literal(text.clone()));
+        return Ok(marked(FieldType::Literal(text.clone()), &m.ty.marks));
     }
     let (pos, name) = (m.ty.pos, m.ty.name.as_str());
-    let ty = match names.get(owner, pos, name)? {
-        Meaning::Scalar(scalar) => FieldType::Scalar(scalar),
-        Meaning::Object(id) | Meaning::Enum(id) | Meaning::Union(id) => FieldType::Type(id),
-        Meaning::Operator(_) => return err(pos, format!("{owner}: `{name}` is a type operator; it stands only in a `type` line: `type Name = {name}<...>`")),
-    };
+    let ty = type_of(owner, pos, name, names)?;
     // The parser gives the position of the type when the source has no `(`.
     if m.ty.args.pos != pos {
         return err(m.ty.args.pos, format!("{owner}: arguments of the type `{name}` are not supported yet"));
     }
-    Ok(ty)
+    Ok(marked(ty, &m.ty.marks))
+}
+
+fn type_of(owner: &str, pos: Pos, name: &str, names: &Names) -> Result<FieldType> {
+    Ok(match names.get(owner, pos, name)? {
+        Meaning::Scalar(scalar) => FieldType::Scalar(scalar),
+        Meaning::Object(id) | Meaning::Enum(id) | Meaning::Union(id) | Meaning::Named(id) => FieldType::Type(id),
+        Meaning::Operator(_) => return err(pos, format!("{owner}: `{name}` is a type operator; it stands only in a `type` line: `type Name = {name}<...>`")),
+    })
+}
+
+/// The type with its marks `[]` and `?`, from left to right, and if the whole takes `null`.
+fn marked(mut ty: FieldType, marks: &[(Pos, Mark)]) -> (FieldType, bool) {
+    let mut nullable = false;
+    for (_, mark) in marks {
+        match mark {
+            Mark::Null => nullable = true,
+            Mark::List => ty = FieldType::List(Box::new(Items { ty, nullable: std::mem::take(&mut nullable) })),
+        }
+    }
+    (ty, nullable)
+}
+
+/// A named type, without its rules.
+fn named(u: &UnionDecl, names: &Names) -> Result<TypeKind> {
+    let (pos, UnionMember::Name(name)) = &u.members[0] else { unreachable!("`is_named` takes only a name") };
+    let ty = type_of(&format!("type {}", u.name), *pos, name, names)?;
+    Ok(TypeKind::Named { ty: marked(ty, &u.marks).0, rules: Rules::default() })
+}
+
+/// Refuse a named type that reaches itself with no object type between.
+fn refuse_endless_names(schema: &Schema) -> Result<()> {
+    let next = |id: TypeId| match &schema.get(id).kind {
+        TypeKind::Named { ty, .. } => match ty.in_lists() {
+            FieldType::Type(next) => Some(*next),
+            _ => None,
+        },
+        _ => None,
+    };
+    for start in 0..schema.types.len() {
+        let mut path = vec![TypeId(start)];
+        while let Some(id) = next(path[path.len() - 1]) {
+            if let Some(first) = path.iter().position(|other| *other == id) {
+                let names: Vec<_> = path[first..].iter().chain([&id]).map(|id| schema.get(*id).name.as_str()).collect();
+                return err(schema.get(id).pos, format!("type {}: the named types have no end: {}; only an object type can hold itself", names[0], names.join(" -> ")));
+            }
+            path.push(id);
+        }
+    }
+    Ok(())
 }
 
 fn union(u: &UnionDecl, names: &Names) -> Result<TypeKind> {
@@ -183,6 +276,7 @@ pub(crate) fn refuse_attribute<T>(owner: &str, a: &Attr) -> Result<T> {
     err(a.pos, match name {
         "discriminator" => format!("{owner}: `@discriminator` is only for a union of object types"),
         "extra" | "mode" => format!("{owner}: write `@@{name}` on its own line in an object type"),
+        _ if RULES.contains(&name) => format!("{owner}: `@{name}` is only for a field and for a named type of a value that is not an object"),
         _ if FIELD_ATTRIBUTES.contains(&name) => format!("{owner}: `@{name}` is only for a field of an object type"),
         _ => format!("{owner}: `@{name}` is not supported yet"),
     })
@@ -284,7 +378,7 @@ fn refuse_block<T>(owner: &str, b: &Attr) -> Result<T> {
     let name = b.name.as_str();
     err(b.pos, match name {
         "check" | "hook" | "extra" | "mode" => format!("{owner}: `@@{name}` is only for an object type"),
-        _ if FIELD_ATTRIBUTES.contains(&name) => format!("{owner}: `@{name}` is only for a field of an object type"),
+        _ if FIELD_ATTRIBUTES.contains(&name) || RULES.contains(&name) => format!("{owner}: `@{name}` is only for a field of an object type"),
         _ => format!("{owner}: `@@{name}` is not supported yet"),
     })
 }
@@ -447,7 +541,7 @@ fn check_ends(schema: &Schema) -> Result<()> {
 fn next_endless(t: &TypeDecl, ends: &[bool]) -> Option<(Pos, String, TypeId)> {
     match &t.kind {
         TypeKind::Object(fields) => fields.iter().find_map(|f| match f.ty {
-            FieldType::Type(id) if !f.list && !f.nullable && !f.optional && !ends[id.0] => Some((f.pos, format!("{}.{}", t.name, f.name), id)),
+            FieldType::Type(id) if !f.nullable && !f.optional && !ends[id.0] => Some((f.pos, format!("{}.{}", t.name, f.name), id)),
             _ => None,
         }),
         TypeKind::Union { members, .. } if members.iter().all(|id| !ends[id.0]) => Some((t.pos, t.name.clone(), members[0])),

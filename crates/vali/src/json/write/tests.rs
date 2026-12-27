@@ -262,3 +262,15 @@ fn the_strict_reader_gives_each_written_value_back() {
         }
     }
 }
+
+#[test]
+fn a_named_type_has_the_form_of_its_target() {
+    let schema = parse(&format!("{TYPES}type Pets = Pet?[][]\ntype Day = Date")).unwrap();
+    let json = r#"[[{"k":"cat","lives":1},null],[],[{"k":"dog"}]]"#;
+    let value = read_strict(&schema, "Pets", json.as_bytes());
+    assert_eq!(text(write(&schema, schema.id("Pets").unwrap(), &value)), json);
+    assert_eq!(text(write(&schema, schema.id("Day").unwrap(), &read_strict(&schema, "Day", b"\"2026-01-31\""))), "\"2026-01-31\"");
+    let nulls = || Value::List(vec![Value::Null].into());
+    assert_eq!(field("Date?[]", nulls()).unwrap(), "[null]");
+    assert_eq!(field("Date[]", nulls()).unwrap_err().path, vec![crate::PathPart::Key("x".into()), crate::PathPart::Index(0)]);
+}

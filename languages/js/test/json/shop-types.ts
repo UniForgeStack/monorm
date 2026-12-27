@@ -16,6 +16,12 @@ const $module = $vali.load({
     "",
     "type Pet = Cat | Dog",
     "",
+    "type Sku = String @trim @pattern(\"^[A-Z]{3}-[0-9]+$\")",
+    "",
+    "type Tags = String[] @length(max: 3)",
+    "",
+    "type Kennels = Pet?[][]",
+    "",
     "type Cat {",
     "  kind  \"cat\"",
     "  lives Int @range(min: 1)",
@@ -44,6 +50,16 @@ export const Role$Type: $vali.Type<Role> = $module.type("Role");
 export type Pet = Cat | Dog;
 export type PetInput = CatInput | DogInput;
 export const Pet: $vali.Type<Pet, PetInput> = $module.type("Pet");
+
+export type Sku = string;
+export const Sku: $vali.Type<Sku> = $module.type("Sku");
+
+export type Tags = string[];
+export const Tags: $vali.Type<Tags> = $module.type("Tags");
+
+export type Kennels = (Pet | null)[][];
+export type KennelsInput = (PetInput | null)[][];
+export const Kennels: $vali.Type<Kennels, KennelsInput> = $module.type("Kennels");
 
 export type Cat = {
   kind: "cat";
@@ -76,6 +92,9 @@ export const Dog: $vali.Type<Dog, DogInput> = $module.type("Dog");
 export const types = {
   Role: Role$Type,
   Pet: Pet,
+  Sku: Sku,
+  Tags: Tags,
+  Kennels: Kennels,
   Cat: Cat,
   Dog: Dog,
 } as const;

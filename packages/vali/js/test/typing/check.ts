@@ -5,6 +5,7 @@ import { ValidationError } from "vali";
 
 import { Cat, Pet, type PetInput, Role, Role$Type, type Status, types, User, type UserInput, type UserPatch } from "../generated/objects.js";
 import * as names from "../generated/cases/names.js";
+import { Dogs, type DogsInput, type Kennel, type KennelInput, type Shop, type ShopInput, Tags, type Dog, type DogInput } from "../generated/lists.js";
 import { DecimalBox, DurationBox, JsonBox } from "../generated/scalars.js";
 
 type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -63,6 +64,16 @@ same<ReturnType<typeof Pet.check>, Pet>(true);
 [pet].map(Pet.check) satisfies Pet[];
 // @ts-expect-error `check` takes a value of the type, with the names of the fields
 Pet.check({ kind: "dog", dogName: "Rex" });
+// A named type is its target, with an input type only when an object is in it.
+Tags satisfies Type<string[]>;
+Dogs satisfies Type<Dogs, DogsInput>;
+same<Kennel, (Dog | null)[][]>(true);
+same<KennelInput, (DogInput | null)[][]>(true);
+same<Shop["days"], (Date | null)[][]>(true);
+same<Shop["big"], bigint[] | null>(true);
+same<ShopInput["kennel"], KennelInput | undefined>(true);
+// @ts-expect-error an item is a text
+Tags.dump([1]);
 // @ts-expect-error `parseJson` takes a text
 User.parseJson({});
 // @ts-expect-error no such mode

@@ -103,7 +103,7 @@ impl Schema {
     /// The place of an issue in the checked value. `path` is what the hook gave: it starts at the value of the call,
     /// and it can have the names of the fields.
     pub fn place(&self, call: &HookCall, path: Vec<PathPart>) -> Vec<PathPart> {
-        let mut at = self.hook(call).1.map_or(At::Type(call.id), At::field);
+        let mut at = self.hook(call).1.map_or(At::Type(call.id), |field| self.at(&field.ty));
         let mut value = Some(&call.value);
         let mut out = call.path.clone();
         for part in path {
@@ -120,14 +120,14 @@ impl Schema {
                     if let Some(field) = field {
                         *key = field.wire_name().into();
                     }
-                    (field.map_or(At::Unknown, At::field), value)
+                    (field.map_or(At::Unknown, |field| self.at(&field.ty)), value)
                 }
                 (At::List(ty), PathPart::Index(i)) => {
                     let item = match value {
                         Some(Value::List(items)) => items.get(*i),
                         _ => None,
                     };
-                    (At::item(ty), item)
+                    (self.at(ty), item)
                 }
                 _ => (At::Unknown, None),
             };
@@ -135,26 +135,22 @@ impl Schema {
         }
         out
     }
+
+    fn at<'a>(&'a self, ty: &'a FieldType) -> At<'a> {
+        match self.target(ty) {
+            FieldType::Type(id) => At::Type(*id),
+            FieldType::List(items) => At::List(&items.ty),
+            FieldType::Scalar(_) | FieldType::Literal(_) => At::Unknown,
+        }
+    }
 }
 
 /// What the schema knows about a part of a value.
 enum At<'a> {
     Type(TypeId),
+    /// The type of its items.
     List(&'a FieldType),
     Unknown,
-}
-
-impl<'a> At<'a> {
-    fn field(field: &'a Field) -> Self {
-        if field.list { At::List(&field.ty) } else { At::item(&field.ty) }
-    }
-
-    fn item(ty: &FieldType) -> Self {
-        match ty {
-            FieldType::Type(id) => At::Type(*id),
-            _ => At::Unknown,
-        }
-    }
 }
 
 impl<T> Hooked<T> {
@@ -241,8 +237,10 @@ pub(crate) fn mark(types: &mut [TypeDecl]) {
     let mut found: HashSet<usize> = (0..types.len()).filter(|i| !types[*i].hooks.is_empty()).collect();
     loop {
         let reaches = |id: &TypeId| found.contains(&id.0);
+        let leads = |ty: &FieldType| matches!(ty.in_lists(), FieldType::Type(id) if reaches(id));
         let more: Vec<_> = types.iter().enumerate().filter(|(i, t)| !found.contains(i) && match &t.kind {
-            TypeKind::Object(fields) => fields.iter().any(|field| matches!(&field.ty, FieldType::Type(id) if reaches(id))),
+            TypeKind::Object(fields) => fields.iter().any(|field| leads(&field.ty)),
+            TypeKind::Named { ty, .. } => leads(ty),
             TypeKind::Union { members, .. } => members.iter().any(reaches),
             _ => false,
         }).map(|(i, _)| i).collect();

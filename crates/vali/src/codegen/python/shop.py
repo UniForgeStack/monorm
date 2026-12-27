@@ -57,7 +57,7 @@ class Dog(_runtime.Object):
 
 
 class Order(_runtime.Object):
-    __slots__ = ("id", "role", "status", "pets", "notes", "note", "data", "price", "created", "day", "opens", "wait", "photo", "ratio", "sent")
+    __slots__ = ("id", "role", "status", "pets", "notes", "note", "data", "price", "created", "day", "opens", "wait", "photo", "ratio", "sent", "sku", "codes", "rows", "grid", "marks")
 
     id: _uuid.UUID
     role: Role
@@ -74,6 +74,11 @@ class Order(_runtime.Object):
     photo: bytes | None
     ratio: float
     sent: bool
+    sku: Sku
+    codes: list[Sku]
+    rows: Rows | None
+    grid: Grid | _runtime.Unset
+    marks: list[Status | None]
 
     def __init__(
         self,
@@ -93,6 +98,11 @@ class Order(_runtime.Object):
         photo: bytes | None,
         ratio: float = 1.0,
         sent: bool = False,
+        sku: Sku = "ABC",
+        codes: list[Sku] | _runtime.Unset = _runtime.UNSET,
+        rows: Rows | None,
+        grid: Grid | _runtime.Unset = _runtime.UNSET,
+        marks: list[Status | None],
     ) -> None:
         self.id = id
         self.role = role
@@ -109,6 +119,11 @@ class Order(_runtime.Object):
         self.photo = photo
         self.ratio = ratio
         self.sent = sent
+        self.sku = sku
+        self.codes = [] if codes is _runtime.UNSET else codes
+        self.rows = rows
+        self.grid = grid
+        self.marks = marks
 
 
 class Empty(_runtime.Object):
@@ -116,6 +131,15 @@ class Empty(_runtime.Object):
 
 
 Pet: _typing.TypeAlias = Cat | Dog
+
+Row: _typing.TypeAlias = list[Pet | None]
+
+Rows: _typing.TypeAlias = list[Row]
+
+Sku: _typing.TypeAlias = str
+"""A code of a product."""
+
+Grid: _typing.TypeAlias = list[list[float | None]]
 
 _module = _runtime.Module(
     format=1,
@@ -134,6 +158,15 @@ enum Role {
 type Status = "active" | "on \\"hold\\""
 
 type Pet = Cat | Dog
+
+type Rows = Row[] @length(max: 9)
+
+type Row = Pet?[]
+
+/// A code of a product.
+type Sku = String @trim @pattern("^[A-Z]{3}$")
+
+type Grid = Float?[][]
 
 type Cat {
   kind  "cat"
@@ -162,6 +195,11 @@ type Order {
   photo   Bytes?
   ratio   Float    @default(1)
   sent    Boolean  @default(false)
+  sku     Sku      @default("ABC")
+  codes   Sku[]    @length(max: 5) @default([])
+  rows    Rows?
+  grid    Grid     @optional
+  marks   Status?[]
 }
 
 type Empty {
@@ -171,11 +209,19 @@ type Empty {
 RoleType: _typing.Final[_runtime.Type[Role]] = _module.type("Role")
 StatusType: _typing.Final[_runtime.Type[Status]] = _module.type("Status")
 PetType: _typing.Final[_runtime.Type[Pet]] = _module.type("Pet")
+RowsType: _typing.Final[_runtime.Type[Rows]] = _module.type("Rows")
+RowType: _typing.Final[_runtime.Type[Row]] = _module.type("Row")
+SkuType: _typing.Final[_runtime.Type[Sku]] = _module.type("Sku")
+GridType: _typing.Final[_runtime.Type[Grid]] = _module.type("Grid")
 
 __types__: _typing.Final[dict[str, _runtime.Type[_typing.Any]]] = {
     "Role": RoleType,
     "Status": StatusType,
     "Pet": PetType,
+    "Rows": RowsType,
+    "Row": RowType,
+    "Sku": SkuType,
+    "Grid": GridType,
     "Cat": Cat.__type__,
     "Dog": Dog.__type__,
     "Order": Order.__type__,

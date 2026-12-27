@@ -50,7 +50,7 @@ const NAMES: Names = Names {
         _ => None,
     },
     second_is: "generated object",
-    second: |target: &TypeDecl| (!matches!(target.kind, TypeKind::Object(_))).then(|| runtime_name(&target.name)),
+    second: |_, target| (!matches!(target.kind, TypeKind::Object(_))).then(|| runtime_name(&target.name)),
     fields_hide_types: true,
 };
 
@@ -98,6 +98,12 @@ fn write(out: &mut String, schema: &Schema, text: &str, functions: &[Function], 
             write_docstring(&mut body, "", &target.description)?;
         }
     }
+    for target in named_in_order(schema) {
+        if let TypeKind::Named { ty, .. } = &target.kind {
+            write!(body, "\n{}: _typing.TypeAlias = {}\n", target.name, annotation_of(schema, &[], ty))?;
+            write_docstring(&mut body, "", &target.description)?;
+        }
+    }
     if !functions.is_empty() {
         write_hooks(&mut body, schema, functions, hooks)?;
     }
@@ -127,6 +133,24 @@ fn write(out: &mut String, schema: &Schema, text: &str, functions: &[Function], 
         }
     }
     write!(out, "\nimport {TOOL} as _runtime\n{body}")
+}
+
+/// The named types; one that another one names comes before it, because Python reads an alias when it loads the module.
+fn named_in_order(schema: &Schema) -> Vec<&TypeDecl> {
+    let mut out: Vec<&TypeDecl> = vec![];
+    for mut target in schema.types() {
+        let mut chain = vec![];
+        while let TypeKind::Named { ty, .. } = &target.kind {
+            if out.iter().chain(&chain).any(|other| other.name == target.name) {
+                break;
+            }
+            chain.push(target);
+            let FieldType::Type(id) = ty.in_lists() else { break };
+            target = schema.get(*id);
+        }
+        out.extend(chain.into_iter().rev());
+    }
+    out
 }
 
 /// The type of each function, and a function that imports them at the first use, because their module can import this one.
@@ -208,7 +232,7 @@ fn write_class(out: &mut String, schema: &Schema, target: &TypeDecl) -> std::fmt
                 match argument {
                     Argument::Absent => format!("{ty} = _runtime.UNSET"),
                     Argument::Literal(text) => format!("{ty} = {}", string(text)),
-                    Argument::Value(value) => format!("{ty} = {}", constant(schema, &field.ty, value)),
+                    Argument::Value(value) => format!("{ty} = {}", constant(schema, schema.target(&field.ty), value)),
                     _ => ty.clone(),
                 }
             }
@@ -219,8 +243,20 @@ fn write_class(out: &mut String, schema: &Schema, target: &TypeDecl) -> std::fmt
 }
 
 fn annotation(schema: &Schema, fields: &[Field], field: &Field) -> String {
+    let mut out = annotation_of(schema, fields, &field.ty);
+    if field.nullable {
+        out += " | None";
+    }
+    if field.optional {
+        out += " | _runtime.Unset";
+    }
+    out
+}
+
+/// `fields` are those of the class around the annotation.
+fn annotation_of(schema: &Schema, fields: &[Field], ty: &FieldType) -> String {
     let builtin = |name: &str| if fields.iter().any(|field| field.name == name) { format!("_builtins.{name}") } else { name.into() };
-    let mut out = match &field.ty {
+    match ty {
         FieldType::Literal(text) => format!("_typing.Literal[{}]", string(text)),
         FieldType::Type(id) => schema.get(*id).name.clone(),
         FieldType::Scalar(scalar) => match scalar {
@@ -237,20 +273,14 @@ fn annotation(schema: &Schema, fields: &[Field], field: &Field) -> String {
             Scalar::Decimal => "_decimal.Decimal".into(),
             Scalar::Json => "_typing.Any".into(),
         },
-    };
-    if field.list {
-        out = format!("{}[{out}]", builtin("list"));
+        FieldType::List(items) => {
+            let null = if items.nullable { " | None" } else { "" };
+            format!("{}[{}{null}]", builtin("list"), annotation_of(schema, fields, &items.ty))
+        }
     }
-    if field.nullable {
-        out += " | None";
-    }
-    if field.optional {
-        out += " | _runtime.Unset";
-    }
-    out
 }
 
-/// The expression for a default that does not change.
+/// The expression for a default that does not change. `ty` is the type behind the names.
 fn constant(schema: &Schema, ty: &FieldType, value: &Value) -> String {
     match (value, ty) {
         (Value::Int(n), _) => n.to_string(),

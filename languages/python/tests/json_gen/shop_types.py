@@ -61,6 +61,12 @@ class Dog(_runtime.Object):
 
 Pet: _typing.TypeAlias = Cat | Dog
 
+Sku: _typing.TypeAlias = str
+
+Tags: _typing.TypeAlias = list[str]
+
+Kennels: _typing.TypeAlias = list[list[Pet | None]]
+
 _module = _runtime.Module(
     format=1,
     mode="strict",
@@ -74,6 +80,12 @@ enum Role {
 }
 
 type Pet = Cat | Dog
+
+type Sku = String @trim @pattern("^[A-Z]{3}-[0-9]+$")
+
+type Tags = String[] @length(max: 3)
+
+type Kennels = Pet?[][]
 
 type Cat {
   kind  "cat"
@@ -93,10 +105,16 @@ type Dog {
 )
 RoleType: _typing.Final[_runtime.Type[Role]] = _module.type("Role")
 PetType: _typing.Final[_runtime.Type[Pet]] = _module.type("Pet")
+SkuType: _typing.Final[_runtime.Type[Sku]] = _module.type("Sku")
+TagsType: _typing.Final[_runtime.Type[Tags]] = _module.type("Tags")
+KennelsType: _typing.Final[_runtime.Type[Kennels]] = _module.type("Kennels")
 
 __types__: _typing.Final[dict[str, _runtime.Type[_typing.Any]]] = {
     "Role": RoleType,
     "Pet": PetType,
+    "Sku": SkuType,
+    "Tags": TagsType,
+    "Kennels": KennelsType,
     "Cat": Cat.__type__,
     "Dog": Dog.__type__,
 }

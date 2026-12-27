@@ -32,7 +32,7 @@ pub(crate) fn argument(field: &Field) -> Argument<'_> {
         (Some(FieldDefault::Value(Value::List(_))), _) => Argument::EmptyList,
         (Some(FieldDefault::Value(value)), _) => Argument::Value(value),
         (None, _) if field.optional => Argument::Absent,
-        (None, FieldType::Literal(text)) if !field.list && !field.nullable => Argument::Literal(text),
+        (None, FieldType::Literal(text)) if !field.nullable => Argument::Literal(text),
         (None, _) => Argument::Required,
     }
 }
@@ -46,7 +46,7 @@ pub(crate) struct Names {
     /// What the other name of [`Names::second`] is, such as "generated object".
     pub second_is: &'static str,
     /// The other name that the file defines for a type.
-    pub second: fn(&TypeDecl) -> Option<String>,
+    pub second: fn(&Schema, &TypeDecl) -> Option<String>,
     /// A field hides a type with the same name.
     pub fields_hide_types: bool,
 }
@@ -59,7 +59,7 @@ pub(crate) fn check_names(schema: &Schema, names: &Names) -> Result<()> {
         if let Some(reason) = (names.any)(name).or_else(|| (names.types)(name)) {
             return wrong(target.pos, format!("type `{name}`: the name {reason}; give the type another name"));
         }
-        if let Some(other) = schema.types().iter().find(|other| (names.second)(other).as_ref() == Some(name)) {
+        if let Some(other) = schema.types().iter().find(|other| (names.second)(schema, other).as_ref() == Some(name)) {
             return wrong(target.pos, format!("type `{name}`: the {} of the type `{}` has this name; give one of them another name", names.second_is, other.name));
         }
         for field in target.fields() {

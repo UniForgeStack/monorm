@@ -1132,6 +1132,25 @@ fn a_string_literal_type_suggests_an_enum() {
 }
 
 #[test]
+fn a_named_type_and_a_list_of_lists_are_refused() {
+    let head = "model A {\n id Int @id\n}\n";
+    for (source, message) in [
+        ("type T = String[]", "4:16: type T: expected `|` or the end of the line, found `[]`"),
+        ("type T = Int?", "4:13: type T: expected `|` or the end of the line, found `?`"),
+        ("type T = A[]", "4:11: type T: expected `|` or the end of the line, found `[]`"),
+        ("type T {\n a Int?[]\n}", "5:8: type T: one field or attribute per line"),
+        ("type T {\n a Int[][]\n}", "5:9: type T: one field or attribute per line"),
+        ("type T {\n a Int??\n}", "5:8: type T: one field or attribute per line"),
+        ("model B {\n id Int @id\n a Int[][]\n}", "6:9: model B: one field or attribute per line"),
+        ("type T = String @length(max: 2)", "4:17: type T: @length: a union of models takes no attributes"),
+        ("type T = String", "4:10: type T: String is not a model; a union of types, enums or scalars is not supported yet"),
+    ] {
+        let error = compile_project(&format!("{head}{source}"), None).map(|_| ()).unwrap_err();
+        assert!(error.ends_with(message), "{source}: {error}");
+    }
+}
+
+#[test]
 fn a_string_literal_is_refused_before_a_repeated_name_and_a_view_with_no_body() {
     let compile = |source: &str| compile_project(source, None).map(|_| ()).unwrap_err();
     for (rest, own) in [("model A {\n id Int @id\n}\n", "declared twice"), ("view V {\n id Int @id\n}\n", "view V")] {

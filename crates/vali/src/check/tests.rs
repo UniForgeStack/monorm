@@ -797,3 +797,79 @@ fn a_deep_value_of_a_host_is_the_depth_issue() {
     assert_eq!(deep.to_serde(), None);
     deep.dismantle();
 }
+
+const NAMED: &str = "type Sku = String @trim @pattern(\"^[A-Z]\") @length(max: 5)\ntype Tags = String[] @length(max: 2)\ntype Matrix = Float?[][][]\ntype Item {\n sku Sku @length(min: 3) @pattern(\"[0-9]$\")\n more Sku[] @length(max: 1) @optional\n grid Matrix @optional\n}\n";
+
+#[test]
+fn each_level_of_a_list_has_its_place_and_its_null() {
+    assert_eq!(good(NAMED, "Matrix", "[[[1, null], []], []]"), "[[[1.0f, null], []], []]");
+    assert_eq!(bad(NAMED, "Matrix", "[[[1, null, \"a\"], null], 2]"), [
+        "0.0.2 type {expected: \"Float\"} must be a number",
+        "0.1 null_not_allowed {} must not be null",
+        "1 type {expected: \"List\"} must be a list",
+    ]);
+    assert_eq!(field("Int?[]", "[1, null]"), "[1, null]");
+    assert_eq!(field("Int[]?", "null"), "null");
+    assert_eq!(field("Int[]?", "[null]"), "null_not_allowed");
+}
+
+#[test]
+fn a_named_type_is_checked_on_its_own() {
+    assert_eq!(good(NAMED, "Sku", "\" A1 \""), "\"A1\"");
+    assert_eq!(good(NAMED, "Tags", "[\"a\"]"), "[\"a\"]");
+    assert_eq!(bad(NAMED, "Tags", "[\"a\", 1]"), ["1 type {expected: \"String\"} must be a string"]);
+    assert_eq!(bad(NAMED, "Tags", "[\"a\", \"b\", \"c\"]"), [" length {max: 2, actual: 3} must have 2 items or fewer, and has 3"]);
+    assert_eq!(bad(NAMED, "Tags", "null"), [" null_not_allowed {} must not be null"]);
+}
+
+#[test]
+fn a_field_adds_its_rules_to_those_of_its_named_type() {
+    assert_eq!(good(NAMED, "Item", r#"{"sku": " AB1 "}"#), "{sku: \"AB1\"}");
+    // The rules of the type come first, and each one that fails is an issue.
+    assert_eq!(bad(NAMED, "Item", r#"{"sku": "a", "more": ["b"]}"#), [
+        "sku pattern {pattern: \"^[A-Z]\"} must match the pattern `^[A-Z]`",
+        "sku length {min: 3, actual: 1} must have 3 characters or more, and has 1",
+        "sku pattern {pattern: \"[0-9]$\"} must match the pattern `[0-9]$`",
+        "more.0 pattern {pattern: \"^[A-Z]\"} must match the pattern `^[A-Z]`",
+    ]);
+}
+
+#[test]
+fn a_change_of_the_text_runs_before_each_rule() {
+    let types = "type Low = String @lower\ntype Code = Low @pattern(\"^a\")\ntype A {\n x Code @trim @length(max: 1)\n}";
+    assert_eq!(good(types, "A", r#"{"x": " A "}"#), "{x: \"a\"}");
+}
+
+#[test]
+fn a_length_counts_the_outer_list_and_the_other_rules_apply_to_the_innermost_items() {
+    let types = "type Row = Int[] @length(max: 2)\ntype A {\n x Row[] @length(max: 2) @range(max: 5)\n}";
+    assert_eq!(good(types, "A", r#"{"x": [[1, 2]]}"#), "{x: [[1, 2]]}");
+    assert_eq!(bad(types, "A", r#"{"x": [[1, 2, 3], [9]]}"#), [
+        "x.0 length {max: 2, actual: 3} must have 2 items or fewer, and has 3",
+        "x.1.0 range {max: 5} must be 5 or less",
+    ]);
+    assert_eq!(bad(types, "A", r#"{"x": [[], [], []]}"#), ["x length {max: 2, actual: 3} must have 2 items or fewer, and has 3"]);
+}
+
+#[test]
+fn a_default_passes_the_rules_of_its_named_type() {
+    let named = |ty: &str, field: &str| match parse(&format!("type T = {ty}\ntype A {{\n x T {field}\n}}")) {
+        Ok(_) => "good".into(),
+        Err(e) => e.msg,
+    };
+    assert_eq!(named("String @length(max: 2)", "@default(\"ab\")"), "good");
+    assert_eq!(named("DateTime", "@default(now())"), "good");
+    assert_eq!(named("Int[]", "@default([])"), "good");
+    assert_eq!(named("String @length(max: 2)", "@default(\"abc\")"), "A.x: the default does not pass `@length`: it must have 2 characters or fewer, and has 3");
+    assert_eq!(named("Int[] @length(min: 1)", "@default([])"), "A.x: the default does not pass `@length`: it must have 1 item or more, and has 0");
+    assert_eq!(named("String @trim", "@default(\" a \")"), "A.x: `@trim` or `@lower` would change the default; write \"a\"");
+}
+
+#[test]
+fn the_limit_of_the_depth_counts_each_level_of_a_named_type() {
+    let marks = "[]".repeat(MAX_DEPTH + 1);
+    let deep = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+    let types = format!("type Deep = Int{marks}");
+    run(&types, "Deep", &deep(MAX_DEPTH), Options::default()).unwrap();
+    assert!(json::read(deep(MAX_DEPTH + 1).as_bytes()).is_err());
+}

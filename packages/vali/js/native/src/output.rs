@@ -17,12 +17,12 @@ use crate::{Fail, Host};
 
 pub(crate) fn value(host: &Host, js: Js, id: TypeId, value: &Value, names: Names) -> Result<V, Fail> {
     let writer = Writer { host, js, names, keys: RefCell::default() };
-    writer.declared(id, value)
+    writer.typed(&FieldType::Type(id), value)
 }
 
 /// The value of one field, as `value` with [`Names::Field`] has it.
 pub(crate) fn field(host: &Host, js: Js, field: &Field, value: &Value) -> Result<V, Fail> {
-    Writer { host, js, names: Names::Field, keys: RefCell::default() }.field(field, value)
+    Writer { host, js, names: Names::Field, keys: RefCell::default() }.typed(&field.ty, value)
 }
 
 pub(crate) fn json_schema(host: &Host, js: Js, found: &json::JsonSchema) -> napi::Result<V> {
@@ -89,7 +89,7 @@ impl Writer<'_> {
             let Some((_, value)) = keys.next_if(|(key, _)| *key == field.name) else {
                 continue;
             };
-            let made = self.field(field, value)?;
+            let made = self.typed(&field.ty, value)?;
             if field.wire_name() == "__proto__" {
                 self.js.define(out, *name, made)?;
             } else {
@@ -109,19 +109,13 @@ impl Writer<'_> {
         Ok(names)
     }
 
-    fn field(&self, field: &Field, value: &Value) -> Result<V, Fail> {
-        match value {
-            Value::List(items) if field.list => {
-                let items = items.iter().map(|item| self.item(&field.ty, item)).collect::<Result<Vec<_>, _>>()?;
-                Ok(self.js.list(items.into_iter().map(Ok))?)
-            }
-            value => self.item(&field.ty, value),
-        }
-    }
-
-    fn item(&self, ty: &FieldType, value: &Value) -> Result<V, Fail> {
-        match (ty, value) {
+    fn typed(&self, ty: &FieldType, value: &Value) -> Result<V, Fail> {
+        match (self.host.schema.target(ty), value) {
             (_, Value::Null) => Ok(self.js.null()?),
+            (FieldType::List(items), Value::List(values)) => {
+                let values = values.iter().map(|value| self.typed(&items.ty, value)).collect::<Result<Vec<_>, _>>()?;
+                Ok(self.js.list(values.into_iter().map(Ok))?)
+            }
             (FieldType::Type(id), value) => self.declared(*id, value),
             (_, value) => Ok(scalar(self.host, self.js, value)?),
         }

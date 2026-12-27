@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use super::{argument, check_names, functions, imports, string, Argument, Function, Names, FORMAT};
 use crate::hooks::is_identifier;
-use crate::{Field, FieldType, Result, Scalar, Schema, TypeKind, TOOL};
+use crate::{Field, FieldType, Result, Scalar, Schema, TypeDecl, TypeKind, TOOL};
 
 const RESERVED: [&str; 50] = [
     "arguments", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "eval", "export",
@@ -37,13 +37,17 @@ const NAMES: Names = Names {
     fields: |_| None,
     enum_values: |_| None,
     second_is: "input type",
-    second: |target| has_input(&target.kind).then(|| format!("{}Input", target.name)),
+    second: |schema, target| has_input(schema, target).then(|| format!("{}Input", target.name)),
     fields_hide_types: false,
 };
 
-/// An enum and a type of string literals have one form for the input and the output.
-fn has_input(kind: &TypeKind) -> bool {
-    matches!(kind, TypeKind::Object(_) | TypeKind::Union { .. })
+/// An object has another form in the input than in the output. A type with no object in it has one form.
+fn has_input(schema: &Schema, target: &TypeDecl) -> bool {
+    match &target.kind {
+        TypeKind::Object(_) | TypeKind::Union { .. } => true,
+        TypeKind::Enum(_) | TypeKind::Literals(_) => false,
+        TypeKind::Named { ty, .. } => matches!(schema.innermost(ty), FieldType::Type(id) if has_input(schema, schema.get(*id))),
+    }
 }
 
 /// The module for `schema`, which `text` is the source of. The file holds the settings of the schema.
@@ -88,6 +92,14 @@ fn write(out: &mut String, schema: &Schema, text: &str, functions: &[Function], 
                     writeln!(out, "export type {name}{suffix} = {};", members.join(" | "))?;
                 }
             }
+            TypeKind::Named { ty, .. } => {
+                write_comment(out, "", &target.description)?;
+                writeln!(out, "export type {name} = {};", annotation_of(schema, ty, false))?;
+                if has_input(schema, target) {
+                    write_comment(out, "", &target.description)?;
+                    writeln!(out, "export type {name}Input = {};", annotation_of(schema, ty, true))?;
+                }
+            }
             TypeKind::Literals(values) => {
                 let values: Vec<_> = values.iter().map(|value| string(value)).collect();
                 write_comment(out, "", &target.description)?;
@@ -105,7 +117,7 @@ fn write(out: &mut String, schema: &Schema, text: &str, functions: &[Function], 
                 writeln!(out, "export type {name} = (typeof {name})[keyof typeof {name}];")?;
             }
         }
-        let types = if has_input(&target.kind) { format!("{name}, {name}Input") } else { name.clone() };
+        let types = if has_input(schema, target) { format!("{name}, {name}Input") } else { name.clone() };
         writeln!(out, "export const {}: ${TOOL}.Type<{types}> = $module.type(\"{name}\");", runtime_name(&target.kind, name))?;
     }
     out.push_str("\nexport const types = {\n");
@@ -167,11 +179,15 @@ fn write_comment(out: &mut String, indent: &str, description: &Option<String>) -
 }
 
 fn annotation(schema: &Schema, field: &Field, input: bool) -> String {
-    let mut out = match &field.ty {
+    annotation_of(schema, &field.ty, input) + if field.nullable { " | null" } else { "" }
+}
+
+fn annotation_of(schema: &Schema, ty: &FieldType, input: bool) -> String {
+    match ty {
         FieldType::Literal(text) => string(text),
         FieldType::Type(id) => {
             let target = schema.get(*id);
-            format!("{}{}", target.name, if input && has_input(&target.kind) { "Input" } else { "" })
+            format!("{}{}", target.name, if input && has_input(schema, target) { "Input" } else { "" })
         }
         FieldType::Scalar(scalar) => match scalar {
             Scalar::Int | Scalar::Float => "number".into(),
@@ -184,14 +200,9 @@ fn annotation(schema: &Schema, field: &Field, input: bool) -> String {
             Scalar::Decimal => format!("${TOOL}.Decimal"),
             Scalar::Json => format!("${TOOL}.JsonValue"),
         },
-    };
-    if field.list {
-        out += "[]";
+        FieldType::List(items) if items.nullable => format!("({} | null)[]", annotation_of(schema, &items.ty, input)),
+        FieldType::List(items) => format!("{}[]", annotation_of(schema, &items.ty, input)),
     }
-    if field.nullable {
-        out += " | null";
-    }
-    out
 }
 
 #[cfg(test)]

@@ -20,6 +20,15 @@ const $module = $vali.load({
     "",
     "type Pet = Cat | Dog",
     "",
+    "type Rows = Row[] @length(max: 9)",
+    "",
+    "type Row = Pet?[]",
+    "",
+    "/// A code of a product.",
+    "type Sku = String @trim @pattern(\"^[A-Z]{3}$\")",
+    "",
+    "type Grid = Float?[][]",
+    "",
     "type Cat {",
     "  kind  \"cat\"",
     "  lives Int @default(9)",
@@ -47,6 +56,11 @@ const $module = $vali.load({
     "  photo   Bytes?",
     "  ratio   Float    @default(1)",
     "  sent    Boolean  @default(false)",
+    "  sku     Sku      @default(\"ABC\")",
+    "  codes   Sku[]    @length(max: 5) @default([])",
+    "  rows    Rows?",
+    "  grid    Grid     @optional",
+    "  marks   Status?[]",
     "}",
     "",
     "type Empty {",
@@ -69,6 +83,21 @@ export const Status: $vali.Type<Status> = $module.type("Status");
 export type Pet = Cat | Dog;
 export type PetInput = CatInput | DogInput;
 export const Pet: $vali.Type<Pet, PetInput> = $module.type("Pet");
+
+export type Rows = Row[];
+export type RowsInput = RowInput[];
+export const Rows: $vali.Type<Rows, RowsInput> = $module.type("Rows");
+
+export type Row = (Pet | null)[];
+export type RowInput = (PetInput | null)[];
+export const Row: $vali.Type<Row, RowInput> = $module.type("Row");
+
+/** A code of a product. */
+export type Sku = string;
+export const Sku: $vali.Type<Sku> = $module.type("Sku");
+
+export type Grid = (number | null)[][];
+export const Grid: $vali.Type<Grid> = $module.type("Grid");
 
 export type Cat = {
   kind: "cat";
@@ -108,6 +137,11 @@ export type Order = {
   photo: globalThis.Uint8Array | null;
   ratio: number;
   sent: boolean;
+  sku: Sku;
+  codes: Sku[];
+  rows: Rows | null;
+  grid?: Grid;
+  marks: (Status | null)[];
 };
 export type OrderInput = {
   id: string;
@@ -125,6 +159,11 @@ export type OrderInput = {
   photo: globalThis.Uint8Array | null;
   ratio?: number;
   sent?: boolean;
+  sku?: Sku;
+  codes?: Sku[];
+  rows: RowsInput | null;
+  grid?: Grid;
+  marks: (Status | null)[];
 };
 export const Order: $vali.Type<Order, OrderInput> = $module.type("Order");
 
@@ -136,6 +175,10 @@ export const types = {
   Role: Role$Type,
   Status: Status,
   Pet: Pet,
+  Rows: Rows,
+  Row: Row,
+  Sku: Sku,
+  Grid: Grid,
   Cat: Cat,
   Dog: Dog,
   Order: Order,

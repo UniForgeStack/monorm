@@ -279,3 +279,64 @@ fn draft_07_has_definitions_and_an_all_of_around_a_ref_with_other_keywords() {
     assert!(found.contains(r##""one":{"allOf":[{"$ref":"#/definitions/B"}],"description":"One."},"two":{"$ref":"#/definitions/B"}"##), "{found}");
     assert!(!found.contains("$defs"));
 }
+
+const NAMED: &str = r#"
+/// A code.
+type Sku = String @trim @pattern("^[A-Z]")
+type Tags = String[] @length(max: 20)
+type Grid = Float?[][]
+type A {
+  a Sku
+  b Sku?    @length(max: 9)
+  /// Codes.
+  c Sku[]   @length(max: 5)
+  d Tags    @pattern("a")
+  e Int?[]?
+  f Grid
+  g Sku[]   @length(max: 5) @pattern("b")
+}
+"#;
+
+#[test]
+fn a_named_type_is_one_definition_and_a_field_has_its_own_rules_beside_the_ref() {
+    let (text, gaps) = of(NAMED, "A", Direction::Output);
+    for part in [
+        r#""Sku":{"type":"string","pattern":"^[A-Z]","description":"A code."}"#,
+        r#""Tags":{"type":"array","items":{"type":"string"},"maxItems":20}"#,
+        r#""Grid":{"type":"array","items":{"type":"array","items":{"type":["number","null"]}}}"#,
+        r##""a":{"$ref":"#/$defs/Sku"}"##,
+        r##""b":{"anyOf":[{"$ref":"#/$defs/Sku","maxLength":9},{"type":"null"}]}"##,
+        r##""c":{"type":"array","items":{"$ref":"#/$defs/Sku"},"maxItems":5,"description":"Codes."}"##,
+        r##""d":{"$ref":"#/$defs/Tags","items":{"pattern":"a"}}"##,
+        r#""e":{"type":["array","null"],"items":{"type":["integer","null"],"minimum":-2147483648,"maximum":2147483647}}"#,
+        r##""f":{"$ref":"#/$defs/Grid"}"##,
+        r##""g":{"type":"array","items":{"$ref":"#/$defs/Sku","pattern":"b"},"maxItems":5}"##,
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+    // The gap is once at the type, not at each field that uses it.
+    assert_eq!(gaps, ["Sku.* @trim"]);
+    // The input can have spaces that `@trim` takes away, so a rule of the text says nothing about it.
+    let (text, gaps) = of(NAMED, "A", Direction::Input);
+    assert!(text.contains(r##""b":{"anyOf":[{"$ref":"#/$defs/Sku"},{"type":"null"}]}"##), "{text}");
+    assert_eq!(gaps, ["Sku.* @trim", "Sku.* @pattern", "A.b @length", "A.g @pattern"]);
+}
+
+#[test]
+fn a_named_type_can_be_the_root() {
+    let (text, _) = of(NAMED, "Tags", Direction::Input);
+    assert_eq!(text, r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/$defs/Tags","$defs":{"Tags":{"type":"array","items":{"type":"string"},"maxItems":20}}}"##);
+}
+
+#[test]
+fn draft_07_has_an_all_of_around_the_ref_of_a_named_type_with_more_rules() {
+    let text = printed(NAMED, "A", SchemaOptions { direction: Direction::Output, openapi: false, target: Target::Draft07 });
+    for part in [
+        r##""a":{"$ref":"#/definitions/Sku"}"##,
+        r##""b":{"anyOf":[{"allOf":[{"$ref":"#/definitions/Sku"}],"maxLength":9},{"type":"null"}]}"##,
+        r##""d":{"allOf":[{"$ref":"#/definitions/Tags"}],"items":{"pattern":"a"}}"##,
+        r##""g":{"type":"array","items":{"allOf":[{"$ref":"#/definitions/Sku"}],"pattern":"b"},"maxItems":5}"##,
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}

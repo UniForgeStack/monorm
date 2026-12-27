@@ -4,7 +4,8 @@ use std::borrow::Cow;
 
 use chrono::{DateTime, Utc};
 
-use crate::{scalar, Code, Extra, Field, FieldType, HookCall, Issue, Mode, PathPart, Schema, Tree, TypeDecl, TypeId, TypeKind, Value};
+use crate::rules::Layers;
+use crate::{scalar, Code, Extra, Field, FieldType, HookCall, Issue, Items, Mode, PathPart, Schema, Tree, TypeDecl, TypeId, TypeKind, Value};
 
 /// The most levels of objects and lists in a checked value. The checked value itself is level 1.
 /// The limit covers a key that the type does not have, and the content of a `Json` field.
@@ -151,6 +152,10 @@ impl<'a> Walker<'a, '_> {
                     Err(issue) => self.wrong(issue),
                 }
             }
+            TypeKind::Named { ty, rules } => {
+                let (ty, layers) = Layers::new(self.schema, rules, ty);
+                self.typed(ty, &layers, input)
+            }
         }
     }
 
@@ -249,7 +254,7 @@ impl<'a> Walker<'a, '_> {
         let input = match (input, &field.default) {
             (Some(input), _) => input,
             // Each part of the path is one level, and a default list is one more.
-            (None, Some(_)) if field.list && self.path.len() >= MAX_DEPTH => {
+            (None, Some(_)) if self.path.len() >= MAX_DEPTH && matches!(self.schema.target(&field.ty), FieldType::List(_)) => {
                 self.issues.push(Issue::depth());
                 return Err(Fault::Here);
             }
@@ -265,56 +270,72 @@ impl<'a> Walker<'a, '_> {
             self.built += 1;
             return if field.nullable { Ok(Value::Null) } else { self.wrong(Issue::null_not_allowed()) };
         }
-        if field.list {
-            return self.list(field, input);
+        let (ty, layers) = Layers::new(self.schema, &field.rules, &field.ty);
+        self.typed(ty, &layers, input)
+    }
+
+    /// A value that is not `null`. `ty` is behind its names, and `layers` has their rules.
+    fn typed(&mut self, ty: &'a FieldType, layers: &Layers<'a>, input: Tree) -> Checked {
+        if let FieldType::List(items) = ty {
+            return self.list(items, layers, input);
         }
-        let mut value = self.item(&field.ty, input)?;
+        let mut value = self.single(ty, input)?;
         if !self.options.shape_only {
-            value = field.rules.clean(value);
-            field.rules.of_value(&value).into_iter().for_each(|issue| self.report(issue));
+            value = layers.clean(value);
+            layers.of_value(&value).into_iter().for_each(|issue| self.report(issue));
         }
         Ok(value)
     }
 
-    fn list(&mut self, field: &'a Field, input: Tree) -> Checked {
-        let Tree::List(items) = input else { return self.wrong(Issue::list()) };
-        let count = items.len();
+    fn list(&mut self, items: &'a Items, layers: &Layers<'a>, input: Tree) -> Checked {
+        let Tree::List(inputs) = input else { return self.wrong(Issue::list()) };
+        let count = inputs.len();
         self.built += 1;
         if !self.options.shape_only {
-            if let Some(issue) = field.rules.of_count(count) {
-                self.report(issue);
-                // The input gives the count, so it must not give the work too.
-                if field.rules.is_above(count) {
-                    return Err(Fault::Here);
-                }
+            layers.of_count(count).into_iter().for_each(|issue| self.report(issue));
+            // The input gives the count, so it must not give the work too.
+            if layers.is_above(count) {
+                return Err(Fault::Here);
             }
         }
+        let (ty, layers) = layers.items(self.schema, &items.ty);
         let mut out = Vec::with_capacity(count);
         let mut fault = None;
-        for (i, item) in items.into_iter().enumerate() {
+        for (i, input) in inputs.into_iter().enumerate() {
             if self.is_full() {
                 return Err(Fault::Here);
             }
-            let item = self.at(Step::Index(i), |c| if item.is_null() { c.wrong(Issue::null_not_allowed()) } else { c.item(&field.ty, item) });
+            let item = self.at(Step::Index(i), |c| match ty {
+                _ if input.is_null() && items.nullable => {
+                    c.built += 1;
+                    Ok(Value::Null)
+                }
+                _ if input.is_null() => c.wrong(Issue::null_not_allowed()),
+                FieldType::List(items) => c.list(items, &layers, input),
+                _ => c.single(ty, input),
+            });
             match item {
                 Ok(value) => out.push(value),
                 Err(found) => fault = fault.max(Some(found)),
             }
         }
-        if !self.options.shape_only && fault != Some(Fault::Here) {
-            out = out.into_iter().map(|item| field.rules.clean(item)).collect();
+        // The items of an inner list have their rules already.
+        let is_innermost = !matches!(ty, FieldType::List(_));
+        if is_innermost && !self.options.shape_only && fault != Some(Fault::Here) {
+            out = out.into_iter().map(|item| layers.clean(item)).collect();
             for (i, value) in out.iter().enumerate() {
                 if self.is_full() {
                     return Err(Fault::Here);
                 }
-                let issues = field.rules.of_item(value);
+                let issues = layers.of_value(value);
                 self.at(Step::Index(i), |c| issues.into_iter().for_each(|issue| c.report(issue)));
             }
         }
         fault.map_or(Ok(Value::List(out.into())), Err)
     }
 
-    fn item(&mut self, ty: &'a FieldType, input: Tree) -> Checked {
+    /// A value that is not a list, before its rules.
+    fn single(&mut self, ty: &'a FieldType, input: Tree) -> Checked {
         match ty {
             FieldType::Scalar(scalar) => match scalar::read(*scalar, input, self.mode) {
                 Some(value) => {
@@ -325,6 +346,7 @@ impl<'a> Walker<'a, '_> {
             },
             FieldType::Literal(text) => self.one_of(std::slice::from_ref(text), input),
             FieldType::Type(id) => self.declared(*id, input),
+            FieldType::List(_) => unreachable!("`typed` and `list` read a list"),
         }
     }
 }

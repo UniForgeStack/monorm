@@ -12,7 +12,7 @@ use vali::{FieldType, Issue, Number, Tree, TypeId, TypeKind, Value, MAX_DEPTH};
 use crate::{Fail, Schema};
 
 pub(crate) fn tree(host: &Schema, id: TypeId, value: &Bound<PyAny>) -> Result<Tree, Fail> {
-    Reader { host, budget: Budget::default() }.any(Some(id), value, MAX_DEPTH)
+    Reader { host, budget: Budget::default() }.any(Some(&FieldType::Type(id)), value, MAX_DEPTH)
 }
 
 struct Reader<'a> {
@@ -22,10 +22,11 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     /// `expected` is the type at this place, for an instance of a class. `levels` is how many levels are left.
-    fn any(&self, expected: Option<TypeId>, value: &Bound<PyAny>, levels: usize) -> Result<Tree, Fail> {
+    fn any(&self, expected: Option<&FieldType>, value: &Bound<PyAny>, levels: usize) -> Result<Tree, Fail> {
         if let Some(tree) = scalar(self.host, value)? {
             return Ok(tree);
         }
+        let expected = expected.map(|ty| self.host.schema.target(ty));
         let next = || levels.checked_sub(1).ok_or_else(Issue::depth);
         if let Ok(items) = value.cast::<PyList>() {
             return self.list(expected, items.len(), items.iter(), next()?);
@@ -36,21 +37,29 @@ impl Reader<'_> {
         if let Ok(keys) = value.cast::<PyDict>() {
             return self.dict(expected, keys, next()?);
         }
-        if let Some(union) = expected {
-            if let Some(id) = self.instance_type(union, value)? {
-                return self.instance(union, id, value, next()?);
+        if let Some(FieldType::Type(union)) = expected {
+            if let Some(id) = self.instance_type(*union, value)? {
+                return self.instance(*union, id, value, next()?);
             }
         }
         Ok(foreign())
     }
 
-    fn list<'py>(&self, expected: Option<TypeId>, len: usize, items: impl Iterator<Item = Bound<'py, PyAny>>, levels: usize) -> Result<Tree, Fail> {
+    fn list<'py>(&self, expected: Option<&FieldType>, len: usize, items: impl Iterator<Item = Bound<'py, PyAny>>, levels: usize) -> Result<Tree, Fail> {
         self.budget.take(len)?;
+        let expected = match expected {
+            Some(FieldType::List(items)) => Some(&items.ty),
+            _ => None,
+        };
         items.map(|item| self.any(expected, &item, levels)).collect::<Result<_, _>>().map(Tree::List)
     }
 
-    fn dict(&self, expected: Option<TypeId>, keys: &Bound<PyDict>, levels: usize) -> Result<Tree, Fail> {
+    fn dict(&self, expected: Option<&FieldType>, keys: &Bound<PyDict>, levels: usize) -> Result<Tree, Fail> {
         self.budget.take(keys.len())?;
+        let expected = match expected {
+            Some(FieldType::Type(id)) => Some(*id),
+            _ => None,
+        };
         let schema = &self.host.schema;
         let kind = match expected.and_then(|id| schema.discriminator(id)) {
             Some(by) => keys.get_item(&by.key)?,
@@ -69,7 +78,7 @@ impl Reader<'_> {
                 Some(tree) => tree,
                 None => {
                     let field = fields.iter().find(|field| field.wire_name() == key);
-                    self.any(field.and_then(|field| declared(&field.ty)), &item, levels)?
+                    self.any(field.map(|field| &field.ty), &item, levels)?
                 }
             };
             out.push((key.to_owned(), tree));
@@ -111,7 +120,7 @@ impl Reader<'_> {
             if field.optional && item.is(host.unset.bind(py)) {
                 continue;
             }
-            let mut tree = self.any(declared(&field.ty), &item, levels)?;
+            let mut tree = self.any(Some(&field.ty), &item, levels)?;
             // The discriminator of another member must not select that member for this class.
             if selects == Some(field.name.as_str()) && !matches!((&tree, &field.ty), (Tree::Text(text), FieldType::Literal(literal)) if text == literal) {
                 tree = foreign();
@@ -119,13 +128,6 @@ impl Reader<'_> {
             out.push((field.wire_name().to_owned(), tree));
         }
         Ok(Tree::Object(out))
-    }
-}
-
-fn declared(ty: &FieldType) -> Option<TypeId> {
-    match ty {
-        FieldType::Type(id) => Some(*id),
-        _ => None,
     }
 }
 

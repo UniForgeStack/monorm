@@ -19,6 +19,10 @@ enum Role {
 
 type Status = "active" | "off"
 
+type Sku = String @pattern("^[A-Z]+-[0-9]+$")
+
+type Grid = Float?[][]
+
 /// Each pet, with """ and \\
 type Pet = Cat | Dog
 
@@ -55,6 +59,8 @@ type User {
   pets    Pet[]       @default([])
   best    Pet?        @optional
   tuple   Date[]      @optional
+  sku     Sku         @default("A-1")
+  grid    Grid        @default([])
 }
 '''
 
@@ -100,7 +106,7 @@ from typing import Any, assert_type
 from uuid import UUID
 
 import vali
-from types_module import Cat, Dog, Pet, PetType, Role, RoleType, Status, StatusType, User, __types__
+from types_module import Cat, Dog, Grid, GridType, Pet, PetType, Role, RoleType, Sku, SkuType, Status, StatusType, User, __types__
 from vali import UNSET, ValidationError
 
 
@@ -133,6 +139,12 @@ def use(user: User, pet: Pet) -> None:
     StatusType.dump(status)
     found: Pet = PetType.parse(pet)
     PetType.dump_json(found)
+    sku: Sku = SkuType.parse("ABC-1")
+    assert_type(sku, str)
+    assert_type(user.sku, str)
+    grid: Grid = GridType.parse([[1.5, None]])
+    assert_type(grid, list[list[float | None]])
+    GridType.dump_json(grid)
     schema, gaps = PetType.json_schema()
     assert_type(schema, dict[str, Any])
     assert_type(gaps, list[vali.Gap])
@@ -145,6 +157,7 @@ def use(user: User, pet: Pet) -> None:
 
 
 def wrong(user: User) -> None:
+    grid: Grid = [["a"]]  # type: ignore[list-item]
     Cat(lives="3")  # type: ignore[arg-type]
     Cat(kind="dog")  # type: ignore[arg-type]
     User(name="a")  # type: ignore[call-arg]

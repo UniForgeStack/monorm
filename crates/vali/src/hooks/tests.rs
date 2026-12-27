@@ -210,3 +210,16 @@ fn a_value_that_is_too_deep_has_no_call() {
     let input = deep.replacen("\"first\": null", r#""first": {"x": 1}"#, 1);
     assert_eq!(run_with(types, "A", &input, Options::default(), &[]), (String::new(), vec!["depth ".into()]));
 }
+
+#[test]
+fn a_hook_runs_in_each_level_of_a_named_list() {
+    let types = "type Cell {\n n Int @hook(\"n\")\n}\ntype Row = Cell?[]\ntype Grid = Row[]\ntype A {\n grid Grid @hook(\"grid\")\n}";
+    let input = r#"{"grid": [[{"n": 1}, null], [{"n": 2}]]}"#;
+    let (ran, issues) = run_with(types, "A", input, Options::default(), &[("n", "")]);
+    assert_eq!(ran, "n@grid.0.0.n n@grid.1.0.n");
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    let (ran, _) = run_with(types, "A", input, Options::default(), &[]);
+    assert_eq!(ran, "n@grid.0.0.n n@grid.1.0.n grid@grid");
+    let (ran, _) = run_with(types, "Grid", r#"[[], [{"n": 2}]]"#, Options::default(), &[]);
+    assert_eq!(ran, "n@1.0.n");
+}

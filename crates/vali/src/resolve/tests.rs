@@ -41,18 +41,12 @@ fn a_file_gives_the_resolved_model() {
     let TypeKind::Union { members, discriminator } = &schema.find("Pet").unwrap().kind else { panic!() };
     assert_eq!(members.iter().map(|id| schema.get(*id).name.as_str()).collect::<Vec<_>>(), ["Cat", "Dog"]);
     assert_eq!(discriminator, &Some(Discriminator { field: "kind".into(), key: "kind".into(), literals: vec!["cat".into(), "dog".into()] }));
-    let owner: Vec<_> = fields(&schema, "Owner").iter().map(|f| {
-        let ty = match &f.ty {
-            FieldType::Type(id) => schema.get(*id).name.clone(),
-            other => format!("{other:?}"),
-        };
-        (f.pos.line, f.name.as_str(), ty, f.list, f.nullable)
-    }).collect();
+    let owner: Vec<_> = fields(&schema, "Owner").iter().map(|f| (f.pos.line, f.name.as_str(), schema.written(&f.ty), f.nullable)).collect();
     assert_eq!(owner, [
-        (16, "pets", "Pet".into(), true, false),
-        (17, "status", "Status".into(), false, true),
-        (18, "role", "Role".into(), false, false),
-        (19, "tags", "Scalar(String)".into(), true, true),
+        (16, "pets", "Pet[]".into(), false),
+        (17, "status", "Status".into(), true),
+        (18, "role", "Role".into(), false),
+        (19, "tags", "String[]".into(), true),
     ]);
     assert!(parse("").unwrap().types().is_empty());
 }
@@ -66,7 +60,7 @@ fn a_syntax_error_has_its_position() {
 fn a_recursive_type_refers_to_itself() {
     let schema = parse("type Node {\n children Node[]\n parent Node?\n}").unwrap();
     for field in fields(&schema, "Node") {
-        let FieldType::Type(id) = field.ty else { panic!() };
+        let FieldType::Type(id) = *field.ty.in_lists() else { panic!() };
         assert_eq!(schema.get(id).name, "Node");
     }
 }
@@ -112,9 +106,9 @@ fn a_union_holds_only_object_types_or_only_literals() {
         ("type U = Cat | \"cat\"", "12:16: type U: a union holds only object types or only string literals, not both"),
         ("type U = \"Cat\" | Cat", "12:18: type U: a union holds only object types or only string literals, not both"),
         ("type U = Cat | Int", "12:16: type U: `Int` is a scalar; a member of a union is an object type or a string literal"),
-        ("type U = Role", "12:10: type U: `Role` is an enum; a member of a union is an object type or a string literal"),
+        ("type U = Cat | Role", "12:16: type U: `Role` is an enum; a member of a union is an object type or a string literal"),
         ("type U = Cat | V\ntype V = Dog", "12:16: type U: `V` is a union; a member of a union is an object type or a string literal"),
-        ("type U = U", "12:10: type U: `U` is a union; a member of a union is an object type or a string literal"),
+        ("type U = U", "12:1: type U: the named types have no end: U -> U; only an object type can hold itself"),
         ("type U = Cat | Cat", "12:16: type U: `Cat` is a member twice"),
         ("type U = \"a\" | \"a\"", "12:16: type U: \"a\" is a member twice"),
         ("type U = Cat | Bird", "12:16: type U: unknown type `Bird`"),
@@ -213,5 +207,98 @@ fn a_repeated_name_and_an_empty_enum_are_errors() {
         ("type A {\n x Int\n x \"a\"\n}", "3:2: A.x is declared twice; the first declaration is at 2:2"),
         ("enum E {\n}", "1:1: enum E has no values"),
         ("enum E {\n a\n a\n}", "3:2: E.a is declared twice; the first declaration is at 2:2"),
+    ]);
+}
+
+const TARGETS: &str = "enum Role {\n a\n b\n}\ntype Lit = \"x\" | \"y\"\ntype Cat {\n n Int\n}\n";
+
+fn check_after_targets(cases: &[(&str, &str)]) {
+    for (source, message) in cases {
+        let e = parse(&format!("{TARGETS}{source}")).expect_err(source);
+        assert_eq!(format!("{}:{}: {}", e.pos.line - 8, e.pos.col, e.msg), *message, "{source}");
+    }
+}
+
+#[test]
+fn a_named_type_is_a_name_for_each_kind_of_type() {
+    let source = format!("{TARGETS}type S = String\ntype R = Role\ntype L = Lit\ntype N = S\ntype C = Cat[]\ntype M = Float?[][]\ntype P = One[]\ntype One = Cat");
+    let schema = parse(&source).unwrap();
+    for (name, target, innermost) in [("S", "String", "String"), ("R", "Role", "Role"), ("L", "Lit", "Lit"), ("N", "S", "String"), ("C", "Cat[]", "Cat"), ("M", "Float?[][]", "Float"), ("P", "One[]", "One")] {
+        let TypeKind::Named { ty, .. } = &schema.find(name).unwrap().kind else { panic!("{name}") };
+        assert_eq!((schema.written(ty).as_str(), schema.written(schema.innermost(ty)).as_str()), (target, innermost), "{name}");
+    }
+    // An object type with no `[]` is a union with one member.
+    assert!(matches!(&schema.find("One").unwrap().kind, TypeKind::Union { members, .. } if members.len() == 1));
+}
+
+#[test]
+fn the_marks_of_a_type_read_from_left_to_right() {
+    let schema = parse("type A {\n a Int?[]\n b Int[]?\n c Int[][]\n d Int?[]?[]?\n}").unwrap();
+    let found: Vec<_> = fields(&schema, "A").iter().map(|f| (schema.written(&f.ty), f.nullable)).collect();
+    assert_eq!(found, [("Int?[]".into(), false), ("Int[]".into(), true), ("Int[][]".into(), false), ("Int?[]?[]".into(), true)]);
+    let twice = "`?` stands two times at the same level; write it one time";
+    let end = "a `type` line cannot end in `?`; write `?` after the name of the type at the field";
+    check(&[
+        ("type A {\n x Int??\n}", &format!("2:8: A.x: {twice}")),
+        ("type A {\n x Int?[]??\n}", &format!("2:11: A.x: {twice}")),
+        ("type T = Int??[]", &format!("1:14: type T: {twice}")),
+        ("type T = Int?", &format!("1:13: type T: {end}")),
+        ("type T = Int[]?", &format!("1:15: type T: {end}")),
+        ("type T = \"a\"[]", "1:13: type T: a list of a string literal needs a named type; add a line `type Name = \"a\"` and write `Name` here"),
+    ]);
+}
+
+#[test]
+fn a_named_type_has_the_rules_of_its_target() {
+    parse(&format!("{TARGETS}type A = String @length(1, 2) @pattern(\"a\") @trim @lower\ntype B = Int[] @length(max: 1) @range(max: 3)\ntype C = Cat[] @length(max: 1)\ntype D = A[][] @trim")).unwrap();
+    let object = "is only for a field and for a named type of a value that is not an object";
+    let field = "is only for a field of an object type";
+    check_after_targets(&[
+        ("type T = Int @length(1, 2)", "1:14: type T: `@length` is only for a `String`, a `Bytes` or a list"),
+        ("type T = Int @pattern(\"a\")", "1:14: type T: `@pattern` is only for a `String` or a list of them"),
+        ("type T = String @range(1, 2)", "1:17: type T: `@range` is only for an `Int`, a `BigInt`, a `Float`, a `Decimal` or a list of them"),
+        ("type T = Json @trim", "1:15: type T: `@trim` is only for a `String` or a list of them"),
+        ("type T = Role @lower", "1:15: type T: `@lower` is only for a `String` or a list of them"),
+        ("type T = Lit @length(1, 2)", "1:14: type T: `@length` is only for a `String`, a `Bytes` or a list"),
+        ("type T = String @trim @trim", "1:23: type T: `@trim` is written twice"),
+        ("type T = Cat @length(max: 3)", &format!("1:14: type T: `@length` {object}")),
+        ("type T = \"a\" @trim", &format!("1:14: type T: `@trim` {object}")),
+        ("type T = String @default(\"a\")", &format!("1:17: type T: `@default` {field}")),
+        ("type T = String @optional", &format!("1:17: type T: `@optional` {field}")),
+        ("type T = String @alias(\"a\")", &format!("1:17: type T: `@alias` {field}")),
+        ("type T = String @check(T == \"a\")", &format!("1:17: type T: `@check` {field}")),
+        ("type T = Cat[] @hook(\"a\")", &format!("1:16: type T: `@hook` {field}")),
+    ]);
+}
+
+#[test]
+fn a_named_type_that_reaches_itself_is_an_error_with_the_chain() {
+    let end = "only an object type can hold itself";
+    check(&[
+        ("type T = T[]", &format!("1:1: type T: the named types have no end: T -> T; {end}")),
+        ("type A = B[]\ntype B = C\ntype C = A[]", &format!("1:1: type A: the named types have no end: A -> B -> C -> A; {end}")),
+        ("type X = A[]\ntype A = B[]\ntype B = A[]", &format!("2:1: type A: the named types have no end: A -> B -> A; {end}")),
+    ]);
+    parse("type T = Nodes[]\ntype Nodes = Node[]\ntype Node {\n next T\n}").unwrap();
+}
+
+#[test]
+fn a_named_type_of_a_scalar_or_a_list_is_not_an_object_type() {
+    let not = "is a named type that is not an object type";
+    check_after_targets(&[
+        ("type S = String\ntype U = S | Cat", &format!("2:10: type U: `S` {not}; a member of a union is an object type or a string literal")),
+        ("type S = Cat[]\ntype U = Cat | S", &format!("2:16: type U: `S` {not}; a member of a union is an object type or a string literal")),
+        ("type S = Cat[]\ntype A {\n ...S\n}", &format!("3:2: type A: `S` {not}; a spread copies an object type")),
+        ("type S = Cat[]\ntype A = Partial<S>", &format!("2:18: type A: `S` {not}; a type operator takes an object type")),
+        ("type T = Cat[] | Cat", "1:13: type T: a member of a union has no `[]` and no `?`"),
+    ]);
+}
+
+#[test]
+fn a_check_reads_a_named_type_as_its_target() {
+    parse("type T = String\ntype L = Int[]\ntype A {\n x T\n y String\n l L?\n @@check(x == y & l != null)\n}").unwrap();
+    check(&[
+        ("type T = Int\ntype A {\n x T\n y String\n @@check(x == y)\n}", "5:12: type A: type mismatch: cannot compare Int with String"),
+        ("type T = Int[]\ntype A {\n x T\n @@check(x == 1)\n}", "4:12: type A: Int[] only goes with `== null` and `!= null`"),
     ]);
 }

@@ -41,6 +41,14 @@ model JsonTag {
   pet   Json  @json.type("shop.Pet")
   owners JsonOwner[]
   @@map("json_tag")
+}
+
+model JsonBag {
+  id      Int   @id
+  tags    Json  @json.type("shop.Tags")
+  sku     Json? @json.type("shop.Sku")
+  kennels Json? @json.type("shop.Kennels")
+  @@map("json_bag")
 }"""
 SETTINGS = '[json.python]\n"shop" = "shop_types"\n'
 SECRET = "hunter2-secret"
@@ -319,6 +327,50 @@ async def test_json_filters_work_and_an_expression_write_is_refused(owner):
     assert await raw(db) == {"kind": "cat", "lives": 9}
 
 
+async def test_a_named_type_of_a_list_or_a_scalar_is_the_top_of_the_json(owner):
+    _, _, db = owner
+    Bag = db.registry.get("main.JsonBag")
+    qs = Bag.objects.using(db)
+
+    async def stored(column: str, id: int):
+        return json.loads((await db.fetch(f"SELECT CAST({column} AS TEXT) AS v FROM json_bag WHERE id = {id}"))[0]["v"])
+
+    inserted = await qs.insert(id=1, tags=["a", "b"], sku=" ABC-1 ", kennels=[[Cat(lives=9), None], []])
+    assert (inserted.tags, inserted.sku) == (["a", "b"], "ABC-1")
+    await qs.insert_many([{"id": 2, "tags": []}, {"id": 3, "tags": ["c"], "sku": "XYZ-2", "kennels": [[{"kind": "dog", "dogName": "Rex"}]]}])
+    first, second, third = await qs.order_by(Bag.id)
+    assert (first.tags, first.sku, first.kennels) == (["a", "b"], "ABC-1", [[Cat(lives=9), None], []])
+    assert (second.tags, second.sku, second.kennels) == ([], None, None)
+    assert third.kennels == [[Dog(name="Rex")]]
+    assert (await stored("tags", 1), await stored("sku", 1)) == (["a", "b"], "ABC-1")
+    assert await stored("kennels", 3) == [[{"kind": "dog", "dogName": "Rex"}]]
+
+    await qs.filter(Bag.id == 2).update(tags=["b", "d"], sku="DEF-4", kennels=third.kennels)
+    await qs.update_many([{"id": 1, "tags": ["e"]}, {"id": 3, "tags": ["b"]}])
+    assert [row.tags for row in await qs.order_by(Bag.id)] == [["e"], ["b", "d"], ["b"]]
+    assert await qs.filter(Bag.tags.json_contains(["b"])).order_by(Bag.id).select(Bag.id).scalars() == [2, 3]
+    assert await qs.filter(Bag.kennels.json_contains([[{"dogName": "Rex"}]])).order_by(Bag.id).select(Bag.id).scalars() == [2, 3]
+    if "sqlite" not in repr(db):
+        assert await qs.filter(Bag.tags[0].as_text() == "b").order_by(Bag.id).select(Bag.id).scalars() == [2, 3]
+
+    for column, bad, issues in (
+        ("tags", ["a", "b", "c", "d"], [((), "length")]),
+        ("tags", ["a", 1], [((1,), "type")]),
+        ("tags", {"0": "a"}, [((), "type")]),
+        ("sku", "abc", [((), "pattern")]),
+        ("kennels", [[None], [Cat(lives=0)]], [((1, 0, "lives"), "range")]),
+    ):
+        with pytest.raises(JsonError, match=rf"JsonBag\.{column}: the value is not a valid shop\.") as caught:
+            await qs.filter(Bag.id == 1).update(**{column: bad})
+        assert [(issue.path, issue.code) for issue in caught.value.issues] == issues
+    await db.execute("""UPDATE json_bag SET sku = '"old"', kennels = '[[], 5]' WHERE id = 1""")
+    old = await qs.get(Bag.id == 1)
+    assert (old.tags, old.sku) == (["e"], "old")
+    with pytest.raises(JsonError, match=r"JsonBag\.kennels: the stored JSON does not have the shape of shop\.Kennels") as caught:
+        _ = old.kennels
+    assert [issue.path for issue in caught.value.issues] == [(1,)]
+
+
 def everything(error: BaseException) -> str:
     """Every text that a log can take from an error, with its chain."""
     parts, seen = ["".join(traceback.format_exception(error))], set()
@@ -411,6 +463,7 @@ def test_the_generated_stub_types_the_field_as_the_generated_type(tmp_path):
     assert "import shop_types as _pm0" in stub
     assert "pet: f.Json[_pm0.Pet | None]" in stub and "role: f.Json[_pm0.Role | None]" in stub
     assert "pet: f.Json[_pm0.Pet]" in stub
+    assert "tags: f.Json[_pm0.Tags]" in stub and "sku: f.Json[_pm0.Sku | None]" in stub
 
 
 def test_the_generated_types_are_current():

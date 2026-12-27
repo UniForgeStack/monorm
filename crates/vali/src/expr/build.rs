@@ -169,28 +169,22 @@ impl<'a> Builder<'a> {
     }
 
     fn field_type(&self, field: &'a Field) -> Ty<'a> {
-        let (name, ty) = match &field.ty {
-            FieldType::Scalar(scalar @ (Scalar::Json | Scalar::Bytes)) => (scalar.name(), None),
-            FieldType::Scalar(scalar) => (scalar.name(), Some(Ty::Scalar(*scalar))),
-            FieldType::Literal(text) => {
-                let name = quoted(text);
-                return if field.list { Ty::Opaque(format!("{name}[]")) } else { Ty::Choice { name: name.into(), values: std::slice::from_ref(text), is_enum: false } };
-            }
+        let ty = self.schema.target(&field.ty);
+        let known = match ty {
+            FieldType::Scalar(Scalar::Json | Scalar::Bytes) | FieldType::List(_) => None,
+            FieldType::Scalar(scalar) => Some(Ty::Scalar(*scalar)),
+            FieldType::Literal(text) => Some(Ty::Choice { name: quoted(text).into(), values: std::slice::from_ref(text), is_enum: false }),
             FieldType::Type(id) => {
                 let target = self.schema.get(*id);
                 let choice = |values, is_enum| Some(Ty::Choice { name: target.name.as_str().into(), values, is_enum });
-                (target.name.as_str(), match &target.kind {
+                match &target.kind {
                     TypeKind::Enum(values) => choice(values, true),
                     TypeKind::Literals(values) => choice(values, false),
-                    TypeKind::Object(_) | TypeKind::Union { .. } => None,
-                })
+                    TypeKind::Object(_) | TypeKind::Union { .. } | TypeKind::Named { .. } => None,
+                }
             }
         };
-        match ty {
-            _ if field.list => Ty::Opaque(format!("{name}[]")),
-            Some(ty) => ty,
-            None => Ty::Opaque(name.into()),
-        }
+        known.unwrap_or_else(|| Ty::Opaque(self.schema.written(ty)))
     }
 
     fn text(&self, pos: Pos, text: &str, hint: Option<&Ty<'a>>) -> Result<Typed<'a>> {

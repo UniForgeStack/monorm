@@ -52,6 +52,47 @@ A type operator makes a new object type from another one.
 The result keeps the rules, the checks, the hooks, `@@extra` and `@@mode` of `T`.
 A check of `T` that names a removed field is a build error.
 
+### Named types and lists
+
+```prisma
+type Sku = String @pattern("^[A-Z]{3}-[0-9]+$")
+
+type Tags = String[] @length(max: 20)
+
+type Matrix = Float[][]
+
+type Item {
+  sku    Sku
+  other  Sku[]  @length(max: 5)
+  scores Int?[]
+}
+```
+
+A `type` line gives a name to a built-in type, an enum, a type of string literals, another named type, or a list of any type.
+A line such as `type One = Extra`, where `Extra` is an object type, is a union with one member.
+
+The marks `[]` and `?` stand after the name of a type, and you read them from left to right.
+
+| Type | Meaning |
+|---|---|
+| `Int?[]` | a list with `null` items |
+| `Int[]?` | a list, or `null` |
+| `Int[][]` | a list of lists |
+
+A `type` line cannot end in `?`: the field says if it takes `null`.
+
+- A named type takes the rules `@length`, `@range`, `@pattern`, `@trim` and `@lower`, for the same types as a field. `@default`, `@optional`, `@alias`, `@check` and `@hook` belong to a field.
+- On a list, `@length` counts the items of the outer list, and each other rule is for the innermost items. For the length of an inner list, or of each text in a list, give the inner type a name with its own `@length`.
+- A field adds its rules to the ones of its named type, and it cannot remove one. First `@trim` and `@lower` run, then the other rules. In each of these two steps the named type is first, then the field. Each rule that fails gives its own issue.
+- A default must obey the rules of the field and of its named type.
+- In a check, a named type is the type that it names: `sku == other_text` compares two strings.
+- A named type of a scalar or a list cannot be a member of a union, or the target of a spread or a type operator.
+- A named type cannot hold itself, unless an object type is between: `type Tree = Node[]` with a field `children Tree` in `Node` is correct.
+
+Each named type has the functions of an object type: `TagsType.parse(["a"])` in Python and `Tags.parse(["a"])` in TypeScript.
+The path of an issue in a list starts with the index.
+In the JSON Schema a named type is one entry of `$defs`, and a field has a `$ref` to it.
+
 ### Descriptions
 
 ```prisma
@@ -62,13 +103,13 @@ type User {
 }
 ```
 
-The `///` lines directly above a `type`, an enum, a union, a type operator, a field or an enum value are its description.
+The `///` lines directly above a `type`, an enum, a union, a named type, a type operator, a field or an enum value are its description.
 An empty line or a `//` line between them and the target ends the link, and a `///` after code on the same line is a plain comment.
 
 A `///` text goes to each client that reads the JSON Schema, such as a model that fills the data. Use `//` for private notes.
 
 - JSON Schema has it as the `description` of the type and of the property.
-- The Python module has it as the docstring of the class, and as a string after the annotation of the field.
+- The Python module has it as the docstring of the class, and as a string after the annotation of the field or after the alias of the type.
 - The TypeScript module has it as a `/** */` comment.
 - The descriptions of enum values are only in the generated code.
 
@@ -157,7 +198,7 @@ The module holds the schema, so the program does not read the schema file.
 
 ## What the check does first
 
-- `@length` of a list counts first. A list with too many items has the one issue `length`, and its items are not checked. A list with too few items has the issue `length`, and then its items are checked.
+- `@length` of a list counts first, at each level of a list of lists. A list with too many items has only the issue `length`, one for each `@length` that fails, and its items are not checked. A list with too few items has the issue `length`, and then its items are checked.
 - An object in JSON text that has a key two times is an error `json` in both modes, at the line and the column of the second key. A value that the host already read (`JSON.parse`, `json.loads`, a `jsonb` column) has no such keys left to find.
 - `shape_only` (`shapeOnly`) checks no rule. It also drops a key that `forbid` does not permit, with no issue. The name of a field with an `@alias` stays an issue.
 
@@ -165,9 +206,10 @@ The module holds the schema, so the program does not read the schema file.
 
 A check has fixed limits, so that a hostile value cannot use all the memory or the stack.
 
-- 128 levels of lists and objects. A deeper value, or a cycle, gives one issue with the code `depth`.
+- 128 levels of lists and objects. Each list in a list is a level. A deeper value, or a cycle, gives one issue with the code `depth`.
 - 10,000,000 values in the lists and objects that `parse`, `dump` and `dump_json` (`dumpJson`) take. A list that is in two places counts two times, and each item of a sparse array counts. More values give one issue with the code `size`.
 - 10,000,000 values in all the hook calls of one `parse`. Each call gets its own copy, so a value in an object with a hook that is in another object with a hook counts two times. More values give one issue with the code `size`, and no hook runs.
+- 200 marks `[]` and `?` after the name of one type. More marks are a build error.
 - 200 levels of parentheses and operators in an expression of the schema, and 200 levels of type operators. Each operator of a chain such as `a | b | c` is a level. More levels are a build error.
 - 1,000 issues in one result. The check and the hooks stop there.
 

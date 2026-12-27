@@ -8,6 +8,7 @@
 //! item      := "model" IDENT "{" member* "}"
 //!            | "type" IDENT "{" member* "}"         (a nested type; members as in a model)
 //!            | "type" IDENT "=" member_type ("|" member_type)* attr*   (a named union, on one line)
+//!            | "type" IDENT "=" NAME ("[]" | "?")* attr*   (a named list, on one line; a host with [`LiteralHint::Union`])
 //!            | "type" IDENT "=" operator            (a type made from another type, on one line)
 //!            | "enum" IDENT "{" (IDENT attr* | "@@" NAME args?)* "}"
 //!            | "datasource" IDENT "{" prop* "}"
@@ -20,6 +21,7 @@
 //!            | "@@" NAME args?                    (a model attribute, on one line)
 //!            | "..." NAME                         (a spread of `Name` or `label.Name`, on one line)
 //! type      := NAME args? "[]"? "?"?              (`Name` or `label.Name`)
+//!            | NAME args? ("[]" | "?")*           (read left to right, no `??`; only with `LiteralHint::Union`)
 //!            | STRING "?"?                        (a string literal: the only value of the field)
 //! member_type := NAME | STRING                    (`Name` or `label.Name`, or a string literal)
 //! operator  := NAME "<" (NAME | operator) ("," IDENT)* ">"   (`Name<Target, field>`; the reader of the tree knows the names)
@@ -368,8 +370,21 @@ pub struct TypeRef {
     /// The value of a string literal type (`kind "cat"`), which has no name.
     pub literal: Option<String>,
     pub args: Args,
+    /// It has a `[]`.
     pub list: bool,
+    /// The last mark is a `?`.
     pub optional: bool,
+    /// Each `[]` and `?` after the name, in order.
+    pub marks: Vec<(Pos, Mark)>,
+}
+
+/// What stands after the name of a type. Each mark is about all that is before it: `Int?[]` is a list with null items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// `[]`
+    List,
+    /// `?`
+    Null,
 }
 
 #[derive(Debug)]
@@ -440,6 +455,14 @@ impl fmt::Display for UnionMember {
     }
 }
 
+fn is_list(marks: &[(Pos, Mark)]) -> bool {
+    marks.iter().any(|(_, mark)| *mark == Mark::List)
+}
+
+fn is_optional(marks: &[(Pos, Mark)]) -> bool {
+    matches!(marks.last(), Some((_, Mark::Null)))
+}
+
 /// `text` as a string of the source, with its escapes.
 pub fn quoted(text: &str) -> String {
     let escaped = text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\t', "\\t");
@@ -454,6 +477,8 @@ pub struct UnionDecl {
     pub pos: Pos,
     pub name: String,
     pub members: Vec<(Pos, UnionMember)>,
+    /// The marks `[]` and `?` after the only member, from left to right; empty in a schema that refuses them.
+    pub marks: Vec<(Pos, Mark)>,
     /// The attributes after the last member.
     pub attrs: Vec<Attr>,
     /// The text of the `///` lines above the union.
@@ -527,12 +552,13 @@ pub enum Item {
 
 /// What the host declares for a set of string literals, and with it the forms of `type Name =` that the host has.
 /// An error about a string literal in the place of a field type names this declaration.
+/// It also says which marks the host has after the name of a type.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LiteralHint {
-    /// A named union: the line `type Name = "a" | "b"`. The host also has the type operators.
+    /// A named union: the line `type Name = "a" | "b"`. The host also has the type operators and each order of the marks `[]` and `?`.
     #[default]
     Union,
-    /// An `enum`, for a schema that has no union of literals and no type operators.
+    /// An `enum`, for a schema that has no union of literals and no type operators, and only the marks `[]`, `?` and `[]?`.
     Enum,
 }
 
@@ -824,7 +850,7 @@ impl<'a> Parser<'a> {
     fn named_type(&mut self, pos: Pos, name: String) -> Result<Item> {
         let owner = format!("type {name}");
         let one_line = || format!("{owner}: a union must be on one line: `type {name} = Post | Photo`");
-        let mut members = vec![];
+        let (mut members, mut marks) = (vec![], vec![]);
         loop {
             // The `=` or the `|` before the member.
             if self.pos.line != pos.line {
@@ -852,6 +878,10 @@ impl<'a> Parser<'a> {
                 }
                 member => members.push((mpos, member)),
             }
+            if self.literal_hint == LiteralHint::Union && members.len() == 1 && self.pos.line == pos.line {
+                marks = self.marks(&owner)?;
+                self.named_list(&owner, &members[0].1, &marks)?;
+            }
             if !self.is("|") {
                 break;
             }
@@ -866,7 +896,22 @@ impl<'a> Parser<'a> {
         if self.pos.line == pos.line && self.tok != Tok::Eof {
             return err(self.pos, format!("{owner}: expected `|` or the end of the line, found {}", describe(&self.tok)));
         }
-        Ok(Item::Union(UnionDecl { app: String::new(), pos, name, members, attrs, doc: None }))
+        Ok(Item::Union(UnionDecl { app: String::new(), pos, name, members, marks, attrs, doc: None }))
+    }
+
+    /// The errors for the marks of a `type` line, before the token after them.
+    fn named_list(&self, owner: &str, member: &UnionMember, marks: &[(Pos, Mark)]) -> Result<()> {
+        let Some((first, _)) = marks.first() else { return Ok(()) };
+        if self.is("|") {
+            return err(*first, format!("{owner}: a member of a union has no `[]` and no `?`"));
+        }
+        if let Some((last, Mark::Null)) = marks.last() {
+            return err(*last, format!("{owner}: a `type` line cannot end in `?`; write `?` after the name of the type at the field"));
+        }
+        match member {
+            UnionMember::Literal(_) => err(*first, format!("{owner}: a list of a string literal needs a named type; add a line `type Name = {member}` and write `Name` here")),
+            UnionMember::Name(_) => Ok(()),
+        }
     }
 
     /// The part of a type operator after its name: `<Target, field>`.
@@ -905,6 +950,28 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// The marks after the name of a type.
+    fn marks(&mut self, owner: &str) -> Result<Vec<(Pos, Mark)>> {
+        let mut marks: Vec<(Pos, Mark)> = vec![];
+        loop {
+            let pos = self.pos;
+            let mark = if self.is("[]") { Mark::List } else if self.is("?") { Mark::Null } else { break };
+            let last = marks.last().map(|(_, mark)| *mark);
+            if self.literal_hint == LiteralHint::Enum && matches!((last, mark), (Some(Mark::Null), _) | (Some(Mark::List), Mark::List)) {
+                break;
+            }
+            if (last, mark) == (Some(Mark::Null), Mark::Null) {
+                return err(pos, format!("{owner}: `?` stands two times at the same level; write it one time"));
+            }
+            if marks.len() == MAX_NESTING {
+                return err(pos, format!("{owner}: a type has at most {MAX_NESTING} marks `[]` and `?`"));
+            }
+            self.advance()?;
+            marks.push((pos, mark));
+        }
+        Ok(marks)
+    }
+
     /// The error for `target Post | Photo` in a block: it shows the named union to write.
     fn inline_union(&mut self, (kind, model): (&str, &str), field: &str, first: UnionMember, mut list: bool, mut optional: bool) -> Result<String> {
         let (mut members, mut literals): (Vec<String>, Vec<String>) = (vec![], vec![]);
@@ -921,8 +988,9 @@ impl<'a> Parser<'a> {
             // A token on a later line starts the next field.
             if self.eat("|")? && matches!(self.tok, Tok::Ident(_) | Tok::Str(_)) && self.pos.line == self.prev_end.line {
                 next = Some(self.member_type(&format!("{model}.{field}"), "a type name")?.1);
-                list |= self.eat("[]")?;
-                optional |= self.eat("?")?;
+                let marks = self.marks(&format!("{model}.{field}"))?;
+                list |= is_list(&marks);
+                optional |= is_optional(&marks);
             }
         }
         if members.is_empty() {
@@ -976,8 +1044,8 @@ impl<'a> Parser<'a> {
                 let (tpos, tname) = self.member_type(&format!("{kind} {name}"), "a type")?;
                 let literal = matches!(tname, UnionMember::Literal(_));
                 let targs = if !literal && self.is("(") { self.args()? } else { Args { pos: tpos, ..Default::default() } };
-                let list = self.eat("[]")?;
-                let optional = self.eat("?")?;
+                let marks = self.marks(&format!("{name}.{mname}"))?;
+                let (list, optional) = (is_list(&marks), is_optional(&marks));
                 if self.is("|") {
                     return err(tpos, self.inline_union((kind, &name), &mname, tname, list, optional)?);
                 }
@@ -993,7 +1061,7 @@ impl<'a> Parser<'a> {
                     UnionMember::Name(name) => (name, None),
                     UnionMember::Literal(text) => (String::new(), Some(text)),
                 };
-                let ty = TypeRef { pos: tpos, name: tname, literal, args: targs, list, optional };
+                let ty = TypeRef { pos: tpos, name: tname, literal, args: targs, list, optional, marks };
                 let mut attrs = vec![];
                 while self.is("@") && self.pos.line == start.line {
                     attrs.push(self.attr("@")?);
@@ -1468,6 +1536,62 @@ mod tests {
         assert_eq!(members, [(10, UnionMember::Literal("Cat".into())), (18, UnionMember::Name("Cat".into()))]);
         assert_eq!(u.attrs.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["y", "z"]);
         assert!(matches!(items[2], Item::Generator { pos: Pos { line: 7, .. }, .. }));
+    }
+
+    #[test]
+    fn reads_the_marks_of_a_type_from_left_to_right() {
+        let marks = |field: &str| {
+            let items = parse(&format!("type T {{\n a {field}\n}}")).map_err(|e| format!("{}: {}", e.pos, e.msg))?;
+            let Item::Type(t) = &items[0] else { panic!() };
+            let ty = &t.members[0].ty;
+            Ok::<_, String>((ty.marks.iter().map(|(p, m)| (p.col, *m)).collect::<Vec<_>>(), ty.list, ty.optional))
+        };
+        use Mark::{List, Null};
+        assert_eq!(marks("Int").unwrap(), (vec![], false, false));
+        assert_eq!(marks("Int?[]").unwrap(), (vec![(7, Null), (8, List)], true, false));
+        assert_eq!(marks("Int[]?").unwrap(), (vec![(7, List), (9, Null)], true, true));
+        assert_eq!(marks("Int[][]?[] @x").unwrap().0, [(7, List), (9, List), (11, Null), (12, List)]);
+        assert!(marks(&format!("Int{}", "[]".repeat(MAX_NESTING))).is_ok());
+        assert!(marks(&format!("Int{}", "[]".repeat(MAX_NESTING + 1))).unwrap_err().contains("at most 200 marks"));
+        for field in ["Int??", "Int[]??", "Int??[]"] {
+            assert!(marks(field).unwrap_err().ends_with("T.a: `?` stands two times at the same level; write it one time"), "{field}");
+        }
+    }
+
+    #[test]
+    fn reads_the_marks_of_a_type_line() {
+        let line = |source: &str| {
+            let items = parse(source).map_err(|e| format!("{}: {}", e.pos, e.msg))?;
+            let Item::Union(u) = &items[0] else { panic!() };
+            Ok::<_, String>((u.members[0].1.to_string(), u.marks.iter().map(|(_, m)| *m).collect::<Vec<_>>(), u.attrs.len()))
+        };
+        use Mark::{List, Null};
+        assert_eq!(line("type A = String @trim @length(max: 2)").unwrap(), ("String".into(), vec![], 2));
+        assert_eq!(line("type A = shop.Tag?[][] @length(max: 2)\ntype B = A").unwrap(), ("shop.Tag".into(), vec![Null, List, List], 1));
+        for (source, col, msg) in [
+            ("type A = Int?", 13, "type A: a `type` line cannot end in `?`; write `?` after the name of the type at the field"),
+            ("type A = Int[]? @x", 15, "type A: a `type` line cannot end in `?`; write `?` after the name of the type at the field"),
+            ("type A = \"a\"[]", 13, "type A: a list of a string literal needs a named type; add a line `type Name = \"a\"` and write `Name` here"),
+            ("type A = Post[] | Photo", 14, "type A: a member of a union has no `[]` and no `?`"),
+            ("type A = Int??[]", 14, "type A: `?` stands two times at the same level; write it one time"),
+            ("type A = Post | Photo[]", 22, "type A: expected `|` or the end of the line, found `[]`"),
+        ] {
+            assert_eq!(line(source).unwrap_err(), format!("1:{col}: {msg}"), "{source}");
+        }
+        for source in ["type A = Int[\n]", "type A = Int\n[]"] {
+            assert!(line(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_schema_with_no_type_operators_has_the_marks_of_prisma_only() {
+        let error = |source: &str| parse_with(source, 1, LiteralHint::Enum).map(|_| ()).map_err(|e| format!("{}:{}: {}", e.pos.line, e.pos.col, e.msg)).unwrap_err();
+        assert_eq!(error("type T = String[]"), "1:16: type T: expected `|` or the end of the line, found `[]`");
+        assert_eq!(error("type T = String?"), "1:16: type T: expected `|` or the end of the line, found `?`");
+        for (field, col) in [("Int?[]", 8), ("Int[][]", 9), ("Int??", 8), ("Int[]?[]", 10)] {
+            assert_eq!(error(&format!("type T {{\n a {field}\n}}")), format!("2:{col}: type T: one field or attribute per line"), "{field}");
+        }
+        assert!(parse_with("type T {\n a Int[]?\n b Int?\n c Int[]\n}", 1, LiteralHint::Enum).is_ok());
     }
 
     #[test]

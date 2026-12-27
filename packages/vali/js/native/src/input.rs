@@ -56,6 +56,7 @@ impl<'a> Reader<'a> {
     /// `expected` is the type at this place: a `Date` of JavaScript is one of three scalars. `levels` is how many levels are left.
     fn any(&self, expected: Option<&'a FieldType>, value: V, levels: usize) -> Result<Tree, Fail> {
         let js = self.js;
+        let expected = expected.map(|ty| self.host.schema.target(ty));
         let scalar = match expected {
             Some(FieldType::Scalar(scalar)) => Some(*scalar),
             _ => None,
@@ -86,6 +87,10 @@ impl<'a> Reader<'a> {
     fn list(&self, expected: Option<&'a FieldType>, value: V, levels: usize) -> Result<Tree, Fail> {
         let len = self.js.len(value)?;
         self.budget.take(len as usize)?;
+        let expected = match expected {
+            Some(FieldType::List(items)) => Some(&items.ty),
+            _ => None,
+        };
         (0..len).map(|index| self.any(expected, self.js.item(value, index)?, levels).map_err(|e| under(e, || PathPart::Index(index as usize)))).collect::<Result<_, _>>().map(Tree::List)
     }
 

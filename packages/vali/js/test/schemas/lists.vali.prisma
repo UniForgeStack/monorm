@@ -1,0 +1,32 @@
+enum Role {
+  admin
+  guest
+}
+
+/// A code of a product.
+type Sku = String @pattern("^[A-Z]{3}$")
+
+type Tags = String[] @length(max: 2)
+
+type Days = Date?[][]
+
+type Big = BigInt[]
+
+type Roles = Role[]
+
+type Dog {
+  name String @alias("dogName")
+}
+
+type Dogs = Dog?[]
+
+type Kennel = Dogs[]
+
+type Shop {
+  sku    Sku
+  days   Days
+  big    Big?
+  roles  Roles
+  kennel Kennel @default([])
+  other  Sku[]  @optional
+}

@@ -14,3 +14,11 @@ model JsonTag {
   owners JsonOwner[]
   @@map("json_tag")
 }
+
+model JsonBag {
+  id      Int   @id
+  tags    Json  @json.type("shop.Tags")
+  sku     Json? @json.type("shop.Sku")
+  kennels Json? @json.type("shop.Kennels")
+  @@map("json_bag")
+}

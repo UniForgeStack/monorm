@@ -11,7 +11,7 @@ import { JsonError } from "monorm/extensions/json";
 import { install } from "monorm/extensions/json/model";
 import { Decimal } from "vali";
 import { Admin } from "../../src/admin.js";
-import { connect, excluded, load, loads, param, Registry, SchemaError } from "../../src/index.js";
+import { type Condition, connect, excluded, load, loads, param, Registry, SchemaError } from "../../src/index.js";
 import { restoreWorkingDirectory, writeSettings } from "../project.js";
 import { scratch } from "../scratch.js";
 import type * as pgModels from "./models.js";
@@ -32,7 +32,7 @@ const plain = (value: unknown): shop.Pet => value as shop.Pet;
 // A generated model carries its dialect and the default registry takes one dialect, so one process runs one provider:
 // the run for SQLite is `json-field-sqlite.test.ts`, which starts this file with the variable set.
 const provider = process.env["MONORM_JSON_PROVIDER"] === "sqlite" ? "sqlite" : "postgresql";
-const { JsonOwner, JsonTag } = (await import(provider === "sqlite" ? "./models.sqlite.js" : "./models.js")) as typeof pgModels;
+const { JsonBag, JsonOwner, JsonTag } = (await import(provider === "sqlite" ? "./models.sqlite.js" : "./models.js")) as typeof pgModels;
 const url = provider === "sqlite" ? "sqlite://:memory:" : (process.env["ORM_TEST_DATABASE_URL"] ?? "postgres://postgres:postgres@localhost/orm_test");
 
 type Skip = { skip(why: string): void };
@@ -319,6 +319,51 @@ test(`json filters work and an expression write is refused (${provider})`, async
     // @ts-expect-error An adapted field takes no expression.
     await assert.rejects(async () => await qs.filter(JsonOwner.id.eq(1)).update({ pet: pet.jsonMerge({ lives: 0 }) }), /takes no expression/);
     assert.deepEqual(await raw(db), { kind: "cat", lives: 9 });
+  });
+});
+
+test(`a named type of a list or a scalar is the top of the json (${provider})`, async (t) => {
+  await withOwner(t, async (_, db) => {
+    const qs = JsonBag.objects.using(db);
+    const stored = async (column: string, id: number): Promise<unknown> => {
+      const [row] = await db.fetch(`SELECT CAST(${column} AS TEXT) AS v FROM json_bag WHERE id = ${id}`);
+      return JSON.parse(row.v);
+    };
+    const ids = async (condition: Condition<"JsonBag">) => (await qs.filter(condition).orderBy(JsonBag.id).all()).map((row) => row.id);
+
+    const inserted = await qs.insert({ id: 1, tags: ["a", "b"], sku: " ABC-1 ", kennels: [[cat(9), null], []] });
+    assert.deepEqual([inserted.tags, inserted.sku], [["a", "b"], "ABC-1"]);
+    await qs.insertMany([{ id: 2, tags: [] }, { id: 3, tags: ["c"], sku: "XYZ-2", kennels: [[plain({ kind: "dog", dogName: "Rex" })]] }]);
+    const [first, second, third] = await qs.orderBy(JsonBag.id).all();
+    assert.deepEqual([first!.tags, first!.sku, first!.kennels], [["a", "b"], "ABC-1", [[cat(9), null], []]]);
+    assert.deepEqual([second!.tags, second!.sku, second!.kennels], [[], null, null]);
+    assert.deepEqual(third!.kennels, [[dog("Rex")]]);
+    assert.deepEqual([await stored("tags", 1), await stored("sku", 1)], [["a", "b"], "ABC-1"]);
+    assert.deepEqual(await stored("kennels", 3), [[{ kind: "dog", dogName: "Rex" }]]);
+
+    await qs.filter(JsonBag.id.eq(2)).update({ tags: ["b", "d"], sku: "DEF-4", kennels: third!.kennels });
+    await qs.updateMany([{ id: 1, tags: ["e"] }, { id: 3, tags: ["b"] }]);
+    assert.deepEqual((await qs.orderBy(JsonBag.id).all()).map((row) => row.tags), [["e"], ["b", "d"], ["b"]]);
+    assert.deepEqual(await ids(JsonBag.tags.jsonContains(["b"])), [2, 3]);
+    assert.deepEqual(await ids(JsonBag.kennels.jsonContains([[{ dogName: "Rex" }]])), [2, 3]);
+    if (provider === "postgresql") assert.deepEqual(await ids(JsonBag.tags.get(0).asText().eq("b")), [2, 3]);
+
+    for (const [column, bad, issues] of [
+      ["tags", ["a", "b", "c", "d"], [[[], "length"]]],
+      ["tags", ["a", 1], [[[1], "type"]]],
+      ["tags", { 0: "a" }, [[[], "type"]]],
+      ["sku", "abc", [[[], "pattern"]]],
+      ["kennels", [[null], [cat(0)]], [[[1, 0, "lives"], "range"]]],
+    ] as const) {
+      const error = await refused(() => qs.filter(JsonBag.id.eq(1)).update({ [column]: bad } as never), new RegExp(`JsonBag\\.${column}: the value is not a valid shop\\.`));
+      assert.deepEqual(error.issues.map(({ path, code }) => [path, code]), issues);
+    }
+    await db.execute(`UPDATE json_bag SET sku = '"old"' WHERE id = 1`);
+    const old = (await qs.get(JsonBag.id.eq(1)))!;
+    assert.deepEqual([old.tags, old.sku], [["e"], "old"]);
+    await db.execute("UPDATE json_bag SET kennels = '[[], 5]' WHERE id = 1");
+    const error = await refused(() => qs.get(JsonBag.id.eq(1)), /JsonBag\.kennels: the stored JSON does not have the shape of shop\.Kennels/);
+    assert.deepEqual(error.issues.map(({ path }) => path), [[1]]);
   });
 });
 

@@ -40,13 +40,14 @@ fn a_name_that_breaks_the_module_is_an_error() {
         ("type types {\n}", "1:1 type `types`: the name is used by the generated module; give the type another name"),
         ("type Größe {\n}", "1:1 type `Größe`: the name has a letter that is not ASCII; give the type another name"),
         ("type A {\n}\ntype AInput {\n}", "3:1 type `AInput`: the input type of the type `A` has this name; give one of them another name"),
+        ("type B {\n}\ntype A = B[]\ntype AInput {\n}", "4:1 type `AInput`: the input type of the type `A` has this name; give one of them another name"),
         ("type A {\n  __proto__ Int\n}", "2:3 A.__proto__: the name `__proto__` sets the prototype of an object in JavaScript; give the field another name and add `@alias(\"__proto__\")`"),
         ("enum E {\n  __proto__\n}", "2:3 E.__proto__: the name `__proto__` sets the prototype of an object in JavaScript; use a type of string literals for this value"),
     ] {
         assert_eq!(refused(text), message);
     }
     // A field is a property, an enum has no input type, and the module takes the types of the package from a namespace.
-    module("enum E {\n  class\n}\ntype EInput {\n  class Int\n  E Int\n}\ntype Issue {\n}\ntype Type {\n}\ntype Uint8Array {\n}");
+    module("enum E {\n  class\n}\ntype EInput {\n  class Int\n  E Int\n}\ntype Issue {\n}\ntype Type {\n}\ntype Uint8Array {\n}\ntype Tags = Int[]\ntype TagsInput {\n}");
 }
 
 #[test]
