@@ -12,7 +12,7 @@ How to run each benchmark: [`RUNNING.md`](RUNNING.md).
 | [IMDBench scenarios](#imdbench-scenarios) | The 3 IMDBench queries, Python and Node, against Django, SQLAlchemy, TypeORM, Prisma and the raw drivers | 2026-10-30, `5e1379d` (MonOrm 0.1.1), cloud VM | [`results.md`](imdbench/results/2026-10-30-5e1379d/results.md) |
 | [Where a call spends its time](#where-a-call-spends-its-time) | 6 cases through 3 call paths, and 2 admin cases, Python and Node, PostgreSQL and SQLite | 2026-11-16, `e4abb284`, Apple M5 (macOS arm64) | [`summary.md`](internal/results/2026-11-16-e4abb284-postgresql/summary.md) (PostgreSQL), [`summary.md`](internal/results/2026-11-16-e4abb284-sqlite/summary.md) (SQLite) |
 | [Rust engine only](#rust-engine-only) | 5 cases and 9 read paths, against SeaORM, Diesel and raw SQLx | 2026-10-03, `7b7538e` (inferred), macOS arm64 | [`results.md`](rust-compare/results/2026-10-03-7b7538e/results.md) |
-| [The validator](#the-validator) | 4 operations of `vali` on 13 cases, 1 and 1,000 items, against Pydantic and msgspec (Python) and Zod (Node, Bun) | 2026-12-27, `9361d1c` with the fast path for all forms, Apple M5 (macOS arm64) | [`results.md`](vali/results/2026-12-27-9361d1c/results.md) |
+| [The validator](#the-validator) | 4 operations of `vali` on 15 cases, 1 and 1,000 items, against Pydantic and msgspec (Python) and Zod (Node, Bun) | 2026-12-28, `e85110e` with faster hooks and `dump_json`, Apple M5 (macOS arm64) | [`results.md`](vali/results/2026-12-28-e85110e/results.md) |
 
 ## Speed-up summary
 
@@ -78,13 +78,14 @@ A ratio is `vali` time / contender time: below 1 means that `vali` is faster.
 
 | Cases (Python) | vs Pydantic | vs msgspec |
 |---|---|---|
-| Fast path: users, 8 threads, defaults, unknown key, long texts | 0.22 to 0.83 | 0.54 to 2.04 |
-| Fast path: dates | 0.37 to 0.78 | 0.96 to 2.19 |
-| Fast path: union, type check, now, map | 0.13 to 0.77 | 0.25 to 4.16 |
-| Fast path: extra keys | 0.41 to 0.78 | cannot keep them |
-| Fast path: hook | 0.27 to 0.94 | 0.78 to 3.71 |
-| Full check: one issue | 1.54 to 2.85, slower | 3.20 to 9.14, slower |
+| Fast path: users, 8 threads, defaults, unknown key | 0.21 to 0.60 | 0.55 to 1.96 |
+| Fast path: long texts | 0.26 to 0.97 | 0.66 to 1.67 |
+| Fast path: dates | 0.35 to 0.77 | 0.90 to 2.19 |
+| Fast path: union, type check, now, map | 0.13 to 0.66 | 0.24 to 4.06 |
+| Fast path: extra keys | 0.37 to 0.72 | cannot keep them |
+| Fast path: hook, type hook, list hook | 0.22 to 0.92 | 0.75 to 3.47 |
+| Full check: one issue | 1.78 to 2.86, slower | 3.40 to 8.53, slower |
 
 - `dump` and `dump_json` of `vali` check the types and not the rules. Zod does the same checks here; Pydantic and msgspec do not check the types.
-- On Node and Bun, `vali` is slower than Zod in every case: 2.8 to 31.8 times on Node and 2.6 to 29.6 times on Bun, and 85 to 166 times for `parse` and `dump` of long texts.
-- Other jobs used the machine (1-minute load 1.9 to 2.5): read the ratios, not the times. The Python run took 180 seconds (`run.sh --seconds 180`).
+- On Node and Bun, `vali` is slower than Zod in every case: 2.7 to 32.2 times on Node and 2.1 to 29.1 times on Bun, and 82 to 167 times for `parse` and `dump` of long texts.
+- Other jobs used the machine (1-minute load 3.8 at the start): read the ratios, not the times. The Python run took 180 seconds (`run.sh --seconds 180`).

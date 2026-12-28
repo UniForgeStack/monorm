@@ -1,0 +1,1239 @@
+{
+ "versions": {
+  "python": "3.14.8",
+  "pydantic": "2.14.4",
+  "msgspec": "0.23.0"
+ },
+ "machine": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+ "load": [
+  2.56396484375,
+  4.49609375,
+  5.21337890625
+ ],
+ "rows": [
+  {
+   "case": "users",
+   "items": "1",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 1.0425904114916233,
+    "pydantic": 2.4151785640112524,
+    "msgspec": 1.1669846529933228
+   }
+  },
+  {
+   "case": "users",
+   "items": "1",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.8136114953136742,
+    "pydantic": 2.320359506691464,
+    "msgspec": 1.4376896623684305
+   }
+  },
+  {
+   "case": "users",
+   "items": "1",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.5051472075378077,
+    "pydantic": 1.792363138276272,
+    "msgspec": 0.39801933233129655
+   }
+  },
+  {
+   "case": "users",
+   "items": "1",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 1.0750331834762423,
+    "pydantic": 2.6582169908270203,
+    "msgspec": 1.0441262651967025
+   }
+  },
+  {
+   "case": "users",
+   "items": "1,000",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 958.3749997545965,
+    "pydantic": 2492.459003406111,
+    "msgspec": 1343.7500019790605
+   }
+  },
+  {
+   "case": "8 threads",
+   "items": "1,000",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 16563.79100313643,
+    "pydantic": 31062.957998074125,
+    "msgspec": 13049.291999777779
+   }
+  },
+  {
+   "case": "users",
+   "items": "1,000",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 952.6249996270053,
+    "pydantic": 2871.5419975924306,
+    "msgspec": 1137.2919980203733
+   }
+  },
+  {
+   "case": "8 threads",
+   "items": "1,000",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 6363.9580039307475,
+    "pydantic": 20436.83300144039,
+    "msgspec": 11539.084000105504
+   }
+  },
+  {
+   "case": "users",
+   "items": "1,000",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 302.58300103014335,
+    "pydantic": 873.1249981792644,
+    "msgspec": 229.74999956204556
+   }
+  },
+  {
+   "case": "8 threads",
+   "items": "1,000",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 2592.1249980456196,
+    "pydantic": 7262.167004228104,
+    "msgspec": 2005.1249957759865
+   }
+  },
+  {
+   "case": "users",
+   "items": "1,000",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 463.08300079545006,
+    "pydantic": 898.9580019260757,
+    "msgspec": 380.1460006798152
+   }
+  },
+  {
+   "case": "8 threads",
+   "items": "1,000",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 4555.749997962266,
+    "pydantic": 11537.624995980877,
+    "msgspec": 4420.790995936841
+   }
+  },
+  {
+   "case": "dates",
+   "items": "1",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.8452578574790964,
+    "pydantic": 1.5231711060969149,
+    "msgspec": 0.5455465592832308
+   }
+  },
+  {
+   "case": "dates",
+   "items": "1",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.4436388352784301,
+    "pydantic": 0.8546072515599947,
+    "msgspec": 0.4927481414698478
+   }
+  },
+  {
+   "case": "dates",
+   "items": "1",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.625285398391539,
+    "pydantic": 1.8050065347803086,
+    "msgspec": 0.3123109725240168
+   }
+  },
+  {
+   "case": "dates",
+   "items": "1",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.3604793712956457,
+    "pydantic": 0.8615671653550729,
+    "msgspec": 0.32855145262166036
+   }
+  },
+  {
+   "case": "dates",
+   "items": "1,000",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 623.4579996089451,
+    "pydantic": 1019.4999995292164,
+    "msgspec": 543.6249994090758
+   }
+  },
+  {
+   "case": "dates",
+   "items": "1,000",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 235.58300017612055,
+    "pydantic": 515.8330022823066,
+    "msgspec": 130.51400067827976
+   }
+  },
+  {
+   "case": "dates",
+   "items": "1,000",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 453.04100058274344,
+    "pydantic": 988.8749991660006,
+    "msgspec": 206.65000047301874
+   }
+  },
+  {
+   "case": "dates",
+   "items": "1,000",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 244.77099941577762,
+    "pydantic": 316.5840025758371,
+    "msgspec": 129.29166647760817
+   }
+  },
+  {
+   "case": "union",
+   "items": "1",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.49389097710486674,
+    "pydantic": 1.472074453634745,
+    "msgspec": 0.2824941492449728
+   }
+  },
+  {
+   "case": "union",
+   "items": "1",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.39579428019727203,
+    "pydantic": 1.1940537009547794,
+    "msgspec": 0.5588271251634963
+   }
+  },
+  {
+   "case": "union",
+   "items": "1",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.2655016948451134,
+    "pydantic": 1.538111387572132,
+    "msgspec": 0.14842398142439187
+   }
+  },
+  {
+   "case": "union",
+   "items": "1",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.29176829607089666,
+    "pydantic": 1.0846007749006266,
+    "msgspec": 0.3463397831951901
+   }
+  },
+  {
+   "case": "union",
+   "items": "1,000",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 288.04100293200463,
+    "pydantic": 1195.4579968005419,
+    "msgspec": 238.74999897088856
+   }
+  },
+  {
+   "case": "union",
+   "items": "1,000",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 238.66699484642595,
+    "pydantic": 993.1249951478094,
+    "msgspec": 221.7499968537595
+   }
+  },
+  {
+   "case": "union",
+   "items": "1,000",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 96.55225039750803,
+    "pydantic": 736.4999983110465,
+    "msgspec": 66.74159958492965
+   }
+  },
+  {
+   "case": "union",
+   "items": "1,000",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 191.84700067853555,
+    "pydantic": 595.7499997748528,
+    "msgspec": 172.01025002577808
+   }
+  },
+  {
+   "case": "defaults",
+   "items": "1",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.33327673650894535,
+    "pydantic": 0.963493625426458,
+    "msgspec": 0.170381990210123
+   }
+  },
+  {
+   "case": "defaults",
+   "items": "1",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.2942434213381555,
+    "pydantic": 0.786656907095937,
+    "msgspec": 0.4630670358133771
+   }
+  },
+  {
+   "case": "defaults",
+   "items": "1",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.5551787934027171,
+    "pydantic": 2.1659751124177666,
+    "msgspec": 0.4375620664544995
+   }
+  },
+  {
+   "case": "defaults",
+   "items": "1",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.3206631616683818,
+    "pydantic": 0.9549742014402705,
+    "msgspec": 0.35671055903313337
+   }
+  },
+  {
+   "case": "defaults",
+   "items": "1,000",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 125.000001086543,
+    "pydantic": 517.3329991521314,
+    "msgspec": 120.48633167675386
+   }
+  },
+  {
+   "case": "defaults",
+   "items": "1,000",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 183.29590020584874,
+    "pydantic": 869.2500014149118,
+    "msgspec": 178.43749992607627
+   }
+  },
+  {
+   "case": "defaults",
+   "items": "1,000",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 251.02799797120196,
+    "pydantic": 569.6660009562038,
+    "msgspec": 185.24999904911965
+   }
+  },
+  {
+   "case": "defaults",
+   "items": "1,000",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 210.64599786768667,
+    "pydantic": 463.7500023818575,
+    "msgspec": 171.86100012622774
+   }
+  },
+  {
+   "case": "unknown key",
+   "items": "1",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 1.5735114729246018,
+    "pydantic": 2.617214993512798,
+    "msgspec": 1.2508067802935479
+   }
+  },
+  {
+   "case": "unknown key",
+   "items": "1",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 1.6961103918145437,
+    "pydantic": 3.50379020340376,
+    "msgspec": 1.9208363730947233
+   }
+  },
+  {
+   "case": "unknown key",
+   "items": "1",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.5962504421592398,
+    "pydantic": 2.066377884719174,
+    "msgspec": 0.44562483181882845
+   }
+  },
+  {
+   "case": "unknown key",
+   "items": "1",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 1.1308262801938296,
+    "pydantic": 2.7325047239911617,
+    "msgspec": 1.0599877224884668
+   }
+  },
+  {
+   "case": "unknown key",
+   "items": "1,000",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 3775.41700436268,
+    "pydantic": 6382.16600054875,
+    "msgspec": 3178.0829958734103
+   }
+  },
+  {
+   "case": "unknown key",
+   "items": "1,000",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 1028.5000025760382,
+    "pydantic": 3612.9580039414577,
+    "msgspec": 1829.2500026291236
+   }
+  },
+  {
+   "case": "unknown key",
+   "items": "1,000",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 325.0420049880631,
+    "pydantic": 869.0829999977723,
+    "msgspec": 235.22899937233888
+   }
+  },
+  {
+   "case": "unknown key",
+   "items": "1,000",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 653.7500012200326,
+    "pydantic": 1372.7920013479888,
+    "msgspec": 511.79199363105
+   }
+  },
+  {
+   "case": "long texts",
+   "items": "1",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 3.7165555562594053,
+    "pydantic": 4.407970161774933,
+    "msgspec": 3.6039176527136827
+   }
+  },
+  {
+   "case": "long texts",
+   "items": "1",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.30225903217972494,
+    "pydantic": 0.7255224234606202,
+    "msgspec": 0.46052407884603214
+   }
+  },
+  {
+   "case": "long texts",
+   "items": "1",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 1.491705899662022,
+    "pydantic": 3.990469849668443,
+    "msgspec": 1.404145933625732
+   }
+  },
+  {
+   "case": "long texts",
+   "items": "1",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.22297342549404497,
+    "pydantic": 0.7627118554158336,
+    "msgspec": 0.2923216444818571
+   }
+  },
+  {
+   "case": "long texts",
+   "items": "1,000",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 5481.87499953201,
+    "pydantic": 5634.832996292971,
+    "msgspec": 3282.0409978739917
+   }
+  },
+  {
+   "case": "long texts",
+   "items": "1,000",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 194.14599955780432,
+    "pydantic": 761.0410029883496,
+    "msgspec": 228.01049999543466
+   }
+  },
+  {
+   "case": "long texts",
+   "items": "1,000",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 1628.874997550156,
+    "pydantic": 3107.458003796637,
+    "msgspec": 1665.4999999445863
+   }
+  },
+  {
+   "case": "long texts",
+   "items": "1,000",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 127.36100082596144,
+    "pydantic": 270.3125028347131,
+    "msgspec": 109.41675100184511
+   }
+  },
+  {
+   "case": "type check",
+   "items": "1",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.5888502555265378,
+    "pydantic": 1.2404145851915869,
+    "msgspec": 0.2198282020269707
+   }
+  },
+  {
+   "case": "type check",
+   "items": "1",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.42846497630939195,
+    "pydantic": 0.828914132646539,
+    "msgspec": 0.4994894736323898
+   }
+  },
+  {
+   "case": "type check",
+   "items": "1",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.2112459990080633,
+    "pydantic": 0.9259036167087146,
+    "msgspec": 0.11307697156114674
+   }
+  },
+  {
+   "case": "type check",
+   "items": "1",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.21482696126786774,
+    "pydantic": 0.7609691930979136,
+    "msgspec": 0.2894928228690482
+   }
+  },
+  {
+   "case": "type check",
+   "items": "1,000",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 288.02049928344786,
+    "pydantic": 848.2500052195974,
+    "msgspec": 225.1250007248018
+   }
+  },
+  {
+   "case": "type check",
+   "items": "1,000",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 216.00000036414713,
+    "pydantic": 635.5419973260723,
+    "msgspec": 166.61100138056403
+   }
+  },
+  {
+   "case": "type check",
+   "items": "1,000",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 69.90485625075442,
+    "pydantic": 273.04200193611905,
+    "msgspec": 44.15830044308677
+   }
+  },
+  {
+   "case": "type check",
+   "items": "1,000",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 96.52800023710977,
+    "pydantic": 222.9169986094348,
+    "msgspec": 86.98949932295363
+   }
+  },
+  {
+   "case": "now",
+   "items": "1",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.4336407362004912,
+    "pydantic": 1.2785871953129508,
+    "msgspec": 0.45284743641202446
+   }
+  },
+  {
+   "case": "now",
+   "items": "1",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.38564610700143526,
+    "pydantic": 1.021868770971815,
+    "msgspec": 0.7463707977754137
+   }
+  },
+  {
+   "case": "now",
+   "items": "1",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.3704232851793962,
+    "pydantic": 1.342493126734039,
+    "msgspec": 0.13093760190150963
+   }
+  },
+  {
+   "case": "now",
+   "items": "1",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.22186926798895001,
+    "pydantic": 0.7552228359541853,
+    "msgspec": 0.289679710721383
+   }
+  },
+  {
+   "case": "now",
+   "items": "1,000",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 113.99999978796889,
+    "pydantic": 744.2089990945533,
+    "msgspec": 375.5830039153807
+   }
+  },
+  {
+   "case": "now",
+   "items": "1,000",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 84.04166631711026,
+    "pydantic": 667.5625008938368,
+    "msgspec": 349.9443337204866
+   }
+  },
+  {
+   "case": "now",
+   "items": "1,000",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 197.37499678740278,
+    "pydantic": 567.0829996233806,
+    "msgspec": 48.58928566266384
+   }
+  },
+  {
+   "case": "now",
+   "items": "1,000",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 104.95833218252908,
+    "pydantic": 224.81250198325142,
+    "msgspec": 89.22899905883241
+   }
+  },
+  {
+   "case": "map",
+   "items": "1",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.7896467241023447,
+    "pydantic": 1.3686975651625088,
+    "msgspec": 0.3706047795424775
+   }
+  },
+  {
+   "case": "map",
+   "items": "1",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.4666366890964724,
+    "pydantic": 0.9537781313114141,
+    "msgspec": 0.5827133867330058
+   }
+  },
+  {
+   "case": "map",
+   "items": "1",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.40874548934976823,
+    "pydantic": 1.2100474721799261,
+    "msgspec": 0.2666379696529195
+   }
+  },
+  {
+   "case": "map",
+   "items": "1",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.3801381895609233,
+    "pydantic": 0.9796417114273295,
+    "msgspec": 0.42678438641403116
+   }
+  },
+  {
+   "case": "map",
+   "items": "1,000",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 663.1659998674877,
+    "pydantic": 1001.4590006903745,
+    "msgspec": 414.5210004935507
+   }
+  },
+  {
+   "case": "map",
+   "items": "1,000",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 299.2910012835637,
+    "pydantic": 640.6669999705628,
+    "msgspec": 244.64599846396595
+   }
+  },
+  {
+   "case": "map",
+   "items": "1,000",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 250.35400176420808,
+    "pydantic": 481.74999392358586,
+    "msgspec": 132.05550082299547
+   }
+  },
+  {
+   "case": "map",
+   "items": "1,000",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 291.7910023825243,
+    "pydantic": 465.4160002246499,
+    "msgspec": 245.18750069546513
+   }
+  },
+  {
+   "case": "extra keys",
+   "items": "1",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.898841703758839,
+    "pydantic": 1.4459343976341188
+   }
+  },
+  {
+   "case": "extra keys",
+   "items": "1",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.616296146203845,
+    "pydantic": 1.0876574504807925
+   }
+  },
+  {
+   "case": "extra keys",
+   "items": "1",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.6912297263821726,
+    "pydantic": 1.8706075949810508
+   }
+  },
+  {
+   "case": "extra keys",
+   "items": "1",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.46410876389576544,
+    "pydantic": 1.0248194967685704
+   }
+  },
+  {
+   "case": "extra keys",
+   "items": "1,000",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 695.6670040381141,
+    "pydantic": 972.1669994178228
+   }
+  },
+  {
+   "case": "extra keys",
+   "items": "1,000",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 324.4580002501607,
+    "pydantic": 626.8750003073364
+   }
+  },
+  {
+   "case": "extra keys",
+   "items": "1,000",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 267.85449881572276,
+    "pydantic": 408.29200588632375
+   }
+  },
+  {
+   "case": "extra keys",
+   "items": "1,000",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 313.000004098285,
+    "pydantic": 495.00000022817403
+   }
+  },
+  {
+   "case": "hook",
+   "items": "1",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.8223836839176556,
+    "pydantic": 1.0378074269586552,
+    "msgspec": 0.23676171314868463
+   }
+  },
+  {
+   "case": "hook",
+   "items": "1",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.7604447488718217,
+    "pydantic": 0.8256578843833672,
+    "msgspec": 0.5106545872773037
+   }
+  },
+  {
+   "case": "hook",
+   "items": "1",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.20983886328593152,
+    "pydantic": 0.9323142876382917,
+    "msgspec": 0.09850687574338363
+   }
+  },
+  {
+   "case": "hook",
+   "items": "1",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.21901210971123997,
+    "pydantic": 0.7553116153601146,
+    "msgspec": 0.28954092457377895
+   }
+  },
+  {
+   "case": "hook",
+   "items": "1,000",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 398.5419971286319,
+    "pydantic": 678.2499986002222,
+    "msgspec": 198.04149997071363
+   }
+  },
+  {
+   "case": "hook",
+   "items": "1,000",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 333.7079979246482,
+    "pydantic": 473.5000038635917,
+    "msgspec": 140.4270005878061
+   }
+  },
+  {
+   "case": "hook",
+   "items": "1,000",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 56.22614324758095,
+    "pydantic": 218.89599884161726,
+    "msgspec": 40.59900038555497
+   }
+  },
+  {
+   "case": "hook",
+   "items": "1,000",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 103.11100049875677,
+    "pydantic": 226.04150217375718,
+    "msgspec": 88.80200039129704
+   }
+  },
+  {
+   "case": "type hook",
+   "items": "1",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.6791812654901883,
+    "pydantic": 1.0338399415896102,
+    "msgspec": 0.19573151252623522
+   }
+  },
+  {
+   "case": "type hook",
+   "items": "1",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.618136436666847,
+    "pydantic": 0.8363217602891382,
+    "msgspec": 0.5075744763277904
+   }
+  },
+  {
+   "case": "type hook",
+   "items": "1",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.20797823714585792,
+    "pydantic": 0.927152318551532,
+    "msgspec": 0.11246867556233464
+   }
+  },
+  {
+   "case": "type hook",
+   "items": "1",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.21433171251986236,
+    "pydantic": 0.7534060017865567,
+    "msgspec": 0.287262471423168
+   }
+  },
+  {
+   "case": "type hook",
+   "items": "1,000",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 323.874999594409,
+    "pydantic": 640.124999335967,
+    "msgspec": 168.85399963939562
+   }
+  },
+  {
+   "case": "type hook",
+   "items": "1,000",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 266.958333668299,
+    "pydantic": 488.6670067207888,
+    "msgspec": 128.75000053706268
+   }
+  },
+  {
+   "case": "type hook",
+   "items": "1,000",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 50.5952858864995,
+    "pydantic": 205.7919991784729,
+    "msgspec": 33.05000063846819
+   }
+  },
+  {
+   "case": "type hook",
+   "items": "1,000",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 97.180333492967,
+    "pydantic": 224.16649881051853,
+    "msgspec": 87.32877742861294
+   }
+  },
+  {
+   "case": "list hook",
+   "items": "1",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.9399838304626896,
+    "pydantic": 1.2037837390520667,
+    "msgspec": 0.3414114436616594
+   }
+  },
+  {
+   "case": "list hook",
+   "items": "1",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.7977564447228517,
+    "pydantic": 0.9102563919254746,
+    "msgspec": 0.5495534977902479
+   }
+  },
+  {
+   "case": "list hook",
+   "items": "1",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.2552475972824681,
+    "pydantic": 0.9696550573180155,
+    "msgspec": 0.15815158100162394
+   }
+  },
+  {
+   "case": "list hook",
+   "items": "1",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 0.3154993474141643,
+    "pydantic": 0.865700290131095,
+    "msgspec": 0.3377435551362372
+   }
+  },
+  {
+   "case": "list hook",
+   "items": "1,000",
+   "operation": "parse_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 576.7920010839589,
+    "pydantic": 895.7499958341941,
+    "msgspec": 307.250000332715
+   }
+  },
+  {
+   "case": "list hook",
+   "items": "1,000",
+   "operation": "parse",
+   "fast": true,
+   "microseconds": {
+    "vali": 443.08300130069256,
+    "pydantic": 579.3750024167821,
+    "msgspec": 199.16700330213644
+   }
+  },
+  {
+   "case": "list hook",
+   "items": "1,000",
+   "operation": "dump_json",
+   "fast": true,
+   "microseconds": {
+    "vali": 112.64575005043298,
+    "pydantic": 305.89599919039756,
+    "msgspec": 70.59159979689866
+   }
+  },
+  {
+   "case": "list hook",
+   "items": "1,000",
+   "operation": "dump",
+   "fast": true,
+   "microseconds": {
+    "vali": 188.54150039260276,
+    "pydantic": 337.24999957485124,
+    "msgspec": 151.95833354179436
+   }
+  },
+  {
+   "case": "one issue",
+   "items": "1",
+   "operation": "parse_json",
+   "fast": false,
+   "microseconds": {
+    "vali": 6.6468750446802005,
+    "pydantic": 3.1658990571377883,
+    "msgspec": 0.7791411002349405
+   }
+  },
+  {
+   "case": "one issue",
+   "items": "1",
+   "operation": "parse",
+   "fast": false,
+   "microseconds": {
+    "vali": 9.975363685622472,
+    "pydantic": 3.484879045807306,
+    "msgspec": 2.632716064841521
+   }
+  },
+  {
+   "case": "one issue",
+   "items": "1,000",
+   "operation": "parse_json",
+   "fast": false,
+   "microseconds": {
+    "vali": 4840.041001443751,
+    "pydantic": 2714.582995395176,
+    "msgspec": 1422.3750040400773
+   }
+  },
+  {
+   "case": "one issue",
+   "items": "1,000",
+   "operation": "parse",
+   "fast": false,
+   "microseconds": {
+    "vali": 4277.792002540082,
+    "pydantic": 1591.208994796034,
+    "msgspec": 981.1249983613379
+   }
+  }
+ ]
+}
